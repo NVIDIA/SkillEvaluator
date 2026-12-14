@@ -476,6 +476,7 @@ def test_stdin_handoff_is_shared_by_docker_environment_and_nvidia_agent(monkeypa
 
 def test_secure_docker_preflight_consumes_stdin_key_before_docker_child(monkeypatch) -> None:
     from harbor.environments.docker.docker import DockerEnvironment
+    from harbor.environments.factory import EnvironmentFactory
 
     from skillevaluator.tier3.harbor import runner, secure_docker_environment, sensitive_stdin
 
@@ -486,14 +487,17 @@ def test_secure_docker_preflight_consumes_stdin_key_before_docker_child(monkeypa
     monkeypatch.setenv("NVIDIA_API_KEY", runner._NVIDIA_BUILD_STDIN_SENTINEL)
     monkeypatch.setenv(runner._NVIDIA_BUILD_KEY_STDIN_ENV, "1")
 
-    def docker_preflight(_cls) -> None:
+    def docker_preflight(_cls, kwargs: dict[str, object] | None = None) -> None:
+        assert kwargs == {}
         assert sensitive_stdin._nvidia_build_key_cache.value == secret
         observed.append(secret)
         assert sensitive_stdin.sys.stdin.read() == ""
 
     monkeypatch.setattr(DockerEnvironment, "preflight", classmethod(docker_preflight))
 
-    secure_docker_environment.SkillEvaluatorSecureDockerEnvironment.preflight()
+    EnvironmentFactory.run_preflight(
+        type=None, import_path=secure_docker_environment.SECURE_DOCKER_ENV_IMPORT_PATH, kwargs={}
+    )
 
     assert observed == [secret]
 

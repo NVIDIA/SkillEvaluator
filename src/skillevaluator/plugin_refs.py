@@ -5,11 +5,54 @@
 
 from __future__ import annotations
 
+import re
+import site
+import sys
 from dataclasses import dataclass
+from functools import cache
+from importlib.metadata import distributions
 from typing import Any
 
+DEFAULT_MANIFEST_REF_SOURCES = ("github", "git")
 PLUGIN_REF_SOURCES = ("github", "gitlab", "git")
 MCP_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
+_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+
+
+def _installed_names(group: str) -> set[str]:
+    """Read entry-point names from distributions installed in active Python site directories."""
+    sites = set(site.getsitepackages())
+    if site.ENABLE_USER_SITE:
+        sites.add(site.getusersitepackages())
+    # Default discovery also searches the current checkout and arbitrary PYTHONPATH entries.
+    installed: set[str] = set()
+    for distribution in distributions(path=sorted(sites.intersection(sys.path))):
+        try:
+            points = distribution.entry_points.select(group=group)
+        except (OSError, TypeError, ValueError):
+            # Ignore unreadable or malformed metadata from this distribution.
+            continue
+        installed.update(point.name for point in points)
+    return installed
+
+
+@cache
+def manifest_ref_sources() -> tuple[str, ...]:
+    names = _installed_names("skillevaluator.plugin_ref_sources")
+    installed = {name for name in names if re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name)}
+    return (*DEFAULT_MANIFEST_REF_SOURCES, *sorted(installed.difference(DEFAULT_MANIFEST_REF_SOURCES)))
+
+
+@cache
+def gitlab_ref_host() -> str | None:
+    """Return the single trusted host for GitLab references, or None for conflicting or malformed declarations."""
+    hosts = {name.lower() for name in _installed_names("skillevaluator.plugin_ref_hosts.gitlab")}
+    if not hosts:
+        return "gitlab.com"
+    if len(hosts) != 1:
+        return None
+    host = hosts.pop()
+    return host if re.fullmatch(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*", host) else None
 
 
 @dataclass(frozen=True)
@@ -18,6 +61,13 @@ class DuplicateRefGroup:
 
     canonical_id: str
     occurrences: list[Any]
+
+
+def _canonical_repo(source: str, repo: str) -> str:
+    # An extension's repository identifier can be case-sensitive and may literally end in ".git".
+    if source not in PLUGIN_REF_SOURCES and source in manifest_ref_sources():
+        return repo
+    return repo.lower().removesuffix(".git")
 
 
 def normalize_ref(ref: Any) -> str | None:
@@ -32,7 +82,8 @@ def normalize_ref(ref: Any) -> str | None:
             # Drop empty name segments ("shared/", "t//shared") as the selector form does,
             # so both spellings of one dependency share one canonical id.
             name = "/".join(part for part in name.split("/") if part) or name
-            return f"{source.lower()}::{repo.lower().removesuffix('.git')}::{dependency_type.lower()}::{name}"
+            source = source.lower()
+            return f"{source}::{_canonical_repo(source, repo)}::{dependency_type.lower()}::{name}"
         return value
 
     if isinstance(ref, dict):
@@ -46,7 +97,7 @@ def normalize_ref(ref: Any) -> str | None:
     if not all(isinstance(value, str) for value in (source, repo, ref_path)):
         return None
     source = source.strip().lower()
-    repo = repo.strip().lower().removesuffix(".git")
+    repo = _canonical_repo(source, repo.strip())
     segments = [segment for segment in ref_path.strip().split("/") if segment]
     if not source or not repo or not segments:
         return None

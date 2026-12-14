@@ -6,14 +6,21 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+from io import StringIO
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import httpx
 import pytest
+from click.testing import CliRunner
+from rich.console import Console
 
 from skillevaluator import doctor as readiness
+from skillevaluator.cli import cli
+from skillevaluator.constants import CONTENT_DEDUP_LLM_MAX_TOKENS
 from skillevaluator.utils import tool_runner
 from skillevaluator.utils.tool_runner import ExternalTool, Tools
 
@@ -39,6 +46,18 @@ _PROVIDER_ENV = (
     "OPENAI_BASE_URL",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_BASE_URL",
+    "SKILLSPECTOR_PROVIDER",
+)
+# Runner markers that make a local CLI provider refuse to run.
+_CI_ENV = (
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "JENKINS_URL",
+    "TF_BUILD",
+    "BUILDKITE",
+    "TEAMCITY_VERSION",
+    "CODEBUILD_BUILD_ID",
 )
 
 
@@ -121,6 +140,131 @@ def test_tier1_version_probes_keep_credentials_out_of_skillspector(scanners, mon
     assert environments["bandit"] is None
 
 
+@pytest.fixture
+def agent_clis(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Outside CI, resolve every agent CLI the tests ask for; return the names looked up."""
+    from skillevaluator.validators import security
+
+    for name in _CI_ENV:
+        monkeypatch.delenv(name, raising=False)
+    lookups: list[str] = []
+
+    def which(name: str, path: str | None = None) -> str:
+        lookups.append(name)
+        return _agent_cli_path(name)
+
+    monkeypatch.setattr(security.shutil, "which", which)
+    return lookups
+
+
+def _agent_cli_path(name: str) -> str:
+    # Absolute on every platform, as an installed CLI resolves.
+    return str(Path("/agent-clis", name).absolute())
+
+
+@pytest.mark.parametrize(("provider", "binary"), [("claude_cli", "claude"), ("opencode_cli", "opencode")])
+def test_tier1_reports_a_local_cli_provider_without_claiming_a_login(
+    scanners, agent_clis, monkeypatch, provider, binary
+) -> None:
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
+
+    assert readiness.doctor(tier="1", checks="security") == 0
+
+    status, detail = _rows(tier="1", checks="security")["SkillSpector LLM provider"]
+    assert status == "pass"
+    # The row never claims an OpenCode version that SkillSpector accepts.
+    unchecked = {
+        "claude_cli": "not checked here",
+        "opencode_cli": "login and OpenCode version not checked here; SkillSpector accepts only releases it has verified",
+    }[provider]
+    assert detail == (
+        f"{provider}: {binary} at {_agent_cli_path(binary)}; uses that CLI's own login ({unchecked}), "
+        "no API key is forwarded by SkillEvaluator"
+    )
+    assert set(agent_clis) == {binary}
+    # The agent CLI is located, never started: only the scanner's version probe runs.
+    assert {call[0][0] for call in scanners.calls} == {"/doctor-tools/skillspector"}
+
+
+def test_tier1_warns_when_the_local_cli_is_not_installed(scanners, agent_clis, monkeypatch) -> None:
+    from skillevaluator.validators import security
+
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+    monkeypatch.setattr(security.shutil, "which", lambda *_args, **_kwargs: None)
+
+    # The static scan does not use the provider, so readiness still passes.
+    assert readiness.doctor(tier="1", checks="security") == 0
+    assert _rows(tier="1", checks="security")["SkillSpector LLM provider"] == (
+        "warn",
+        "claude_cli: claude not found on PATH; --llm security analysis cannot run",
+    )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="installs a POSIX executable")
+@pytest.mark.parametrize("entry", ["bin", ""], ids=["relative", "empty"])
+def test_tier1_warns_when_the_local_cli_resolves_inside_the_current_directory(
+    scanners, monkeypatch, tmp_path, entry
+) -> None:
+    """A skill opened in the shell could supply that CLI, so the scan would not use it either."""
+    for name in _CI_ENV:
+        monkeypatch.delenv(name, raising=False)
+    installed = tmp_path / "installed"
+    for directory in (tmp_path / "skill" / entry, installed):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "claude").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (directory / "claude").chmod(0o755)
+    monkeypatch.chdir(tmp_path / "skill")
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+    monkeypatch.setenv("PATH", os.pathsep.join([entry, str(installed)]))
+
+    assert readiness.doctor(tier="1", checks="security") == 0
+    assert _rows(tier="1", checks="security")["SkillSpector LLM provider"] == (
+        "warn",
+        "claude_cli: the claude on PATH resolves through a relative PATH entry or the current directory "
+        "and is not used; --llm security analysis cannot run",
+    )
+
+    # The same installation, reached through an absolute entry only, is accepted.
+    monkeypatch.setenv("PATH", str(installed))
+    status, detail = _rows(tier="1", checks="security")["SkillSpector LLM provider"]
+    assert status == "pass"
+    assert f"claude at {installed / 'claude'};" in detail
+
+
+def test_tier1_warns_that_a_local_cli_provider_is_refused_in_ci(scanners, agent_clis, monkeypatch) -> None:
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+    assert readiness.doctor(tier="1", checks="security") == 0
+    assert _rows(tier="1", checks="security")["SkillSpector LLM provider"] == (
+        "warn",
+        "claude_cli runs on a local claude login and is refused in CI (GITHUB_ACTIONS is set); "
+        "--llm needs an API-key provider here",
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "checks"),
+    [
+        (None, "security"),
+        ("anthropic", "security"),
+        ("gemini_cli", "security"),
+        ("codex_cli", "security"),
+        ("claude_cli", "code"),
+    ],
+)
+def test_tier1_adds_no_provider_row_without_a_local_cli_provider_for_security(
+    scanners, agent_clis, monkeypatch, provider, checks
+) -> None:
+    """An API-key adapter with no key is not probed, so it cannot fail readiness for a missing key."""
+    if provider is not None:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
+
+    assert readiness.doctor(tier="1", checks=checks) == 0
+    assert "SkillSpector LLM provider" not in _rows(tier="1", checks=checks)
+    assert agent_clis == []
+
+
 def test_tier1_reports_an_explicit_executable_override(scanners, monkeypatch, tmp_path) -> None:
     executable = tmp_path / "bandit"
     executable.write_text("#!/bin/sh\n", encoding="utf-8")
@@ -133,27 +277,35 @@ def test_tier1_reports_an_explicit_executable_override(scanners, monkeypatch, tm
     assert rows["Bandit"] == ("pass", f"1.9.4 at {executable.resolve()} (from SKILLEVALUATOR_BANDIT_PATH)")
 
 
-def test_tier1_reports_managed_provisioning_without_naming_an_override(scanners, monkeypatch, tmp_path) -> None:
+def _managed_scanners(scanners, monkeypatch, tmp_path, *, download_errors=None) -> dict[str, ExternalTool]:
     """No scanner is installed, so SkillSpector runs through uv and Gitleaks is the managed binary."""
+    errors = download_errors or {}
     monkeypatch.setenv("SKILLEVALUATOR_RUNTIME_DIR", str(tmp_path))
     monkeypatch.setattr(
         tool_runner, "resolve_tool_path", lambda command, **_kwargs: "/env/bin/uv" if command == "uv" else None
     )
     monkeypatch.setattr(tool_runner, "gitleaks_platform", lambda: ("linux", "x64"))
-    skillspector = ExternalTool(
-        "skillspector", "skillspector", override_env="SKILLEVALUATOR_SKILLSPECTOR_PATH", managed=True
-    )
-    gitleaks = ExternalTool("Gitleaks", "gitleaks", managed=True)
-    # The wheel and the binary are already in place, so the probes download nothing.
-    monkeypatch.setattr(skillspector, "_ensure", None)
-    monkeypatch.setattr(gitleaks, "_ensure", None)
-    monkeypatch.setattr(Tools, "skillspector", skillspector)
-    monkeypatch.setattr(Tools, "gitleaks", gitleaks)
-    scanners.output["uv"] = "SkillSpector v2.13.4\n"
+    # Without an error, the wheel and the binary are already in place and the probes download nothing.
+    monkeypatch.setattr(tool_runner, "ensure_skillspector_wheel", lambda: errors.get("SkillSpector"))
+    monkeypatch.setattr(tool_runner, "ensure_gitleaks", lambda: errors.get("Gitleaks"))
+    scanners.output["uv"] = "SkillSpector v2.13.7\n"
+    tools = {
+        "SkillSpector": ExternalTool(
+            "skillspector", "skillspector", override_env="SKILLEVALUATOR_SKILLSPECTOR_PATH", managed=True
+        ),
+        "Gitleaks": ExternalTool("Gitleaks", "gitleaks", managed=True),
+    }
+    monkeypatch.setattr(Tools, "skillspector", tools["SkillSpector"])
+    monkeypatch.setattr(Tools, "gitleaks", tools["Gitleaks"])
+    return tools
+
+
+def test_tier1_reports_managed_provisioning_without_naming_an_override(scanners, monkeypatch, tmp_path) -> None:
+    gitleaks = _managed_scanners(scanners, monkeypatch, tmp_path)["Gitleaks"]
 
     rows = _rows(tier="1", checks="security,code")
 
-    assert rows["SkillSpector"] == ("pass", "2.13.4 at /env/bin/uv (uv tool run)")
+    assert rows["SkillSpector"] == ("pass", "2.13.7 at /env/bin/uv (uv tool run)")
     assert rows["Gitleaks"] == ("pass", f"8.21.2 at {gitleaks.path} (managed)")
     assert scanners.calls[0][0][:3] == ["/env/bin/uv", "tool", "run"]
     assert scanners.calls[0][0][-2:] == ["skillspector", "--version"]
@@ -165,14 +317,93 @@ def test_tier1_reports_source_selected_during_probe(scanners, monkeypatch) -> No
     def run(*args, **kwargs):
         tool._path = "/doctor-tools/uv"
         tool.resolution_source = "uv tool run"
-        return tool_runner.ToolResult(True, "SkillSpector v2.13.4", "", 0)
+        return tool_runner.ToolResult(True, "SkillSpector v2.13.7", "", 0)
 
     monkeypatch.setattr(tool, "run", run)
 
     assert _rows(tier="1", checks="security")["SkillSpector"] == (
         "pass",
-        "2.13.4 at /doctor-tools/uv (uv tool run)",
+        "2.13.7 at /doctor-tools/uv (uv tool run)",
     )
+
+
+def _validation_scanner_diagnostic(label, path) -> str:
+    from skillevaluator.validators.secrets import SecretsValidator
+    from skillevaluator.validators.security import SecurityValidator
+
+    if label == "SkillSpector":
+        result = SecurityValidator()._run_skillspector_once(path, original_root=path, use_llm=False)
+        assert result.is_incomplete
+        return result.errors[0]
+    result = SecretsValidator()._validate_single_skill(path)
+    assert result.is_incomplete
+    return result.warnings[0]
+
+
+@pytest.mark.parametrize(
+    ("label", "error"),
+    [
+        ("SkillSpector", "couldn't download SkillSpector 2.13.7 (connection refused)"),
+        ("Gitleaks", "couldn't download Gitleaks 8.30.0 (connection refused)"),
+        ("SkillSpector", "SkillSpector install failed: [Errno 13] Permission denied: '/runtime/skillspector'"),
+        ("Gitleaks", "Gitleaks install failed: [Errno 13] Permission denied: '/runtime/gitleaks'"),
+        # The reason of a failed request can repeat the wording of a rejected download.
+        ("Gitleaks", "couldn't download Gitleaks 8.30.0 (download exceeded the size limit)"),
+    ],
+)
+def test_tier1_failed_managed_install_names_the_manual_install(scanners, monkeypatch, tmp_path, label, error) -> None:
+    """Failed provisioning retains the diagnostic and manual installation command."""
+    tools = _managed_scanners(scanners, monkeypatch, tmp_path, download_errors={label: error})
+
+    rows = _rows(tier="1", checks="security,code")
+
+    hint = tools[label].get_install_hint()
+    assert hint.startswith("Install with: ")
+    assert rows[label] == ("fail", f"{error}. {hint}")
+    assert _validation_scanner_diagnostic(label, tmp_path) == f"{error}. {hint}"
+    # The download never completed, so nothing was launched for this scanner.
+    assert all(call[0][0] != tools[label].path for call in scanners.calls)
+    other = "Gitleaks" if label == "SkillSpector" else "SkillSpector"
+    assert rows[other][0] == "pass"
+    assert readiness.doctor(tier="1", checks="security,code") == 1
+
+
+@pytest.mark.parametrize(
+    ("label", "error"),
+    [
+        ("SkillSpector", "SkillSpector 2.13.7 download failed checksum verification"),
+        ("Gitleaks", "Gitleaks 8.30.0 download failed checksum verification"),
+        ("SkillSpector", "SkillSpector 2.13.7 download exceeded the size limit"),
+        ("Gitleaks", "Gitleaks 8.30.0 download exceeded the size limit"),
+    ],
+)
+def test_tier1_rejected_download_names_no_manual_install(scanners, monkeypatch, tmp_path, label, error) -> None:
+    """A manual install does not check what it fetches against the pinned checksum."""
+    tools = _managed_scanners(scanners, monkeypatch, tmp_path, download_errors={label: error})
+
+    status, detail = _rows(tier="1", checks="security,code")[label]
+
+    assert status == "fail"
+    assert detail == f"{error}. No manual install is suggested for a download that fails this check. Try again later"
+    assert "Install with" not in detail
+    assert tools[label].get_install_hint() not in detail
+    assert _validation_scanner_diagnostic(label, tmp_path) == error
+    assert readiness.doctor(tier="1", checks="security,code") == 1
+
+
+def test_tier1_probe_timeout_of_a_managed_scanner_adds_no_install_command(scanners, monkeypatch, tmp_path) -> None:
+    """Reinstalling does not fix a slow probe of an already installed tool."""
+    gitleaks = _managed_scanners(scanners, monkeypatch, tmp_path)["Gitleaks"]
+    answer = tool_runner.subprocess.run
+
+    def slow_gitleaks(command, **kwargs):
+        if command[0] == gitleaks.path:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return answer(command, **kwargs)
+
+    monkeypatch.setattr(tool_runner.subprocess, "run", slow_gitleaks)
+
+    assert _rows(tier="1", checks="code", timeout=4)["Gitleaks"] == ("fail", "Gitleaks timed out after 4 seconds")
 
 
 @pytest.mark.parametrize("failure", ["missing", "malformed override", "timeout", "exit status"])
@@ -298,7 +529,7 @@ def provider_api(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 def test_tier2_resolves_providers_offline_by_default(provider_api) -> None:
     rows = _rows(tier="2")
 
-    assert rows["Embedding provider"] == ("pass", "nv_build / nvidia/nemotron-3-embed-1b")
+    assert rows["Embedding provider"] == ("pass", "nv_build / nvidia/nemotron-3.5-embed-1b")
     assert rows["LLM provider"][0] == "pass"
     assert rows["LLM provider"][1].startswith("nv_build / ")
     assert "Embedding model" not in rows
@@ -344,6 +575,8 @@ def test_tier2_live_probe_sends_one_bounded_request_per_model(provider_api, time
     assert _request_timeouts(provider_api.requests) == [bound, bound]
     chat = json.loads(provider_api.requests[1].content)
     assert chat["model"] == rows["LLM provider"][1].split(" / ", 1)[1]
+    # The probe uses the output ceiling of Tier 2 duplicate analysis.
+    assert chat["max_tokens"] == CONTENT_DEDUP_LLM_MAX_TOKENS
 
 
 def test_tier2_anthropic_chat_probe_is_bounded_by_the_timeout(provider_api, monkeypatch) -> None:
@@ -405,3 +638,219 @@ def test_tier2_live_failures_are_reported_without_provider_bodies(provider_api, 
     assert "secret-canary" not in output
     # The chat probe still runs after the embedding probe fails, and neither retries.
     assert [request.url.path for request in provider_api.requests] == ["/v1/embeddings", "/v1/chat/completions"]
+
+
+def test_readiness_payload_rolls_up_worst_status() -> None:
+    payload = readiness.readiness_payload(
+        command="doctor",
+        tiers=[
+            ("1", [("SkillSpector", "warn", "version not reported; /x")]),
+            ("2", [("Embedding provider", "pass", "nv_build / m")]),
+            ("3", [("Harbor agents", "fail", "Unknown: nope")]),
+        ],
+    )
+
+    assert payload["schema_version"] == 1
+    assert payload["command"] == "doctor"
+    assert [tier["tier"] for tier in payload["tiers"]] == ["1", "2", "3"]
+    assert [tier["status"] for tier in payload["tiers"]] == ["warn", "pass", "fail"]
+    assert payload["status"] == "fail"
+    assert payload["tiers"][0]["checks"][0] == {
+        "check": "SkillSpector",
+        "status": "warn",
+        "detail": "version not reported; /x",
+    }
+
+
+def test_readiness_payload_strips_terminal_controls() -> None:
+    hostile = "\x1b]8;;https://example.invalid\x1b\\click\x1b]8;;\x1b\\\x9b2J\x1b[31mred\tok"
+    payload = readiness.readiness_payload(command="doctor", tiers=[("2", [(f"LLM {hostile}", "warn", hostile)])])
+
+    check = payload["tiers"][0]["checks"][0]
+    assert check == {"check": "LLM click2Jred\tok", "status": "warn", "detail": "click2Jred\tok"}
+
+
+def test_default_table_output_matches_shared_renderer(scanners, capsys) -> None:
+    rows = readiness.readiness_rows(tier="1", checks="code")
+
+    assert readiness.doctor(tier="1", checks="code") == 0
+    printed = capsys.readouterr().out
+    readiness.print_readiness_table(rows, title="SkillEvaluator Doctor (Tier 1)")
+    rendered = capsys.readouterr().out
+
+    assert printed == rendered
+    assert "SkillEvaluator Doctor (Tier 1)" in printed
+    assert "Bandit" in printed
+
+
+def test_readiness_table_keeps_a_long_install_url() -> None:
+    output = StringIO()
+    url = tool_runner.SKILLSPECTOR_WHEEL_URL
+
+    readiness.print_readiness_table(
+        [("SkillSpector", "fail", f'Download failed. Install with: uv tool install --python ">=3.12,<3.14" {url}')],
+        title="Doctor",
+        output=Console(file=output, width=80, color_system=None),
+    )
+
+    assert url in "".join(output.getvalue().split())
+
+
+def test_cli_without_json_prints_the_same_table(scanners, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    assert readiness.doctor(tier="1", checks="code") == 0
+    expected = capsys.readouterr().out
+
+    result = CliRunner().invoke(cli, ["doctor", "--tier", "1", "--checks", "code"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == expected
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(result.output)
+
+
+def test_json_tier1_ready(scanners) -> None:
+    result = CliRunner().invoke(cli, ["doctor", "--tier", "1", "--json"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["schema_version"] == 1
+    assert payload["command"] == "doctor"
+    assert payload["status"] == "pass"
+    assert payload["tiers"][0]["tier"] == "1"
+    names = [check["check"] for check in payload["tiers"][0]["checks"]]
+    assert names[0] == "CLI package"
+    assert "SkillSpector" in names
+
+
+def test_json_names_a_missing_scanner_and_exits_one(scanners, monkeypatch) -> None:
+    monkeypatch.setattr(Tools.bandit, "_path", None)
+    result = CliRunner().invoke(cli, ["doctor", "--tier", "1", "--checks", "code", "--json"])
+
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    assert payload["status"] == "fail"
+    bandit = next(check for check in payload["tiers"][0]["checks"] if check["check"] == "Bandit")
+    assert bandit["status"] == "fail"
+    assert "not installed" in bandit["detail"]
+
+
+def test_json_reports_a_malformed_override(scanners, monkeypatch) -> None:
+    monkeypatch.setenv("SKILLEVALUATOR_BANDIT_PATH", "relative/bandit")
+    monkeypatch.setattr(Tools, "bandit", ExternalTool("Bandit", "bandit", override_env="SKILLEVALUATOR_BANDIT_PATH"))
+    result = CliRunner().invoke(cli, ["doctor", "--tier", "1", "--checks", "code", "--json"])
+
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    bandit = next(check for check in payload["tiers"][0]["checks"] if check["check"] == "Bandit")
+    assert bandit["status"] == "fail"
+    assert "SKILLEVALUATOR_BANDIT_PATH must name an absolute executable file" in bandit["detail"]
+
+
+def test_json_warn_only_exits_zero(scanners) -> None:
+    scanners.output["semgrep"] = "development build\n"
+    result = CliRunner().invoke(cli, ["doctor", "--tier", "1", "--checks", "code", "--json"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["status"] == "warn"
+    semgrep = next(check for check in payload["tiers"][0]["checks"] if check["check"] == "Semgrep")
+    assert semgrep["status"] == "warn"
+    assert "version not reported" in semgrep["detail"]
+
+
+def test_json_stdout_contains_only_json(scanners) -> None:
+    result = CliRunner().invoke(cli, ["doctor", "--tier", "1", "--json"])
+
+    assert result.exit_code == 0, result.output
+    json.loads(result.output)
+    assert result.output.lstrip().startswith("{")
+    assert "SkillEvaluator Doctor" not in result.output
+    stderr = getattr(result, "stderr", "") or ""
+    assert "SkillEvaluator Doctor" not in stderr
+
+
+def test_json_stdout_parses_when_skillspector_path_is_set(scanners, monkeypatch, tmp_path) -> None:
+    executable = tmp_path / "skillspector"
+    executable.write_text("#!/bin/sh\necho 'SkillSpector v2.13.4'\n", encoding="utf-8")
+    executable.chmod(0o755)
+    monkeypatch.setenv("SKILLEVALUATOR_SKILLSPECTOR_PATH", str(executable))
+    loaded: list[object] = []
+
+    class _LoadOnUse:
+        def __getattr__(self, name: str):
+            if not loaded:
+                loaded.append(
+                    ExternalTool(
+                        "skillspector",
+                        "skillspector",
+                        prefer_interpreter_sibling=True,
+                        override_env="SKILLEVALUATOR_SKILLSPECTOR_PATH",
+                        managed=True,
+                    )
+                )
+            return getattr(loaded[0], name)
+
+    monkeypatch.setattr(Tools, "skillspector", _LoadOnUse())
+    result = CliRunner().invoke(cli, ["doctor", "--tier", "1", "--checks", "security", "--json"])
+
+    payload = json.loads(result.stdout)
+    assert payload["command"] == "doctor"
+    spector = next(check for check in payload["tiers"][0]["checks"] if check["check"] == "SkillSpector")
+    assert "SKILLEVALUATOR_SKILLSPECTOR_PATH" in spector["detail"]
+    assert "WARNING" not in result.stdout
+    assert "Using explicit" not in result.stdout
+
+
+def test_fresh_process_with_skillspector_path_keeps_stdout_json() -> None:
+    """Pins the import-time half: building ``Tools`` must not log to stdout."""
+    env = {**os.environ, "SKILLEVALUATOR_SKILLSPECTOR_PATH": sys.executable}
+
+    imported = subprocess.run(
+        [sys.executable, "-c", "import skillevaluator.cli"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert imported.returncode == 0, imported.stderr
+    assert imported.stdout == ""
+
+    doctor_run = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from skillevaluator.cli import cli; "
+            "sys.argv = ['skillevaluator', 'doctor', '--tier', '1', '--checks', 'security', '--json']; cli()",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    payload = json.loads(doctor_run.stdout)
+    assert payload["command"] == "doctor"
+    assert "Using explicit" not in doctor_run.stdout
+    assert "Using explicit" in doctor_run.stderr
+
+
+def test_health_check_json_uses_command_name(scanners) -> None:
+    result = CliRunner().invoke(cli, ["health-check", "--tier", "1", "--json"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["command"] == "health-check"
+    assert payload["tiers"][0]["tier"] == "1"
+
+
+def test_json_tier2_offline(provider_api) -> None:
+    result = CliRunner().invoke(cli, ["doctor", "--tier", "2", "--json"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["tiers"][0]["tier"] == "2"
+    checks = {check["check"]: check for check in payload["tiers"][0]["checks"]}
+    assert checks["Embedding provider"]["status"] == "pass"
+    assert "Embedding model" not in checks
+    assert provider_api.requests == []

@@ -26,7 +26,7 @@ import os
 import re
 import stat
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -505,7 +505,7 @@ def _probe_manifest_files(root: Path) -> list[SecureFile]:
     return sorted((file for file in files if file is not None), key=lambda item: item.rel_path)
 
 
-def locate_plugin_manifest(path: Path) -> PluginManifestLocation | None:
+def locate_plugin_manifest(path: Path, *, require_agent_plugins_opt_in: bool = False) -> PluginManifestLocation | None:
     """Locate one regular single-link manifest beneath a regular plugin root.
 
     All supported manifest variants are selected during discovery, so a linked,
@@ -513,6 +513,9 @@ def locate_plugin_manifest(path: Path) -> PluginManifestLocation | None:
     variant would otherwise win precedence. The returned object carries the
     discovered inode metadata and must perform the eventual bounded read. The
     other supported manifests in the same root are returned in ``additional``.
+
+    Auto-detection requires a root ``plugin.json`` to opt into Agent Plugins
+    even when the caller passes that file directly.
     """
     target = path.expanduser()
     direct_relative: Path | None = None
@@ -556,9 +559,11 @@ def locate_plugin_manifest(path: Path) -> PluginManifestLocation | None:
     agent_plugins_file = by_relative.get(_AGENT_PLUGINS_RELATIVE)
     if (
         agent_plugins_file is not None
-        and direct_canonical != _AGENT_PLUGINS_RELATIVE
+        and (direct_canonical != _AGENT_PLUGINS_RELATIVE or require_agent_plugins_opt_in)
         and not _is_agent_plugins_manifest(agent_plugins_file, root / agent_plugins_file.relative_path)
     ):
+        if direct_canonical == _AGENT_PLUGINS_RELATIVE:
+            return None
         del by_relative[_AGENT_PLUGINS_RELATIVE]
     present = [relative for relative in _MANIFEST_PATHS if relative in by_relative]
     if direct_relative is not None:
@@ -612,6 +617,8 @@ class ClaudeMarketplace:
     # Plugin name -> its relative source folder ("" when the source is not a local path).
     plugins: dict[str, str]
     allowed_marketplaces: frozenset[str]
+    # The first entry that lists the evaluated plugin (its name, version, author and description).
+    entry: dict[str, Any] = field(default_factory=dict)
 
     @property
     def manifest_filename(self) -> str:
@@ -638,17 +645,21 @@ def _parse_claude_marketplace(
     metadata = data.get("metadata")
     plugin_root_setting = metadata.get("pluginRoot") if isinstance(metadata, dict) else None
     plugins: dict[str, str] = {}
-    lists_this_plugin = False
+    # The entry that is this plugin: one whose local source is the plugin root, else one with its name.
+    by_folder: dict[str, Any] | None = None
+    by_name: dict[str, Any] | None = None
     for entry in data["plugins"][:CLAUDE_MARKETPLACE_MAX_PLUGINS]:
         if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
             continue
         folder = _marketplace_source_dir(root, entry.get("source"), plugin_root_setting)
         plugins.setdefault(entry["name"], os.path.relpath(folder, root) if folder is not None else "")
         if folder is not None:
-            lists_this_plugin = lists_this_plugin or folder == plugin_root
-        elif plugin_name is not None and entry["name"] == plugin_name:
-            lists_this_plugin = True
-    if not lists_this_plugin:
+            if folder == plugin_root and by_folder is None:
+                by_folder = entry
+        elif plugin_name is not None and entry["name"] == plugin_name and by_name is None:
+            by_name = entry
+    this_plugin = by_folder or by_name
+    if this_plugin is None:
         return None
     allowed = data.get("allowCrossMarketplaceDependenciesOn")
     return ClaudeMarketplace(
@@ -658,6 +669,7 @@ def _parse_claude_marketplace(
         allowed_marketplaces=frozenset(item for item in allowed if isinstance(item, str))
         if isinstance(allowed, list)
         else frozenset(),
+        entry=this_plugin,
     )
 
 

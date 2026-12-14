@@ -3,8 +3,13 @@
 
 from __future__ import annotations
 
+import builtins
 import contextlib
 import json
+import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import click
@@ -15,6 +20,7 @@ from skillevaluator.cli import cli
 from skillevaluator.cli_help import render_help
 from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.tier3.harbor.runner import format_harbor_view_command
+from skillevaluator.utils.tool_runner import ToolResult, Tools
 from skillevaluator.validators.code_risk import CodeRiskValidator
 from skillevaluator.validators.secrets import SecretsValidator
 
@@ -27,6 +33,7 @@ def test_top_level_help_lists_primary_commands() -> None:
     assert result.exit_code == 0
     assert tier3_result.exit_code == 0
     assert "validate" in result.output
+    assert "report-diff" in result.output
     assert "create-eval-dataset" in result.output
     # `evaluate` is intentionally hidden at top level: `tier3 evaluate` is the
     # advertised spelling (the top-level alias keeps working for scripts).
@@ -68,12 +75,70 @@ def test_quickstart_quality_check_matches_documented_result(
     payload = json.loads((reports / "skillevaluator-quality.json").read_text(encoding="utf-8"))
     assert len(payload["results"]) == 1
     quality_result = payload["results"][0]
-    assert quality_result["quality"]["overall_score"] == 86.2
+    assert quality_result["quality"]["overall_score"] == 88.8
     assert quality_result["quality"]["grade"] == "B"
-    assert len(quality_result["findings"]) == 6
+    assert len(quality_result["findings"]) == 5
     assert payload["overall_passed"] is (expected_exit_code == 0)
     assert payload["publication_status"] == ("incomplete" if expected_exit_code == 0 else "fail")
-    assert "86.2/100" in result.output
+    assert "88.8/100" in result.output
+
+
+def test_quality_check_writes_badge_endpoint(tmp_path: Path) -> None:
+    """``-r badge`` writes a shields.io endpoint file for the reference skill."""
+    skill = Path(__file__).resolve().parents[1] / "src/skillevaluator/tier3/reference_skills/text-analyzer"
+    reports = tmp_path / "reports"
+
+    result = CliRunner().invoke(cli, ["quality-check", str(skill), "-r", "badge", "-o", str(reports)])
+
+    assert result.exit_code == 0, result.output
+    path = reports / "skillevaluator-quality.badge.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["schemaVersion"] == 1
+    assert payload["label"] == "skill quality"
+    assert payload["message"] == "88.8/100 B"
+    assert payload["color"] == "green"
+    assert isinstance(payload["message"], str)
+    assert isinstance(payload["color"], str)
+    assert payload["cacheSeconds"] == 3600
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="The documentation recipe requires POSIX Bash and jq.",
+)
+def test_ci_quality_gate_recipe_reads_only_full_reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The documented jq gate passes a mixed json,badge,sarif run and still reads the full report."""
+    monkeypatch.delenv("SKILLEVALUATOR_PROFILE", raising=False)
+    monkeypatch.delenv("SKILLEVALUATOR_PREVIOUS_VERSION", raising=False)
+    repo = Path(__file__).resolve().parents[1]
+    skill = tmp_path / "text-analyzer"
+    shutil.copytree(repo / "src/skillevaluator/tier3/reference_skills/text-analyzer", skill)
+    reports = tmp_path / "reports"
+    args = ["validate", str(skill), "--tiers", "1", "--no-llm", "--checks", "quality"]
+    result = CliRunner().invoke(cli, [*args, "-r", "json,badge,sarif", "-o", str(reports)])
+    assert result.exit_code == 0, result.output
+    assert len(list(reports.glob("skillevaluator-output-*.badge.json"))) == 1
+    assert len(list(reports.glob("skillevaluator-output-*.sarif.json"))) == 1
+
+    docs = (repo / "docs" / "ci-integration.mdx").read_text(encoding="utf-8")
+    recipe = re.search(r'```bash title="Gate on quality score with jq"\n(.*?)```', docs, re.DOTALL)
+    assert recipe is not None
+
+    def gate() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", "-c", recipe.group(1)], cwd=tmp_path, capture_output=True, text=True)
+
+    passed = gate()
+    assert passed.returncode == 0, passed.stderr
+
+    # A failing score in the full report still fails the gate.
+    [full_report] = [path for path in reports.glob("skillevaluator-output-*.json") if path.suffixes == [".json"]]
+    payload = json.loads(full_report.read_text(encoding="utf-8"))
+    for summary in payload["quality_summary"]:
+        summary["overall_score"] = 50
+    full_report.write_text(json.dumps(payload), encoding="utf-8")
+    failed = gate()
+    assert failed.returncode == 1
+    assert full_report.name in failed.stderr
 
 
 def test_top_level_help_groups_commands_by_workflow() -> None:
@@ -87,6 +152,7 @@ def test_top_level_help_groups_commands_by_workflow() -> None:
         "Tier 1 · Static and security:",
         "Tier 2 · Deduplication:",
         "Tier 3 · Live evaluation:",
+        "Reports:",
     )
     positions = [result.output.index(heading) for heading in headings]
     assert positions == sorted(positions)
@@ -101,9 +167,10 @@ def test_top_level_help_groups_commands_by_workflow() -> None:
 
 
 def test_help_emits_color_when_enabled() -> None:
-    ctx = click.Context(cli, info_name="skillevaluator", color=True)
-    colored = render_help(cli, ctx, width=80)
-    plain = render_help(cli, click.Context(cli, info_name="skillevaluator", color=False), width=80)
+    with cli.make_context("skillevaluator", [], resilient_parsing=True, color=True) as ctx:
+        colored = render_help(cli, ctx, width=80)
+    with cli.make_context("skillevaluator", [], resilient_parsing=True, color=False) as ctx:
+        plain = render_help(cli, ctx, width=80)
 
     assert "\x1b[" in colored
     assert "\x1b[" not in plain
@@ -127,6 +194,20 @@ def test_similarity_help_exposes_catalog_workflow_and_hides_legacy_cache_names()
     assert "--save-catalog" in result.output
     assert "--cache" not in result.output
     assert "--save-cache" not in result.output
+
+
+@pytest.mark.parametrize("command", ["validate", "quality-check", "rubric-eval", "precommit-run"])
+@pytest.mark.parametrize("value", ["-1", "101"])
+def test_min_score_outside_0_to_100_is_a_usage_error(tmp_path: Path, command: str, value: str) -> None:
+    """An out-of-range gate must not run: -5 would otherwise disable the quality gate and still pass."""
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: sample\ndescription: Sample skill\n---\n")
+
+    result = CliRunner().invoke(cli, [command, "--min-score", value, str(skill)])
+
+    assert result.exit_code == 2, result.output
+    assert "0<=x<=100" in result.output
 
 
 def test_similarity_cli_rejects_nonfinite_and_out_of_range_thresholds(tmp_path: Path) -> None:
@@ -342,6 +423,7 @@ def test_validate_preserves_linked_root_support_when_tier2_is_disabled(tmp_path:
         (".html", "json,html,markdown"),
         (".md", "json,html,markdown"),
         (".sarif.json", "sarif"),
+        (".junit.xml", "junit"),
     ],
 )
 def test_similarity_cli_rejects_catalog_collision_with_every_selected_report(
@@ -622,8 +704,15 @@ def doctor_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     from skillevaluator.tier3 import commands as tier3_commands
 
     calls: list[dict] = []
+    stub_rows = [("CLI package", "pass", "skillevaluator test")]
     monkeypatch.setattr(readiness, "doctor", lambda **options: calls.append(options) or 0)
+    monkeypatch.setattr(readiness, "readiness_rows", lambda **options: calls.append(options) or list(stub_rows))
     monkeypatch.setattr(tier3_commands, "doctor", lambda **options: calls.append({"tier": "3", **options}) or 0)
+    monkeypatch.setattr(
+        tier3_commands,
+        "readiness_rows",
+        lambda **options: calls.append({"tier": "3", **options}) or list(stub_rows),
+    )
     return calls
 
 
@@ -720,6 +809,75 @@ def test_doctor_all_checks_every_tier_after_a_failure(monkeypatch, command) -> N
     assert tiers == ["1", "2", "3"]
 
 
+def _fail_tier3_commands_import(monkeypatch, *, missing: str) -> None:
+    real_import = builtins.__import__
+
+    def _import(name, *args, **kwargs):
+        if name == "skillevaluator.tier3.commands":
+            raise ModuleNotFoundError(f"No module named '{missing}'", name=missing)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _import)
+
+
+@pytest.mark.parametrize("args", [["doctor"], ["doctor", "--tier", "3"], ["tier3", "doctor"]])
+def test_doctor_without_the_tier3_extra_names_the_missing_extra(monkeypatch, args) -> None:
+    _fail_tier3_commands_import(monkeypatch, missing="harbor")
+
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 1
+    assert not isinstance(result.exception, ImportError)
+    assert "Install skillevaluator[tier3]" in result.output
+
+
+@pytest.mark.parametrize("command", ["doctor", "health-check"])
+def test_doctor_all_without_the_tier3_extra_still_checks_lower_tiers(monkeypatch, command) -> None:
+    import skillevaluator.doctor as readiness
+
+    tiers: list[str] = []
+    monkeypatch.setattr(readiness, "doctor", lambda **options: tiers.append(options["tier"]) or 0)
+    _fail_tier3_commands_import(monkeypatch, missing="harbor")
+
+    result = CliRunner().invoke(cli, [command, "--tier", "all"])
+
+    assert result.exit_code == 1, result.output
+    assert tiers == ["1", "2"]
+    assert "Install skillevaluator[tier3]" in result.output
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ImportError("cannot import name 'GKEExecStreamClosedError'", name="harbor.environments.gke"),
+        ModuleNotFoundError("No module named 'harbor.missing'", name="harbor.missing"),
+    ],
+)
+def test_doctor_preserves_an_installed_dependency_import_failure(monkeypatch, error) -> None:
+    real_import = builtins.__import__
+
+    def broken_import(name, *args, **kwargs):
+        if name == "skillevaluator.tier3.commands":
+            raise error
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", broken_import)
+    result = CliRunner().invoke(cli, ["doctor"])
+
+    assert result.exception is error
+    assert "dependencies are not installed" not in result.output
+
+
+def test_doctor_keeps_an_unrelated_import_error(monkeypatch) -> None:
+    _fail_tier3_commands_import(monkeypatch, missing="skillevaluator.tier3.missing")
+
+    result = CliRunner().invoke(cli, ["doctor", "--tier", "3"])
+
+    assert isinstance(result.exception, ModuleNotFoundError)
+    assert result.exception.name == "skillevaluator.tier3.missing"
+    assert "Install skillevaluator[tier3]" not in result.output
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -778,6 +936,178 @@ def test_tier3_doctor_stays_live_evaluation_only(doctor_calls) -> None:
     assert result.exit_code == 0, result.output
     assert [call["tier"] for call in doctor_calls] == ["3"]
     assert doctor_calls[0]["verify_models"] is True
+
+
+@pytest.mark.parametrize("command", ["run", "evaluate", "doctor"])
+@pytest.mark.parametrize("agent_args", [[], ["--agents", "codex"], ["--agents", "opencode"]])
+def test_tier3_harbor_aimlapi_points_to_gateway_settings(tmp_path, monkeypatch, command, agent_args) -> None:
+    from skillevaluator.tier3 import commands, workflow
+    from skillevaluator.tier3.harbor import runner
+
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "aimlapi")
+    monkeypatch.setenv("AIMLAPI_API_KEY", "aimlapi-test-key")
+    monkeypatch.setattr(commands, "_check_prerequisites", lambda **_kwargs: [])
+    monkeypatch.setattr(
+        runner, "_check_prerequisites", lambda **_kwargs: pytest.fail("Harbor must reject aimlapi before preflight")
+    )
+    monkeypatch.setattr(
+        workflow, "_preflight_environment", lambda *_args, **_kwargs: pytest.fail("Harbor must reject aimlapi first")
+    )
+    (tmp_path / "SKILL.md").write_text("---\nname: sample\ndescription: Add numbers.\n---\n# Add\n", encoding="utf-8")
+    evals_dir = tmp_path / "evals"
+    evals_dir.mkdir()
+    (evals_dir / "evals.json").write_text(
+        json.dumps(
+            {"skill_name": "sample", "evals": [{"id": "sum", "prompt": "Add 2 and 3.", "expected_output": "5"}]}
+        ),
+        encoding="utf-8",
+    )
+    commands_by_name = {
+        "run": ["tier3", str(tmp_path), "--progress", "off"],
+        "evaluate": ["tier3", "evaluate", str(tmp_path), "--progress", "off"],
+        "doctor": ["doctor", "--tier", "3"],
+    }
+
+    result = CliRunner().invoke(cli, [*commands_by_name[command], *agent_args], terminal_width=500)
+
+    assert result.exit_code == 1, result.output
+    output = " ".join(result.output.replace("│", " ").split())
+    assert "aimlapi does not support live agents" in output
+    assert "SKILL_EVAL_LLM_PROVIDER=openai-compatible" in output
+    assert "SKILL_EVAL_LLM_BASE_URL set to https://api.aimlapi.com/v1" in output
+    assert "SKILL_EVAL_LLM_API_KEY" in output
+    assert "SKILL_EVAL_LLM_MODEL=openai/gpt-6.1-sol" in output
+    assert "--agents codex --agent-model codex=openai/gpt-6.1-sol" in output
+    assert "aimlapi-test-key" not in output
+
+
+@pytest.fixture
+def doctor_json_rows(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple[str, str, str]]]:
+    """Known rows for JSON rollup tests; no scanners, providers, or backends."""
+    import skillevaluator.doctor as readiness
+    from skillevaluator.tier3 import commands as tier3_commands
+
+    rows_by_tier = {
+        "1": [("CLI package", "pass", "skillevaluator test"), ("Semgrep", "warn", "version not reported; /x")],
+        "2": [("CLI package", "pass", "skillevaluator test"), ("Embedding provider", "pass", "nv_build / m")],
+        "3": [("CLI package", "pass", "skillevaluator test"), ("Harbor agents", "fail", "Unknown: nope")],
+    }
+    monkeypatch.setattr(readiness, "readiness_rows", lambda **options: list(rows_by_tier[options["tier"]]))
+    monkeypatch.setattr(tier3_commands, "readiness_rows", lambda **_options: list(rows_by_tier["3"]))
+    return rows_by_tier
+
+
+def test_json_tier_all_orders_tiers_and_rolls_up_status(doctor_json_rows) -> None:
+    result = CliRunner().invoke(cli, ["doctor", "--tier", "all", "--json"])
+
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    assert [tier["tier"] for tier in payload["tiers"]] == ["1", "2", "3"]
+    assert [tier["status"] for tier in payload["tiers"]] == ["warn", "pass", "fail"]
+    assert payload["status"] == "fail"
+
+
+def test_health_check_json_tier_all_uses_command_name(doctor_json_rows) -> None:
+    result = CliRunner().invoke(cli, ["health-check", "--tier", "all", "--json"])
+
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    assert payload["command"] == "health-check"
+    assert [tier["tier"] for tier in payload["tiers"]] == ["1", "2", "3"]
+
+
+def test_tier3_doctor_json_uses_tier3_rows(doctor_json_rows) -> None:
+    result = CliRunner().invoke(cli, ["tier3", "doctor", "--json"])
+
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    assert payload["command"] == "doctor"
+    assert payload["tiers"] == [
+        {
+            "tier": "3",
+            "status": "fail",
+            "checks": [
+                {"check": "CLI package", "status": "pass", "detail": "skillevaluator test"},
+                {"check": "Harbor agents", "status": "fail", "detail": "Unknown: nope"},
+            ],
+        }
+    ]
+
+
+def test_tier3_doctor_json_strips_terminal_controls(doctor_json_rows) -> None:
+    model = "m\x1b]8;;https://example.invalid\x07click\x1b]8;;\x07\x9b2Jz"
+    doctor_json_rows["3"][1] = ("Public LLM provider", "pass", f"openai / {model}")
+
+    result = CliRunner().invoke(cli, ["tier3", "doctor", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert not any(char in result.output for char in ("\x1b", "\x07", "\x9b"))
+    checks = json.loads(result.output)["tiers"][0]["checks"]
+    assert checks[1] == {"check": "Public LLM provider", "status": "pass", "detail": "openai / mclick2Jz"}
+
+
+def test_doctor_json_without_the_tier3_extra_is_a_fail_tier(monkeypatch) -> None:
+    _fail_tier3_commands_import(monkeypatch, missing="harbor")
+
+    result = CliRunner().invoke(cli, ["doctor", "--json"])
+
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    assert payload["status"] == "fail"
+    assert payload["tiers"] == [
+        {
+            "tier": "3",
+            "status": "fail",
+            "checks": [
+                {
+                    "check": "Tier 3 extra",
+                    "status": "fail",
+                    "detail": "Tier 3 dependencies are not installed. Install skillevaluator[tier3] and try again.",
+                }
+            ],
+        }
+    ]
+    stderr = getattr(result, "stderr", "") or ""
+    assert "dependencies are not installed" not in stderr
+    assert "SkillEvaluator Doctor" not in result.output
+
+
+def test_doctor_json_all_without_the_tier3_extra_includes_lower_tiers(monkeypatch) -> None:
+    import skillevaluator.doctor as readiness
+
+    monkeypatch.setattr(
+        readiness,
+        "readiness_rows",
+        lambda **options: [("CLI package", "pass", f"tier {options['tier']}")],
+    )
+    _fail_tier3_commands_import(monkeypatch, missing="harbor")
+
+    result = CliRunner().invoke(cli, ["doctor", "--tier", "all", "--json"])
+
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    assert [tier["tier"] for tier in payload["tiers"]] == ["1", "2", "3"]
+    assert payload["tiers"][0]["checks"][0]["detail"] == "tier 1"
+    assert payload["tiers"][1]["checks"][0]["detail"] == "tier 2"
+    assert payload["tiers"][2]["checks"][0]["check"] == "Tier 3 extra"
+    assert payload["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["doctor", "--json", "--tier", "1", "--agents", "codex"],
+        ["health-check", "--json", "--tier", "2", "--timeout", "5"],
+        ["tier3", "doctor", "--json", "--tier", "1"],
+    ],
+)
+def test_json_usage_error_exits_2_without_json(doctor_calls, args) -> None:
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 2, result.output
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(result.output or "")
+    assert doctor_calls == []
 
 
 def test_removed_benchmark_authoring_command_is_unavailable() -> None:
@@ -932,6 +1262,85 @@ def test_standalone_evaluate_forwards_the_evaluated_source(monkeypatch: pytest.M
         "commit": _EVALUATED_COMMIT,
         "evaluator_container_revision": _EVALUATOR_CONTAINER,
     }
+
+
+@pytest.mark.parametrize("command", [["evaluate"], ["tier3", "evaluate"]])
+def test_evaluate_without_the_tier3_extra_names_the_missing_extra(monkeypatch: pytest.MonkeyPatch, command) -> None:
+    from skillevaluator.evaluation import EvaluationService
+
+    def _missing_harbor(self, options, *, progress_reporter=None):
+        raise ModuleNotFoundError("No module named 'harbor'", name="harbor")
+
+    monkeypatch.setattr(EvaluationService, "evaluate", _missing_harbor, raising=True)
+    result = CliRunner().invoke(
+        cli, [*command, str(Path(__file__).parent / "fixtures" / "skills" / "simple"), "--progress", "plain"]
+    )
+
+    assert result.exit_code == 1
+    assert "Install skillevaluator[tier3]" in result.output
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ImportError("cannot import name 'GKEExecStreamClosedError'", name="harbor.environments.gke"),
+        ModuleNotFoundError("No module named 'harbor.missing'", name="harbor.missing"),
+    ],
+)
+def test_evaluate_preserves_an_installed_dependency_import_failure(monkeypatch, error) -> None:
+    from skillevaluator.evaluation import EvaluationService
+
+    def broken_evaluate(self, options, *, progress_reporter=None):
+        raise error
+
+    monkeypatch.setattr(EvaluationService, "evaluate", broken_evaluate)
+    result = CliRunner().invoke(
+        cli, ["evaluate", str(Path(__file__).parent / "fixtures" / "skills" / "simple"), "--progress", "off"]
+    )
+
+    assert result.exit_code == 1
+    assert str(error) in result.output
+    assert "dependencies are not installed" not in result.output
+
+
+@pytest.mark.parametrize("env_mode", ["docker", "local"])
+def test_evaluate_autopilot_without_tier3_extra_names_it_before_generation(monkeypatch, tmp_path, env_mode) -> None:
+    skill = tmp_path / "demo"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Use for testing diagnostics.\n---\n# Demo\n")
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "nv_build")
+    monkeypatch.setenv("NVIDIA_API_KEY", "placeholder-for-offline-import-test")
+    real_import = builtins.__import__
+
+    def missing_workflow(name, *args, **kwargs):
+        if name == "skillevaluator.tier3.workflow":
+            raise ModuleNotFoundError("No module named 'harbor'", name="harbor")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing_workflow)
+    result = CliRunner().invoke(
+        cli, ["tier3", "evaluate", str(skill), "--autopilot", "--env-mode", env_mode, "--progress", "off"]
+    )
+
+    assert result.exit_code == 1
+    assert "Install skillevaluator[tier3]" in result.output
+    assert not (skill / "evals").exists()
+
+
+def test_evaluate_keeps_an_unrelated_import_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from skillevaluator.evaluation import EvaluationService
+
+    def _broken_import(self, options, *, progress_reporter=None):
+        raise ModuleNotFoundError("No module named 'skillevaluator.tier3.missing'", name="skillevaluator.tier3.missing")
+
+    monkeypatch.setattr(EvaluationService, "evaluate", _broken_import, raising=True)
+    result = CliRunner().invoke(
+        cli, ["evaluate", str(Path(__file__).parent / "fixtures" / "skills" / "simple"), "--progress", "plain"]
+    )
+
+    assert result.exit_code == 1
+    assert "No module named 'skillevaluator.tier3.missing'" in result.output
+    assert "Install skillevaluator[tier3]" not in result.output
 
 
 def test_standalone_evaluate_refuses_a_non_canonical_revision(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1321,3 +1730,188 @@ def test_cli_environment_kwargs_sensitive_credential_exits_code_2_without_traceb
     assert "Invalid value for '--ek'" in result.output
     assert "Sensitive key or value detected" in result.output
     assert "Traceback" not in result.output
+
+
+def test_validate_github_reports_scanner_crash_as_warning(tmp_path: Path, monkeypatch) -> None:
+    skill = tmp_path / "demo"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Exercise the GitHub mapping for a scanner that did not complete.\n---\n",
+        encoding="utf-8",
+    )
+
+    def crashed_scan(_path: Path, **_kwargs) -> list[ValidationResult]:
+        result = ValidationResult(validator_name="Code Risk", validator_description="Code risk")
+        result.add_error("Bandit did not return valid JSON; scan did not complete")
+        result.mark_scan_incomplete("bandit")
+        return [result]
+
+    monkeypatch.setattr("skillevaluator.cli.run_validation", crashed_scan)
+
+    result = CliRunner().invoke(
+        cli,
+        ["validate", "--no-tier3", str(skill), "--no-dedup", "--checks", "schema", "-r", "github"],
+    )
+
+    assert result.exit_code != 0, result.output
+    assert "::warning" in result.output
+    assert "incomplete/bandit" in result.output
+    assert "did not complete" in result.output
+    assert "::notice title=SkillEvaluator::" in result.output
+    assert "::error" not in result.output
+
+
+def test_validate_github_reports_every_bandit_scan_error_as_warning(tmp_path: Path, monkeypatch) -> None:
+    skill = tmp_path / "demo"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Exercise the GitHub mapping for a scanner with several errors.\n---\n",
+        encoding="utf-8",
+    )
+
+    for name in ("a.py", "b.py"):
+        (skill / name).write_text("x = 1\n", encoding="utf-8")
+    output = json.dumps(
+        {
+            "results": [],
+            "errors": [
+                {"filename": "a.py", "reason": "syntax error while parsing AST from file"},
+                {"filename": "b.py", "reason": "exception while scanning file"},
+            ],
+        }
+    )
+    scan = ToolResult(success=True, stdout=output, stderr="", exit_code=0)
+    monkeypatch.setattr(Tools.bandit, "_path", "bandit")
+    monkeypatch.setattr(Tools.bandit, "_version", "1.9.4")
+    monkeypatch.setattr(Tools.bandit, "run", lambda *_args, **_kwargs: scan)
+
+    def bandit_errors(path: Path, **_kwargs) -> list[ValidationResult]:
+        return [CodeRiskValidator(use_semgrep=False).validate(path)]
+
+    monkeypatch.setattr("skillevaluator.cli.run_validation", bandit_errors)
+    reports = tmp_path / "reports"
+    result = CliRunner().invoke(
+        cli,
+        ["validate", "--no-tier3", str(skill), "--no-dedup", "--checks", "schema", "-r", "github", "-o", str(reports)],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code != 0, result.output
+    assert "::error" not in result.output
+    warnings = [line for line in result.output.splitlines() if line.startswith("::warning")]
+    assert any("syntax error while parsing AST" in line for line in warnings), result.output
+    assert any("exception while scanning file" in line for line in warnings), result.output
+    assert all("incomplete/bandit" in line for line in warnings), result.output
+
+
+def test_validate_junit_reports_scanner_crash_as_error(tmp_path: Path, monkeypatch) -> None:
+    import xml.etree.ElementTree as ET
+
+    skill = tmp_path / "demo"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Exercise the JUnit mapping for a scanner that did not complete.\n---\n",
+        encoding="utf-8",
+    )
+    reports = tmp_path / "reports"
+
+    def crashed_scan(_path: Path, **_kwargs) -> list[ValidationResult]:
+        result = ValidationResult(validator_name="Code Risk", validator_description="Code risk")
+        result.add_error("Bandit did not return valid JSON; scan did not complete")
+        result.mark_scan_incomplete("bandit")
+        return [result]
+
+    monkeypatch.setattr("skillevaluator.cli.run_validation", crashed_scan)
+
+    result = CliRunner().invoke(
+        cli,
+        ["validate", "--no-tier3", str(skill), "--no-dedup", "--checks", "schema", "-r", "junit", "-o", str(reports)],
+    )
+
+    assert result.exit_code != 0, result.output
+    (report,) = reports.rglob("*.junit.xml")
+    root = ET.fromstring(report.read_text(encoding="utf-8"))
+    errors = {case.attrib["name"]: case.find("error") for case in root.iter("testcase")}
+    assert errors["error"] is not None
+    assert errors["error"].attrib["type"] == "execution"
+    assert errors["incomplete/bandit"] is not None
+    assert errors["incomplete/bandit"].attrib["type"] == "incomplete"
+    assert int(root.attrib["errors"]) == 2
+    assert int(root.attrib["failures"]) == 0
+
+
+def _report_diff_document(extra: str | None, score: float) -> str:
+    kept = ValidationResult(validator_name="Schema")
+    kept.add_finding(
+        Finding(
+            category="schema",
+            severity=Severity.HIGH,
+            check_name="name_consistency",
+            message="Kept finding",
+            file_path="skills/my-skill/SKILL.md",
+            line_number=2,
+        )
+    )
+    quality = ValidationResult(validator_name="QUALITY")
+    if extra is not None:
+        quality.add_finding(
+            Finding(
+                category="license",
+                severity=Severity.LOW,
+                check_name="license_missing",
+                message=extra,
+                file_path="skills/my-skill/LICENSE",
+                line_number=1,
+            )
+        )
+    quality.metadata["quality_scores"] = {
+        "overall_score": score,
+        "grade": "C",
+        "skill_name": "my-skill",
+        "skill_type": "instruction",
+        "dimensions": {},
+    }
+    from skillevaluator.reporting import JSONReporter
+
+    return JSONReporter(include_timestamp=False).render_all([kept, quality])
+
+
+def test_report_diff_prints_text_and_writes_json(tmp_path: Path) -> None:
+    base = tmp_path / "before.json"
+    new = tmp_path / "after.json"
+    destination = tmp_path / "diff.json"
+    base.write_text(_report_diff_document(None, 78), encoding="utf-8")
+    new.write_text(_report_diff_document("Added finding", 84), encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--json", str(destination)])
+
+    assert result.exit_code == 0, result.output
+    assert "Findings: 1 new, 0 fixed, 1 unchanged" in result.output
+    assert "Quality: my-skill 78 -> 84 (+6)" in result.output
+    assert "\x1b[" not in result.output
+    payload = json.loads(destination.read_text(encoding="utf-8"))
+    assert payload["unchanged_count"] == 1
+    assert payload["fixed"] == []
+    assert payload["new"][0]["message"] == "Added finding"
+    assert payload["new"][0]["severity"] == "low"
+    assert payload["skills"] == [{"name": "my-skill", "base_score": 78.0, "new_score": 84.0}]
+
+
+@pytest.mark.parametrize("command", ["pii-scan", "lint-scripts"])
+def test_clean_single_skill_check_lists_the_skill_in_json_summary(tmp_path: Path, command: str) -> None:
+    skill = tmp_path / "my-skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\nname: my-skill\ndescription: Does a thing for testing purposes.\n---\n\n# My skill\n\nHello.\n",
+        encoding="utf-8",
+    )
+    reports = tmp_path / "reports"
+
+    result = CliRunner().invoke(cli, [command, str(skill), "-r", "json", "-o", str(reports)])
+
+    assert result.exit_code == 0, result.output
+    (report,) = reports.glob("*.json")
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["target_path"] == str(skill.resolve())
+    assert payload["skills"] == [{"name": "my-skill", "passed": True, "issue_count": 0}]
+    assert [item["name"] for contributor in payload["contributors"] for item in contributor["items"]] == ["my-skill"]

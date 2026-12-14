@@ -1321,11 +1321,11 @@ class SkillEvaluatorDockerEnvironment(DockerEnvironment):
     """Pinned Harbor compatibility backend with host-visible argv safety."""
 
     @classmethod
-    def preflight(cls) -> None:
+    def preflight(cls, kwargs: dict[str, Any] | None = None) -> None:
         """Consume the private stdin handoff before Docker can inherit it."""
         if os.environ.get("NVIDIA_API_KEY", "").strip() == NVIDIA_BUILD_STDIN_SENTINEL:
             read_nvidia_build_key_from_stdin()
-        super().preflight()
+        super().preflight(kwargs)
 
     async def start(self, force_build: bool) -> None:
         """Reject unsupported Compose inputs before Docker mutates a project."""

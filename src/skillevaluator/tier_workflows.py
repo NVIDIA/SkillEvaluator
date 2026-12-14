@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -74,8 +75,11 @@ def run_tier1_workflow(
     previous_version: str | None,
     pii_waivers: Path | None = None,
     skillspector_baseline: Path | None = None,
+    hook_waivers: Path | None = None,
     skip: str | None = None,
+    prepare_scanners: Callable[[], None] | None = None,
 ) -> list[ValidationResult]:
+    """Validate local configuration before optional scanner preparation and checks."""
     require_skill(skill_path)
     if checks is not None and not checks.strip(", \t\n"):
         raise click.UsageError("--checks must name at least one static check.")
@@ -90,6 +94,8 @@ def run_tier1_workflow(
             import openai  # noqa: F401 -- fail before scanning if the LLM extra is absent
         except ImportError as exc:
             raise click.ClickException("Install skillevaluator[llm] to run LLM checks.") from exc
+    if prepare_scanners is not None:
+        prepare_scanners()
     results = tier1.run_validation(
         skill_path,
         checks=selected,
@@ -103,6 +109,7 @@ def run_tier1_workflow(
         content_type="skill",
         continue_on_failure=True,
         skillspector_baseline=skillspector_baseline,
+        hook_waivers=hook_waivers,
         skip=skip,
     )
     apply_policy(results, profile)
@@ -155,11 +162,12 @@ def run_tier2_workflow(
             EmbeddingRegistry(EmbeddingClient(), full_body=full_body).load_catalog(catalog)
         except (OSError, ValueError) as exc:
             raise click.ClickException(sanitize_path_text(str(exc), (skill_path, catalog))) from exc
-    results = tier2.run_context_optimization_check(skill_path, threshold=threshold)
+    results = tier2.run_context_optimization_check(skill_path, content_type="skill", threshold=threshold)
     stages = {"intra_skill": _stage(results)}
     if catalog is not None:
         inter_results = tier2.run_similarity_check(
             skill_path,
+            content_type="skill",
             catalog=catalog,
             threshold=similarity_threshold,
             full_body=full_body,

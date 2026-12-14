@@ -70,8 +70,69 @@ def _strings(value: Any, field: str) -> list[str]:
     return list(value)
 
 
+def _quality_record(quality: dict, *, aggregate: bool) -> None:
+    """Accept the producer's distinct singleton and folder-summary contracts."""
+    _require(isinstance(quality, dict), "Invalid quality record")
+    _text(quality.get("grade"), "quality.grade")
+    for key in ("overall_score", "score"):
+        if key == "overall_score" or key in quality:
+            score = quality.get(key)
+            _require(type(score) in (int, float) and 0 <= score <= 100, f"Invalid quality.{key}")
+    if aggregate:
+        count = quality.get("skill_count")
+        _require(type(count) is int and count > 0, "Invalid quality.skill_count")
+        _require("skill_name" not in quality and "metrics" not in quality, "Invalid aggregate quality shape")
+    else:
+        _require("skill_count" not in quality, "Invalid member quality shape")
+        _text(quality.get("skill_name"), "quality.skill_name")
+        if "skill_type" in quality:
+            _text(quality["skill_type"], "quality.skill_type")
+        metrics = quality.get("metrics")
+        _require(isinstance(metrics, dict), "Invalid quality.metrics")
+        for key, value in metrics.items():
+            if key.startswith("has_"):
+                _require(type(value) is bool, f"Invalid quality.metrics.{key}")
+            elif key in {
+                "total_tokens",
+                "estimated_tokens",
+                "recommended_max_tokens",
+                "frontmatter_tokens",
+                "instructions_tokens",
+                "script_count",
+            }:
+                _require(type(value) is int and value >= 0, f"Invalid quality.metrics.{key}")
+            elif key == "estimate_method":
+                _text(value, f"quality.metrics.{key}")
+    dimensions = quality.get("dimensions")
+    _require(isinstance(dimensions, dict), "Invalid quality.dimensions")
+    for dimension in dimensions.values():
+        _require(isinstance(dimension, dict), "Invalid quality dimension")
+        for key, maximum in (("score", 100), ("weight", 1)):
+            value = dimension.get(key)
+            _require(type(value) in (int, float) and 0 <= value <= maximum, f"Invalid dimension.{key}")
+        count = dimension.get("issues_count")
+        _require(type(count) is int and count >= 0, "Invalid dimension issues_count")
+        if not aggregate or "issues" in dimension:
+            issues = dimension.get("issues")
+            _require(isinstance(issues, list) and len(issues) == count, "Invalid dimension issues")
+            for issue in issues:
+                _require(isinstance(issue, dict), "Invalid quality issue")
+                _require(issue.get("severity") in ("error", "warning", "info"), "Invalid quality issue severity")
+                _text(issue.get("message"), "quality issue message")
+                _text(issue.get("suggestion"), "quality issue suggestion", optional=True)
+                deduction = issue.get("deduction")
+                _require(type(deduction) in (int, float) and deduction >= 0, "Invalid quality issue deduction")
+
+
 def _typed_metadata(metadata: dict) -> None:
     """Validate nested containers dereferenced by native report templates."""
+    compatibility = metadata.get("harness_compatibility", {})
+    for rows in compatibility.values():
+        _require(isinstance(rows, list), "Invalid harness_compatibility rows")
+        for row in rows:
+            _require(isinstance(row, dict), "Invalid harness_compatibility row")
+            _text(row.get("harness"), "harness_compatibility.harness")
+            _require(row.get("status") in ("loads", "degraded", "not_loaded"), "Invalid harness_compatibility.status")
     workflow = metadata.get("workflow")
     if workflow is not None:
         stages = workflow.get("stages", {})
@@ -82,28 +143,13 @@ def _typed_metadata(metadata: dict) -> None:
                 _text(stage["reason"], "workflow reason")
     quality = metadata.get("quality_scores")
     if quality is not None:
-        for key in ("skill_name", "grade"):
-            _text(quality.get(key), f"quality.{key}")
-        score = quality.get("overall_score")
-        _require(type(score) in (int, float) and 0 <= score <= 100, "Invalid quality overall_score")
-        for key in ("dimensions", "metrics"):
-            _require(isinstance(quality.get(key), dict), f"Invalid quality.{key}")
-        for dimension in quality["dimensions"].values():
-            _require(isinstance(dimension, dict), "Invalid quality dimension")
-            for key in ("score", "weight"):
-                _require(type(dimension.get(key)) in (int, float), f"Invalid dimension.{key}")
-            _require(
-                0 <= dimension["score"] <= 100 and 0 <= dimension["weight"] <= 1, "Invalid dimension score or weight"
-            )
-            _require(
-                type(dimension.get("issues_count")) is int and dimension["issues_count"] >= 0,
-                "Invalid dimension issues_count",
-            )
-            _require(
-                isinstance(dimension.get("issues"), list)
-                and all(isinstance(issue, dict) for issue in dimension["issues"]),
-                "Invalid dimension issues",
-            )
+        _quality_record(quality, aggregate="skill_count" in quality)
+    members = metadata.get("quality_scores_all")
+    if members is not None:
+        _require(isinstance(members, list) and bool(members), "Invalid quality_all")
+        _require(quality is not None and quality.get("skill_count") == len(members), "Invalid quality_all member count")
+        for member in members:
+            _quality_record(member, aggregate=False)
     policy = metadata.get("policy")
     if policy is not None:
         for key in ("profile", "audience", "digest", "source"):
@@ -168,6 +214,25 @@ def _typed_metadata(metadata: dict) -> None:
         _require(all(type(value) is bool for value in benchmark.values()), "Invalid benchmark policy")
 
 
+def _budget_stop_recorded_as_passed(result: ValidationResult, expected_status: str, recorded_status: object) -> bool:
+    """Return whether *result* is a passed, budget-stopped Tier 3 run that an older report recorded as passed.
+
+    Reports written before such a run read as incomplete recorded it as passed.
+    """
+    agent = result.metadata.get("agent_eval")
+    agent = agent if isinstance(agent, dict) else {}
+    summary = agent.get("summary")
+    verdict = agent.get("verdict") or (summary.get("verdict") if isinstance(summary, dict) else None)
+    return (
+        recorded_status == "passed"
+        and expected_status == "incomplete"
+        and is_tier3_result(result)
+        and result.passed
+        and agent.get("execution_status") == "succeeded"
+        and verdict == "incomplete"
+    )
+
+
 def retained_results(
     payload: dict, *, copy_metadata: bool = True, allowed_tiers: set[int] | None = None
 ) -> list[ValidationResult]:
@@ -183,7 +248,8 @@ def retained_results(
     rows = payload.get("results")
     _require(isinstance(rows, list) and 0 < len(rows) <= 1000, "Report requires nonempty results")
     results = []
-    seen = set()
+    budget_stops_recorded_as_passed: list[ValidationResult] = []
+    seen: dict[tuple[str, str | None], set[str | None]] = {}
     mappings = {
         "quality": "quality_scores",
         "workflow": "workflow",
@@ -195,6 +261,8 @@ def retained_results(
         "publication_evidence": "publication_evidence",
         "llm_analysis": "llm_analysis",
         "work_limit": "work_limit",
+        "plugin_context_budget": "plugin_context_budget",
+        "harness_compatibility": "harness_compatibility",
         "tier3": "agent_eval",
         "skillspector_applicability": "skillspector_applicability",
         "skillspector_baseline": "skillspector_baseline",
@@ -202,8 +270,27 @@ def retained_results(
     for row in rows:
         _require(isinstance(row, dict), "Result must be an object")
         name = _text(row.get("validator"), "validator")
-        _require(bool(name) and name not in seen, "Validator names must be nonempty and unique")
-        seen.add(name)
+        scope = None
+        target = None
+        stage = None
+        if name == "Context Deduplication" and "bundled_skill" in row:
+            scope = _text(row["bundled_skill"], "bundled_skill")
+            _require(bool(scope), "Invalid bundled_skill")
+        elif name == "Context Deduplication" and "bundle_source_stage" in row:
+            # A later stage's unsafe-source refusal is unique within that stage.
+            stage = _text(row["bundle_source_stage"], "bundle_source_stage")
+            _require(stage == "catalog", "Invalid bundle_source_stage")
+        elif name in {"Inter-Skill Deduplication", "Inter-Plugin Deduplication"} and "plugin_catalog_target" in row:
+            target = mapping(row["plugin_catalog_target"], "plugin_catalog_target")
+            _text(target.get("name"), "plugin_catalog_target.name")
+            scope = _text(target.get("path"), "plugin_catalog_target.path")
+            _require(bool(scope), "Invalid plugin_catalog_target.path")
+        scopes = seen.setdefault((name, stage), set())
+        _require(
+            bool(name) and scope not in scopes and None not in scopes and (scope is not None or not scopes),
+            "Validator names must be nonempty and unique within their scope",
+        )
+        scopes.add(scope)
         _require(type(row.get("passed")) is bool, "Result passed must be boolean")
         summary = mapping(row.get("summary"), "summary")
         for field in fields(ValidationSummary):
@@ -247,9 +334,25 @@ def retained_results(
             )
         legacy = mapping(row.get("legacy"), "legacy")
         metadata = {}
+        if target is not None:
+            metadata["plugin_catalog_target"] = target
+        elif scope is not None:
+            metadata["bundled_skill"] = scope
+        elif stage is not None:
+            metadata["bundle_source_stage"] = stage
         for source, dest in mappings.items():
             if source in row:
                 metadata[dest] = mapping(row[source], source)
+        if "quality_all" in row:
+            members = row["quality_all"]
+            _require(isinstance(members, list), "Invalid quality_all: expected array")
+            metadata["quality_scores_all"] = copy.deepcopy(members) if copy_metadata else members
+        if "quality_unscored" in row:
+            # Dropping this list would let a rewritten catalog report pass
+            # report-diff and read the unscored members' findings as fixed.
+            unscored = _strings(row["quality_unscored"], "quality_unscored")
+            _require(bool(unscored), "Invalid quality_unscored: expected a non-empty array")
+            metadata["quality_unscored"] = unscored
         if "skillspector_version" in row:
             metadata["skillspector_version"] = _text(row["skillspector_version"], "skillspector_version")
         # Revalidated like every report boundary; a non-canonical record is left out.
@@ -271,9 +374,14 @@ def retained_results(
         # Retain source identity under the exact carrier consumed by reporters.
         if payload.get("evaluated_source") is not None:
             metadata["evaluated_source"] = mapping(payload["evaluated_source"], "evaluated_source")
-        for key in ("incomplete_scans", "gate_failures", "semgrep_unparsed_files"):
+        for key in ("incomplete_scans", "reported_incomplete_scans", "gate_failures", "semgrep_unparsed_files"):
             if key in row:
                 metadata[key] = _strings(row[key], key)
+        if "reported_incomplete_scans" in metadata:
+            _require(
+                set(metadata["reported_incomplete_scans"]) <= set(metadata.get("incomplete_scans", [])),
+                "Reported scanner gaps must belong to incomplete scans",
+            )
         if "semgrep_unparsed_files_omitted" in row:
             omitted = row["semgrep_unparsed_files_omitted"]
             _require(type(omitted) is int and omitted >= 0, "Invalid semgrep_unparsed_files_omitted")
@@ -306,6 +414,9 @@ def retained_results(
         if "skipped" in row:
             _require(type(row["skipped"]) is bool, "skipped must be boolean")
             metadata["skipped"] = row["skipped"]
+        if "optional_skip" in row:
+            _require(type(row["optional_skip"]) is bool, "optional_skip must be boolean")
+            metadata["optional_skip"] = row["optional_skip"]
         if "confirmed_failure" in row:
             _require(type(row["confirmed_failure"]) is bool, "confirmed_failure must be boolean")
             metadata["confirmed_failure"] = row["confirmed_failure"]
@@ -341,14 +452,15 @@ def retained_results(
                 and type(metadata["gating"].get("blocking")) is bool,
                 f"Invalid Tier {tier} gating",
             )
-        if "quality_scores" in metadata:
-            quality = metadata["quality_scores"]
-            _require(isinstance(quality.get("skill_name"), str), "Invalid quality skill_name")
-            for key in ("overall_score", "score"):
-                if key in quality:
-                    _require(type(quality[key]) in (int, float) and 0 <= quality[key] <= 100, "Invalid quality score")
         expected_status = result_status(result).value
-        _require(row.get("status", expected_status) == expected_status, "Result status contradicts evidence")
+        recorded_status = row.get("status", expected_status)
+        budget_stop_recorded_as_passed = _budget_stop_recorded_as_passed(result, expected_status, recorded_status)
+        _require(
+            recorded_status == expected_status or budget_stop_recorded_as_passed,
+            "Result status contradicts evidence",
+        )
+        if budget_stop_recorded_as_passed:
+            budget_stops_recorded_as_passed.append(result)
         verdict_consistent = (
             is_cleanly_skipped(result)
             if expected_status == "skipped"
@@ -356,12 +468,14 @@ def retained_results(
         )
         if tier == 3 and result.passed:
             # Native Tier 3's boolean records completed execution; quality can
-            # still fail or be inconclusive after both arms produced scores.
+            # still fail or be inconclusive after both arms produced scores, and
+            # the run budget can leave planned attempts not run.
             agent = metadata.get("agent_eval") or {}
             quality_verdict = agent.get("verdict") or (agent.get("summary") or {}).get("verdict")
             verdict_consistent = verdict_consistent or (
                 agent.get("execution_status") == "succeeded"
-                and (expected_status, quality_verdict) in {("failed", "fail"), ("incomplete", "inconclusive")}
+                and (expected_status, quality_verdict)
+                in {("failed", "fail"), ("incomplete", "inconclusive"), ("incomplete", "incomplete")}
             )
         _require(verdict_consistent, "Result verdict contradicts evidence")
         results.append(result)
@@ -373,7 +487,13 @@ def retained_results(
         )
     overall = resolve_run_status(results).headline.value
     if "overall_status" in payload:
-        _require(payload["overall_status"] == overall, "Overall status contradicts retained results")
+        # Such a report also recorded a required budget-stopped run as failed.
+        recorded_failed = (
+            overall == "incomplete"
+            and payload["overall_status"] == "failed"
+            and any(not passes_required_gate(r) for r in budget_stops_recorded_as_passed)
+        )
+        _require(payload["overall_status"] == overall or recorded_failed, "Overall status contradicts retained results")
     if "total_validators" in payload:
         _require(
             type(payload["total_validators"]) is int and payload["total_validators"] == len(results),
@@ -390,7 +510,7 @@ def render_retained_report(
     context: dict | None = None,
     scan_root: str | None = None,
 ) -> str:
-    """Render a single skill from retained evidence without inspecting its paths.
+    """Render retained skill or aggregate evidence without inspecting its paths.
 
     *scan_root* is the folder the scanners ran on. It is only compared with
     recorded finding paths, never opened.

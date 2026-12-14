@@ -9,6 +9,12 @@ Based on SkillEvaluator HOW_TO_CONTRIBUTE_SKILLS.md specification.
 from pathlib import Path
 
 import pytest
+from tests.yaml_alias_fixtures import (
+    YAML_DIRECTIVE_VALUE_ERROR,
+    alias_bomb_skill_md,
+    deeply_nested_flow,
+    scalar_alias_fan_yaml,
+)
 
 from skillevaluator.models.result import Severity
 from skillevaluator.models.skill import SkillMetadata
@@ -664,6 +670,153 @@ Example.
 
         assert not result.passed
         assert any("heading" in err.lower() for err in result.errors)
+
+    @pytest.mark.parametrize(
+        "hidden_title",
+        [
+            "```bash\n# install dependencies\npip install foo\n```",
+            "~~~python\n# configure the client\nclient = Client()\n~~~",
+            "    # indented code comment\n    run --fast",
+            "<!--\n# Draft Title\n-->",
+            "> # Report example",
+            "- # Nested in a list item",
+            "# <!-- Draft title goes here -->",
+            "   # <!-- Draft title goes here -->",
+            "#\t<!-- Draft title goes here -->",
+            "   # <b></b>",
+            "   # <br>",
+            "   # \u200b",
+            "   # <imgur></imgur>",
+            "# <img>",
+            '# <img src="" alt="">',
+            '# <img data-src="logo.png" title="Illustration">',
+            '# <img srcset=" , ">',
+            "# ![]()",
+        ],
+        ids=[
+            "backtick-fence",
+            "tilde-fence",
+            "indented-code",
+            "html-comment",
+            "blockquote",
+            "list-item",
+            "comment-only-heading",
+            "indented-comment-only-heading",
+            "tab-comment-only-heading",
+            "empty-html-heading",
+            "break-only-heading",
+            "zero-width-heading",
+            "img-prefixed-tag-heading",
+            "bare-img-heading",
+            "empty-raw-img-heading",
+            "raw-img-unrelated-attributes",
+            "raw-img-empty-srcset",
+            "empty-markdown-img-heading",
+        ],
+    )
+    def test_hash_line_outside_markdown_heading_is_not_a_title(self, tmp_path: Path, hidden_title: str):
+        """A '# ...' line inside code, an HTML comment, a blockquote or a list item is not the body's title."""
+        skill_dir = tmp_path / "code-comment"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: code-comment\ndescription: A skill whose only hash line is not a heading\n---\n\n"
+            f"This body has no heading at all.\n\n{hidden_title}\n\n"
+            "## Instructions\n\n1. Do things\n\n## Examples\n\nExample.\n"
+        )
+
+        result = SchemaValidator().validate(skill_dir)
+
+        headings = [f for f in result.findings if f.check_name == "body_heading"]
+        assert len(headings) == 1
+        assert headings[0].severity == Severity.HIGH
+        assert not result.passed
+
+    def test_title_after_code_with_hash_comments_is_accepted(self, tmp_path: Path):
+        """A real '# Title' is still found when code blocks also contain '#' comments."""
+        skill_dir = tmp_path / "titled"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: titled\ndescription: A skill with a title and commented code\n---\n\n"
+            "```bash\n# install dependencies\n```\n\n# Titled Skill\n\n"
+            "## Instructions\n\n1. Do things\n\n## Examples\n\nExample.\n"
+        )
+
+        result = SchemaValidator().validate(skill_dir)
+
+        assert not [f for f in result.findings if f.check_name == "body_heading"]
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "   # Titled Skill",
+            "#\tTitled Skill",
+            "# Titled <!-- draft --> Skill",
+            "# <!-- draft --> Titled Skill",
+            "# <b>Titled</b> Skill",
+            "# `titled-skill`",
+            "# ![Titled Skill](logo.png)",
+            "# ![](logo.png)",
+            "# ![Titled Skill]()",
+            "# ![Titled Skill][logo]\n\n[logo]: logo.png",
+            '# <img src="logo.png" alt="Titled Skill">',
+            '   # <IMG SRC="logo.png"/>',
+            '# <img srcset="logo.png 1x">',
+            '# <img alt="Titled Skill">',
+        ],
+        ids=[
+            "indented",
+            "tab-after-hash",
+            "inline-comment",
+            "leading-comment",
+            "inline-html",
+            "code",
+            "image",
+            "image-source-only",
+            "image-with-fallback",
+            "reference-image",
+            "raw-img",
+            "indented-uppercase-raw-img",
+            "raw-img-srcset",
+            "raw-img-with-fallback",
+        ],
+    )
+    def test_visible_title_is_accepted(self, tmp_path: Path, title: str):
+        """Indentation, a tab after the '#', inline HTML or an image, Markdown or raw, still leave a visible title."""
+        skill_dir = tmp_path / "titled"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: titled\ndescription: A skill with a visible title\n---\n\n"
+            f"{title}\n\n## Instructions\n\n1. Do things\n\n## Examples\n\nExample.\n"
+        )
+
+        result = SchemaValidator().validate(skill_dir)
+
+        assert not [f for f in result.findings if f.check_name == "body_heading"]
+
+    def test_title_parsing_uses_shared_inline_html_rule(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        from skillevaluator.validators import markdown
+
+        original = markdown.html_inline
+        seen = []
+
+        def observe_html_inline(state, silent):
+            if state.src.startswith("<strong>Titled Skill</strong>", state.pos):
+                seen.append(state.src)
+            return original(state, silent)
+
+        monkeypatch.setattr(markdown, "html_inline", observe_html_inline)
+        skill_dir = tmp_path / "titled"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: titled\ndescription: A skill with a visible title\n---\n\n"
+            "# <strong>Titled Skill</strong>\n\n## Instructions\n\n1. Do things\n",
+            encoding="utf-8",
+        )
+
+        result = SchemaValidator().validate(skill_dir)
+
+        assert not [f for f in result.findings if f.check_name == "body_heading"]
+        assert seen
 
     def test_missing_examples_section_is_medium(self, tmp_path: Path):
         """Missing ## Examples produces a MEDIUM finding (recommended, not required)."""
@@ -1527,10 +1680,12 @@ class TestMetadataIdPreviewBounds:
 
         result = SchemaValidator().validate(skill_dir)
 
-        findings = [f for f in result.findings if f.check_name == "metadata_id_format"]
-        assert len(findings) == 1
-        assert "must be a string (got list)" in findings[0].message
-        assert len(findings[0].line_content) <= 32
+        # The bounded loader stops the alias graph before any field is read,
+        # so the finding names the frontmatter, not metadata.id.
+        assert not result.passed
+        (finding,) = [f for f in result.findings if f.check_name == "yaml_complexity"]
+        assert "complexity limits" in finding.message
+        assert not any(f.check_name == "metadata_id_format" for f in result.findings)
 
     @pytest.mark.parametrize("id_value", ["&recursive [*recursive]", "&recursive {self: *recursive}"])
     def test_recursive_id_is_rejected_with_bounded_evidence(self, tmp_path: Path, id_value: str):
@@ -1538,10 +1693,11 @@ class TestMetadataIdPreviewBounds:
 
         result = SchemaValidator().validate(skill)
 
-        assert result.passed
-        (finding,) = [finding for finding in result.findings if finding.check_name == "metadata_id_format"]
-        assert "must be a string" in finding.message
-        assert len(finding.line_content) <= 32
+        # A self-referencing alias is rejected by the bounded loader before
+        # metadata.id is read; the run reports it instead of recursing.
+        assert not result.passed
+        (finding,) = [finding for finding in result.findings if finding.check_name == "yaml_complexity"]
+        assert "complexity limits" in finding.message
 
 
 def _write_skill(
@@ -1734,3 +1890,97 @@ class TestSchemaPortabilityChecks:
 
         assert not result.passed
         assert [f.severity for f in _checks(result, "manifest_bom")] == ["high"]
+
+
+def test_nested_alias_frontmatter_reports_complexity_finding(tmp_path: Path) -> None:
+
+    skill_dir = tmp_path / "demo-skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text(alias_bomb_skill_md(), encoding="utf-8")
+
+    result = SchemaValidator().validate(skill_dir)
+
+    assert not result.passed
+    finding = next(f for f in result.findings if f.check_name == "yaml_complexity")
+    assert "complexity limits" in finding.message
+    assert finding.line_number == 2
+
+
+def test_yaml_syntax_finding_keeps_the_parser_line(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "demo-skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: [unclosed\n---\n# Demo\n", encoding="utf-8"
+    )
+
+    result = SchemaValidator().validate(skill_dir)
+
+    finding = next(f for f in result.findings if f.check_name == "yaml_syntax")
+    assert "Invalid YAML syntax in frontmatter" in finding.message
+    assert finding.line_number >= 2
+
+
+class TestFrontmatterComplexityLimits:
+    """Frontmatter limits that the nested-alias test above does not reach."""
+
+    @staticmethod
+    def _skill(tmp_path: Path, manifest: str) -> Path:
+        skill_dir = tmp_path / "demo-skill"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(manifest, encoding="utf-8")
+        return skill_dir
+
+    def test_aliased_name_and_description_are_rejected_before_validation(self, tmp_path: Path):
+        skill_dir = self._skill(tmp_path, alias_bomb_skill_md(alias_fields=("name", "description")))
+
+        result = SchemaValidator().validate(skill_dir)
+
+        assert [f.check_name for f in result.findings if f.severity == Severity.HIGH] == ["yaml_complexity"]
+
+    def test_one_large_scalar_aliased_many_times_is_rejected_by_the_character_budget(self, tmp_path: Path):
+        manifest = (
+            "---\nname: demo-skill\ndescription: Demo skill used for testing. Use when demoing.\n"
+            f"{scalar_alias_fan_yaml()}\n---\n# Demo\n"
+        )
+
+        result = SchemaValidator().validate(self._skill(tmp_path, manifest))
+
+        (finding,) = [f for f in result.findings if f.check_name == "yaml_complexity"]
+        assert "expanded text exceeds" in finding.message
+
+    def test_a_set_member_too_large_to_format_is_rejected(self, tmp_path: Path):
+        manifest = (
+            "---\nname: demo-skill\ndescription: Demo skill used for testing. Use when demoing.\n"
+            "x: !!set {0x" + "f" * 5_000 + "}\n---\n# Demo\n"
+        )
+
+        result = SchemaValidator().validate(self._skill(tmp_path, manifest))
+
+        assert any(f.check_name == "yaml_complexity" for f in result.findings)
+
+    @pytest.mark.usefixtures("default_int_digit_limit")
+    def test_a_yaml_directive_number_past_the_digit_limit_is_a_syntax_finding_not_a_crash(self, tmp_path: Path):
+        manifest = f"---\n{YAML_DIRECTIVE_VALUE_ERROR}\n---\n# Demo\n"
+
+        result = SchemaValidator().validate(self._skill(tmp_path, manifest))
+
+        assert [f.check_name for f in result.findings if f.severity == Severity.HIGH] == ["yaml_syntax"]
+
+    def test_a_repeated_key_is_reported_once_and_keeps_its_last_value(self, tmp_path: Path):
+        skill_dir = self._skill(
+            tmp_path,
+            "---\nname: demo-skill\nname: demo-skill\ndescription: Demo skill used for testing. Use when demoing.\n"
+            "---\n# Demo\n\n## Instructions\n\n1. Step\n",
+        )
+
+        result = SchemaValidator().validate(skill_dir)
+
+        assert [f.check_name for f in result.findings if f.check_name == "duplicate_key"] == ["duplicate_key"]
+        assert not any(f.check_name in {"yaml_syntax", "yaml_complexity"} for f in result.findings)
+
+    @pytest.mark.usefixtures("default_int_digit_limit")
+    def test_duplicate_key_scan_survives_text_the_loader_rejects(self):
+        from skillevaluator.validators.schema import _duplicate_frontmatter_keys
+
+        assert _duplicate_frontmatter_keys(deeply_nested_flow()) == []
+        assert _duplicate_frontmatter_keys(YAML_DIRECTIVE_VALUE_ERROR) == []

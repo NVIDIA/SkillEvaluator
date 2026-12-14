@@ -29,6 +29,7 @@ from skillevaluator.reporting.base import (
     AgentDimensionGate,
     PublicationTargetIdentity,
     ReporterBase,
+    _optional_tier2_catalog_skip,
     agent_eval_baseline_not_applicable,
     agent_eval_dimension_breakdown,
     agent_eval_dimension_verdict,
@@ -70,7 +71,9 @@ from skillevaluator.reporting.tier3_scope import (
 )
 from skillevaluator.reporting.tier3_token_usage import token_usage_markdown_lines
 from skillevaluator.source_identity import evaluated_source_revision, recorded_evaluated_source
+from skillevaluator.subject_wording import reword, subject_word
 from skillevaluator.tier3.baseline_store import baseline_description
+from skillevaluator.tier3.case_selection import partial_case_selection_line
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.evidence_volume import format_evidence_volume
 from skillevaluator.tier3.version_comparison import version_comparison_lines
@@ -207,8 +210,6 @@ class BenchmarkReporter(ReporterBase):
         assessment = _publication_assessment(results, ae, expected_skill_name=expected_skill_name)
         status = _assessment_status(assessment)
 
-        run_verdict = ae.get("verdict") if isinstance(ae, dict) else None
-        run_reason = ae.get("verdict_reason") if isinstance(ae, dict) else None
         budget = ae.get("budget") if isinstance(ae, dict) else None
         budget_reason = None
         if isinstance(budget, dict):
@@ -217,10 +218,6 @@ class BenchmarkReporter(ReporterBase):
             budget_reason = budget_incomplete_reason(budget)
         if budget_reason:
             tier3_callout = f"> **Tier 3: INCOMPLETE** — {budget_reason}"
-        elif self.report_scope == "tier3" and isinstance(run_verdict, str):
-            tier3_callout = f"> **Tier 3 completed-agent result: {run_verdict.upper()}**" + (
-                f" — {_publication_safe_inline(run_reason, private_labels)}" if run_reason else ""
-            )
         else:
             tier3_callout = (
                 f"> **Tier 3 completed-agent result: {completed['verdict'].upper()}**"
@@ -232,8 +229,15 @@ class BenchmarkReporter(ReporterBase):
                 if completed
                 else "> **Tier 3: No complete agent result**"
             )
+        # A partial run (max_cases, by_id, rerun_failed) repeats its case count
+        # under the first line, so the top of the file never reads as a full-suite result.
+        selection = (ae or {}).get("case_selection") or _mapping((ae or {}).get("summary")).get("case_selection")
+        selection_line = partial_case_selection_line(selection)
+        tier3_header = [tier3_callout]
+        if selection_line:
+            tier3_header += [">", f"> {_publication_safe_inline(selection_line)}"]
         lines: list[str] = (
-            [tier3_callout, "", f"# Skill Benchmark: {skill_name}", ""]
+            [*tier3_header, "", f"# Skill Benchmark: {skill_name}", ""]
             if self.report_scope == "tier3"
             else [
                 f"# Skill Benchmark: {skill_name}",
@@ -247,7 +251,7 @@ class BenchmarkReporter(ReporterBase):
             lines.extend(
                 [
                     "Publication: **NOT ASSESSED**. This report covers Tier 3 only; Tiers 1 and 2 are not covered by this report.",
-                    "The verdict describes with-skill quality; lift is a separate baseline comparison.",
+                    reword("The verdict describes with-skill quality; lift is a separate baseline comparison."),
                     "",
                 ]
             )
@@ -287,7 +291,7 @@ class BenchmarkReporter(ReporterBase):
         if budget_reason and self.report_scope != "tier3":
             lines.extend([tier3_callout, ""])
         if isinstance(budget, dict):
-            lines.extend([f"> {budget_line(budget)}", ""])
+            lines.extend([f"> {budget_line(budget, agents=ae.get('agents'))}", ""])
 
         tolerated_lines = []
         for tolerated in tolerated_baseline_agents(ae):
@@ -305,10 +309,10 @@ class BenchmarkReporter(ReporterBase):
             )
             if completed["lift"] is not None:
                 lines.append(
-                    f"Skill Lift{' (admitted attempts only)' if budget_reason else ''}: "
-                    f"**{completed['lift']:+.4f}** ({completed['lift'] * 100:+.2f} percentage points)."
+                    reword(f"Skill Lift{' (admitted attempts only)' if budget_reason else ''}: ")
+                    + f"**{completed['lift']:+.4f}** ({completed['lift'] * 100:+.2f} percentage points)."
                 )
-                lines.append(SKILL_LIFT_DEFINITION)
+                lines.append(reword(SKILL_LIFT_DEFINITION))
             if pass_summary := pass_at_k_summary((ae or {}).get("pass_at_k"), (ae or {}).get("attempt_policy")):
                 lines.extend([pass_summary, ""])
             if completed["needs_attention"]:
@@ -318,7 +322,7 @@ class BenchmarkReporter(ReporterBase):
             lines.extend(tolerated_lines)
             if completed["recovered_attempts"]:
                 lines.append(
-                    f"Recovered timeout attempts: {completed['recovered_attempts']}; failed history is retained and excluded from scoring."
+                    f"Recovered {'failed' if completed['recovered_transient_attempts'] else 'timeout'} attempts: {completed['recovered_attempts']}; failed history is retained and excluded from scoring."
                 )
             lines.append("")
         elif tolerated_lines:
@@ -407,7 +411,7 @@ class BenchmarkReporter(ReporterBase):
         private_labels: tuple[str, ...],
         expected_skill_name: str | None,
     ) -> None:
-        lines.extend(["## Evaluation Metadata", "", f"- Skill: `{skill_name}`"])
+        lines.extend(["## Evaluation Metadata", "", f"- {subject_word().capitalize()}: `{skill_name}`"])
 
         publication_target = publication_target_for_results(
             results,
@@ -528,6 +532,9 @@ class BenchmarkReporter(ReporterBase):
         )
         if baseline := _mapping((ae or {}).get("baseline")):
             lines.append(f"- {_publication_safe_inline(baseline_description(baseline))}")
+        selection = (ae or {}).get("case_selection") or _mapping((ae or {}).get("summary")).get("case_selection")
+        if selection_line := partial_case_selection_line(selection):
+            lines.append(f"- {_publication_safe_inline(selection_line)}")
         if comparison := _mapping((ae or {}).get("prior_version_comparison")):
             lines.extend(f"- {_publication_safe_inline(line)}" for line in version_comparison_lines(comparison))
 
@@ -564,7 +571,7 @@ class BenchmarkReporter(ReporterBase):
             [
                 "## What This Report Answers",
                 "",
-                "The three-tier evaluation checks whether the skill:",
+                f"The three-tier evaluation checks whether the {subject_word()}:",
                 "",
                 "- is safe to use;",
                 "- produces correct answers;",
@@ -676,19 +683,19 @@ class BenchmarkReporter(ReporterBase):
                 if valid_with and valid_without:
                     if comparison.get("difference_unit") == "percentage_points":
                         delta = (
-                            f"{difference:+.1f} pp"
+                            re.sub(r"^[+-]0\.0 ", "±0.0 ", f"{difference:+.1f} pp")  # a zero has no direction
                             if isinstance(difference, int | float) and not isinstance(difference, bool)
                             else "N/A"
                         )
                     else:
                         delta = (
-                            f"{difference:+d}"
+                            f"{difference:+d}".replace("+0", "±0")
                             if isinstance(difference, int) and not isinstance(difference, bool)
                             else "N/A"
                         )
-                    row.append(f"{with_counts[0]}/{with_counts[1]} | {without_counts[0]}/{without_counts[1]} | {delta}")
+                    row.append(f"{without_counts[0]}/{without_counts[1]} → {with_counts[0]}/{with_counts[1]} ({delta})")
                 elif valid_with:
-                    row.append(f"{with_counts[0]}/{with_counts[1]} | N/A | N/A")
+                    row.append(f"{with_counts[0]}/{with_counts[1]} — baseline count unavailable")
                 else:
                     row.append("N/A")
             lines.append("| " + " | ".join(_md_cell(value, private_labels) for value in row) + " |")
@@ -764,14 +771,14 @@ class BenchmarkReporter(ReporterBase):
         lines.extend(
             [
                 "",
-                (
+                reword(
                     "**How to read this table:** baseline is the same task attempted without the target skill. "
                     "Scores are rounded to one decimal; threshold-adjacent values use additional precision so "
                     "their displayed band matches the verdict. Uplift is `skill score - baseline score`, "
                     "computed from those displayed scores and shown in percentage points."
                 ),
                 "",
-                (
+                reword(
                     "Example: `47.0% → 92.0% (+45.0 points)` means the skill-assisted run scored 92.0%, "
                     "45.0 percentage points above its 47.0% no-skill baseline."
                 ),
@@ -809,7 +816,7 @@ class BenchmarkReporter(ReporterBase):
                     )
                 lines.extend(
                     [
-                        _md_cell("Overall for " + ", ".join(names) + " " + explanation + ".", private_labels),
+                        _md_cell("Overall for " + ", ".join(names) + " " + reword(explanation) + ".", private_labels),
                         "",
                     ]
                 )
@@ -902,16 +909,16 @@ class BenchmarkReporter(ReporterBase):
         ]
 
         if gate_failures or blocking:
-            lines.extend(["## Blocking Findings", ""])
-            shown_gates = gate_failures[: max(0, self.max_findings_shown)]
-            for validator, message in shown_gates:
-                lines.append(
-                    f"- **GATE** {_publication_safe_inline(validator, private_labels)}: "
-                    f"{_publication_safe_inline(message, private_labels)}"
-                )
-            remaining_slots = max(0, self.max_findings_shown - len(shown_gates))
-            for finding in _top_findings(blocking, limit=remaining_slots):
-                lines.append(_finding_line(finding, private_labels))
+            limit = max(0, self.max_findings_shown)
+            entries = [
+                f"- **GATE** {_publication_safe_inline(validator, private_labels)}: "
+                f"{_publication_safe_inline(message, private_labels)}"
+                for validator, message in gate_failures[:limit]
+            ] + [_finding_line(finding, private_labels) for finding in _top_findings(blocking, limit=limit)]
+            lines.extend(["## Blocking Findings", "", *entries[:limit]])
+            if hidden := len(gate_failures) + len(blocking) - len(entries[:limit]):
+                gates = max(0, len(gate_failures) - limit)
+                lines.append(f"- {hidden} more not listed: {gates} gate failure(s), {hidden - gates} finding(s).")
             lines.append("")
 
         static_test_limitations = list(
@@ -1026,9 +1033,13 @@ class BenchmarkReporter(ReporterBase):
                     f"- Overall Tier 3 lift: PASS at +{lift_pass * 100:.0f} points or more; "
                     f"FAIL at {lift_fail * 100:.0f} points or less; values between those bands are NEUTRAL."
                 ),
-                (
+                reword(
                     "- Overall verdict: PASS only when every configured dimension passes for at least one "
-                    "supported agent. Lift is reported as diagnostic evidence and does not override this gate."
+                    "supported agent, with no with-skill case failing a required goal-accuracy or security check. "
+                    "A scored unmet goal or security issue in any attempt fails its case and that agent's quality "
+                    "verdict, even if all dimensions pass. "
+                    "Baseline-arm required-check failures do not change this quality verdict. "
+                    "Lift is reported as diagnostic evidence and does not override this gate."
                 ),
             ]
         )
@@ -1048,7 +1059,7 @@ class BenchmarkReporter(ReporterBase):
                     "- Token efficiency is a separate report-only signal. It does not change a dimension "
                     "score or the overall verdict."
                 ),
-                (
+                reword(
                     "- The baseline is the same eval cases run by the same agent without the skill. Every "
                     "dimension is compared with it when the baseline arm ran and scored that dimension."
                 ),
@@ -1056,15 +1067,19 @@ class BenchmarkReporter(ReporterBase):
                 "Which number answers which question:",
                 "",
                 (
-                    "- **Overall verdict** (top of this card): whether the evidence supports publishing the skill. "
-                    "It needs every required tier, not only Tier 3 scores."
+                    "- **Overall verdict** (top of this card): whether the evidence supports publishing the "
+                    f"{subject_word()}. It needs every required tier, not only Tier 3 scores."
                 ),
                 (
-                    "- **Dimension score**: how well the agent did on one question above when it had the skill, "
-                    "from 0% to 100%."
+                    "- **Dimension score**: how well the agent did on one question above when it had the "
+                    f"{subject_word()}, from 0% to 100%."
                 ),
-                "- **Overall** row: the equal-weight mean of the five dimension scores with the skill.",
-                (
+                reword(
+                    "- **Overall** row: when comparable baseline scores are available, the two scores used for "
+                    "published Skill Lift, on the metrics and cases both arms scored comparably. Otherwise, "
+                    "the available arm Overall score(s). These can differ from the headline with-skill score."
+                ),
+                reword(
                     "- **Uplift**: the displayed skill score minus the displayed no-skill baseline score. "
                     "Published Skill Lift compares Overall only on the metrics and cases both arms scored, "
                     "so it can differ. Uplift does not set the verdict."
@@ -1106,7 +1121,7 @@ class BenchmarkReporter(ReporterBase):
                 "## Freshness",
                 "",
                 (
-                    "Regenerate this benchmark when the skill, evaluation dataset, target agent/model, "
+                    f"Regenerate this benchmark when the {subject_word()}, evaluation dataset, target agent/model, "
                     "evaluator version, environment, or scoring policy changes."
                 ),
                 "",
@@ -1202,11 +1217,14 @@ def _assessment_status(assessment: PublicationAssessment) -> str:
 def _is_blocking_publication_skip(
     result: ValidationResult,
     benchmark_policy: dict[str, bool],
+    *,
+    results: list[ValidationResult],
 ) -> bool:
     """Return whether a clean skip blocks this publication policy."""
     return bool(
         is_cleanly_skipped(result)
         and not is_advisory_agent_eval_skip(result)
+        and not _optional_tier2_catalog_skip(result, results)
         and not (_is_tier2(result) and not benchmark_policy["tier2_required"])
         and not (_is_tier3(result) and not benchmark_policy["tier3_required"])
     )
@@ -1456,7 +1474,7 @@ def _agent_table_label(
     private_labels: tuple[str, ...] = (),
 ) -> str:
     display = _agent_display_label(name, agent, private_labels)
-    return f"{display} (Baseline → Skill Uplift)"
+    return f"{display} ({reword('Baseline → Skill Uplift')})"
 
 
 def _agent_display_label(
@@ -1821,7 +1839,7 @@ def _baseline_coverage(agents: dict[str, dict[str, Any]], dim_id: str, *, baseli
     if not eligible:
         return "Not available"
     if with_baseline == eligible:
-        return "Yes, a no-skill baseline was scored"
+        return reword("Yes, a no-skill baseline was scored")
     if with_baseline == 0:
         return "No baseline score; uplift unavailable"
     return f"Baseline for {with_baseline} of {eligible} agents"
@@ -2035,7 +2053,7 @@ def _tier_status(
         reasons = "; ".join(_skip_reasons(skipped))
         completed = len(publication_results) - len(skipped)
         evidence = f"{completed} completed validator(s); {len(findings)} finding(s); {reasons}"
-        if any(_is_blocking_publication_skip(result, benchmark_policy) for result in skipped):
+        if any(_is_blocking_publication_skip(result, benchmark_policy, results=results) for result in skipped):
             return "INCOMPLETE", evidence
         return "PASSED WITH OBSERVATIONS", evidence
 

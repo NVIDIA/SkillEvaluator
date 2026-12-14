@@ -287,11 +287,15 @@ def rate(numerator, denominator):
     scale = 1 + z * z / denominator
     center = (p + z * z / (2 * denominator)) / scale
     half = z * math.sqrt(p * (1 - p) / denominator + z * z / (4 * denominator**2)) / scale
+    # ``center +/- half`` can land one ulp inside 0 or 1 at the endpoints, so
+    # pin them and keep an observed rate of 0 or 1 inside its own interval.
+    low = 0.0 if numerator == 0 else max(0.0, center - half)
+    high = 1.0 if numerator == denominator else min(1.0, center + half)
     return {
         "numerator": numerator,
         "denominator": denominator,
         "rate": p,
-        "wilson_95": [max(0, center - half), min(1, center + half)],
+        "wilson_95": [low, high],
     }
 
 
@@ -479,7 +483,7 @@ def _verifier_git_provenance(paths):
         )
         if result.returncode or len(result.stdout) > 256 * 1024:
             raise ValueError("Git source identity unavailable")
-        return result.stdout.decode("utf-8").strip()
+        return result.stdout.decode("utf-8").removesuffix("\n")
 
     try:
         repository = Path(git(paths[0].parent, "rev-parse", "--show-toplevel")).resolve()

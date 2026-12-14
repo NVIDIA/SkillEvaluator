@@ -21,9 +21,11 @@ from typing import Any
 import yaml
 
 from skillevaluator.quality_config import _yaml_error_detail
+from skillevaluator.tier3.case_selection import normalize_case_patterns
 from skillevaluator.tier3.harbor import canonical_agent_name
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
 from skillevaluator.utils.structured_data import (
+    ScalarConstructionError,
     StructuredDataLimitError,
     StructuredDataSyntaxError,
     _UniqueKeySafeLoader,
@@ -44,8 +46,9 @@ GRADING_MODE_ALIASES = {
 }
 GRADING_MODES = {"default", "default_plus_custom", "custom_only", *GRADING_MODE_ALIASES}
 
-_TOP_LEVEL_KEYS = {"schema_version", "harbor", "skill_workspace", "grading"}
+_TOP_LEVEL_KEYS = {"schema_version", "harbor", "skill_workspace", "grading", "plugin"}
 _HARBOR_KEYS = {
+    "trial_retries",
     "task_source",
     "custom_dockerfile_mode",
     "base_image_mode",
@@ -55,6 +58,7 @@ _HARBOR_KEYS = {
     "n_concurrent",
     "max_agents",
     "max_cases",
+    "cases",
     "timeout_multiplier",
     "agent_runtime_preflight",
     "tolerate_baseline_timeouts",
@@ -206,11 +210,11 @@ def _parse_config_text(text: str, config_path: Path) -> Any:
             return yaml.load(text, Loader=_UniqueKeySafeLoader)  # nosec B506
     except StructuredDataLimitError as e:
         raise EvalsConfigError(f"{config_path}: invalid YAML: {e}") from e
-    except yaml.YAMLError as e:
-        raise EvalsConfigError(f"{config_path}: invalid YAML: {_yaml_error_text(e)}") from e
-    except (ValueError, IndexError, KeyError, AttributeError, TypeError) as e:
+    except (ScalarConstructionError, ValueError, IndexError, KeyError, AttributeError, TypeError) as e:
         # SafeLoader's scalar constructors raise these for values such as ``!!int abc`` or the date ``2026-13-01``.
         raise EvalsConfigError(f"{config_path}: invalid YAML: cannot parse a value") from e
+    except yaml.YAMLError as e:
+        raise EvalsConfigError(f"{config_path}: invalid YAML: {_yaml_error_text(e)}") from e
 
 
 def _yaml_error_text(exc: yaml.YAMLError) -> str:
@@ -247,6 +251,21 @@ def _validate_config(raw: dict[str, Any], config_path: Path) -> dict[str, Any]:
         raise EvalsConfigError(f"{config_path}: schema_version must be 1")
 
     out: dict[str, Any] = {"schema_version": 1}
+    if "plugin" in raw:
+        plugin_raw = raw["plugin"]
+        if not isinstance(plugin_raw, dict):
+            raise EvalsConfigError(f"{config_path}: plugin must be a mapping")
+        unknown = _unknown_keys(plugin_raw, {"load", "lift_mode"}, config_path, "plugin")
+        if unknown:
+            raise EvalsConfigError(f"{config_path}: unknown plugin key(s): {', '.join(sorted(unknown))}")
+        plugin = {}
+        for key, choices in (
+            ("load", {"wrapper", "native", "auto"}),
+            ("lift_mode", {"effectiveness", "integration", "both", "ladder"}),
+        ):
+            if key in plugin_raw:
+                plugin[key] = _enum(plugin_raw[key], choices, config_path, f"plugin.{key}")
+        out["plugin"] = plugin
     harbor_raw = raw.get("harbor")
     if harbor_raw is not None:
         if not isinstance(harbor_raw, dict):
@@ -257,6 +276,11 @@ def _validate_config(raw: dict[str, Any], config_path: Path) -> dict[str, Any]:
             raise EvalsConfigError(f"{config_path}: unknown harbor key(s): {', '.join(sorted(unknown_harbor))}")
 
         harbor: dict[str, Any] = {}
+        if "trial_retries" in harbor_raw:
+            retries = _int_at_least(harbor_raw["trial_retries"], 0, config_path, "harbor.trial_retries")
+            if retries > 5:
+                raise EvalsConfigError(f"{config_path}: harbor.trial_retries must be between 0 and 5")
+            harbor["trial_retries"] = retries
         if "task_source" in harbor_raw:
             harbor["task_source"] = _enum(
                 harbor_raw["task_source"],
@@ -292,6 +316,8 @@ def _validate_config(raw: dict[str, Any], config_path: Path) -> dict[str, Any]:
             harbor["max_agents"] = _int_at_least(harbor_raw["max_agents"], 1, config_path, "harbor.max_agents")
         if "max_cases" in harbor_raw:
             harbor["max_cases"] = _int_at_least(harbor_raw["max_cases"], 1, config_path, "harbor.max_cases")
+        if "cases" in harbor_raw:
+            harbor["cases"] = _case_patterns(harbor_raw["cases"], config_path)
         if "timeout_multiplier" in harbor_raw:
             harbor["timeout_multiplier"] = _float_greater_than(
                 harbor_raw["timeout_multiplier"],
@@ -349,6 +375,8 @@ def _validate_config(raw: dict[str, Any], config_path: Path) -> dict[str, Any]:
             harbor["price_file"] = _non_empty_string(harbor_raw["price_file"], config_path, "harbor.price_file")
         if "max_cost_usd" in harbor and "price_file" not in harbor:
             raise EvalsConfigError(f"{config_path}: harbor.max_cost_usd requires harbor.price_file")
+        if "cases" in harbor and "max_cases" in harbor:
+            raise EvalsConfigError(f"{config_path}: harbor.cases and harbor.max_cases are mutually exclusive")
 
         out["harbor"] = harbor
 
@@ -814,6 +842,20 @@ def _pre_agent_setup(value: Any, config_path: Path) -> list[str]:
             raise EvalsConfigError(f"{config_path}: {field}[{idx}] must be a non-empty string")
         commands.append(item.strip())
     return commands
+
+
+def _case_patterns(value: Any, config_path: Path) -> list[str]:
+    """Normalize ``harbor.cases`` into non-empty id or glob patterns."""
+    field = "harbor.cases"
+    if not isinstance(value, list):
+        raise EvalsConfigError(f"{config_path}: {field} must be a list")
+    try:
+        patterns = normalize_case_patterns(value)
+    except ValueError as exc:
+        raise EvalsConfigError(f"{config_path}: {field}: {exc}") from exc
+    if patterns is None:
+        raise EvalsConfigError(f"{config_path}: {field} must list at least one case id pattern")
+    return patterns
 
 
 def _string_list(value: Any, config_path: Path, field: str) -> list[str]:

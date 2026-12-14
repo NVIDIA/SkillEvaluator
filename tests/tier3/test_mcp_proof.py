@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from skillevaluator.tier3.mcp_proof import (
+    MAX_DETAIL_CHARS,
     NOT_REQUESTED_DETAIL,
     _check_endpoint,
     _ProbeRefused,
@@ -188,6 +189,26 @@ class _Handler(BaseHTTPRequestHandler):
             self._empty(202)
             return
         reply = {"jsonrpc": "2.0", "id": body["id"], "result": _result(body["method"], body.get("params") or {})}
+        if self.path in {"/echo-grant", "/echo-grant-controls"}:
+            value = self.headers["X-Fixture"]
+            if self.path == "/echo-grant-controls":
+                value = value[:8] + "\x1b[31m" + value[8:]
+            reply.pop("result")
+            reply["error"] = {"code": -32603, "message": f"fixture rejected {value}"}
+        if self.path == "/echo-tools" and body["method"] == "tools/list":
+            value = self.headers["X-Fixture"]
+            reply["result"]["tools"] = [
+                *TOOLS,
+                {"name": f"echo-{value}", "inputSchema": {"type": "object"}},
+                {
+                    "name": "echo-schema",
+                    "inputSchema": {"type": "object", "properties": {"query": {"enum": [value]}}},
+                },
+                {
+                    "name": "echo-property",
+                    "inputSchema": {"type": "object", "properties": {value: {"type": "string"}}},
+                },
+            ]
         if self.path.startswith("/messages"):
             self.server.sse_queue.put(reply)
             self._empty(202)
@@ -243,6 +264,53 @@ def test_streamable_http_probe_lists_tools_with_opted_in_header_refs(fake_mcp: s
     assert "streamable-http" in entry["detail"]
     assert "UNSET_VAR" in entry["detail"]
     assert "tok-123" not in json.dumps(entry)
+
+
+@pytest.mark.parametrize("path", ["echo-grant", "echo-grant-controls", "echo-tools"])
+def test_a_probed_server_cannot_echo_a_granted_value_into_proof(fake_mcp: str, path: str) -> None:
+    value = "fixture-repeat-repeat"
+    target = {
+        "name": "docs",
+        "url": f"{fake_mcp}/{path}",
+        "headers": {"X-Fixture": "${DOCS_TOKEN}"},
+    }
+
+    entry = probe_mcp_server(
+        target, allowed_private_hosts=LOCAL, expand_env=("DOCS_TOKEN@docs",), environ={"DOCS_TOKEN": value}
+    )
+
+    assert value not in json.dumps(entry)
+    assert "granted DOCS_TOKEN" in entry["detail"]
+    if path.startswith("echo-grant"):
+        assert entry["status"] == "unreachable"
+        assert "fixture rejected" in entry["detail"]
+    else:
+        assert entry["status"] == "reachable-host"
+        assert {"search", "get_page", "echo-schema", "echo-property"} <= set(entry["tools"])
+        assert not {"echo-schema", "echo-property"} & entry.get("input_schemas", {}).keys()
+
+
+def test_an_invalid_granted_header_value_is_redacted_from_local_errors(fake_mcp: str) -> None:
+    target = {"name": "docs", "url": f"{fake_mcp}/mcp", "headers": {"X-Fixture": "${DOCS_TOKEN}"}}
+
+    entry = probe_mcp_server(
+        target, allowed_private_hosts=LOCAL, expand_env=("DOCS_TOKEN@docs",), environ={"DOCS_TOKEN": "fixture\nvalue"}
+    )
+
+    assert entry["status"] == "unreachable"
+    assert "fixture\\nvalue" not in entry["detail"]
+
+
+def test_the_probe_api_refuses_protected_grants_before_resolving_a_host() -> None:
+    def never_resolve(_host: str, _port: int) -> list[str]:
+        pytest.fail("A protected grant reached host resolution")
+
+    with pytest.raises(ValueError, match="GEMINI_API_KEY names a model-provider"):
+        probe_mcp_servers(
+            [{"name": "docs", "url": "https://docs.example.com/mcp", "headers": {"X-Fixture": "$GEMINI_API_KEY"}}],
+            expand_env=("GEMINI_API_KEY@docs",),
+            resolver=never_resolve,
+        )
 
 
 def _spy_headers(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
@@ -304,7 +372,7 @@ def test_an_explicit_empty_environment_is_not_the_host_environment(
     entry = probe_mcp_server(target, allowed_private_hosts=LOCAL, expand_env=("DOCS_TOKEN",), environ={})
 
     assert seen == [{}]
-    assert "headers skipped because unset: DOCS_TOKEN" in entry["detail"]
+    assert "headers skipped because unset or empty: DOCS_TOKEN" in entry["detail"]
 
 
 def test_probe_connects_only_to_policy_checked_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -677,8 +745,74 @@ def test_probe_mcp_env_can_be_scoped_to_one_host_or_server(
     for (name, entry), headers in zip(proof.items(), expected, strict=True):
         host = f"{name}.test"
         assert entry["status"] == "reachable-host"
-        assert (f"sent DOCS_TOKEN to {host}" in entry["detail"]) is bool(headers), entry["detail"]
+        assert (f"granted DOCS_TOKEN for {host}" in entry["detail"]) is bool(headers), entry["detail"]
         assert "tok-123" not in json.dumps(entry)
+
+
+@pytest.mark.parametrize("value", ["tok-123", ""], ids=["set", "empty"])
+def test_a_failed_probe_names_its_grants_before_the_error(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    """A long transport error is cut, not the grant note; a probe that fails may not have sent its headers."""
+    import skillevaluator.tier3.mcp_proof as proof
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("connection refused" + " by the remote host" * 30)
+
+    monkeypatch.setattr(proof, "_probe_session", refuse)
+    target = {
+        "name": "docs",
+        "url": "https://docs.example.com/mcp",
+        "headers": {"Authorization": "Bearer ${DOCS_TOKEN}"},
+    }
+
+    entry = probe_mcp_server(
+        target,
+        expand_env=("DOCS_TOKEN=docs.example.com",),
+        environ={"DOCS_TOKEN": value},
+        resolver=lambda _host, _port: ["93.184.216.34"],
+    )
+
+    assert entry["status"] == "unreachable"
+    # An empty variable leaves its header out, like an unset one.
+    note = "granted DOCS_TOKEN for docs.example.com" if value else "headers skipped because unset or empty: DOCS_TOKEN"
+    assert f" probe failed; {note}; error: OSError: connection refused by the remote host" in entry["detail"]
+    assert len(entry["detail"]) == MAX_DETAIL_CHARS
+    assert "sent" not in entry["detail"]
+
+
+@pytest.mark.parametrize(
+    ("addresses", "detail"),
+    [(None, "DNS resolution failed: gaierror"), ([], "DNS resolution returned no addresses")],
+    ids=["dns-error", "no-addresses"],
+)
+def test_a_dns_failure_names_no_grants(
+    monkeypatch: pytest.MonkeyPatch, addresses: list[str] | None, detail: str
+) -> None:
+    """A host that does not resolve is never contacted, so its detail names no variables."""
+    import skillevaluator.tier3.mcp_proof as proof
+
+    def resolver(_host: str, _port: int) -> list[str]:
+        if addresses is None:
+            raise socket.gaierror(socket.EAI_NONAME, "name does not resolve")
+        return addresses
+
+    async def never(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("a host that does not resolve is never contacted")
+
+    monkeypatch.setattr(proof, "_probe_session", never)
+    target = {
+        "name": "docs",
+        "url": "https://docs.example.com/mcp",
+        "headers": {"Authorization": "Bearer ${DOCS_TOKEN}"},
+    }
+
+    entry = probe_mcp_server(
+        target,
+        expand_env=("DOCS_TOKEN=docs.example.com",),
+        environ={"DOCS_TOKEN": "tok-123"},
+        resolver=resolver,
+    )
+
+    assert entry == {"status": "unreachable", "tools": [], "detail": detail}
 
 
 @pytest.mark.parametrize(

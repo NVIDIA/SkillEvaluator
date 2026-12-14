@@ -17,7 +17,7 @@ def _observer(job, *, final=None):
     observer._jobs_dir = job.parent
     observer.logical_trials, observer._rewards, observer.summaries = {}, {job: ([], [])}, {}
     observer.selector_map = {"selected-task": "logical-case"}
-    observer.hooks = SimpleNamespace(trial_censuses={}, trial_init_events={})
+    observer.hooks = SimpleNamespace(trial_censuses={}, trial_init_events={}, stagings={}, decisions={})
     observer.artifacts = TrialTraceArtifacts()
     observer.context = SimpleNamespace(case_spec=lambda _: {}, arm_enabled=lambda _: False, mcp_input_schemas={})
     if final is not None:

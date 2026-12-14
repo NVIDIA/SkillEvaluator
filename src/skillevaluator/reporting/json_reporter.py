@@ -41,6 +41,7 @@ from skillevaluator.reporting.finding_summary import (
     summarize_findings,
     summarize_messages,
 )
+from skillevaluator.reporting.harness_compatibility import harness_compatibility
 from skillevaluator.reporting.run_status import Status, resolve_run_status, result_status
 from skillevaluator.skillspector_diagnostics import sanitize_completeness
 from skillevaluator.skillspector_provenance import sanitize_skillspector_provenance_metadata
@@ -105,6 +106,7 @@ class JSONReporter(ReporterBase):
         expected_skill_name: str | None = None,
         target_path: str | None = None,
         explicit_skill_name: str | None = None,
+        target_kind: str | None = None,
     ) -> None:
         """Initialize JSON reporter.
 
@@ -113,6 +115,7 @@ class JSONReporter(ReporterBase):
             include_timestamp: Whether to include generation timestamp
             expected_skill_name: Publication target name the evidence must bind to
             target_path: Display path or Git remote URL of the validated target
+            target_kind: Whether the local scan target was a file or a directory
             explicit_skill_name: Name of the one skill a single-skill run
                 validated. It names the ``skills`` entry, which is otherwise
                 inferred from finding paths and quality metadata and so falls
@@ -123,6 +126,7 @@ class JSONReporter(ReporterBase):
         self.expected_skill_name = expected_skill_name
         self.target_path = target_path
         self.explicit_skill_name = explicit_skill_name
+        self.target_kind = target_kind
 
     @property
     def name(self) -> str:
@@ -224,6 +228,12 @@ class JSONReporter(ReporterBase):
                 for result, result_summary in zip(results, result_finding_summaries, strict=True)
             ],
         }
+
+        if self.target_kind is not None:
+            data["target_kind"] = self.target_kind
+
+        if compatibility := harness_compatibility(results):
+            data["harness_compatibility"] = compatibility
 
         agent_eval = select_agent_eval_payload(results)
         emitted_agent_eval = _json_safe_agent_eval(agent_eval) if agent_eval else None
@@ -371,6 +381,7 @@ class JSONReporter(ReporterBase):
         if finding_summary is None:
             finding_summary = summarize_findings([result])
         skipped = is_cleanly_skipped(result)
+        reported_scans = result.reported_incomplete_scans
         data: dict[str, Any] = {
             "validator": result.validator_name,
             "description": result.validator_description,
@@ -379,6 +390,7 @@ class JSONReporter(ReporterBase):
             "skipped": skipped,
             "skip_reason": get_skip_reason(result) if skipped else None,
             "incomplete_scans": result.incomplete_scans,
+            **({"reported_incomplete_scans": reported_scans} if reported_scans else {}),
             **({"scanners": result.scanners} if result.scanners else {}),
             "summary": {
                 "files_scanned": result.summary.files_scanned,
@@ -408,8 +420,15 @@ class JSONReporter(ReporterBase):
             },
         }
 
+        if compatibility := harness_compatibility([result]):
+            data["harness_compatibility"] = compatibility
+
         if result.metadata.get("confirmed_failure") is True:
             data["confirmed_failure"] = True
+
+        optional_skip = result.metadata.get("optional_skip")
+        if type(optional_skip) is bool:
+            data["optional_skip"] = optional_skip
 
         for key in (TIER1_REQUIRED_CHECKS_KEY, TIER1_UNSCANNED_PATHS_KEY):
             if key in result.metadata:
@@ -464,6 +483,10 @@ class JSONReporter(ReporterBase):
         qs = result.metadata.get("quality_scores")
         if qs:
             data["quality"] = qs
+        if "quality_scores_all" in result.metadata:
+            data["quality_all"] = result.metadata["quality_scores_all"]
+        if result.metadata.get("quality_unscored"):
+            data["quality_unscored"] = list(result.metadata["quality_unscored"])
 
         # Whether an explicitly requested SkillSpector baseline was applied, so
         # CI can tell an inert baseline from one that matched nothing.
@@ -515,6 +538,18 @@ class JSONReporter(ReporterBase):
         work_limit = result.metadata.get("work_limit")
         if isinstance(work_limit, dict):
             data["work_limit"] = work_limit
+        context_budget = result.metadata.get("plugin_context_budget")
+        if isinstance(context_budget, dict):
+            data["plugin_context_budget"] = context_budget
+        bundled_skill = result.metadata.get("bundled_skill")
+        if isinstance(bundled_skill, str):
+            data["bundled_skill"] = bundled_skill
+        catalog_target = result.metadata.get("plugin_catalog_target")
+        if isinstance(catalog_target, dict):
+            data["plugin_catalog_target"] = catalog_target
+        source_stage = result.metadata.get("bundle_source_stage")
+        if isinstance(source_stage, str):
+            data["bundle_source_stage"] = source_stage
 
         return data
 

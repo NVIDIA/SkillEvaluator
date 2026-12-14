@@ -188,6 +188,67 @@ def test_reconstruct_log_and_unknown_agent():
     assert doc["candidates"][0]["observed"]["tool_calls"] == []
 
 
+@pytest.mark.parametrize(
+    ("server", "label"),
+    [("docs", "mcp__docs__lookup"), ("project__docs", "mcp__project__docs__lookup")],
+)
+def test_codex_mcp_candidates_use_qualified_tool_labels(server, label):
+    event = {
+        "type": "item.completed",
+        "item": {
+            "type": "mcp_tool_call",
+            "id": "mcp-1",
+            "server": server,
+            "tool": "lookup",
+            "arguments": {"query": "requirements"},
+            "result": {"content": [{"type": "text", "text": "recorded result"}]},
+            "status": "completed",
+        },
+    }
+    doc, _ = build_candidates(
+        json.dumps(session(agent="codex", agent_log=json.dumps(event))).encode(), "export", "sample"
+    )
+
+    observed = doc["candidates"][0]["observed"]
+    assert observed["trajectory_source"] == "codex log"
+    assert observed["tool_calls"] == [f'{label}: {{"query": "requirements"}}']
+
+
+@pytest.mark.parametrize("server_length", [234, 235, 243, 1024])
+def test_codex_mcp_candidate_output_keeps_tools_visible_with_long_servers(workspace, server_length):
+    skill, export, review = workspace
+    server = "project__" + "x" * (server_length - len("project__"))
+    tools = ["lookup", "summarize"]
+    events = [
+        {
+            "type": "item.completed",
+            "item": {
+                "type": "mcp_tool_call",
+                "id": f"mcp-{index}",
+                "server": server,
+                "tool": tool,
+                "arguments": {"query": "requirements"},
+                "result": {"content": [{"type": "text", "text": "recorded result"}]},
+                "status": "completed",
+            },
+        }
+        for index, tool in enumerate(tools)
+    ]
+    write_export(export, [session(agent="codex", agent_log="\n".join(map(json.dumps, events)))])
+
+    result = CliRunner().invoke(cli, ["tier3", "import-traces", str(skill), str(export), "-o", str(review)])
+
+    assert result.exit_code == 0, result.output
+    observed = json.loads((review / "candidates.json").read_text())["candidates"][0]["observed"]
+    assert observed["trajectory_source"] == "codex log"
+    summaries = observed["tool_calls"]
+    assert len(summaries) == len(set(summaries)) == 2
+    for tool, summary in zip(tools, summaries, strict=True):
+        assert len(summary) <= 250
+        assert summary.startswith("mcp__")
+        assert summary.split(": ", 1)[0].endswith(f"__{tool}")
+
+
 def test_prompt_recovered_from_trajectory():
     doc, _ = build_candidates(
         json.dumps(
@@ -342,6 +403,53 @@ def test_append_fixtures_validation_adapter_and_idempotency(workspace):
     target.write_text(json.dumps({"skill_name": "sample", "evals": entries}))
     with pytest.raises(ValueError, match="collision"):
         accept_traces(skill, review)
+
+
+@pytest.mark.parametrize("invalid", ["blank prompt", "invalid existing case", "unparsable existing case"])
+def test_accept_writes_nothing_when_validation_fails(workspace, invalid):
+    skill, _, review = workspace
+    doc = reviewed(workspace, files=[{"path": "input.txt", "content": "Safe fixture"}])
+    target = skill / "evals/evals.json"
+    if invalid == "blank prompt":
+        doc["candidates"][0]["prompt"] = " "
+        save_review(review, doc)
+    else:
+        target.parent.mkdir()
+        case = {"assertions": "x"} if invalid == "invalid existing case" else {"expected_script": 5}
+        target.write_text(json.dumps({"skill_name": "sample", "evals": [{"id": "a", "prompt": "Q", **case}]}))
+    before = target.read_bytes() if target.exists() else None
+    for args in ([], [], ["--dry-run"]):  # an identical retry fails the same way
+        result = CliRunner().invoke(cli, ["tier3", "accept-traces", str(skill), str(review), *args])
+        assert result.exit_code == 1, result.output
+        assert "no files were written" in result.output
+        if invalid == "unparsable existing case":  # the parse error names the user's file, not the staging copy
+            assert f"path={str(target)!r}, status='error', message='Cannot parse dataset" in result.output
+    assert not (skill / "evals/trace-files").exists()
+    assert (target.read_bytes() if target.exists() else None) == before
+
+
+def test_accept_retry_reports_an_accepted_case_that_fails_validation(workspace):
+    skill, _, review = workspace
+    doc = reviewed(workspace)
+    (skill / "scripts").mkdir()
+    (skill / "scripts/check_manifest.py").write_text("")
+    doc["candidates"][0]["review"]["assertions"] = ["The agent ran check_manifest.py"]
+    save_review(review, doc)
+    accept = ["tier3", "accept-traces", str(skill), str(review)]
+    result = CliRunner().invoke(cli, accept)
+    assert result.exit_code == 0, result.output
+    assert "ran check_manifest.py" in result.output  # validated against the skill's scripts/, not the staging folder
+    target = skill / "evals/evals.json"
+    dataset = json.loads(target.read_text())
+    dataset["evals"][0]["prompt"] = " "
+    target.write_text(json.dumps(dataset))
+    result = CliRunner().invoke(cli, accept)
+    assert result.exit_code == 1, result.output
+    assert "already present: 1" in result.output
+    assert "prompt must be a non-empty string." in result.output
+    doc["candidates"][0]["review"]["decision"] = "reject"
+    save_review(review, doc)
+    assert CliRunner().invoke(cli, accept).exit_code == 0  # a run that only skips stays quiet
 
 
 @pytest.mark.parametrize("extension", ["json", "yaml"])

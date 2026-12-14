@@ -35,6 +35,7 @@ in :mod:`skillevaluator.tier3.harbor.native_agents`.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 import re
@@ -67,7 +68,7 @@ from skillevaluator.tier3.toml_utils import toml_quote
 from skillevaluator.utils.secure_fs import SecurePathError, read_bounded, stat_is_link_or_reparse
 from skillevaluator.utils.structured_data import StructuredDataError, load_bounded_json, load_bounded_yaml
 
-#: Private loading modes; no public option exposes them yet.
+#: Loading modes, selected with ``--plugin-load`` (or an authored ``plugin.load``).
 PLUGIN_LOAD_CHOICES = ("wrapper", "native", "auto")
 #: Evidence strength of a component row: staged < loaded (harness-confirmed) < exercised.
 COVERAGE_STATE_RANK: dict[str, int] = {"staged": 1, "loaded": 2, "exercised": 3}
@@ -95,6 +96,8 @@ WRAPPER_COMPONENTS: dict[str, str] = {
 MAX_HOOK_EVENTS = 64
 MAX_HOOK_GROUPS = 64
 MAX_HOOK_HANDLERS = 256
+# The POSIX census logger strips control bytes and keeps at most 256 bytes.
+_HOOK_CENSUS_ID_BYTES = 256
 MAX_CENSUS_BYTES = 256 * 1024
 MAX_CENSUS_ENTRIES = 512
 MAX_CENSUS_TEXT = 300
@@ -367,6 +370,15 @@ def hook_id(source: str, event: str, group_index: int, handler_index: int) -> st
     Matches the Tier 1 ``hook_risk`` rows, so census rows join to them.
     """
     return f"{source}#{event}[{group_index}].hooks[{handler_index}]"
+
+
+def _hook_census_id(source: str, event: str, group_index: int, handler_index: int) -> str:
+    """Use an ID the logger can emit without changing or conflating it."""
+    identifier = hook_id(source, event, group_index, handler_index)
+    encoded = identifier.encode("utf-8", errors="surrogatepass")
+    if len(encoded) <= _HOOK_CENSUS_ID_BYTES and identifier.isprintable():
+        return identifier
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 def iter_hook_handlers(config: Any) -> Iterator[tuple[str, int, Any, int, Any]]:
@@ -644,7 +656,7 @@ def wrap_hook_sources(sources: Sequence[NativeHookSource], *, plugin_root: Path 
                 rebuilt[key] = fields | {"hooks": []}
                 targets[key] = staged_event
                 order.append(key)
-            identifier = hook_id(source.name, event, group_index, handler_index)
+            identifier = _hook_census_id(source.name, event, group_index, handler_index)
             wrapped = wrap_hook_handler(handler, hook_id_value=identifier, event=staged_event)
             if wrapped is not handler:
                 ids.append((source.name, staged_event, identifier))
@@ -711,7 +723,7 @@ def _wrapped_frontmatter_hooks(hook: NativeHookSource, ids: list[tuple[str, str,
                     break
                 emitted += 1
                 rooted = _claude_root_vars(handler, foreign_root) if foreign_root is not None else handler
-                identifier = hook_id(hook.name, str(event), group_index, handler_index)
+                identifier = _hook_census_id(hook.name, str(event), group_index, handler_index)
                 wrapped = wrap_hook_handler(rooted, hook_id_value=identifier, event=str(event))
                 if wrapped is not rooted:
                     ids.append((hook.name, str(event), identifier))
@@ -2151,8 +2163,57 @@ class HermesAdapter(HarnessAdapter):
         return self._finish(bundle, source, setup_lines=setup_lines, checks=checks)
 
 
+class PiAdapter(HarnessAdapter):
+    """pi: native skills in $HOME/.agents/skills; rules stay in the wrapper skill; MCP plugin components staged by the agent.
+
+    Harbor's pi agent copies the task skills directory to ``$HOME/.agents/skills``,
+    which pi reads natively, so member skills are labeled ``native`` with a census
+    check. pi has no native plugin path for rules, so the rules keep the generated
+    wrapper skill. Plugin MCP servers ride Harbor's task list, and the pinned pi
+    wrapper stages them into pi's config-dir mcp.json, so they are labeled
+    ``native`` with a census check on the staged file.
+    """
+
+    agent = "pi"
+    adapter_id = "pi-agents-home"
+    description = (
+        "member skills in $HOME/.agents/skills (pi reads that directory natively, and Harbor's pi agent "
+        "copies the task skills there); the rules stay in the generated wrapper skill; MCP plugin "
+        "components are staged by the agent into pi's config-dir mcp.json"
+    )
+    components: ClassVar[Mapping[str, str]] = {"skill": "native", "rule": "wrapper", "mcp": "native"}
+    stage_wrapper_skill = True
+    plugin_mcp_via_task = True
+
+    def build(self, source: NativePluginSource) -> NativeBundle:
+        bundle = self._base_bundle()
+        checks = [
+            CensusCheck(
+                "skill",
+                name,
+                "file",
+                f"$HOME/.agents/skills/{name}/SKILL.md",
+                label="pi $HOME/.agents/skills listing",
+            )
+            for name in _skill_names(source)
+        ]
+        checks.extend(
+            CensusCheck(
+                "mcp",
+                server["name"],
+                "contains",
+                "/tmp/harbor-pi-agent/mcp.json",
+                needle=json.dumps(str(server["name"])) + ":",
+                label="pi config-dir mcp.json server entry",
+            )
+            for server in _redacted_servers(source)
+        )
+        return self._finish(bundle, source, setup_lines=[], checks=checks)
+
+
 HARNESS_ADAPTERS: dict[str, HarnessAdapter] = {
-    adapter.agent: adapter for adapter in (ClaudeCodeAdapter(), CodexAdapter(), OpenCodeAdapter(), HermesAdapter())
+    adapter.agent: adapter
+    for adapter in (ClaudeCodeAdapter(), CodexAdapter(), OpenCodeAdapter(), HermesAdapter(), PiAdapter())
 }
 
 
@@ -2306,6 +2367,10 @@ NATIVE_AGENT_IMPORT_PATHS: dict[tuple[str, str | None], str] = {
         "hermes",
         "skillevaluator.tier3.harbor.hermes_agent:SkillEvaluatorHermes",
     ): f"{_NATIVE_AGENTS}:NativeNvidiaBuildHermes",
+    (
+        "pi",
+        "skillevaluator.tier3.harbor.pi_agent:SkillEvaluatorPi",
+    ): f"{_NATIVE_AGENTS}:NativePi",
 }
 
 

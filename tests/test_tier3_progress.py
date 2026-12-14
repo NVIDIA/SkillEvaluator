@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import importlib
 import io
@@ -2082,6 +2083,256 @@ def test_late_notice_starts_a_line_when_the_stream_sent_a_cut_refused_frame(
     assert output.endswith(f"\n{_LATE_STOP_NOTICE}\n")
 
 
+class _WouldBlockPipe(io.RawIOBase):
+    """A pipe another process made non-blocking, such as standard error piped to a slow reader."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.received = bytearray()
+        # While set, the reader is behind and every write would block.
+        self.full = False
+        # Refuses the first write that carries each of these, in order.
+        self.refuse_once: list[bytes] = []
+
+    def writable(self) -> bool:
+        return True
+
+    def isatty(self) -> bool:
+        return False
+
+    def write(self, data: Any) -> int | None:
+        chunk = bytes(data)
+        if self.full:
+            # What a raw write returns for EAGAIN.
+            return None
+        if self.refuse_once and self.refuse_once[0] in chunk:
+            self.refuse_once.pop(0)
+            return None
+        self.received += chunk
+        return len(chunk)
+
+
+def _stderr_shaped(raw: io.RawIOBase) -> io.TextIOWrapper:
+    # Standard error as the CLI passes it: its buffer keeps what the reader
+    # refused and sends it with the next write. The buffer size is that of
+    # Python 3.12 and 3.13, set so that the test does not depend on the
+    # Python version's default.
+    return io.TextIOWrapper(
+        io.BufferedWriter(raw, buffer_size=8192), encoding="utf-8", newline="\n", line_buffering=True
+    )
+
+
+def _bottom_right_corner(console: Any) -> str:
+    # The progress table's box is ROUNDED, but Rich draws it SQUARE on a
+    # legacy Windows console, so its last line ends with "┘" there.
+    from rich import box
+
+    return box.ROUNDED.substitute(console.options).bottom_right
+
+
+@pytest.mark.parametrize(
+    "stream_kind",
+    ["text-stream", "stderr-shaped-pipe", "pipe-full-at-close"],
+    ids=["text-stream", "stderr-shaped-pipe", "pipe-full-when-the-run-ends"],
+)
+def test_forced_rich_progress_on_a_stream_that_is_not_a_terminal_ends_the_final_frame_line(
+    monkeypatch: pytest.MonkeyPatch,
+    stream_kind: str,
+) -> None:
+    progress = _progress_module()
+    # --progress rich with standard error piped to a file or another program.
+    # Nothing in the environment makes Rich treat that stream as a terminal.
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.delenv("TTY_COMPATIBLE", raising=False)
+    pipe = _WouldBlockPipe()
+    stream = io.StringIO() if stream_kind == "text-stream" else _stderr_shaped(pipe)
+    rich_reporter = progress.create_progress_reporter("rich", stream=stream, refresh_interval=60)
+    assert isinstance(rich_reporter, progress.RichProgressReporter)
+    assert rich_reporter._console.is_terminal is False
+    reporter = progress.safe_progress_reporter(rich_reporter)
+    reporter.start(_plan(progress))
+    reporter.emit(progress.ProgressEvent(stage="agent:codex", state="running", detail="evaluating"))
+    reporter.emit(progress.ProgressEvent(stage="agent:codex", state="complete", detail="agent finished"))
+    # The reader can be behind when the run ends. The stream then keeps the
+    # final frame and sends it with the next write.
+    pipe.full = stream_kind == "pipe-full-at-close"
+    reporter.close()
+    pipe.full = False
+    # The caller prints its results after the progress view.
+    stream.write("Result: pass\n")
+    stream.flush()
+    output = stream.getvalue() if isinstance(stream, io.StringIO) else pipe.received.decode("utf-8")
+
+    # Off a terminal, Live draws the frame once, as it stops. Its last line
+    # ends there, once, so the next line is neither joined to the frame's
+    # bottom border nor left after a blank line.
+    corner = _bottom_right_corner(rich_reporter._console)
+    assert output.count(corner) == 1
+    assert output.endswith(f"{corner}\nResult: pass\n")
+
+
+@pytest.mark.parametrize(
+    ("pipe_state", "notice"),
+    [
+        # The pipe refuses the changed plan line, then takes Live's stop and
+        # the notice under the frame.
+        ("plan-line-refused", _STOP_NOTICE),
+        # It also refuses the notice. The stream keeps the notice and sends it
+        # when the run ends, in place of the late one.
+        ("plan-line-and-notice-refused", _STOP_NOTICE),
+        # It is full from the changed plan line until the run ends. The stream
+        # keeps Live's stop, and the late notice follows it.
+        ("full-until-the-run-ends", _LATE_STOP_NOTICE),
+    ],
+    ids=["plan-line-refused", "plan-line-and-notice-refused", "full-until-the-run-ends"],
+)
+def test_forced_rich_stop_notice_on_a_pipe_starts_a_line_below_the_frame(
+    pipe_state: str,
+    notice: str,
+) -> None:
+    from rich.console import Console
+
+    progress = _progress_module()
+    pipe = _WouldBlockPipe()
+    stream = _stderr_shaped(pipe)
+    rich_reporter = progress.RichProgressReporter(stream=stream, refresh_interval=60)
+    rich_reporter._console = Console(
+        file=stream,
+        force_terminal=False,
+        legacy_windows=False,
+        width=120,
+        color_system=None,
+    )
+    reporter = progress.safe_progress_reporter(rich_reporter)
+    reporter.start(_plan(progress))
+    reporter.emit(progress.ProgressEvent(stage="agent:codex", state="running", detail="evaluating"))
+    # Off a terminal, Live draws nothing while the run goes on, so the first
+    # write that can fail is a plan line that changed.
+    if pipe_state == "full-until-the-run-ends":
+        pipe.full = True
+    else:
+        pipe.refuse_once = [b"Run plan: Tasks 3"]
+        if pipe_state == "plan-line-and-notice-refused":
+            pipe.refuse_once.append(_STOP_NOTICE.encode("utf-8"))
+    reporter.start(dataclasses.replace(_plan(progress), task_count=3))
+    assert reporter.is_active is False
+    reporter.close()
+    # The pipe takes whatever the stream still holds once the run is over.
+    pipe.full = False
+    stream.flush()
+    output = pipe.received.decode("utf-8")
+
+    # Live drew its frame once, as it stopped, and one stop notice is a line
+    # of its own under it instead of joining the frame's bottom border.
+    assert output.count("Tier 3 progress display stopped after a drawing error") == 1
+    assert output.endswith(f"╯\n{notice}\n")
+    assert pipe.refuse_once == []
+
+
+@pytest.mark.parametrize("term", ["xterm-256color", "dumb"], ids=["terminal", "dumb-terminal"])
+def test_rich_progress_on_a_terminal_still_ends_the_final_frame_line_once(
+    monkeypatch: pytest.MonkeyPatch,
+    term: str,
+) -> None:
+    from rich.console import Console
+
+    progress = _progress_module()
+    monkeypatch.setenv("TERM", term)
+    stream = _TTYBuffer()
+    rich_reporter = progress.RichProgressReporter(stream=stream, refresh_interval=60)
+    rich_reporter._console = Console(
+        file=stream,
+        force_terminal=True,
+        legacy_windows=False,
+        width=120,
+        color_system=None,
+    )
+    assert rich_reporter._console.is_dumb_terminal is (term == "dumb")
+    rich_reporter.start(_plan(progress))
+    rich_reporter.emit(progress.ProgressEvent(stage="agent:codex", state="running", detail="evaluating"))
+    rich_reporter.emit(progress.ProgressEvent(stage="agent:codex", state="complete", detail="agent finished"))
+    rich_reporter.close()
+    stream.write("Result: pass\n")
+
+    # On a terminal, a dumb one included, Live ends the frame's last line
+    # itself when it stops, then shows the cursor where the terminal takes
+    # cursor writes. No second line end follows.
+    show_cursor = "" if term == "dumb" else "\x1b[?25h"
+    assert stream.getvalue().endswith(f"╯\n{show_cursor}Result: pass\n")
+
+
+@pytest.mark.parametrize(
+    "stream_kind",
+    ["text-stream", "stderr-shaped-pipe", "plan-line-refused"],
+    ids=["text-stream", "stderr-shaped-pipe", "pipe-refuses-the-changed-plan-line"],
+)
+def test_forced_rich_progress_on_an_interactive_pipe_draws_only_the_final_frame(
+    monkeypatch: pytest.MonkeyPatch,
+    stream_kind: str,
+) -> None:
+    progress = _progress_module()
+    # --progress rich with standard error piped, and TTY_INTERACTIVE=1, which
+    # asks Rich for live updates although the stream is not a terminal.
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.delenv("TTY_COMPATIBLE", raising=False)
+    monkeypatch.setenv("TTY_INTERACTIVE", "1")
+    pipe = _WouldBlockPipe()
+    stream = io.StringIO() if stream_kind == "text-stream" else _stderr_shaped(pipe)
+    rich_reporter = progress.create_progress_reporter("rich", stream=stream, refresh_interval=60)
+    assert isinstance(rich_reporter, progress.RichProgressReporter)
+    assert rich_reporter._console.is_terminal is False
+    reporter = progress.safe_progress_reporter(rich_reporter)
+    reporter.start(_plan(progress))
+    reporter.emit(progress.ProgressEvent(stage="agent:codex", state="running", detail="evaluating"))
+    if stream_kind == "plan-line-refused":
+        pipe.refuse_once = [b"Run plan: Tasks 3"]
+    # A plan line that changes during the run is printed while Live runs.
+    reporter.start(dataclasses.replace(_plan(progress), task_count=3))
+    reporter.emit(progress.ProgressEvent(stage="agent:codex", state="complete", detail="agent finished"))
+    reporter.close()
+    stream.write("Result: pass\n")
+    stream.flush()
+    output = stream.getvalue() if isinstance(stream, io.StringIO) else pipe.received.decode("utf-8")
+
+    # Off a terminal the frames drawn under printed lines could not be erased,
+    # so none is drawn: Live draws its frame once, as it stops. The changed
+    # plan line is a line of its own above it, and the frame's last line ends
+    # once before the next output.
+    corner = _bottom_right_corner(rich_reporter._console)
+    assert output.count(corner) == 1
+    assert "\nRun plan: Tasks 3 · " in output
+    if stream_kind == "plan-line-refused":
+        assert output.count("Tier 3 progress display stopped after a drawing error") == 1
+        assert output.endswith(f"{corner}\n{_STOP_NOTICE}\nResult: pass\n")
+    else:
+        assert output.endswith(f"{corner}\nResult: pass\n")
+
+
+@pytest.mark.parametrize(
+    ("tty_interactive", "interactive"),
+    [(None, True), ("1", True), ("0", False)],
+    ids=["default", "tty-interactive-1", "tty-interactive-0"],
+)
+def test_rich_progress_on_a_terminal_keeps_rich_interactive_setting(
+    monkeypatch: pytest.MonkeyPatch,
+    tty_interactive: str | None,
+    interactive: bool,
+) -> None:
+    progress = _progress_module()
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.delenv("TTY_COMPATIBLE", raising=False)
+    if tty_interactive is not None:
+        monkeypatch.setenv("TTY_INTERACTIVE", tty_interactive)
+    rich_reporter = progress.create_progress_reporter("rich", stream=_TTYBuffer(), refresh_interval=60)
+
+    # Only a stream that is not a terminal is kept from redrawing in place. On
+    # a terminal Live still redraws the frame unless TTY_INTERACTIVE=0 says not
+    # to.
+    assert rich_reporter._console.is_terminal is True
+    assert rich_reporter._console.is_interactive is interactive
+
+
 def test_changelog_says_a_stream_can_still_send_refused_output_later() -> None:
     # close() drops only the view's own copy of what the terminal refused. A
     # stream shaped like standard error keeps its copy and sends it with its
@@ -2133,7 +2384,7 @@ def test_live_evaluation_docs_say_a_stream_can_still_send_refused_output_later()
     # tied to the drawing failure described just before it: after a failure
     # there is no final table.
     lead = "In a terminal, `--progress auto` uses the `rich` view"
-    guide = (Path(__file__).resolve().parents[1] / "docs" / "tier3-live-evaluation.mdx").read_text(encoding="utf-8")
+    guide = (Path(__file__).resolve().parents[1] / "docs" / "tier3-run-reference.mdx").read_text(encoding="utf-8")
     blocks = [" ".join(block.split()) for block in guide.split("\n\n")]
     paragraphs = [block for block in blocks if block.startswith(lead)]
 
@@ -3563,8 +3814,10 @@ def test_auto_with_native_only_custom_grading_skips_the_standard_judge_probe(
     monkeypatch.setattr(runner, "find_evals_file", lambda _path: None)
 
     def emit_native(_skill, output: Path, **_kwargs):
-        output.mkdir(parents=True, exist_ok=True)
-        return [output / "case-1"]
+        staged_task = output / "case-1"
+        staged_task.mkdir(parents=True)
+        (staged_task / "task.toml").write_bytes((native_task / "task.toml").read_bytes())
+        return [staged_task]
 
     monkeypatch.setattr(runner, "stage_native_harbor_tasks", emit_native)
 
@@ -3865,6 +4118,23 @@ def test_runner_returns_structured_error_and_cleans_partial_snapshot_on_enospc(
     assert ("configuration", "failed") in transitions
     assert transitions[-1] == ("run-finished", "failed")
     assert transitions.count(("run-finished", "failed")) == 1
+
+
+def test_ordinary_harbor_warns_about_plugin_only_config(tmp_path, monkeypatch, caplog) -> None:
+    from skillevaluator.tier3.evals_config import load_evals_config
+
+    runner, skill = _stub_runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "load_evals_config", load_evals_config)
+    (skill / "evals" / "config.yml").write_text(
+        "schema_version: 1\nharbor:\n  trial_retries: 2\nplugin:\n  load: native\n  lift_mode: integration\n",
+        encoding="utf-8",
+    )
+
+    runner.run_harbor_eval(skill, ["codex"])
+
+    assert "Only prepared plugin runs use these settings" in caplog.text
+    for name in ("harbor.trial_retries", "plugin.load", "plugin.lift_mode"):
+        assert name in caplog.text
 
 
 @pytest.mark.parametrize("kind", ["symlink", "hardlink"])
@@ -4843,16 +5113,26 @@ class _RepeatedInterruptReporter(_RecordingReporter):
             raise KeyboardInterrupt
 
 
+@pytest.mark.parametrize("cancellation_kind", ["clean", "harbor", "budget"])
 def test_second_interrupt_forces_running_agents_to_stop(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    cancellation_kind: str,
 ) -> None:
+    from skillevaluator.tier3.harbor.run_budget import BudgetCancelledError
+
     observed: list[tuple[bool, bool]] = []
+    cleanup_detail = "Harbor process-tree cleanup also failed: taskkill wait interrupted by forced cancellation"
 
     def run_agent(**kwargs: Any) -> list[str]:
         cancellation = kwargs["cancellation"]
         # A running Harbor job stays in its cleanup grace until it is forced.
         observed.append((cancellation.requested.wait(10), cancellation.forced.wait(10)))
+        if cancellation_kind != "clean":
+            error_type = BudgetCancelledError if cancellation_kind == "budget" else runner._HarborRunCancelledError
+            cancelled = error_type("Harbor job stopped")
+            cancelled.add_note(cleanup_detail)
+            raise cancelled
         return []
 
     runner, skill = _stub_runner(monkeypatch, tmp_path, run_agent=run_agent)
@@ -4873,7 +5153,8 @@ def test_second_interrupt_forces_running_agents_to_stop(
     assert stopping[-1] == runner._HARBOR_RUN_STOPPING_DETAIL
     assert stopping[-1].startswith("2nd Ctrl+C skips wait; stopping Harbor jobs")
     assert stopping[-1].endswith("up to 30s of environment cleanup")
-    assert ("agent:codex", "failed", "interrupted before completion") in events
+    expected_detail = "interrupted before completion" if cancellation_kind == "clean" else cleanup_detail
+    assert ("agent:codex", "failed", expected_detail) in events
     assert events[-1] == ("run-finished", "failed", "Tier 3 evaluation interrupted")
 
 
@@ -5054,6 +5335,9 @@ def test_runner_emits_truthful_stages_plan_and_per_agent_state(
         return []
 
     monkeypatch.setattr(runner, "_run_agent_pair", _run_agent)
+    real_wait = runner.wait
+    # The loop wakes only after both agents ran and finished, in one wait: it must still report them in that order.
+    monkeypatch.setattr(runner, "wait", lambda pending, **_kwargs: real_wait(pending, timeout=30))
     monkeypatch.setattr(
         runner,
         "collect_harbor_results",
@@ -5122,9 +5406,6 @@ def test_runner_emits_truthful_stages_plan_and_per_agent_state(
         ("report", "complete"),
         ("run-finished", "complete"),
     ]
-    assert transitions.index(("environment-preflight", "complete")) > transitions.index(
-        ("environment-preflight", "running")
-    )
     assert operations == [
         "environment-preflight",
         "emit-with",

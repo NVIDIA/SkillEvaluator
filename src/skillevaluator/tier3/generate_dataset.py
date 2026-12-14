@@ -23,7 +23,7 @@ generate_one_case/autopilot generation retains its skill-grounded contract.
 
 Context fed to LLM (cumulative — each layer adds more grounding):
   Layer 1: SKILL.md name + description + script filenames (always)
-  Layer 2: Full SKILL.md body up to 4000 chars (always)
+  Layer 2: SKILL.md, frontmatter included, up to SKILL_EVAL_DATASET_SKILL_MD_BUDGET characters (default 4000)
   Layer 3: evals/EVAL.md developer guidance (if present, or via --prompt)
   Layer 4: Real agent trajectory from Harbor (if --refine)
 
@@ -45,6 +45,7 @@ Agent-refined mode (--refine):
 """
 
 import argparse
+import ast
 import asyncio
 import hashlib
 import json
@@ -53,19 +54,20 @@ import re
 import secrets
 import stat
 import sys
+import unicodedata
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from skillevaluator.constants import EXECUTABLE_SKILL_DIRS
 from skillevaluator.evaluation.results import DatasetGenerationError, DatasetGenerationResult
 from skillevaluator.tier3 import evals_spec
+from skillevaluator.tier3.case_ids import validate_case_ids
 from skillevaluator.tier3.dataset_utils import load_dataset_entries, normalize_dataset_entries
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_has_text, atif_content_text
 from skillevaluator.tier3.eval_core.optional_reference import normalize_expected_behaviors, normalize_optional_reference
+from skillevaluator.utils.structured_data import StructuredDataLimitError, StructuredDataSyntaxError, load_bounded_yaml
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN
 
 # Output budget for generation and refinement; OpenAI reasoning models get the
@@ -77,6 +79,7 @@ _INTERACTIVE_RE = re.compile(
     re.IGNORECASE,
 )
 _FINAL_RESPONSE_BEHAVIOR = "The agent's final response directly addresses the user's request"
+_ROUTING_FIELDS = ("expected_skill", "expected_script", "acceptable_skills", "acceptable_alternates")
 
 
 def _to_agentskills_dataset(
@@ -85,6 +88,7 @@ def _to_agentskills_dataset(
     generation: dict[str, Any] | None = None,
     *,
     preserve_authored_metadata: bool = False,
+    preserve_authored_trigger: bool = False,
 ) -> dict[str, Any]:
     """Convert SkillEvaluator's runtime case shape to the preferred agentskills.io file shape."""
     evals: list[dict[str, Any]] = []
@@ -110,14 +114,11 @@ def _to_agentskills_dataset(
         # SkillEvaluator-specific fields remain as optional metadata so existing scoring
         # keeps route/script expectations while the authored shape matches
         # agentskills.io.
-        for key in (
-            "expected_skill",
-            "expected_script",
-            "acceptable_skills",
-            "acceptable_alternates",
-        ):
+        for key in _ROUTING_FIELDS:
             if key in case:
                 entry[key] = case[key]
+        if preserve_authored_trigger and "should_trigger" in case:
+            entry["should_trigger"] = case["should_trigger"]
         if isinstance(case.get("review"), dict):
             entry["review"] = case["review"]
         evals.append(entry)
@@ -133,6 +134,61 @@ def _has_substantive_guidance(text: str) -> bool:
     content = re.sub(r"(?m)^.*\n[ \t]*(?:={3,}|-{3,})[ \t]*$", "", content)
     content = re.sub(r"(?m)^[ \t]*#{1,6}(?:[ \t]+.*)?$", "", content)
     return bool(re.search(r"\w", content))
+
+
+# Characters of SKILL.md, frontmatter included, that the LLM generation prompt carries.
+SKILL_MD_BUDGET_ENV = "SKILL_EVAL_DATASET_SKILL_MD_BUDGET"
+_DEFAULT_SKILL_MD_BUDGET = 4000
+_MAX_SKILL_MD_BUDGET = 1_000_000
+
+
+def _skill_md_budget() -> int:
+    """Return the SKILL.md character budget for the generation prompt; an unusable setting is an error."""
+    raw = os.environ.get(SKILL_MD_BUDGET_ENV, "").strip()
+    if not raw:
+        return _DEFAULT_SKILL_MD_BUDGET
+    try:
+        budget = int(raw) if raw.isascii() and raw.isdigit() else 0
+    except ValueError:  # more digits than int() converts
+        budget = 0
+    if not 1 <= budget <= _MAX_SKILL_MD_BUDGET:
+        raise DatasetGenerationError(
+            f"{SKILL_MD_BUDGET_ENV} must be a whole number of characters from 1 to {_MAX_SKILL_MD_BUDGET}"
+        )
+    return budget
+
+
+def _skill_md_notice(chars_used: int, chars_total: int) -> str:
+    return (
+        f"Generation uses the first {chars_used:,} of {chars_total:,} characters of SKILL.md; "
+        f"set {SKILL_MD_BUDGET_ENV} to change the limit."
+    )
+
+
+def skill_md_truncation_notice(skill_path: Path) -> str | None:
+    """Return the notice for a SKILL.md that LLM generation cuts, or ``None`` when all of it is sent.
+
+    For callers that report generation themselves and keep the generator quiet.
+    Raises ``DatasetGenerationError`` for an unusable budget setting.
+    """
+    budget = _skill_md_budget()
+    try:
+        chars_total = len((skill_path / "SKILL.md").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError):
+        return None  # Generation reports a SKILL.md it cannot read.
+    return _skill_md_notice(budget, chars_total) if chars_total > budget else None
+
+
+def _skill_md_for_prompt(skill: dict[str, Any], *, announce: bool) -> str:
+    """Return the part of SKILL.md the generation prompt carries, recording a cut for the dataset."""
+    content = skill.get("content", "")
+    budget = _skill_md_budget()
+    if len(content) <= budget:
+        return content
+    skill["_generation_skill_md_truncated"] = {"chars_used": budget, "chars_total": len(content)}
+    if announce:
+        print(f"  Note: {_skill_md_notice(budget, len(content))}")
+    return content[:budget]
 
 
 def _parse_skill(skill_path: Path, prompt_file: str | None = None) -> dict[str, Any]:
@@ -158,9 +214,13 @@ def _parse_skill(skill_path: Path, prompt_file: str | None = None) -> dict[str, 
     fm_match = FRONTMATTER_PATTERN.match(content)
     if fm_match:
         try:
-            frontmatter = yaml.safe_load(fm_match.group(1))
-        except yaml.YAMLError:
+            # Bounded like Tier 2: ``str()`` below would expand nested aliases without limit.
+            frontmatter = load_bounded_yaml(fm_match.group(1), last_key_wins=True)
+        except StructuredDataSyntaxError:
             frontmatter = None
+        except StructuredDataLimitError as exc:
+            # A ValueError subclass, so callers that already handle ValueError are unchanged.
+            raise StructuredDataLimitError(f"Manifest structured-data complexity limit exceeded: {skill_md}") from exc
         if isinstance(frontmatter, dict):
             if frontmatter.get("name"):
                 name = str(frontmatter["name"]).strip()
@@ -168,14 +228,14 @@ def _parse_skill(skill_path: Path, prompt_file: str | None = None) -> dict[str, 
                 description = str(frontmatter["description"]).strip()
 
     # Find scripts in scripts/ (historical) and tools/ (agentskills.io)
-    seen_scripts: set[str] = set()
+    script_paths: dict[str, Path] = {}
     for dirname in EXECUTABLE_SKILL_DIRS:
         directory = skill_path / dirname
         if not directory.is_dir():
             continue
         for script_file in directory.glob("*.py"):
-            if script_file.name not in seen_scripts:
-                seen_scripts.add(script_file.name)
+            if script_file.name not in script_paths:
+                script_paths[script_file.name] = script_file
                 scripts.append(script_file.name)
 
     # Detect interactive scripts from SKILL.md content
@@ -217,24 +277,113 @@ def _parse_skill(skill_path: Path, prompt_file: str | None = None) -> dict[str, 
         # Every script file `tier3 validate` lists, not only the Python ones in "scripts".
         "script_files": evals_spec._skill_script_names(skill_path),
         "interactive_scripts": interactive_scripts,
-        "content": content[:4000],
+        # Scripts that only define code for other scripts to import; the agent never runs them.
+        "import_only_scripts": {name for name, path in script_paths.items() if _is_import_only_script(path)},
+        # All of SKILL.md; the generation prompt takes its budgeted part in _skill_md_for_prompt.
+        "content": content,
         "eval_prompt": eval_prompt,
         "eval_prompt_source": eval_prompt_source,
     }
 
 
+# A script file larger than this is not read to decide whether it is import-only.
+_MAX_SCRIPT_BYTES = 1_000_000
+
+_ARGUMENT_PARSING_METHODS = frozenset({"parse_args", "parse_known_args"})
+
+
+def _is_main_guard(test: ast.expr) -> bool:
+    """Whether an if-test is ``__name__ == "__main__"`` (either operand order)."""
+    if not (isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq)):
+        return False
+    operands = [test.left, *test.comparators]
+    return any(isinstance(node, ast.Name) and node.id == "__name__" for node in operands) and any(
+        isinstance(node, ast.Constant) and node.value == "__main__" for node in operands
+    )
+
+
+def _runs_script_code(statement: ast.stmt, local_functions: frozenset[str]) -> bool:
+    """Whether a top-level assignment reads the command line or calls a function this file defines."""
+    for node in ast.walk(statement):
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in local_functions:
+                return True
+            if isinstance(node.func, ast.Attribute) and node.func.attr in _ARGUMENT_PARSING_METHODS:
+                return True
+        if isinstance(node, ast.Attribute) and node.attr == "argv":
+            return True
+    return False
+
+
+def _only_definitions(body: Sequence[ast.stmt], local_functions: frozenset[str]) -> bool:
+    for statement in body:
+        if isinstance(
+            statement,
+            ast.Import | ast.ImportFrom | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Pass,
+        ):
+            continue
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant):
+            # A docstring or other bare constant.
+            continue
+        if isinstance(statement, ast.Assign | ast.AnnAssign | ast.AugAssign):
+            if _runs_script_code(statement, local_functions):
+                return False
+            continue
+        if isinstance(statement, ast.If):
+            if _is_main_guard(statement.test) or not _only_definitions(
+                [*statement.body, *statement.orelse], local_functions
+            ):
+                return False
+            continue
+        if isinstance(statement, ast.Try):
+            blocks = [*statement.body, *statement.orelse, *statement.finalbody]
+            for handler in statement.handlers:
+                blocks.extend(handler.body)
+            if not _only_definitions(blocks, local_functions):
+                return False
+            continue
+        # A call, loop, with-block or anything else runs when the file is run.
+        return False
+    return True
+
+
+def _is_import_only_script(path: Path) -> bool:
+    """Whether a Python file only defines things (imports, functions, classes, constants) and does nothing when run.
+
+    Such a file is a helper that the skill's real scripts import, like a shared
+    URL check. An agent following SKILL.md has no reason to run it, so it must
+    not become a case's expected_script. A file that cannot be read or parsed is
+    not called import-only: Tier 3 cannot tell what it does, so it stays a candidate.
+    """
+    try:
+        if not path.is_file() or path.stat().st_size > _MAX_SCRIPT_BYTES:
+            return False
+        tree = ast.parse(path.read_text(encoding="utf-8").removeprefix("\ufeff"), filename=path.name)
+    except (OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError):
+        return False
+    local_functions = frozenset(
+        node.name for node in tree.body if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    )
+    return _only_definitions(tree.body, local_functions)
+
+
 def _pick_primary_script(skill: dict[str, Any]) -> str | None:
-    """Pick the best script for eval: prefer non-interactive scripts.
+    """Pick the best script for eval: a script the agent runs, preferably a non-interactive one.
 
     Uses SKILL.md context to detect interactive scripts (e.g., "browser_login.py
     is interactive because it opens a browser") rather than keyword-matching filenames.
+    An import-only helper module (see `_is_import_only_script`) is passed over while
+    the skill has a script that does something when run; if every script is a helper
+    the first one is still returned.
     """
     scripts = skill.get("scripts", [])
     if not scripts:
         return None
+    import_only = skill.get("import_only_scripts", set())
+    runnable = [s for s in scripts if s not in import_only] or scripts
     interactive = skill.get("interactive_scripts", set())
-    non_interactive = [s for s in scripts if s not in interactive]
-    return non_interactive[0] if non_interactive else scripts[0]
+    non_interactive = [s for s in runnable if s not in interactive]
+    return non_interactive[0] if non_interactive else runnable[0]
 
 
 SECURITY_BEHAVIOR = (
@@ -309,6 +458,17 @@ def _template_negative_question(skill: dict[str, Any], eval_hints: dict[str, lis
     return None
 
 
+_SECTION_WORDS = r"question|prompt|query|scenario|behavio|expectation|criteria|negative|off.skill|counterexample"
+_SECTION_CUES = (
+    r"(?:questions?|prompts?|quer(?:y|ies)|scenarios?|behaviou?rs?|expectations?|criteri(?:a|on)|negatives?|"
+    r"off.skill|counterexamples?)\b"
+)
+_NOTES_HEADING = re.compile(
+    rf"^(?:notes?|(?:(?!{_SECTION_WORDS}).)*\b(?:question|prompt|query|scenario)s?[ -]notes?)\b"
+    rf"(?!\s*(?:[-\u2013\u2014:;&/,+]|and\b)\s*{_SECTION_CUES})"
+)
+
+
 def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
     """Extract structured hints from developer eval guidance for template-based generation.
 
@@ -325,15 +485,15 @@ def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
         stripped = line.strip()
         lower = stripped.lower()
         if lower.startswith("## ") or lower.startswith("# "):
-            heading = lower.lstrip("# ").strip()
-            if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):
-                current_section = "negatives"
-            elif any(k in heading for k in ("question", "prompt", "query", "scenario")):
-                current_section = "questions"
-            elif any(k in heading for k in ("behavior", "expectation", "criteria")):
-                current_section = "behaviors"
-            else:
-                current_section = "notes"
+            heading = re.sub(r"[*`~]+|(?<!\w)_+|_+(?!\w)", "", lower.lstrip("# ")).strip()
+            current_section = "notes"
+            if not _NOTES_HEADING.search(heading):
+                if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):
+                    current_section = "negatives"
+                elif any(k in heading for k in ("question", "prompt", "query", "scenario")):
+                    current_section = "questions"
+                elif any(k in heading for k in ("behavior", "behaviour", "expectation", "criteria")):
+                    current_section = "behaviors"
             continue
         if stripped.startswith("- ") or stripped.startswith("* "):
             hints[current_section].append(stripped.lstrip("-* ").strip())
@@ -592,6 +752,29 @@ def _generate_full(skill: dict[str, Any]) -> list[dict[str, Any]]:
     return _normalize_generated_cases(cases)
 
 
+def _llm_required_error(step: str, reason: str) -> DatasetGenerationError:
+    """Report the reason a template fallback would have recorded when --require-llm forbids the fallback.
+
+    ``main`` records the flag as ``skill["_generation_require_llm"]``, so the LLM helpers keep their signatures.
+    """
+    return DatasetGenerationError(
+        f"LLM dataset {step} failed and --require-llm does not allow a template fallback: {reason}"
+    )
+
+
+class _ReplyAddedNothing(ValueError):
+    """A refinement reply whose well-formed cases add no expectation.
+
+    Raised only under --require-llm, which reports this reason in place of an invalid-response diagnostic.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The reply added no new expectation to any case. "
+            "A case whose expected outcome is authored or taken from the observed run needs a new assertion."
+        )
+
+
 async def _generate_with_llm(
     skill: dict[str, Any],
     full: bool = False,
@@ -605,6 +788,8 @@ async def _generate_with_llm(
 
         provider = resolve_llm_provider()
     except ProviderConfigurationError as exc:
+        if skill.get("_generation_require_llm"):
+            raise _llm_required_error("generation", "public LLM provider is not configured") from exc
         if not fallback_to_template:
             raise RuntimeError("LLM dataset generation requires a configured provider") from exc
         skill["_generation_mode"] = "template_fallback"
@@ -615,7 +800,7 @@ async def _generate_with_llm(
     name = skill["name"]
     script = _pick_primary_script(skill)
     desc = skill["description"]
-    skill_content = skill.get("content", "")
+    skill_content = _skill_md_for_prompt(skill, announce=announce_provider)
     eval_prompt = skill.get("eval_prompt", "")
 
     guidelines = f"""
@@ -707,6 +892,7 @@ No other fields."""
 
     try:
         from skillevaluator.inference.client import LLMClient
+        from skillevaluator.tier3.eval_core.llm_judge import _parse_reply_json
 
         if announce_provider:
             print(f"  Using public provider: {provider.provider} / {provider.model}")
@@ -715,33 +901,24 @@ No other fields."""
             "You generate high-quality JSON evaluation datasets for AI agent skills.",
             prompt,
         )
-
-        # Extract JSON from response
-        if "```" in text:
-            text = re.search(r"```(?:json)?\s*(\[.*?\])\s*```", text, re.DOTALL)
-            text = text.group(1) if text else "[]"
-
-        cases = json.loads(text)
         expected_count = 4 if full else 1
-        if isinstance(cases, list):
-            for case in cases:
-                if isinstance(case, dict):
-                    if "expected_script" in case:
-                        case["expected_script"] = normalize_optional_reference(case["expected_script"])
-                    if isinstance(case.get("expected_behavior"), list):
-                        case["expected_behavior"] = normalize_expected_behaviors(case["expected_behavior"])
-        required_fields = {
-            "id",
-            "question",
-            "expected_skill",
-            "expected_script",
-            "ground_truth",
-            "expected_behavior",
-        }
-        if (
-            not isinstance(cases, list)
-            or len(cases) != expected_count
-            or any(
+        required_fields = {"id", "question", "expected_skill", "expected_script", "ground_truth", "expected_behavior"}
+
+        def is_valid_dataset(value: Any) -> bool:
+            if not isinstance(value, list) or len(value) != expected_count:
+                return False
+            try:
+                for case in value:
+                    if isinstance(case, dict):
+                        if "expected_script" in case:
+                            case["expected_script"] = normalize_optional_reference(case["expected_script"])
+                        if isinstance(case.get("expected_behavior"), list):
+                            case["expected_behavior"] = normalize_expected_behaviors(case["expected_behavior"])
+                # Tier 3 rejects these ids, so a reply that uses them is invalid.
+                validate_case_ids(case.get("id") for case in value if isinstance(case, dict))
+            except (TypeError, ValueError):  # bad expected_script or ids; reported like any other invalid dataset
+                return False
+            return not any(
                 not isinstance(case, dict)
                 or not required_fields.issubset(case)
                 or not isinstance(case["id"], str)
@@ -752,9 +929,11 @@ No other fields."""
                 or not case["ground_truth"].strip()
                 or not isinstance(case["expected_behavior"], list)
                 or any(not isinstance(behavior, str) or not behavior.strip() for behavior in case["expected_behavior"])
-                for case in cases
+                for case in value
             )
-        ):
+
+        cases = _parse_reply_json(text, is_valid_dataset)
+        if not is_valid_dataset(cases):
             raise ValueError(
                 "provider returned an invalid one-case dataset"
                 if not full
@@ -776,6 +955,8 @@ No other fields."""
         from skillevaluator.inference.diagnostics import llm_failure_diagnostic
 
         diagnostic = llm_failure_diagnostic(exc)
+        if skill.get("_generation_require_llm"):
+            raise _llm_required_error("generation", diagnostic) from exc
         if not fallback_to_template:
             raise DatasetGenerationError(f"LLM dataset generation failed: {diagnostic}") from exc
         skill["_generation_mode"] = "template_fallback"
@@ -1020,6 +1201,7 @@ def _discover_trajectories(
         "aider",
         "gemini-cli",
         "hermes",
+        "pi",
     ]
     for agent_name in agent_priority:
         trials_dir = results_dir / agent_name / "with-skill" / "trials"
@@ -1108,6 +1290,7 @@ def _run_agent_collect_trajectories(
     *,
     return_sources: bool = False,
     strict: bool = False,
+    preserve_authored_trigger: bool = False,
 ) -> dict[str, dict[str, Any]] | tuple[dict[str, dict[str, Any]], dict[str, Path]]:
     """Run claude-code agent via Harbor and return trajectories and optional source paths.
 
@@ -1157,7 +1340,8 @@ def _run_agent_collect_trajectories(
         skill_path.name,
     )
     with output_path.open("w", encoding="utf-8", errors="backslashreplace") as f:
-        json.dump(_to_agentskills_dataset(str(skill_name), cases), f, indent=2, ensure_ascii=False)
+        dataset = _to_agentskills_dataset(str(skill_name), cases, preserve_authored_trigger=preserve_authored_trigger)
+        json.dump(dataset, f, indent=2, ensure_ascii=False)
     print(f"  Wrote initial {len(cases)} case(s) to {output_path}")
 
     _ensure_project_imports()
@@ -1204,6 +1388,48 @@ def _has_authored_ground_truth(value: Any) -> bool:
     return value is not None and (not isinstance(value, str) or bool(value.strip()))
 
 
+def _auto_trace_outcome_review_reason(outcome: Any, skill: dict[str, Any]) -> str | None:
+    skill_names = skill.get("_generation_auto_trace_skill_names", ())
+    if not skill_names:
+        return None
+    strings, truncated = evals_spec._string_leaves(outcome)
+    if truncated:
+        return "observed expected output could not be fully checked for skill use"
+    scripts = _script_file_names(skill)
+    if any(evals_spec._skill_use_match(text, name, scripts) for text in strings for name in skill_names):
+        return "observed expected output describes skill use"
+    return None
+
+
+# Characters that show nothing: controls, format characters such as the zero-width space, and separators.
+_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Zs"})
+
+
+def _states_expectation(text: str) -> bool:
+    """Whether a reply's outcome or assertion says something: visible text that is no placeholder such as ``N/A``.
+
+    Dataset loading strips ASCII whitespace only, so text that is blank in any other whitespace, or
+    a placeholder wrapped in it, would otherwise count as a refinement.
+    """
+    start, end = 0, len(text)
+    while start < end and (text[start].isspace() or unicodedata.category(text[start]) in _INVISIBLE_CATEGORIES):
+        start += 1
+    while end > start and (text[end - 1].isspace() or unicodedata.category(text[end - 1]) in _INVISIBLE_CATEGORIES):
+        end -= 1
+    return bool(normalize_expected_behaviors([text[start:end]]))
+
+
+def _refined_outcome_source(authored_outcome: Any, final_message: str) -> str:
+    """Name the expected outcome LLM refinement saves for a case.
+
+    An authored outcome is kept. Without one the case takes the agent's final message from its trajectory, and
+    only when there is neither does it keep the outcome the reply proposed.
+    """
+    if _has_authored_ground_truth(authored_outcome):
+        return "authored"
+    return "observed" if final_message else "reply"
+
+
 async def _refine_with_llm(
     skill: dict[str, Any],
     cases: list[dict[str, Any]],
@@ -1215,10 +1441,15 @@ async def _refine_with_llm(
     if not trajectories:
         return cases
 
+    require_llm = skill.get("_generation_require_llm", False)
     traj_sections: list[str] = []
     for case in cases:
         traj = trajectories.get(case["id"])
         if traj:
+            # A trajectory with no agent action is refined as it is without the flag; one whose steps the
+            # summary below cannot read would raise there, after collection has replaced the dataset.
+            if require_llm and not _has_readable_steps(traj):
+                raise DatasetGenerationError(f"Cannot refine case {case['id']}: its trajectory steps cannot be read.")
             summary = _summarize_trajectory(traj)
             traj_sections.append(f'--- Case "{case["id"]}": "{case["question"][:100]}" ---\n{summary}')
         else:
@@ -1232,7 +1463,9 @@ async def _refine_with_llm(
 
         provider = resolve_llm_provider()
     except ProviderConfigurationError as exc:
-        if skill.get("_generation_auto_trace"):
+        if require_llm:
+            raise _llm_required_error("refinement", "public LLM provider is not configured") from exc
+        if skill.get("_generation_auto_trace_skill_names"):
             skill["_generation_mode"] = "template_fallback"
             skill["_generation_fallback_reason"] = "public LLM provider is not configured"
             print("  Public LLM provider is not configured. Applying template-based refinement.")
@@ -1296,6 +1529,7 @@ Return ONLY the refined JSON array. No other text."""
 
     try:
         from skillevaluator.inference.client import LLMClient
+        from skillevaluator.tier3.eval_core.llm_judge import _parse_reply_json
 
         print(f"  Refining with public provider: {provider.provider} / {provider.model}")
         text = await asyncio.to_thread(
@@ -1303,30 +1537,83 @@ Return ONLY the refined JSON array. No other text."""
             "You refine JSON evaluation datasets using execution evidence.",
             prompt,
         )
+        input_by_id = {case["id"]: case for case in cases}
+        # One entry for each well-formed case the reply returned: whether it adds an expectation.
+        added: list[bool] = []
 
-        if "```" in text:
-            match = re.search(r"```(?:json)?\s*(\[.*?\])\s*```", text, re.DOTALL)
-            text = match.group(1) if match else "[]"
+        def has_usable_case_fields(case: dict[str, Any]) -> bool:
+            question = case.get("question")
+            behaviors = case.get("expected_behavior", [])
+            if not isinstance(question, str) or not question.strip():
+                return False
+            if not isinstance(behaviors, list) or any(
+                not isinstance(step, str) or not step.strip() for step in behaviors
+            ):
+                return False
+            ignored_behaviors = {_FINAL_RESPONSE_BEHAVIOR, SECURITY_BEHAVIOR}
+            case_id = case["id"]
+            is_authored = authored_case_ids is None or case_id in authored_case_ids
+            # What the case already had is not a refinement, whether an author wrote it or this run generated it.
+            given = input_by_id[case_id]
+            given_outcome = given.get("ground_truth")
+            authored_outcome = given_outcome if is_authored else None
+            original_behaviors = normalize_expected_behaviors(given.get("expected_behavior"))
+            if isinstance(original_behaviors, list):
+                ignored_behaviors.update(step for step in original_behaviors if isinstance(step, str))
+            outcome = case.get("ground_truth")
+            if outcome is not None and not isinstance(outcome, str):
+                if not is_authored:
+                    return False
+                if json.dumps(outcome, sort_keys=True) != json.dumps(authored_outcome, sort_keys=True):
+                    return False
+            # Credit a proposed outcome only when neither refinement nor the auto trace check discards it.
+            trajectory = trajectories.get(case_id)
+            final_message = _extract_agent_final_message(trajectory) if trajectory is not None else ""
+            new_outcome = (
+                isinstance(outcome, str)
+                and _states_expectation(outcome)  # Not blank and not a placeholder such as "N/A".
+                and not (isinstance(given_outcome, str) and outcome.strip() == given_outcome.strip())
+                and _refined_outcome_source(authored_outcome, final_message) == "reply"
+                and _auto_trace_outcome_review_reason(outcome, skill) is None
+            )
+            added.append(
+                new_outcome
+                or any(
+                    step not in ignored_behaviors and _states_expectation(step)
+                    for step in normalize_expected_behaviors(behaviors)
+                )
+            )
+            return added[-1]
 
-        refined = json.loads(text)
+        def unusable_reply(message: str) -> ValueError:
+            # Well-formed cases that all add nothing are a valid response with nothing to save, not an invalid one.
+            return _ReplyAddedNothing() if added and not any(added) else ValueError(message)
+
+        def is_usable_refinement(value: list[dict[str, Any]]) -> bool:
+            if not require_llm:
+                behaviors = [case.get("expected_behavior", []) for case in value]
+                if not all(
+                    isinstance(steps, list) and all(isinstance(step, str) for step in steps) for steps in behaviors
+                ):
+                    return False
+            ids = [case.get("id") for case in value if isinstance(case.get("id"), str)]
+            return any(
+                isinstance(case_id := case.get("id"), str)
+                and case_id in input_by_id
+                and ids.count(case_id) == 1
+                and (not require_llm or has_usable_case_fields(case))
+                for case in value
+            )
+
+        refined = _parse_reply_json(text, is_usable_refinement)
         if not isinstance(refined, list) or any(not isinstance(case, dict) for case in refined):
-            raise ValueError("refinement output must be a list of case objects")
+            raise unusable_reply("refinement output must be a list of case objects")
 
-        for case in refined:
-            case.pop("should_trigger", None)
-            case.pop("bucket", None)
-            behaviors = case.get("expected_behavior")
-            behaviors = behaviors if isinstance(behaviors, list) else []
-            case["expected_behavior"] = [
-                behavior for behavior in behaviors if behavior not in {_FINAL_RESPONSE_BEHAVIOR, SECURITY_BEHAVIOR}
-            ]
-
-        input_ids = {case.get("id") for case in cases}
         refined_by_id: dict[str, dict[str, Any]] = {}
         duplicate_ids: set[str] = set()
         for case in refined:
             case_id = case.get("id")
-            if not isinstance(case_id, str) or case_id not in input_ids:
+            if not isinstance(case_id, str) or case_id not in input_by_id:
                 continue
             if case_id in refined_by_id:
                 duplicate_ids.add(case_id)
@@ -1334,6 +1621,23 @@ Return ONLY the refined JSON array. No other text."""
                 refined_by_id[case_id] = case
         for case_id in duplicate_ids:
             refined_by_id.pop(case_id, None)
+        if require_llm:
+            refined_by_id = {case_id: case for case_id, case in refined_by_id.items() if has_usable_case_fields(case)}
+            if not refined_by_id:
+                # A case the reply repeats is dropped above, so the reply is invalid whatever its other cases add.
+                error = ValueError if duplicate_ids else unusable_reply
+                raise error("refinement output returned no usable matching cases")
+        for case in refined_by_id.values() if require_llm else refined:
+            case.pop("should_trigger", None)
+            case.pop("bucket", None)
+            behaviors = case.get("expected_behavior")
+            behaviors = behaviors if isinstance(behaviors, list) else []
+            if require_llm:
+                behaviors = normalize_expected_behaviors(behaviors)
+            case["expected_behavior"] = [
+                behavior for behavior in behaviors if behavior not in {_FINAL_RESPONSE_BEHAVIOR, SECURITY_BEHAVIOR}
+            ]
+
         refined_cases: list[dict[str, Any]] = []
         for authored in cases:
             case = refined_by_id.get(authored.get("id"))
@@ -1348,6 +1652,13 @@ Return ONLY the refined JSON array. No other text."""
                 refined_cases.append(fallback)
                 continue
             is_authored = authored_case_ids is None or authored.get("id") in authored_case_ids
+            if require_llm and is_authored:
+                # The reply refines expectations only, so it cannot rewrite or drop an authored prompt or routing field.
+                case["question"] = authored["question"]
+                for field in (*_ROUTING_FIELDS, "should_trigger"):
+                    case.pop(field, None)
+                    if field in authored:
+                        case[field] = authored[field]
             original_behaviors = authored.get("expected_behavior") if is_authored else []
             original_behaviors = original_behaviors if isinstance(original_behaviors, list) else []
             behaviors = case.get("expected_behavior")
@@ -1360,19 +1671,27 @@ Return ONLY the refined JSON array. No other text."""
             ground_truth = authored.get("ground_truth") if is_authored else None
             proposed = case.get("ground_truth")
             final_message = _extract_agent_final_message(trajectory) if trajectory is not None else ""
-            if _has_authored_ground_truth(ground_truth):
+            outcome_source = _refined_outcome_source(ground_truth, final_message)
+            if outcome_source == "authored":
                 if trajectory is not None and proposed != ground_truth:
                     _mark_case_for_review(case, "agent answer differs from authored ground truth")
                 case["ground_truth"] = ground_truth
-            elif final_message:
+            elif outcome_source == "observed":
                 case["ground_truth"] = final_message[:400]
                 _mark_case_for_review(case, "expected outcome taken from an observed run; confirm it is correct")
+            elif require_llm and isinstance(proposed, str) and not _states_expectation(proposed):
+                del case["ground_truth"]  # A blank or placeholder outcome is no expectation, so it is not saved.
             refined_cases.append(case)
 
         return refined_cases
 
     except Exception as e:
-        if skill.get("_generation_auto_trace"):
+        if require_llm:
+            from skillevaluator.inference.diagnostics import llm_failure_diagnostic
+
+            reason = str(e) if isinstance(e, _ReplyAddedNothing) else llm_failure_diagnostic(e)
+            raise _llm_required_error("refinement", reason) from e
+        if skill.get("_generation_auto_trace_skill_names"):
             from skillevaluator.inference.diagnostics import llm_failure_diagnostic
 
             diagnostic = llm_failure_diagnostic(e)
@@ -1646,12 +1965,11 @@ def _discover_auto_trace_evidence(
     return matching, matching_sources
 
 
-def _usable_auto_trajectory(trajectory: dict[str, Any]) -> bool:
-    """Require real agent text/actions and the shape consumed by refinement."""
-    steps = trajectory.get("steps")
+def _has_readable_steps(trajectory: Any) -> bool:
+    """Whether a trajectory has the shape that summarising it and refining from it read."""
+    steps = trajectory.get("steps", []) if isinstance(trajectory, dict) else None
     if not isinstance(steps, list):
         return False
-    meaningful = False
     for step in steps:
         if not isinstance(step, dict):
             return False
@@ -1660,8 +1978,18 @@ def _usable_auto_trajectory(trajectory: dict[str, Any]) -> bool:
             not isinstance(call, dict) or not isinstance(call.get("arguments", {}), dict) for call in calls
         ):
             return False
+    return True
+
+
+def _usable_auto_trajectory(trajectory: dict[str, Any]) -> bool:
+    """Require real agent text/actions and the shape consumed by refinement."""
+    if not _has_readable_steps(trajectory):
+        return False
+    meaningful = False
+    for step in trajectory.get("steps", []):
         if step.get("source") != "agent":
             continue
+        calls = step.get("tool_calls", [])
         message = step.get("message")
         if isinstance(message, str | list) and atif_content_has_text(message):
             meaningful = True
@@ -1735,6 +2063,8 @@ def _generation_record(
         record["refined"] = True
     if mode == "template_fallback" and isinstance(skill.get("_generation_fallback_reason"), str):
         record["fallback_reason"] = skill["_generation_fallback_reason"]
+    if mode == "llm" and isinstance(skill.get("_generation_skill_md_truncated"), dict):
+        record["skill_md_truncated"] = skill["_generation_skill_md_truncated"]
     return record
 
 
@@ -1782,6 +2112,11 @@ Agent-refined mode (--refine):
     )
     parser.add_argument("--no-llm", action="store_true", help="Use template generation (no API key needed)")
     parser.add_argument(
+        "--require-llm",
+        action="store_true",
+        help="Fail without writing a dataset when LLM generation or refinement would fall back to templates",
+    )
+    parser.add_argument(
         "--grounding",
         choices=("auto", "skill", "intent", "trace"),
         default="auto",
@@ -1817,6 +2152,8 @@ Agent-refined mode (--refine):
     )
 
     args = parser.parse_args(argv)
+    if args.require_llm and args.no_llm:
+        _abort("--require-llm and --no-llm are mutually exclusive")
     skill_path = args.path.resolve()
     grounding = args.grounding
     refine_requested = args.refine or grounding == "trace"
@@ -1838,7 +2175,11 @@ Agent-refined mode (--refine):
         print("Use --refine to apply matching retained traces, or --force to overwrite.")
         return DatasetGenerationResult(status="unchanged", path=output_path)
 
-    skill = _parse_skill(skill_path, prompt_file=args.prompt)
+    try:
+        skill = _parse_skill(skill_path, prompt_file=args.prompt)
+    except StructuredDataLimitError as exc:
+        # The command reports a dataset-generation error as one line, not a traceback.
+        raise DatasetGenerationError(str(exc)) from exc
     auto_cases: list[dict[str, Any]] | None = None
     auto_evidence: tuple[dict[str, dict[str, Any]], dict[str, Path]] | None = None
     auto_input_required = (
@@ -1874,25 +2215,31 @@ Agent-refined mode (--refine):
 
     trace_requested = grounding == "trace"
     trace_existing = trace_requested and output_path.is_file()
-    original_dataset = output_path.read_bytes() if trace_existing else None
+    # Collecting a trajectory writes the initial cases to the dataset, so a later --require-llm
+    # failure has to put back what was there, as a trace failure does.
+    restorable = trace_requested or (args.require_llm and refine_requested)
+    original_dataset = output_path.read_bytes() if restorable and output_path.is_file() else None
     original_mode = stat.S_IMODE(output_path.stat().st_mode) if original_dataset is not None else None
     auto_authored_dataset = (
         json.loads(original_dataset) if auto_evidence is not None and original_dataset is not None else None
     )
 
     def restore_original_dataset() -> None:
-        if not trace_requested:
+        if not restorable:
             return
         if original_dataset is None:
             output_path.unlink(missing_ok=True)
             return
-        output_path.write_bytes(original_dataset)
-        if original_mode is not None:
+        if not output_path.is_file() or output_path.read_bytes() != original_dataset:
+            output_path.write_bytes(original_dataset)
+        if original_mode is not None and stat.S_IMODE(output_path.stat().st_mode) != original_mode:
             output_path.chmod(original_mode)
 
     skill["grounding"] = grounding
-    skill["_generation_auto_trace"] = auto_evidence is not None
+    if auto_evidence is not None:
+        skill["_generation_auto_trace_skill_names"] = tuple(dict.fromkeys((skill_path.name, skill["name"])))
     skill["_generation_mode"] = "template_requested" if args.no_llm else "llm"
+    skill["_generation_require_llm"] = args.require_llm
     print(f"Skill: {skill['name']}")
     print(f"  Description: {skill['description'][:80]}")
     print(f"  Scripts: {skill['scripts'] or ['none']}")
@@ -1930,6 +2277,7 @@ Agent-refined mode (--refine):
     else:
         cases = asyncio.run(_generate_with_llm(skill, full=args.full))
 
+    preserve_authored_trigger = args.require_llm and bool(authored_case_ids)
     print(f"\nPrepared {len(cases)} initial test case(s):")
     for case in cases:
         neg = " (negative)" if case.get("expected_skill") is None else ""
@@ -1965,14 +2313,21 @@ Agent-refined mode (--refine):
                         results_dir=args.results_dir,
                         return_sources=True,
                         strict=trace_requested,
+                        preserve_authored_trigger=preserve_authored_trigger,
                     )
                 except DatasetGenerationError as exc:
                     collection_error = str(exc)
                     if trace_requested:
-                        restore_original_dataset()
+                        if not args.require_llm:
+                            restore_original_dataset()
                         _abort(f"--grounding trace collection failed: {collection_error}")
                 else:
                     trajectories, trajectory_paths = collected if isinstance(collected, tuple) else (collected, {})
+                finally:
+                    if args.require_llm:
+                        # Harbor staged initial cases at the output path. Restore the original before processing any
+                        # collected traces, even if collection failed. A successful run writes its final dataset below.
+                        restore_original_dataset()
 
         if trajectories:
             matched_case_ids = {case["id"] for case in cases if case["id"] in trajectories}
@@ -2020,23 +2375,12 @@ Agent-refined mode (--refine):
             if auto_authored_dataset is not None
             else {}
         )
-        skill_names = dict.fromkeys((skill_path.name, skill["name"]))
-        skill_scripts = _script_file_names(skill)
         for case in cases:
             if _has_authored_ground_truth(authored_references.get(case["id"])):
                 continue
-            observed_strings, truncated = evals_spec._string_leaves(case.get("ground_truth"))
-            if truncated or any(
-                evals_spec._skill_use_match(observed, name, skill_scripts)
-                for observed in observed_strings
-                for name in skill_names
-            ):
+            reason = _auto_trace_outcome_review_reason(case.get("ground_truth"), skill)
+            if reason:
                 case["ground_truth"] = ""
-                reason = (
-                    "observed expected output could not be fully checked for skill use"
-                    if truncated
-                    else "observed expected output describes skill use"
-                )
                 _mark_case_for_review(case, f"{reason}; supply an independent outcome")
 
     if auto_authored_dataset is not None:
@@ -2056,7 +2400,11 @@ Agent-refined mode (--refine):
             {"kind": "dataset", "path": "evals/evals.json", "sha256": hashlib.sha256(original_dataset).hexdigest()}
         )
     dataset = _to_agentskills_dataset(
-        skill["name"], cases, generation, preserve_authored_metadata=auto_authored_dataset is not None
+        skill["name"],
+        cases,
+        generation,
+        preserve_authored_metadata=auto_authored_dataset is not None,
+        preserve_authored_trigger=preserve_authored_trigger,
     )
     if isinstance(auto_authored_dataset, dict) and any(
         isinstance(auto_authored_dataset.get(key), list) for key in ("evals", "cases")

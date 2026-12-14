@@ -43,6 +43,20 @@ def env_for(consumer, **updates):
     }
 
 
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [
+        ({"SKILLEVALUATOR_TOOLS_REF": "a" * 40}, "a" * 40),
+        ({"SKILL_EVAL_TOOLS_REF": "b" * 40}, "b" * 40),
+        ({"SKILLEVALUATOR_TOOLS_REF": "a" * 40, "SKILL_EVAL_TOOLS_REF": "b" * 40}, "a" * 40),
+        ({"SKILLEVALUATOR_TOOLS_REF": "", "SKILL_EVAL_TOOLS_REF": "b" * 40}, "b" * 40),
+        ({}, ""),
+    ],
+)
+def test_context_records_tools_ref_from_platform_environment(environment, expected):
+    assert run_tiers.context(environment)["runtime"]["tools_ref"] == expected
+
+
 @pytest.mark.parametrize("tier", [2, 3])
 @pytest.mark.parametrize("legacy_required", ["false", "true", "unused-legacy-value"])
 def test_missing_credentials_retains_incomplete_advisory_tier(consumer, tmp_path, tier, legacy_required):
@@ -72,6 +86,31 @@ def test_missing_tier3_dataset_retains_advisory_failure_without_paid_execution(c
     assert all(row["status"] == "incomplete" for row in tier["skills"])
 
 
+def test_tier3_doctor_and_evaluator_use_runner_relative_tls_from_candidate(consumer, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    certs = tmp_path / "certs"
+    certs.mkdir()
+    commands = []
+
+    def check_tls(args, *, cwd, env, **_kwargs):
+        assert cwd == consumer
+        assert (cwd / env["DOCKER_CERT_PATH"]).samefile(certs)
+        commands.append("doctor" if "doctor" in args else "native-tier3")
+        return 0
+
+    monkeypatch.setattr(run_tiers, "dataset_preflight", lambda _skill: {})
+    monkeypatch.setattr(run_tiers, "run_command", check_tls)
+    env = env_for(
+        consumer,
+        DOCKER_HOST="tcp://engine.test:2376",
+        DOCKER_TLS_VERIFY="1",
+        DOCKER_CERT_PATH="certs",
+        NVIDIA_API_KEY="test-only",
+    )
+    run_tiers.evaluate(3, consumer, tmp_path / "reports", env)
+    assert commands == ["doctor", "native-tier3", "native-tier3"]
+
+
 @pytest.mark.parametrize("mode", ["gke", "cloud", "docker;echo secret"])
 def test_unsupported_environment_fails_before_execution(consumer, tmp_path, mode):
     with pytest.raises(run_tiers.ConfigurationError, match="docker or local"):
@@ -93,9 +132,41 @@ def test_native_tier3_options_preserve_complete_paired_coverage(consumer, tmp_pa
     assert options.skip_baseline is False
     assert options.skip_with_skill is False
     assert options.max_cases is None
+    assert options.case_ids is None
+    assert options.rerun_failed is None
     assert options.stop_on_pass is False
     assert options.n_attempts == 1
     assert options.evaluated_source["commit"] == env_for(consumer)["REPORT_COMMIT"]
+
+
+@pytest.mark.parametrize(
+    "selector",
+    ["max_cases: 1", "cases:\n    - case-001"],
+    ids=["harbor.max_cases", "harbor.cases"],
+)
+def test_dataset_preflight_rejects_partial_harbor_selectors(consumer, selector):
+    skill = consumer / "skills" / "alpha"
+    evals = skill / "evals"
+    evals.mkdir()
+    (evals / "evals.json").write_text(
+        json.dumps(
+            {
+                "skill_name": "alpha",
+                "evals": [
+                    {
+                        "id": "case-001",
+                        "prompt": "Run the alpha task.",
+                        "expected_output": "Alpha task succeeds.",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (evals / "config.yml").write_text(f"schema_version: 1\nharbor:\n  {selector}\n", encoding="utf-8")
+
+    with pytest.raises(run_tiers.ConfigurationError, match=r"harbor\.max_cases.*harbor\.cases"):
+        run_tiers.dataset_preflight(skill)
 
 
 def test_ci_chat_model_uses_native_agent_provider_resolution(consumer, tmp_path):

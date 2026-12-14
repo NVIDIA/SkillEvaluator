@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -12,6 +13,7 @@ import re
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from difflib import SequenceMatcher
 from itertools import islice
 from pathlib import Path
@@ -24,12 +26,16 @@ from rich.text import Text
 from skillevaluator.evaluation.insights_judge import _weakens_requirements
 from skillevaluator.reporting.summary_copy import pass_at_k_summary
 from skillevaluator.reporting.terminal_styles import AMBER
+from skillevaluator.subject_wording import reword, subject_word
 from skillevaluator.tier3.attempt_verdict import attempt_verdict, scored_goal_accuracy
 from skillevaluator.tier3.eval_core.checks import resolve_should_trigger
+from skillevaluator.tier3.harbor.metrics import trusted_observed_activation
 from skillevaluator.tier3.harbor.progress import redact_progress_detail, secret_values_from_environment
+from skillevaluator.tier3.harbor.report_data import _harbor_task_directory, _recorded_case_id
 from skillevaluator.utils.redaction import redact_sensitive_text
 from skillevaluator.utils.secret_redaction import Redactor
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
+from skillevaluator.utils.structured_data import StructuredDataError, load_bounded_yaml
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -167,23 +173,92 @@ def _case_comparable(agent: Mapping[str, Any], with_case: Any, without_case: Any
 # ---------------------------------------------------------------- per-case data
 
 
+# The rows rebuilt for a failed condition while what_to_fix runs, by agent and condition. Rebuilding
+# reads every trial's files, and what_to_fix asks for an agent's rows several times for each case.
+_REBUILT_CASES: ContextVar[dict[tuple[int, str], tuple[Mapping[str, Any], Mapping[str, Any]]] | None] = ContextVar(
+    "_REBUILT_CASES", default=None
+)
+
+
 def _cases(agent: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     pass_at_k = agent.get("pass_at_k")
     variant = pass_at_k.get(key) if isinstance(pass_at_k, Mapping) else None
     cases = variant.get("cases") if isinstance(variant, Mapping) else None
     if isinstance(cases, Mapping) and cases:
         return cases
+    rebuilt_cases = _REBUILT_CASES.get()
+    if rebuilt_cases is not None:
+        # The agent itself is kept with its rows, so a later agent that reuses its id gets no stale rows.
+        cached = rebuilt_cases.get((id(agent), key))
+        if cached is not None and cached[0] is agent:
+            return cached[1]
+    rebuilt = _rebuilt_cases(agent, key)
+    if rebuilt_cases is not None:
+        rebuilt_cases[(id(agent), key)] = (agent, rebuilt)
+    return rebuilt
+
+
+def _rebuilt_cases(agent: Mapping[str, Any], key: str) -> dict[str, dict[str, Any]]:
     # A failed condition persists no pass@k cases; rebuild them from its trial rewards and errors.
     failures = agent.get("trial_failures")
     failed = failures.get(key) if isinstance(failures, Mapping) else None
     errored = Counter(
-        str(f["trial"]).split("__", 1)[0] for f in failed or [] if isinstance(f, Mapping) and f.get("trial")
+        _failed_trial_case_id(agent, key, str(f["trial"]))
+        for f in failed or []
+        if isinstance(f, Mapping) and f.get("trial")
     )
     rebuilt = _scored_trials(agent, key)
     for case_id, n in errored.items():
         case = rebuilt.setdefault(case_id, {"attempts": []})
         case["attempts_missing"] = max(n, case.get("attempts_missing", 0))
     return rebuilt
+
+
+def _trial_case_id(trial: Path, reward: Any) -> str:
+    """Return the case a persisted trial ran.
+
+    Harbor names a trial after the first 32 characters of its task directory.
+    So the name before ``__`` is not the case for a native or NeMo Gym task,
+    whose directory is not named after its case, or for a longer case ID. The
+    collector records the case it resolved from the task each attempt ran:
+    ``entry_id`` in ``failure.json`` for an unscored attempt and in
+    ``reward.json`` for a scored one, unless it rejected that reward's case.
+    The token usage report reads the same record. Without one, or for a run
+    from before that record, the case falls back to the task directory
+    the trial's ``result.json`` or ``config.json`` names, then to the name.
+    The caller has checked that ``trial`` is not reached through a link.
+    """
+    entry_id = reward.get("entry_id") if isinstance(reward, Mapping) and not _identity_rejected(reward) else None
+    return (
+        _recorded_case_id(trial)
+        or (entry_id if isinstance(entry_id, str) and entry_id.strip() else None)
+        or _harbor_task_directory(trial)
+        or trial.name.split("__", 1)[0]
+    )
+
+
+def _identity_rejected(reward: Mapping[str, Any]) -> bool:
+    """Return whether the collector refused this reward's case, so its ``entry_id`` names no case.
+
+    A trial stopped before Harbor wrote its ``result.json`` names no task the
+    collector can map to a case. The collector then fails the reward with this
+    reason and records the placeholder ``entry_id`` "unknown", which must not
+    move the trial away from the case its task directory or name gives.
+    """
+    from skillevaluator.tier3.harbor.collector import UNSAFE_REWARD_IDENTITY_REASON
+
+    errors = reward.get("evaluation_errors")
+    return isinstance(errors, Mapping) and errors.get("collector") == UNSAFE_REWARD_IDENTITY_REASON
+
+
+def _failed_trial_case_id(agent: Mapping[str, Any], key: str, trial: str) -> str:
+    """Return the case of a trial the collector listed as failed, read from the trial's persisted directory."""
+    output_dir = agent.get("output_dir")
+    agent_dir = Path(str(output_dir)) if output_dir else None
+    path = _trial_dir(agent_dir.parent, agent_dir.name, dict(_VARIANTS)[key], trial) if agent_dir else None
+    if path is None:
+        return trial.split("__", 1)[0]
+    return _trial_case_id(path, _load_json(path / "reward.json", root=agent_dir))
 
 
 def _evaluation_failed(reward: Any) -> bool:
@@ -252,14 +327,15 @@ def _scored_trials(agent: Mapping[str, Any], key: str) -> dict[str, dict[str, An
     )
     cases: dict[str, dict[str, Any]] = {}
     for trial in sorted(trials.iterdir()):
+        # Only a trial whose reward this read returned has its case read, and this read never follows a link.
         reward = _load_json(trial / "reward.json", root=Path(str(output_dir)))
         if _evaluation_failed(reward):
-            case = cases.setdefault(trial.name.split("__", 1)[0], {"attempts": []})
+            case = cases.setdefault(_trial_case_id(trial, reward), {"attempts": []})
             case["attempts_missing"] = case.get("attempts_missing", 0) + 1
             continue
         score = reward.get("overall") if isinstance(reward, Mapping) else None
         if isinstance(score, int | float) and not isinstance(score, bool):
-            attempts = cases.setdefault(trial.name.split("__", 1)[0], {"attempts": []})["attempts"]
+            attempts = cases.setdefault(_trial_case_id(trial, reward), {"attempts": []})["attempts"]
             verdict = attempt_verdict(
                 score,
                 threshold,
@@ -461,7 +537,7 @@ def _effect_diagnostics(
     without_case: Mapping[str, Any] | None,
     safe: Callable[[object], str],
 ) -> Text:
-    for label, case in (("with skill", with_case), ("without skill", without_case)):
+    for label, case in ((reword("with skill"), with_case), (reword("without skill"), without_case)):
         diagnostics = _case_diagnostics(case, safe).plain
         for diagnostic in diagnostics.splitlines():
             if diagnostic:
@@ -545,7 +621,7 @@ def _condition_grid(
     [agent] = agents.values()
     comparable = _comparable(agent)
     with_skill_skipped = _with_skill_skipped(agent)
-    table = _table(title, "with skill", "without skill", "effect")
+    table = _table(title, reword("with skill"), reword("without skill"), "effect")
     for case_id in case_ids:
         with_case, without_case = _cases(agent, "with_skill").get(case_id), _cases(agent, "without_skill").get(case_id)
         effect = (
@@ -617,7 +693,7 @@ def _agent_cell(
     else:
         delta = 100.0 * (wp / wn - op / on)
         cell.append_text(_change(f"{delta:+.0f}" if delta else "·", delta))
-    for label, case in (("No skill", without_case), ("With skill", with_case)):
+    for label, case in ((reword("No skill"), without_case), (reword("With skill"), with_case)):
         diagnostics = _case_diagnostics(case, safe)
         if diagnostics.plain:
             cell.append(f"\n{label}: ", style="dim")
@@ -638,7 +714,9 @@ def _agent_grid(
     agents: Mapping[str, Any], case_ids: list[str], dims: list[str], title: str, safe: Callable[[object], str]
 ) -> Table:
     """Several agents: a row per case, a column per agent, each cell without skill → with skill."""
-    table = _table(title, *(Text.assemble(f"{safe(name)}\n", ("(without → with skill)", "dim")) for name in agents))
+    table = _table(
+        title, *(Text.assemble(f"{safe(name)}\n", (reword("(without → with skill)"), "dim")) for name in agents)
+    )
     for case_id in case_ids:
         table.add_row(
             Text(safe(case_id)),
@@ -727,7 +805,8 @@ def render_case_summary(
         label, detail = "incomplete", reason
     if label:
         style = "bold green" if label == "skill helps" else "bold red" if label == "skill hurts" else "bold yellow"
-        line = Text(f"{'✔' if label == 'skill helps' else '✖' if label == 'skill hurts' else '•'} {label}", style=style)
+        mark = "✔" if label == "skill helps" else "✖" if label == "skill hurts" else "•"
+        line = Text(f"{mark} {label.replace('skill', subject_word())}", style=style)
         line.append(f"   {safe(detail)}", style="dim")
         console.print(line)
 
@@ -775,11 +854,14 @@ def render_case_summary(
             head = Text(f" {i}. ", style=f"bold {AMBER}")
             head.append(safe(fix["case"]), style="bold")
             n = fix["attempts_lost"]
-            lost = (
-                (f" · {n} attempt(s) missed the goal" if fix["kind"] == "goal not met" else f" · lost {n} attempt(s)")
-                if n
-                else ""
-            )
+            lost = ""
+            if n:
+                if fix["kind"] == "task outcome":
+                    lost = f" · {n} attempt(s) missed the case requirements"
+                elif fix["kind"] == "goal not met":
+                    lost = f" · {n} attempt(s) missed the goal"
+                else:
+                    lost = f" · lost {n} attempt(s)"
             head.append(f"  [{safe(fix['kind'])}] · {safe(fix['scope'])}{lost}", style="dim")
             console.print(head)
             console.print(Text(f"    what happened: {safe(fix['what'])}"))
@@ -959,6 +1041,19 @@ def _run_error(trial_dir: Path, run_dir: Path) -> str:
     return _short(f"{error.get('type', 'error')}: {detail}", 160)
 
 
+def _trials_by_case(run_dir: Path, agent: str) -> dict[str, list[Path]]:
+    """Group an agent's with-skill trial directories by the case each one ran."""
+    trials = run_dir / agent / "with-skill" / "trials"
+    by_case: dict[str, list[Path]] = {}
+    if not _SAFE_TRIAL.fullmatch(agent) or not trials.is_dir():
+        return by_case
+    for candidate in sorted(trials.iterdir()):
+        if (trial := _trial_dir(run_dir, agent, "with-skill", candidate.name)) is not None:
+            reward = _load_json(trial / "reward.json", root=run_dir)
+            by_case.setdefault(_trial_case_id(trial, reward), []).append(trial)
+    return by_case
+
+
 def _diagnose_agent_case(
     run_dir: Path,
     agent_name: str,
@@ -966,23 +1061,26 @@ def _diagnose_agent_case(
     case_id: str,
     *,
     entry: Mapping[str, Any] | None = None,
+    trials_by_agent: dict[str, dict[str, list[Path]]] | None = None,
 ) -> list[dict[str, Any]]:
     with_case = _cases(agent, "with_skill").get(case_id)
     with_marks, without_marks = _marks(with_case), _marks(_cases(agent, "without_skill").get(case_id))
     wp, wn = _attempt_rate(with_marks)
     bp, bn = _attempt_rate(without_marks)
     errors = with_marks.count(ERROR)
+    case_trials: list[Path] = []
+    if errors:
+        # A trial's name need not start with its case, so each trial's case is read from its records:
+        # once per agent when the caller shares trials_by_agent across cases.
+        trials_by_agent = {} if trials_by_agent is None else trials_by_agent
+        if agent_name not in trials_by_agent:
+            trials_by_agent[agent_name] = _trials_by_case(run_dir, agent_name)
+        case_trials = trials_by_agent[agent_name].get(case_id, [])
     failed_evaluations: dict[str, list[tuple[Path, str]]] = {}
-    with_trials = run_dir / agent_name / "with-skill" / "trials"
-    if errors and with_trials.is_dir() and _SAFE_TRIAL.fullmatch(agent_name):
-        for d in sorted(with_trials.iterdir()):
-            if (
-                d.name.split("__", 1)[0] == case_id
-                and _trial_dir(run_dir, agent_name, "with-skill", d.name) is not None
-                and _evaluation_failed(reward := _load_json(d / "reward.json", root=run_dir))
-            ):
-                cause, reason = _evaluation_failure(reward)
-                failed_evaluations.setdefault(cause, []).append((d, reason))
+    for d in case_trials:
+        if _evaluation_failed(reward := _load_json(d / "reward.json", root=run_dir)):
+            cause, reason = _evaluation_failure(reward)
+            failed_evaluations.setdefault(cause, []).append((d, reason))
     evaluation_issues = []
     for cause, failed in failed_evaluations.items():
         lost_unscored = min(errors, len(failed))
@@ -1017,16 +1115,7 @@ def _diagnose_agent_case(
             failed_trials.extend(
                 (attempt.get("score"), d) for d in _trial_dirs(run_dir, agent_name, attempt.get("trial"))
             )
-    errored_trials = []
-    with_trials = run_dir / agent_name / "with-skill" / "trials"
-    if errors and with_trials.is_dir() and _SAFE_TRIAL.match(agent_name):
-        errored_trials = [
-            d
-            for d in sorted(with_trials.iterdir())
-            if d.name.split("__", 1)[0] == case_id
-            and _trial_dir(run_dir, agent_name, "with-skill", d.name) is not None
-            and (d / "failure.json").is_file()
-        ]
+    errored_trials = [d for d in case_trials if (d / "failure.json").is_file()] if errors else []
 
     lost = (wn - wp) + errors
     hurts = (
@@ -1147,6 +1236,11 @@ def _evidence(run_dir: Path, trial_dir: Path | None, *, run_error: bool) -> str:
 
 def _fallback_action(issue: Mapping[str, Any]) -> str:
     kind = issue["kind"]
+    if kind == "task outcome":
+        return (
+            "Not a skill problem: the skill was correctly unused. Check the agent's answer against the existing "
+            "case requirements and re-run this case."
+        )
     if kind == "skill not used":
         request = f' such as "{_short(issue["prompt"], 120)}"' if issue.get("prompt") else ""
         return (
@@ -1234,7 +1328,7 @@ def _dataset_entries(run_dir: Path) -> dict[str, Mapping[str, Any]]:
     return {str(e["id"]): e for e in entries or [] if isinstance(e, Mapping) and e.get("id") is not None}
 
 
-_MERGED_KINDS = ("run error", "skill not used", "eval case", "missing input", "goal not met")
+_MERGED_KINDS = ("run error", "skill not used", "eval case", "missing input", "goal not met", "task outcome")
 
 
 def _merge_across_cases(issues: list[dict[str, Any]], n_cases: int) -> list[dict[str, Any]]:
@@ -1269,10 +1363,9 @@ def _skill_description(skill_path: Path | None) -> str:
         return ""
     match = re.match(r"---\s*\n(.*?)\n---", skill_md.read_text(encoding="utf-8", errors="replace"), re.DOTALL)
     try:
-        import yaml
-
-        meta = yaml.safe_load(match.group(1)) if match else None
-    except Exception:  # malformed frontmatter: Tier 1 reports it
+        # Bounded: ``str()`` below would expand nested aliases without limit.
+        meta = load_bounded_yaml(match.group(1), last_key_wins=True) if match else None
+    except StructuredDataError:  # malformed or over-limit frontmatter: Tier 1 reports it
         return ""
     return str(meta.get("description") or "") if isinstance(meta, Mapping) else ""
 
@@ -1285,10 +1378,72 @@ def _restates(prompt: str, description: str) -> bool:
     return SequenceMatcher(None, a, b, autojunk=False).find_longest_match(0, len(a), 0, len(b)).size >= _RESTATED_CHARS
 
 
+def _correctly_unused_negative(
+    run_dir: Path,
+    agent_name: str,
+    agent: Mapping[str, Any],
+    case_id: str,
+    entry: Mapping[str, Any],
+    *,
+    trials_by_agent: dict[str, dict[str, list[Path]]] | None = None,
+) -> bool:
+    if resolve_should_trigger(dict(entry)) is not False:
+        return False
+    case = _cases(agent, "with_skill").get(case_id)
+    if (
+        not isinstance(case, Mapping)
+        or case.get("attempts_missing")
+        or case.get("attempts_recovered")
+        or case.get("attempt_details_truncated")
+    ):
+        return False
+    attempts = case.get("attempts")
+    if not isinstance(attempts, list) or not attempts:
+        return False
+    # A retained sample cannot establish non-use by every logical attempt.
+    # Older reports may omit counts; present counts must describe these rows.
+    for key in ("attempts_used", "attempt_details_total", "attempt_details_shown"):
+        if key in case and (type(case[key]) is not int or case[key] != len(attempts)):
+            return False
+    trials_by_agent = {} if trials_by_agent is None else trials_by_agent
+    if agent_name not in trials_by_agent:
+        trials_by_agent[agent_name] = _trials_by_case(run_dir, agent_name)
+    case_trials = trials_by_agent[agent_name].get(case_id, [])
+    if not case_trials:
+        return False
+    for attempt in attempts:
+        if not isinstance(attempt, Mapping):
+            return False
+        trials = _trial_dirs(run_dir, agent_name, attempt.get("trial"))
+        if not trials or any(trial not in case_trials for trial in trials):
+            return False
+    for trial in case_trials:
+        reward = _load_json(trial / "reward.json", root=run_dir)
+        if (
+            not isinstance(reward, dict)
+            or _evaluation_failed(reward)
+            or reward.get("invocation_evidence_scope") != "logical_trial"
+            or trusted_observed_activation(reward) != "not_invoked"
+        ):
+            return False
+    return True
+
+
 def what_to_fix(
     result: Mapping[str, Any], *, run_dir: Path, skill_path: Path | None = None, use_llm: bool = True
 ) -> list[dict[str, Any]]:
     """Rank failed test cases across agents by attempts lost and attach one fix each."""
+    # A failed condition's rows are rebuilt from its trials once for this call, not for every case.
+    rebuilt_cases = _REBUILT_CASES.set({})
+    try:
+        return _what_to_fix(result, run_dir=run_dir, skill_path=skill_path, use_llm=use_llm)
+    finally:
+        _REBUILT_CASES.reset(rebuilt_cases)
+
+
+def _what_to_fix(
+    result: Mapping[str, Any], *, run_dir: Path, skill_path: Path | None, use_llm: bool
+) -> list[dict[str, Any]]:
     agents = {
         str(k): dict(v, attempt_policy=result.get("attempt_policy") or v.get("attempt_policy"))
         for k, v in (result.get("agents") or {}).items()
@@ -1296,13 +1451,29 @@ def what_to_fix(
     }
     dataset = _dataset_entries(run_dir)
     grouped: dict[tuple[str, str, str | None], list[dict[str, Any]]] = {}
+    trials_by_agent: dict[str, dict[str, list[Path]]] = {}
     for case_id in _case_ids(agents):
         for name, agent in agents.items():
-            for issue in _diagnose_agent_case(run_dir, name, agent, case_id, entry=dataset.get(case_id, {})):
+            entry = dataset.get(case_id, {})
+            diagnosed = _diagnose_agent_case(
+                run_dir, name, agent, case_id, entry=entry, trials_by_agent=trials_by_agent
+            )
+            if any(issue["kind"] in ("skill", "skill hurts", "goal not met") for issue in diagnosed) and (
+                _correctly_unused_negative(run_dir, name, agent, case_id, entry, trials_by_agent=trials_by_agent)
+            ):
+                for issue in diagnosed:
+                    if issue["kind"] in ("skill", "skill hurts", "goal not met"):
+                        if issue["kind"] == "skill hurts":
+                            issue["what"] = _short(
+                                "; ".join(issue["reasons"][:2]) or "the agent's answer missed the case requirements",
+                                320,
+                            )
+                        issue["kind"] = "task outcome"
+            for issue in diagnosed:
                 grouped.setdefault((case_id, issue["kind"], issue.get("cause")), []).append(issue)
     issues = []
     for items in grouped.values():
-        names = [item["agent"] for item in items]
+        names = list(dict.fromkeys(item["agent"] for item in items))
         merged = dict(items[0])
         merged["asks_for_input"] = all(item.get("asks_for_input") for item in items)
         merged.update(
@@ -1321,7 +1492,7 @@ def what_to_fix(
         entry = dataset.get(issue["case"], {})
         prompt = str(entry.get("question") or entry.get("prompt") or "")
         issue["prompt"] = prompt
-        if issue["kind"] != "run error" and _restates(prompt, description):
+        if issue["kind"] not in ("run error", "task outcome") and _restates(prompt, description):
             issue["kind"] = "eval case"
             issue["what"] = "the test prompt repeats the skill description instead of asking for a concrete task"
     issues = _merge_across_cases(issues, len(_case_ids(agents)))
@@ -1333,7 +1504,7 @@ def what_to_fix(
     actionable = [
         issue
         for issue in issues
-        if issue["kind"] not in ("run error", "eval case", "missing input", "skill not used")
+        if issue["kind"] not in ("run error", "eval case", "missing input", "skill not used", "task outcome")
         and not issue.get("asks_for_input")
     ]
     case_ids = {*dataset, *_case_ids(agents)}
@@ -1424,6 +1595,9 @@ def load_case_marks(run_dir: Path) -> dict[str, dict[str, dict[str, list[str]]]]
 
 
 _LIVE_VARIANTS = {"with": "with_skill", "without": "without_skill"}
+# Gym run folder -> mark of each rollout its last poll read, the least recently polled run first.
+_GYM_LIVE_MARKS: dict[str, dict[str, str]] = {}
+_MAX_GYM_LIVE_MARKS = 65536
 
 
 def _harbor_job_owner(job_name: str, agents: list[str]) -> tuple[str, str] | None:
@@ -1451,45 +1625,75 @@ def _live_mark(trial: Path, run_dir: Path, pass_threshold: float) -> str | None:
     return ERROR
 
 
+def _gym_live_mark(
+    row: dict[str, Any],
+    task: str,
+    case_id: str,
+    pass_threshold: float,
+    judged: Mapping[str, str],
+    seen: dict[str, str],
+) -> str:
+    from skillevaluator.tier3.nemo_gym.results import rollout_verdict
+
+    # Gym appends a rollout only once its verifier logs are written, so each line is judged once.
+    key = hashlib.sha256(json.dumps([row, task, case_id, pass_threshold], sort_keys=True).encode()).hexdigest()
+    mark = seen.get(key) or judged.get(key)
+    if mark is None:
+        passed = rollout_verdict(row, task, case_id, pass_threshold)
+        mark = ERROR if passed is None else PASS if passed else FAIL
+    seen[key] = mark
+    return mark
+
+
+def _keep_gym_live_marks(run: str, seen: dict[str, str]) -> None:
+    """Keep the verdicts of the rollouts a Gym run holds now for its next poll.
+
+    Past ``_MAX_GYM_LIVE_MARKS`` verdicts, the runs polled longest ago are dropped; the run just polled
+    keeps all of its verdicts, so a poll judges only the rollouts appended since the last one.
+    """
+    _GYM_LIVE_MARKS.pop(run, None)
+    _GYM_LIVE_MARKS[run] = seen
+    kept = sum(len(marks) for marks in list(_GYM_LIVE_MARKS.values()))
+    for other in [other for other in list(_GYM_LIVE_MARKS) if other != run]:
+        if kept <= _MAX_GYM_LIVE_MARKS:
+            break
+        kept -= len(_GYM_LIVE_MARKS.pop(other, {}))
+
+
 def _add_gym_live_marks(
     run_dir: Path, agents: list[str], marks: dict[str, dict[str, dict[str, list[str]]]], pass_threshold: float
 ) -> bool:
     """Add the attempts a running NeMo Gym arm has appended to its ``rollouts.jsonl``; False for a non-Gym run.
 
-    Each attempt is scored from its verifier logs with the same rules the Gym result normalizer uses.
+    Each attempt is judged as the finished run judges it, for the case the runner staged its task as.
+    A task the runner recorded no case for is its own case.
     """
-    from skillevaluator.tier3.nemo_gym.results import (
-        read_rollouts,
-        read_verifier_rewards,
-        rollout_failure_text,
-        rollout_task_name,
-    )
+    from skillevaluator.tier3.nemo_gym.results import TASK_CASE_IDS_FILE, read_rollouts, rollout_task_name
 
     gym_root = run_dir / "_nemo-gym"
     if not gym_root.is_dir() or gym_root.is_symlink():
         return False
+    judged = _GYM_LIVE_MARKS.get(str(gym_root), {})
+    seen: dict[str, str] = {}
     for agent in agents:
         for variant, key in _LIVE_VARIANTS.items():
             arm = gym_root / f"{agent}-{variant}"
             rollouts = arm / "rollouts.jsonl"
             if arm.is_symlink() or rollouts.is_symlink() or not rollouts.is_file():
                 continue
+            case_ids = _load_json(arm / TASK_CASE_IDS_FILE, root=run_dir)
+            if not isinstance(case_ids, dict):
+                case_ids = {}
             for row in read_rollouts(rollouts):
-                case_id = rollout_task_name(row)
-                if case_id is None or not _SAFE_TRIAL.match(case_id):
+                task = rollout_task_name(row)
+                if task is None or not _SAFE_TRIAL.match(task):
                     continue
-                logs_dir = row.get("verifier_logs_dir")
-                rewards = (
-                    read_verifier_rewards(Path(logs_dir))
-                    if not rollout_failure_text(row) and isinstance(logs_dir, str) and logs_dir
-                    else None
-                )
-                score = rewards.get("overall", rewards.get("reward")) if rewards else None
-                if not isinstance(score, int | float) or isinstance(score, bool):
-                    mark = ERROR
-                else:
-                    mark = PASS if score >= pass_threshold else FAIL
-                marks.setdefault(agent, {}).setdefault(key, {}).setdefault(case_id, []).append(mark)
+                case_id = case_ids.get(task)
+                if not isinstance(case_id, str) or not case_id:
+                    case_id = task
+                mark = _gym_live_mark(row, task, case_id, pass_threshold, judged, seen)
+                marks.setdefault(agent, {}).setdefault(key, {}).setdefault(task, []).append(mark)
+    _keep_gym_live_marks(str(gym_root), seen)
     return True
 
 
@@ -1526,10 +1730,13 @@ def live_case_marks(
         for trial in islice(sorted(job.iterdir()), _MAX_TRIAL_PATHS_SCANNED):
             if "__" not in trial.name or not _SAFE_TRIAL.match(trial.name) or trial.is_symlink():
                 continue
-            case_id = trial.name.split("__", 1)[0]
             if (agent, key, trial.name) in seen or not trial.is_dir():
                 continue
             seen.add((agent, key, trial.name))
+            # Staged cases are keyed by task directory, but Harbor names a trial after only the
+            # directory's first 32 characters; the config Harbor writes as the trial starts names it whole.
+            task = _harbor_task_directory(trial)
+            case_id = task if task and _SAFE_TRIAL.fullmatch(task) else trial.name.split("__", 1)[0]
             mark = _live_mark(trial, run_dir, pass_threshold)
             case = marks.setdefault(agent, {}).setdefault(key, {}).setdefault(case_id, [])
             if mark is None:

@@ -9,18 +9,19 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from tests.yaml_alias_fixtures import alias_bomb_skill_md, alias_graph_lines, deeply_nested_flow, merge_bomb_yaml
 
 from skillevaluator.cli import cli
-from skillevaluator.harness import HARNESS_STATUSES, evaluate_harnesses, facts_for, load_profiles, skill_facts
-from skillevaluator.harness.overlay import PROFILES_DIR
-from skillevaluator.harness.report import harness_block, harness_note, harness_panel
+from skillevaluator.harness import HARNESS_STATUSES, evaluate_harnesses, facts_for, load_profiles, overlay, skill_facts
+from skillevaluator.harness.overlay import PROFILES_DIR, _description_words, listed_description
+from skillevaluator.harness.report import _LISTING, harness_block, harness_note, harness_panel
 from skillevaluator.models.result import Severity
 from skillevaluator.reporting.console_ui import final_check_ticker_row, summarize_tier1
 from skillevaluator.tier1.commands import DEFAULT_CHECKS, run_validation
 from skillevaluator.validators.harness import HarnessValidator
 from skillevaluator.validators.schema import SchemaValidator
 
-HARNESSES = ["claude-code", "codex", "copilot-cli", "hermes", "openclaw", "opencode"]
+HARNESSES = ["claude-code", "codex", "copilot-cli", "hermes", "openclaw", "opencode", "pi"]
 BODY = "\n# Demo\n\n## Instructions\n\n1. Step\n\n## Examples\n\nExample.\n"
 
 
@@ -53,7 +54,7 @@ def test_packaged_profiles_load_and_pin_versions():
 
     assert sorted(p["harness"] for p in profiles) == HARNESSES
     assert all(p["verified"]["version"] and p["verified"]["date"] for p in profiles)
-    assert len(list(PROFILES_DIR.glob("*.yaml"))) == 6
+    assert len(list(PROFILES_DIR.glob("*.yaml"))) == 7
 
 
 def test_unknown_harness_is_rejected():
@@ -68,7 +69,14 @@ def test_clean_skill_loads_everywhere(tmp_path: Path):
 def test_duplicate_key_is_not_loaded_by_strict_parsers(tmp_path: Path):
     status = _status(_skill(tmp_path, extra="description: Use when a second value is given.\n"))
 
-    assert status["codex"] == status["copilot-cli"] == status["openclaw"] == status["opencode"] == "not_loaded"
+    assert (
+        status["codex"]
+        == status["copilot-cli"]
+        == status["openclaw"]
+        == status["opencode"]
+        == status["pi"]
+        == "not_loaded"
+    )
     assert status["claude-code"] == "loads"
 
 
@@ -80,6 +88,7 @@ def test_bom_is_not_loaded_by_codex_only(tmp_path: Path):
     status = _status(skill)
 
     assert status["codex"] == "not_loaded"
+    assert status["pi"] == "loads"
     assert {h for h, s in status.items() if s != "loads"} == {"codex"}
 
 
@@ -277,7 +286,7 @@ def test_harness_check_alone_marks_ticker_and_panel(tmp_path: Path):
     text = _render(harness_panel(block))
     assert "Harness compatibility" in text and "advisory" not in text
     assert "not found" in text and "[CC-ROOT]" not in text
-    assert "1 of 6 not loaded" in text and "Details and fixes: -v" in text
+    assert "1 of 7 not loaded" in text and "Details and fixes: -v" in text
     full = _render(harness_panel(block, verbose=True))
     assert "NOT LOADED" in full and "[CC-ROOT]" in full
 
@@ -287,7 +296,7 @@ def test_clean_skill_panel_is_one_line(tmp_path: Path):
 
     assert harness_note(block) is None
     text = _render(harness_panel(block))
-    assert "6 of 6 load" in text and "harness-check" not in text
+    assert "7 of 7 load" in text and "harness-check" not in text
 
 
 def test_validate_shows_panel_and_verdict_note(tmp_path: Path):
@@ -389,10 +398,19 @@ def test_duplicate_names_report_each_harness_winner(tmp_path: Path):
     rows = _rows(skills / "filler-000")
 
     assert rows["opencode"]["status"] == "degraded"
-    assert {"CC-PRECEDENCE", "CX-DUP-NAME", "CP-DUP-NAME", "HM-DUP-NAME", "OW-DUP-NAME", "OC-DUP-NAME"} <= {
-        f["id"] for r in rows.values() for f in r["findings"]
-    }
-    assert "(filler-copy)" in next(f["message"] for f in rows["opencode"]["findings"] if f["id"] == "OC-DUP-NAME")
+    assert {
+        "CC-PRECEDENCE",
+        "CX-DUP-NAME",
+        "CP-DUP-NAME",
+        "HM-DUP-NAME",
+        "OW-DUP-NAME",
+        "OC-DUP-NAME",
+        "PI-NAME-COLLISION",
+    } <= {f["id"] for r in rows.values() for f in r["findings"]}
+    assert "(filler-copy/SKILL.md)" in next(
+        f["message"] for f in rows["opencode"]["findings"] if f["id"] == "OC-DUP-NAME"
+    )
+    assert "lists both" in next(f["message"] for f in rows["hermes"]["findings"] if f["id"] == "HM-DUP-NAME")
 
 
 def _install(folder: Path, dirname: str, name: str | None = None) -> Path:
@@ -458,6 +476,171 @@ def test_reload_guidance_reaches_findings(tmp_path: Path):
     assert {r["status"] for r in rows.values()} == {"loads"}
 
 
+def test_user_level_copy_of_a_project_skill_is_flagged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    home, project = tmp_path / "home", tmp_path / "project"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    for folder in (project / ".claude/skills", home / ".claude/skills", home / ".agents/skills"):
+        (folder / "report").mkdir(parents=True)
+        (folder / "report" / "SKILL.md").write_text(
+            f"---\nname: report\ndescription: Use when testing copies.\n---\n{BODY}"
+        )
+    rows = _rows(project / ".claude/skills/report")
+
+    copies = {
+        h: next((f["message"] for f in r["findings"] if f["id"].endswith("-USER-COPY")), "") for h, r in rows.items()
+    }
+    assert "~/.claude/skills/report; Claude Code uses that user-level copy" in copies["claude-code"]
+    assert "~/.agents/skills/report; Copilot CLI uses this project copy" in copies["copilot-cli"]
+    assert "~/.agents/skills/report, ~/.claude/skills/report" in copies["opencode"]
+    assert copies["codex"] == copies["hermes"] == copies["openclaw"] == ""
+    assert not _rows(home / ".claude/skills/report")["claude-code"]["findings"]
+
+
+def test_only_the_user_roots_a_harness_reads_are_searched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    searched = []
+    find_skills = overlay._find_skills
+    monkeypatch.setattr(overlay, "_find_skills", lambda folder: searched.append(folder) or find_skills(folder))
+    for folder in (home / ".claude" / "skills", home / ".codex" / "skills", home / ".agents" / "skills"):
+        _install(folder, "report")
+    skill = _install(tmp_path / "project" / ".claude" / "skills", "report")
+
+    evaluate_harnesses(skill, "claude-code")
+
+    assert [f for f in searched if home in f.parents] == [home / ".claude" / "skills"]
+
+
+def test_unreadable_user_skill_does_not_abort_the_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    _install(home / ".claude" / "skills", "broken")
+    _install(home / ".claude" / "skills", "report")
+    read_manifest = overlay._read_manifest
+
+    def read(path: Path, explicit=None):
+        if path.name == "broken":
+            raise PermissionError(13, "Permission denied")
+        return read_manifest(path, explicit)
+
+    monkeypatch.setattr(overlay, "_read_manifest", read)
+    skill = _install(tmp_path / "project" / ".claude" / "skills", "report")
+
+    rows = _rows(skill)
+
+    assert "CC-USER-COPY" in _ids(rows, "claude-code")
+
+
+def test_user_copy_in_a_folder_the_harness_does_not_scan_is_not_flagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    home, project = tmp_path / "home", tmp_path / "project"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    _install(home / ".claude" / "skills" / "group", "report")
+    _install(home / ".codex" / "skills" / "a" / "b" / "c" / "d" / "e" / "f", "report")  # six folders down: past Codex
+    claude = _install(project / ".claude" / "skills", "report")
+    codex = _install(project / ".codex" / "skills", "report")
+
+    claude_rows, codex_rows = _rows(claude), _rows(codex)
+
+    assert "CC-USER-COPY" not in _ids(claude_rows, "claude-code")
+    opencode = next(f["message"] for f in claude_rows["opencode"]["findings"] if f["id"] == "OC-USER-COPY")
+    assert "~/.claude/skills/group/report" in opencode
+    assert "CX-USER-COPY" not in _ids(codex_rows, "codex")
+
+
+def _custom_grouping_profile(tmp_path: Path, grouping: str) -> Path:
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    (profiles / "acme.yaml").write_text(
+        "harness: acme\n"
+        "roots: {project: [.claude/skills], user: [~/.claude/skills]}\n"
+        "rules:\n"
+        f'  - {{id: AC-GROUPING, when: "{grouping}", effect: not_loaded, message: "Grouping is not searched."}}\n'
+        '  - {id: AC-USER-COPY, when: "user_copy", effect: advisory, message: "Also at {user_copy_paths}."}\n',
+        encoding="utf-8",
+    )
+    return profiles
+
+
+def _custom_user_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grouping: str, config: dict | None = None
+) -> set[str]:
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    _install(home / ".claude" / "skills", "report")
+    _install(home / ".claude" / "skills" / "group", "report")
+    skill = _install(tmp_path / "project" / ".claude" / "skills", "report")
+    profiles = _custom_grouping_profile(tmp_path, grouping)
+
+    (result,) = evaluate_harnesses(skill, "acme", profiles, config)
+
+    message = next((f["message"] for f in result.findings if f["id"] == "AC-USER-COPY"), "")
+    return set(message.removeprefix("Also at ").removesuffix(".").split(", ")) - {""}
+
+
+def test_custom_grouping_rule_can_name_roots_when_looking_for_a_user_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    both = {"~/.claude/skills/report", "~/.claude/skills/group/report"}
+
+    # The rule is read for the user copy's root: it hides the grouped copy and keeps the direct one.
+    user_rule = "install_root in roots.user and grouping_depth > 0"
+    assert _custom_user_copies(tmp_path / "user", monkeypatch, user_rule) == {"~/.claude/skills/report"}
+    # A project-only rule says nothing about a copy in a user root, even though the project skill sits in a project root.
+    project_rule = "install_root in roots.project and grouping_depth > 0"
+    assert _custom_user_copies(tmp_path / "project", monkeypatch, project_rule) == both
+
+
+def test_custom_grouping_rule_can_name_the_configuration_when_looking_for_a_user_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    rule = "custom_provider and grouping_depth > 0"
+
+    hidden = _custom_user_copies(tmp_path / "hidden", monkeypatch, rule, {"custom_provider": True})
+    shown = _custom_user_copies(tmp_path / "shown", monkeypatch, rule)
+
+    assert hidden == {"~/.claude/skills/report"}
+    assert shown == {"~/.claude/skills/report", "~/.claude/skills/group/report"}
+
+
+def test_unevaluable_grouping_rule_does_not_stop_the_user_copy_lookup():
+    rule = {"id": "X", "when": "grouping_depth > 0 and nope", "effect": "not_loaded"}
+    profile = {"harness": "acme", "roots": {}, "rules": [rule]}
+    names = overlay._rule_names(profile, {"install_root": None, "catalog_size": 0}, {"native_root": False})
+
+    assert overlay._finds_at_depth(profile, names, "~/.claude/skills", 1)
+
+
+def test_openclaw_workspace_skill_is_checked_against_both_user_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    home, project = tmp_path / "home", tmp_path / "project"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    for folder in (home / ".agents" / "skills", home / ".openclaw" / "skills", home / ".claude" / "skills"):
+        _install(folder, "report")
+    workspace = _install(project / "skills", "report")
+    loose = _install(project / "loose", "report")
+
+    rows = _rows(workspace)
+
+    message = next(f["message"] for f in rows["openclaw"]["findings"] if f["id"] == "OW-USER-COPY")
+    assert "~/.agents/skills/report, ~/.openclaw/skills/report;" in message
+    assert not any(f["id"].endswith("-USER-COPY") for h, r in rows.items() if h != "openclaw" for f in r["findings"])
+    assert facts_for([loose])[loose]["user_copies"] == []
+
+
+def test_claude_listing_cut_counts_when_to_use(tmp_path: Path):
+    desc = "Use when building reports."
+    over = _rows(_skill(tmp_path / "over", extra=f"when_to_use: {'w' * 1520}\n", desc=desc))["claude-code"]
+    under = _rows(_skill(tmp_path / "under", extra=f"when_to_use: {'w' * 1500}\n", desc=desc))["claude-code"]
+
+    cut = next(f for f in over["findings"] if f["id"] == "CC-DESC-CUT")
+    assert "1,549 with when_to_use" in cut["message"]
+    assert over["listed"]["mode"] == "cut"
+    assert over["listed"]["text"].startswith(f"{desc} - www")
+    assert "CC-DESC-CUT" not in {f["id"] for f in under["findings"]}
+    assert under["listed"]["mode"] == "full"
+
+
 def test_listed_description_projection(tmp_path: Path):
     desc = "Use when " + "a" * 1600
     rows = _rows(_skill(tmp_path, desc=desc))
@@ -493,6 +676,458 @@ def test_disable_model_invocation_is_ignored_by_three_harnesses(tmp_path: Path):
     assert flagged == {"codex", "hermes", "opencode"}
 
 
+@pytest.mark.parametrize(
+    ("value", "hidden"),
+    [("true", True), ("True", True), ('"true"', False), ("yes", False), ("false", False)],
+)
+def test_pi_hidden_matches_pis_boolean_semantics(tmp_path: Path, value: str, hidden: bool):
+    skill = _skill(tmp_path, extra=f"disable-model-invocation: {value}\n")
+    rows = _rows(skill)
+
+    assert ("PI-HIDDEN" in _ids(rows, "pi")) is hidden
+    # A value that looks hiding to a YAML 1.1 reader or _is_true but is a plain
+    # string for pi gets an advisory instead of silence.
+    invalid = "PI-HIDDEN-INVALID" in _ids(rows, "pi")
+    assert invalid is (not hidden and value.strip('"') in {"true", "yes"})
+
+
+def test_pi_hidden_matches_pis_semantics_for_quoted_keys_and_anchors(tmp_path: Path):
+    """A quoted key and an anchored/aliased scalar map the same as the plain spelling."""
+    for case, extra in (
+        ("quoted-key", '"disable-model-invocation": true\n'),
+        ("anchor", "disable-model-invocation: &flag true\n"),
+        ("alias", "flag: &flag true\ndisable-model-invocation: *flag\n"),
+    ):
+        skill = _skill(tmp_path / case, extra=extra)
+        rows = _rows(skill)
+
+        assert "PI-HIDDEN" in _ids(rows, "pi"), extra
+        assert "PI-HIDDEN-INVALID" not in _ids(rows, "pi"), extra
+
+
+def test_pi_hidden_resolves_pi_bool_tag_on_quoted_scalar(tmp_path: Path):
+    """js-yaml's core schema resolves an explicit !!bool tag, so !!bool "true" hides the skill for pi."""
+    skill = _skill(tmp_path, extra='disable-model-invocation: !!bool "true"\n')
+    rows = _rows(skill)
+
+    assert "PI-HIDDEN" in _ids(rows, "pi")
+    assert "PI-HIDDEN-INVALID" not in _ids(rows, "pi")
+
+
+def test_pi_hidden_reads_the_top_level_value_over_a_metadata_copy(tmp_path: Path):
+    """pi resolves the top-level key; a metadata mapping holding the same key doesn't override it."""
+    skill = tmp_path / "skills" / "demo-skill"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\n"
+        "name: demo-skill\n"
+        "description: Use when checking harness compatibility.\n"
+        "metadata:\n"
+        "  author: Demo User <demo@example.com>\n"
+        "  disable-model-invocation: false\n"
+        "disable-model-invocation: true\n"
+        f"---\n{BODY}",
+        encoding="utf-8",
+    )
+    rows = _rows(skill)
+
+    assert "PI-HIDDEN" in _ids(rows, "pi")
+    assert "PI-HIDDEN-INVALID" not in _ids(rows, "pi")
+
+
+def test_direct_root_duplicate_scan_stays_inside_the_skills_root(tmp_path: Path):
+    """A loose .pi/skills/SKILL.md must not collide with same-named skills outside the root."""
+    root = tmp_path / "proj" / ".pi" / "skills"
+    root.mkdir(parents=True)
+    (root / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Use when testing duplicates.\n---\nBody\n", encoding="utf-8"
+    )
+    example = tmp_path / "proj" / ".pi" / "notes" / "example"
+    example.mkdir(parents=True)
+    (example / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Use when testing duplicates.\n---\nBody\n", encoding="utf-8"
+    )
+
+    rows = _rows(root)
+    assert rows["pi"]["status"] == "loads"
+    assert "PI-NAME-COLLISION" not in _ids(rows, "pi")
+
+
+def test_pi_trust_covers_a_manifest_directly_at_the_root(tmp_path: Path):
+    """A .pi/skills/SKILL.md with no child folder still counts as installed at the root."""
+    root = tmp_path / "proj" / ".pi" / "skills"
+    root.mkdir(parents=True)
+    (root / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Use when testing trust.\n---\nBody\n", encoding="utf-8"
+    )
+
+    rows = _rows(root)
+    assert rows["pi"]["status"] == "loads"
+    assert "PI-TRUST" in _ids(rows, "pi")  # project roots require trust, equal-to-root too
+    assert "PI-ROOT" not in _ids(rows, "pi")
+
+
+@pytest.mark.parametrize("use_file_alias", [False, True], ids=["explicit-path", "symlink-alias"])
+def test_harness_check_accepts_the_documented_mixed_case_manifest(tmp_path: Path, use_file_alias: bool):
+    """harness-check on an explicit Skill.md (pi loads it nested under .agents/skills)
+    reports instead of exiting 1 with No skills found."""
+    skill = tmp_path / "proj" / ".agents" / "skills" / "demo" / "Skill.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: demo\ndescription: Use when testing casing.\n---\nBody\n", encoding="utf-8")
+    target = skill
+    if use_file_alias:
+        target = tmp_path / "selected-manifest"
+        try:
+            target.symlink_to(skill)
+        except OSError as exc:
+            pytest.skip(f"symlinks are unavailable: {exc}")
+
+    result = CliRunner().invoke(
+        cli, ["harness-check", str(target), "--harness", "pi", "--json", str(tmp_path / "h.json")]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "No skills found" not in result.output
+    # The schema summary gives the canonical-name diagnostic, not the generic rerun.
+    assert "no canonical SKILL.md" in result.output
+    assert "SKILL.md not found in skill directory" not in result.output
+    rows = next(iter(json.loads((tmp_path / "h.json").read_text())["harness_compatibility"].values()))
+    assert rows[0]["harness"] == "pi" and rows[0]["status"] == "loads"
+
+
+def test_explicit_manifest_argument_evaluates_that_exact_file(tmp_path: Path):
+    """With Skill.md and skill.md siblings (case-sensitive filesystem), an explicit
+    Skill.md path evaluates that file's front matter, not a rediscovered sibling."""
+    skill = tmp_path / "proj" / ".agents" / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "Skill.md").write_text(
+        "---\nname: demo\ndescription: Use when testing casing.\ndisable-model-invocation: true\n---\nBody\n",
+        encoding="utf-8",
+    )
+    (skill / "skill.md").write_text(
+        "---\nname: demo\ndescription: Use when testing casing.\n---\nBody\n", encoding="utf-8"
+    )
+    if (skill / "Skill.md").samefile(skill / "skill.md"):
+        pytest.skip("case-insensitive filesystem: distinct-cased siblings are one file")
+
+    result = CliRunner().invoke(
+        cli, ["harness-check", str(skill / "Skill.md"), "--harness", "pi", "--json", str(tmp_path / "h.json")]
+    )
+
+    assert result.exit_code == 0, result.output
+    rows = next(iter(json.loads((tmp_path / "h.json").read_text())["harness_compatibility"].values()))
+    ids = [f["id"] for f in rows[0]["findings"]]
+    assert "PI-HIDDEN" in ids  # the selected Skill.md hides the skill; the skill.md sibling would not
+    assert "PI-HIDDEN-INVALID" not in ids
+
+
+def test_pi_hidden_ignores_an_implicit_yaml_merge(tmp_path: Path):
+    """pi's YAML parser (eemeli/yaml 2.x) keeps ``<<`` an ordinary key, so a merged
+    disable-model-invocation never applies (pi 1.6.0 keeps the skill visible)."""
+    skill = tmp_path / "skills" / "demo-skill"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\n"
+        "name: demo-skill\n"
+        "description: Use when checking harness compatibility.\n"
+        "metadata: &defaults\n"
+        "  disable-model-invocation: true\n"
+        "<<: *defaults\n"
+        f"---\n{BODY}",
+        encoding="utf-8",
+    )
+    rows = _rows(skill)
+
+    assert "PI-HIDDEN" not in _ids(rows, "pi")
+    assert "PI-HIDDEN-INVALID" not in _ids(rows, "pi")  # the value never reached the top level
+
+    # An explicit top-level key still resolves over the merged copy.
+    (skill / "SKILL.md").write_text(
+        "---\n"
+        "name: demo-skill\n"
+        "description: Use when checking harness compatibility.\n"
+        "metadata: &defaults\n"
+        "  disable-model-invocation: false\n"
+        "<<: *defaults\n"
+        "disable-model-invocation: true\n"
+        f"---\n{BODY}",
+        encoding="utf-8",
+    )
+    assert "PI-HIDDEN" in _ids(_rows(skill), "pi")
+
+
+def test_duplicate_keys_drop_the_skill_without_an_explicit_invocation_suggestion(tmp_path: Path):
+    """Duplicate top-level keys are a parse error for pi's YAML parser: the skill is
+    dropped and /skill:name stays unavailable, so PI-HIDDEN must not suggest it."""
+    skill = _skill(tmp_path, extra="disable-model-invocation: false\ndisable-model-invocation: true\n")
+    rows = _rows(skill)
+
+    assert "PI-FRONTMATTER-DUPKEYS" in _ids(rows, "pi")
+    assert rows["pi"]["status"] == "not_loaded"
+    assert "PI-HIDDEN" not in _ids(rows, "pi")
+    assert "/skill:" not in " ".join(f["message"] for f in rows["pi"]["findings"])
+
+
+def test_explicit_manifest_next_to_a_canonical_sibling_is_not_discovered(tmp_path: Path):
+    """With Skill.md and SKILL.md siblings (case-sensitive filesystem), pi discovers
+    only SKILL.md, so an explicit Skill.md check reports the skill as not loaded."""
+    skill = tmp_path / "proj" / ".pi" / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Use when testing casing.\n---\nBody\n", encoding="utf-8"
+    )
+    (skill / "Skill.md").write_text(
+        "---\nname: demo\ndescription: Use when testing casing.\ndisable-model-invocation: true\n---\nBody\n",
+        encoding="utf-8",
+    )
+    if (skill / "Skill.md").samefile(skill / "SKILL.md"):
+        pytest.skip("case-insensitive filesystem: distinct-cased siblings are one file")
+
+    result = CliRunner().invoke(
+        cli, ["harness-check", str(skill / "Skill.md"), "--harness", "pi", "--json", str(tmp_path / "h.json")]
+    )
+    assert result.exit_code == 0, result.output
+    rows = next(iter(json.loads((tmp_path / "h.json").read_text())["harness_compatibility"].values()))
+    ids = [f["id"] for f in rows[0]["findings"]]
+    assert rows[0]["status"] == "not_loaded"
+    assert "PI-CASING" in ids
+    assert "PI-HIDDEN" not in ids  # a file pi never discovers cannot be hidden
+
+
+def test_harness_check_schema_diagnostics_follow_the_selected_manifest(tmp_path: Path):
+    """With Skill.md and SKILL.md siblings, the Tier 1 line reports the selected
+    file's schema state, not the canonical sibling's."""
+    skill = tmp_path / "proj" / ".pi" / "skills" / "demo"
+    skill.mkdir(parents=True)
+    broken = "---\nname: demo\ndescription: Use when testing [unclosed\n---\nBody\n"
+    good = "---\nname: demo\ndescription: Use when testing casing.\n---\n# Demo\nBody\n"
+    (skill / "SKILL.md").write_text(broken, encoding="utf-8")
+    (skill / "Skill.md").write_text(good, encoding="utf-8")
+    if (skill / "Skill.md").samefile(skill / "SKILL.md"):
+        pytest.skip("case-insensitive filesystem: distinct-cased siblings are one file")
+
+    result = CliRunner().invoke(cli, ["harness-check", str(skill / "Skill.md"), "--harness", "pi"])
+    # The selected Skill.md is valid; the broken canonical sibling must not be reported.
+    assert "Tier 1 schema also fails" not in result.output
+
+    (skill / "Skill.md").write_text(broken, encoding="utf-8")
+    (skill / "SKILL.md").write_text(good, encoding="utf-8")
+    result = CliRunner().invoke(cli, ["harness-check", str(skill / "Skill.md"), "--harness", "pi"])
+    assert "Tier 1 schema also fails for Skill.md" in result.output
+
+
+def test_pi_never_loads_an_uppercase_md_extension(tmp_path: Path):
+    """A loose SKILL.MD under .pi/skills casefolds to skill.md, but pi compares the
+    extension exactly and never discovers it."""
+    root = tmp_path / "proj" / ".pi" / "skills"
+    root.mkdir(parents=True)
+    (root / "SKILL.MD").write_text(
+        "---\nname: demo\ndescription: Use when testing extensions.\n---\nBody\n", encoding="utf-8"
+    )
+
+    result = CliRunner().invoke(
+        cli, ["harness-check", str(root / "SKILL.MD"), "--harness", "pi", "--json", str(tmp_path / "h.json")]
+    )
+    assert result.exit_code == 0, result.output
+    rows = next(iter(json.loads((tmp_path / "h.json").read_text())["harness_compatibility"].values()))
+    assert rows[0]["status"] == "not_loaded"
+    assert "PI-CASING" in [f["id"] for f in rows[0]["findings"]]
+
+
+def test_pi_collision_check_enumerates_loose_root_manifests(tmp_path: Path):
+    """pi discovers aaa.md and skill.md as two loose skills in .pi/skills; checking
+    the exact skill.md path reports the name collision between them."""
+    root = tmp_path / "proj" / ".pi" / "skills"
+    root.mkdir(parents=True)
+    for name in ("aaa.md", "skill.md"):
+        (root / name).write_text(
+            f"---\nname: demo\ndescription: Use when testing duplicates ({name}).\n---\nBody\n",
+            encoding="utf-8",
+        )
+
+    result = CliRunner().invoke(
+        cli, ["harness-check", str(root / "skill.md"), "--harness", "pi", "--json", str(tmp_path / "h.json")]
+    )
+    assert result.exit_code == 0, result.output
+    rows = next(iter(json.loads((tmp_path / "h.json").read_text())["harness_compatibility"].values()))
+    collision = next(f for f in rows[0]["findings"] if f["id"] == "PI-NAME-COLLISION")
+    assert "aaa.md" in collision["message"]
+
+    # A named child SKILL.md next to the loose manifest collides the same way.
+    nested = root / "aaa"
+    nested.mkdir()
+    (nested / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Use when testing duplicates (nested).\n---\nBody\n", encoding="utf-8"
+    )
+    result = CliRunner().invoke(
+        cli, ["harness-check", str(root / "skill.md"), "--harness", "pi", "--json", str(tmp_path / "h2.json")]
+    )
+    rows = next(iter(json.loads((tmp_path / "h2.json").read_text())["harness_compatibility"].values()))
+    collision = next(f for f in rows[0]["findings"] if f["id"] == "PI-NAME-COLLISION")
+    assert "aaa.md" in collision["message"] and "aaa/SKILL.md" in collision["message"]
+
+
+def test_hidden_pi_skills_leave_the_model_list_empty(tmp_path: Path):
+    """pi omits a disable-model-invocation skill from the model list: the listed
+    field is empty even though the description is present."""
+    skill = _skill(tmp_path, extra="disable-model-invocation: true\n")
+    rows = _rows(skill)
+
+    assert rows["pi"]["listed"] == {"mode": "hidden", "text": ""}
+    assert "PI-HIDDEN" in _ids(rows, "pi")  # explicit /skill:name invocation is still reported
+
+
+def test_pi_hidden_keeps_explicit_tag_semantics(tmp_path: Path):
+    """An explicit !!str tag keeps the value a string (pi stays visible), while an
+    explicitly tagged !!merge key resolves its mapping and hides the skill."""
+    skill = tmp_path / "skills" / "demo-skill"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\n"
+        "name: demo-skill\n"
+        "description: Use when checking harness compatibility.\n"
+        "disable-model-invocation: !!str true\n"
+        f"---\n{BODY}",
+        encoding="utf-8",
+    )
+    rows = _rows(skill)
+
+    assert "PI-HIDDEN" not in _ids(rows, "pi")  # pi keeps the string value visible
+    assert "PI-HIDDEN-INVALID" in _ids(rows, "pi")  # other parsers read a truthy string
+
+    (skill / "SKILL.md").write_text(
+        "---\n"
+        "name: demo-skill\n"
+        "description: Use when checking harness compatibility.\n"
+        "metadata: &defaults\n"
+        "  disable-model-invocation: true\n"
+        "!!merge <<: *defaults\n"
+        f"---\n{BODY}",
+        encoding="utf-8",
+    )
+    rows = _rows(skill)
+
+    assert "PI-HIDDEN" in _ids(rows, "pi")  # an explicit !!merge resolves in pi's parser
+    assert "PI-HIDDEN-INVALID" not in _ids(rows, "pi")
+
+
+def test_hidden_listing_mode_renders_in_verbose_reports(tmp_path: Path):
+    """The verbose entry points must render the hidden listing mode instead of crashing (KeyError)."""
+    skill = _skill(tmp_path, extra="disable-model-invocation: true\n")
+
+    result = CliRunner().invoke(
+        cli, ["harness-check", str(skill), "--harness", "pi", "--verbose", "--json", str(tmp_path / "h.json")]
+    )
+    assert result.exit_code == 0, result.output
+    assert "hidden (not in the model list)" in result.output
+
+    result = CliRunner().invoke(
+        cli, ["validate", str(skill), "--tiers", "1", "--checks", "harness", "--harness", "pi", "--verbose"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "hidden (not in the model list)" in result.output
+
+
+_LISTING_MODES = ("cut", "name_only", "dropped", "hidden", "shortened")  # "full" is skipped by the grid
+_LISTING_INPUTS = {
+    "cut": ({"listing": {"cut": 10}}, {}),
+    "dropped": ({"listing": {"drop_over_utf16": 10}}, {}),
+    "hidden": ({"listing": {"hidden_when": "pi_disable_model_invocation"}}, {"pi_disable_model_invocation": True}),
+    "name_only": ({"listing": {}}, {"description_text": ""}),
+    "shortened": ({"listing": {"budget": {"desc_chars": 10}}}, {}),
+}
+
+
+@pytest.mark.parametrize("mode", _LISTING_MODES)
+def test_every_listing_mode_renders_in_verbose_panel(tmp_path: Path, mode: str):
+    """Both verbose entry points share harness_panel(verbose=True): every mode the facts
+    layer can emit must have a _LISTING entry there (r9 shipped `hidden` and crashed both)."""
+    profile, fact_overrides = _LISTING_INPUTS[mode]
+    facts = {
+        "description_text": "Use when checking harness compatibility.",
+        "description_utf16_units": 44,
+        "catalog_size": 1,
+        "catalog_desc_chars": 44,
+        **fact_overrides,
+    }
+    listed = listed_description(profile, facts)
+    assert listed["mode"] == mode
+
+    block = harness_block(run_validation(_skill(tmp_path), checks="harness"))
+    rows = next(rows for rows in block.values() if any(r["harness"] == "pi" for r in rows))
+    next(r for r in rows if r["harness"] == "pi")["listed"] = listed
+    assert _LISTING[mode].format(limit=listed.get("limit", "")) in _render(harness_panel(block, verbose=True))
+
+
+def test_harness_check_ignores_an_explicit_non_manifest_file(tmp_path: Path):
+    """Passing a README.md sibling to harness-check keeps the canonical skill's row
+    and its schema diagnostics; the README is not a manifest any harness selects."""
+    skill = tmp_path / "proj" / ".pi" / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Use when testing casing.\n---\n# Demo\nBody\n", encoding="utf-8"
+    )
+    (skill / "README.md").write_text("---\nname: broken: [unclosed\n---\nBody\n", encoding="utf-8")
+
+    result = CliRunner().invoke(
+        cli, ["harness-check", str(skill / "README.md"), "--harness", "pi", "--json", str(tmp_path / "h.json")]
+    )
+    assert result.exit_code == 0, result.output
+    assert "Tier 1 schema also fails" not in result.output
+    assert "README" not in result.output
+    rows = next(iter(json.loads((tmp_path / "h.json").read_text())["harness_compatibility"].values()))
+    assert rows[0]["status"] == "loads"  # the canonical SKILL.md row
+
+
+def test_pi_census_counts_only_files_pi_loads(tmp_path: Path):
+    """Files the root's ignore rules exclude, or loose files without a description,
+    never load in pi, so they cannot collide with the valid skill."""
+    root = tmp_path / "proj" / ".pi" / "skills"
+    root.mkdir(parents=True)
+    (root / ".gitignore").write_text("ignored.md\n", encoding="utf-8")
+    (root / "ignored.md").write_text(
+        "---\nname: demo\ndescription: Use when testing collisions.\n---\nB\n", encoding="utf-8"
+    )
+    (root / "skill.md").write_text(
+        "---\nname: demo\ndescription: Use when testing collisions.\n---\nB\n", encoding="utf-8"
+    )
+    result = CliRunner().invoke(
+        cli, ["harness-check", str(root / "skill.md"), "--harness", "pi", "--json", str(tmp_path / "h.json")]
+    )
+    assert result.exit_code == 0, result.output
+    rows = next(iter(json.loads((tmp_path / "h.json").read_text())["harness_compatibility"].values()))
+    assert "PI-NAME-COLLISION" not in [f["id"] for f in rows[0]["findings"]]
+
+    (root / ".gitignore").unlink()
+    (root / "ignored.md").unlink()
+    (root / "nodesc.md").write_text("---\nname: demo\n---\nB\n", encoding="utf-8")
+    result = CliRunner().invoke(
+        cli, ["harness-check", str(root / "skill.md"), "--harness", "pi", "--json", str(tmp_path / "h2.json")]
+    )
+    assert result.exit_code == 0, result.output
+    rows = next(iter(json.loads((tmp_path / "h2.json").read_text())["harness_compatibility"].values()))
+    assert "PI-NAME-COLLISION" not in [f["id"] for f in rows[0]["findings"]]
+
+
+def test_pi_census_includes_nested_agents_root_manifests(tmp_path: Path):
+    """pi loads loose .md files nested under .agents/skills; two same-named ones collide."""
+    folder = tmp_path / "proj" / ".agents" / "skills" / "demo"
+    folder.mkdir(parents=True)
+    for name in ("aaa.md", "skill.md"):
+        (folder / name).write_text(
+            f"---\nname: demo\ndescription: Use when testing collisions ({name}).\n---\nB\n", encoding="utf-8"
+        )
+
+    result = CliRunner().invoke(
+        cli,
+        ["harness-check", str(folder / "skill.md"), "--harness", "pi", "--json", str(tmp_path / "h.json")],
+    )
+    assert result.exit_code == 0, result.output
+    rows = next(iter(json.loads((tmp_path / "h.json").read_text())["harness_compatibility"].values()))
+    collision = next(f for f in rows[0]["findings"] if f["id"] == "PI-NAME-COLLISION")
+    assert "aaa.md" in collision["message"]
+
+
 def test_codex_policy_makes_disable_model_invocation_effective_in_codex(tmp_path: Path):
     skill = _skill(tmp_path, extra="disable-model-invocation: true\n")
     (skill / "agents").mkdir()
@@ -512,13 +1147,18 @@ def test_codex_implicit_policy_is_codex_only(tmp_path: Path):
     rows = _rows(skill)
 
     flagged = {h for h, r in rows.items() if any(f["id"].endswith("CODEX-POLICY") for f in r["findings"])}
-    assert flagged == set(HARNESSES) - {"codex"}
+    assert flagged == set(HARNESSES) - {"codex"}  # pi has no implicit-invocation policy mechanism either
+    # pi honors disable-model-invocation, so the fix names that setting.
+    finding = next(f for f in rows["pi"]["findings"] if f["id"] == "PI-CODEX-POLICY")
+    assert finding["fix"] == (
+        "Also set disable-model-invocation: true (pi hides the skill from the model; the user can still run /skill:name)."
+    )
 
 
 def test_claude_placeholders_reach_other_harnesses_literally(tmp_path: Path):
     rows = _rows(_skill(tmp_path, body=BODY + "Run ${CLAUDE_SKILL_DIR}/run.sh $ARGUMENTS\n"))
 
-    for harness in set(HARNESSES) - {"claude-code"}:
+    for harness in set(HARNESSES) - {"claude-code"}:  # pi substitutes neither placeholder
         assert any(f["id"].endswith("-ARGUMENTS") for f in rows[harness]["findings"]), harness
         assert any(f["id"].endswith("-SKILL-DIR") for f in rows[harness]["findings"]), harness
     assert not rows["claude-code"]["findings"]
@@ -583,6 +1223,162 @@ def test_hermes_platforms_listing_every_os_is_not_flagged(tmp_path: Path):
     assert "Hidden from the skill list on linux, windows (platforms: macos)." in {
         f["message"] for f in mac_only["hermes"]["findings"]
     }
+
+
+def test_pi_drops_tab_indented_frontmatter(tmp_path: Path):
+    skill = _skill(tmp_path)
+    (skill / "SKILL.md").write_text("---\nname: demo-skill\nmetadata:\n  \tauthor: x\n---\nBody\n")
+
+    rows = _rows(skill)
+
+    assert rows["pi"]["status"] == "not_loaded"
+    assert "PI-FRONTMATTER-TABS" in _ids(rows, "pi")
+
+
+def test_pi_drops_skills_without_frontmatter_or_description(tmp_path: Path):
+    bare = tmp_path / "skills" / "bare"
+    bare.mkdir(parents=True)
+    (bare / "SKILL.md").write_text("No frontmatter, just a body.\n")
+    blank = _skill(tmp_path / "blank", desc='"   "')
+
+    assert _rows(bare)["pi"]["status"] == "not_loaded"
+    assert "PI-UNPARSEABLE" in _ids(_rows(bare), "pi")
+    assert _rows(blank)["pi"]["status"] == "not_loaded"
+    assert "PI-DESC-MISSING" in _ids(_rows(blank), "pi")
+
+
+@pytest.mark.parametrize("description", [r'"\U00110000"', r'"\UFFFFFFFF"'])
+def test_pi_reports_invalid_description_for_out_of_range_yaml_escape(tmp_path: Path, description: str):
+    rows = _rows(_skill(tmp_path, desc=description))
+
+    assert rows["pi"]["status"] == "not_loaded"
+    assert "PI-DESC-MISSING" in _ids(rows, "pi")
+
+
+@pytest.mark.parametrize("target, flagged", [(1024, False), (1025, True)])
+def test_pi_description_length_boundary(tmp_path: Path, target: int, flagged: bool):
+    rows = _rows(_skill(tmp_path / str(target), desc="a" * target))
+
+    assert ("PI-DESC-LONG" in _ids(rows, "pi")) is flagged
+    assert rows["pi"]["status"] == "loads"
+
+
+def test_pi_hidden_disable_model_invocation(tmp_path: Path):
+    rows = _rows(_skill(tmp_path, extra="disable-model-invocation: true\n"))
+
+    assert rows["pi"]["status"] == "degraded"
+    assert "PI-HIDDEN" in _ids(rows, "pi")
+
+
+def test_pi_project_root_loads_for_pi_and_gates_the_others(tmp_path: Path):
+    rows = _rows(_skill(tmp_path / "proj" / ".pi" / "skills"))
+
+    assert rows["pi"]["status"] == "loads"
+    assert "PI-TRUST" in _ids(rows, "pi")  # project roots load only once trusted
+    assert rows["claude-code"]["status"] == "not_loaded"
+    assert "CC-ROOT" in _ids(rows, "claude-code")
+
+
+def _loose_skill(root: Path) -> Path:
+    """A non-exact manifest sitting directly in a skills root (pi mode "pi")."""
+    root.mkdir(parents=True)
+    (root / "skill.md").write_text(
+        "---\nname: demo\ndescription: Use when testing casing.\n---\nBody\n", encoding="utf-8"
+    )
+    return root
+
+
+def test_pi_casing_follows_the_root_family_and_depth(tmp_path: Path):
+    # Nested (collectSkillEntries mode "agents"): any .md manifest name loads.
+    agents_skill = _skill(tmp_path / "proj" / ".agents")
+    (agents_skill / "SKILL.md").rename(agents_skill / "skill.md")  # rename, not copy: case-insensitive FS
+    rows = _rows(agents_skill)
+    assert rows["pi"]["status"] == "loads"
+    assert "PI-CASING" not in _ids(rows, "pi")
+
+    # Nested under a .pi root: only the exact entry name loads.
+    dotpi_skill = _skill(tmp_path / "proj2" / ".pi" / "skills")
+    (dotpi_skill / "SKILL.md").rename(dotpi_skill / "skill.md")
+    rows = _rows(dotpi_skill)
+    assert rows["pi"]["status"] == "not_loaded"
+    assert "PI-CASING" in _ids(rows, "pi")
+
+    # Loose at .agents/skills (collectSkillEntries mode "agents", dir === root): a loose
+    # .md file directly in the root is not discovered (verified against the pinned
+    # DefaultResourceLoader); nested one folder down any .md name loads, and the
+    # census harness-check counts follows the same rule.
+    # Sibling control: a working named child skill next to the loose manifest
+    # keeps loading.
+    agents_root = tmp_path / "proj3" / ".agents" / "skills"
+    loose = _loose_skill(agents_root)
+    sky = agents_root / "sky"
+    sky.mkdir(parents=True)
+    (sky / "SKILL.md").write_text(
+        "---\nname: sky\ndescription: Use when testing siblings.\n---\nBody\n", encoding="utf-8"
+    )
+    nested = agents_root / "nested"
+    nested.mkdir()
+    (nested / "alpha.md").write_text(
+        "---\nname: alpha\ndescription: Use when testing nesting.\n---\nBody\n", encoding="utf-8"
+    )
+    rows = _rows(loose)
+    assert rows["pi"]["status"] == "not_loaded"
+    assert "PI-CASING" in _ids(rows, "pi")
+    rows = _rows(sky)
+    assert rows["pi"]["status"] == "loads"
+    assert "PI-CASING" not in _ids(rows, "pi")
+    assert sorted(p.relative_to(agents_root).as_posix() for p in overlay._pi_manifests(agents_root)) == [
+        "nested/alpha.md",
+        "sky/SKILL.md",
+    ]
+
+    # Loose at a .pi root: mode "pi" accepts any .md name directly in the root.
+    rows = _rows(_loose_skill(tmp_path / "proj4" / ".pi" / "skills"))
+    assert rows["pi"]["status"] == "loads"
+    assert "PI-CASING" not in _ids(rows, "pi")
+
+
+def test_claude_root_is_not_a_pi_root(tmp_path: Path):
+    rows = _rows(_skill(tmp_path / "proj" / ".claude" / "skills"))
+
+    assert rows["pi"]["status"] == "not_loaded"
+    assert "PI-ROOT" in _ids(rows, "pi")
+
+
+def test_pi_drops_non_string_descriptions(tmp_path: Path):
+    rows = _rows(_skill(tmp_path / "numeric", desc="42"))
+
+    assert rows["pi"]["status"] == "not_loaded"
+    assert "PI-DESC-MISSING" in _ids(rows, "pi")
+
+
+def test_pi_name_collision_is_a_warning_not_a_drop(tmp_path: Path):
+    skills = tmp_path / "skills"
+    for folder in ("first", "second"):
+        skill = skills / folder
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            f"---\nname: same\ndescription: Use when testing collisions.\n---\n{BODY}", encoding="utf-8"
+        )
+    first = _rows(skills / "first")
+    second = _rows(skills / "second")
+
+    # The loader keeps the first skill it scans; the check cannot know the scan
+    # order, so both sides report the collision as degraded, never as loaded.
+    assert "PI-NAME-COLLISION" in _ids(first, "pi")
+    assert "PI-NAME-COLLISION" in _ids(second, "pi")
+    assert first["pi"]["status"] == second["pi"]["status"] == "degraded"
+
+
+def test_pi_name_falls_back_to_the_folder(tmp_path: Path):
+    skill = tmp_path / "skills" / "folder-name"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\ndescription: Use when testing name fallback.\n---\nBody\n")
+
+    rows = _rows(skill)
+
+    assert "PI-NAME-FALLBACK" in _ids(rows, "pi")
+    assert rows["pi"]["status"] == "loads"
 
 
 def _sized(root: Path, fact: str, target: int) -> Path:
@@ -826,6 +1622,108 @@ def test_claude_allowed_tools_blocks_headless_load(tmp_path: Path):
     assert "CC-ALLOWED-TOOLS-HEADLESS" in _rule_ids(skill, "claude-code", {"headless": True})
 
 
+def test_lookalike_descriptions_are_flagged(tmp_path: Path):
+    def write(name: str, description: str) -> Path:
+        skill = tmp_path / ".agents" / "skills" / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {description}\n---\n# {name}\n")
+        return skill
+
+    same = (
+        "Generate PDF reports from spreadsheet data. Use when the user asks for a report, summary PDF, or chart export."
+    )
+    builder = write("report-builder", same)
+    write("report-generator", same.lower().replace(", or", " or"))
+    hr = write("hr-headcount", "Count employees per department from the HR roster. Use for headcount questions.")
+    write("sales-pipeline", "Summarize open deals by stage from the CRM export. Use for sales pipeline questions.")
+
+    facts = facts_for([builder, hr])
+    assert facts[builder]["lookalike_names"] == "report-generator"
+    assert facts[hr]["lookalike_names"] == ""
+    finding = next(f for r in evaluate_harnesses(builder, "codex") for f in r.findings if f["id"] == "CX-LOOKALIKE")
+    assert finding["effect"] == "advisory"
+    assert "report-generator" in finding["message"]
+
+
+def _lookalikes(tmp_path: Path, first: str, second: str) -> str:
+    skills = []
+    for name, description in (("skill-one", first), ("skill-two", second)):
+        skill = tmp_path / ".agents" / "skills" / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {description}\n---\n# {name}\n", "utf-8")
+        skills.append(skill)
+    return facts_for(skills)[skills[0]]["lookalike_names"]
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Создаёт отчёты сотрудников по отделам из таблиц компании",
+        "従業員の部署別レポートを会社の表データから作成します。人事の質問に使います",
+        "为公司表格中的员工生成按部门划分的报告\uff0c用于人事问题",
+    ],
+)
+def test_lookalike_non_latin_descriptions_are_flagged(tmp_path: Path, description: str):
+    assert _lookalikes(tmp_path, description, description) == "skill-two"
+
+
+def test_lookalike_different_non_latin_descriptions_are_not_flagged(tmp_path: Path):
+    russian = _lookalikes(
+        tmp_path / "ru",
+        "Создаёт отчёты сотрудников по отделам из таблиц компании",
+        "Считает остатки товаров на складе по артикулам из выгрузки учёта",
+    )
+    japanese = _lookalikes(
+        tmp_path / "ja",
+        "従業員の部署別レポートを会社の表データから作成します。人事の質問に使います",
+        "商品の在庫数を倉庫ごとに集計します。物流の質問に使います。出荷の遅れも確認します",
+    )
+
+    assert russian == japanese == ""
+
+
+def test_lookalike_mixed_language_descriptions_keep_distinguishing_words(tmp_path: Path):
+    hr = "Generate PDF reports from spreadsheet data for 人事部門."
+    sales = "Generate PDF reports from spreadsheet data for 営業部門."
+
+    assert _lookalikes(tmp_path / "different", hr, sales) == ""
+    assert _lookalikes(tmp_path / "same", hr, hr) == "skill-two"
+
+
+def test_description_words_keep_unicode_letters_and_ascii_behavior():
+    assert _description_words("Use when PDF_reports meet v2, don't") == {"pdf", "reports", "meet", "v2", "don", "t"}
+    assert _description_words("Straße CAFÉ") == _description_words("strasse café") == {"strasse", "café"}
+    assert _description_words("кра\u0438\u0306") == _description_words("кра\u0439") == {"край"}
+    assert _description_words("हिन्दी भाषा") == {"हिन्दी", "भाषा"}
+
+
+def test_claude_ignored_field_values_are_noted(tmp_path: Path):
+    bad = _skill(tmp_path / "bad", extra="effort: extreme\nshell: zsh\nbackground: true\nmaxTurns: 5\n")
+    good = _skill(tmp_path / "good", extra="effort: XHigh\nshell: powershell\ncontext: fork\nbackground: true\n")
+    numeric = _skill(tmp_path / "numeric", extra="effort: 3\n")
+
+    finding = next(f for r in evaluate_harnesses(bad, "claude-code") for f in r.findings if f["id"] == "CC-FIELD-VALUE")
+    assert finding["effect"] == "advisory"
+    for part in ("effort 'extreme'", "shell 'zsh'", "background without context: fork", "maxTurns"):
+        assert part in finding["message"]
+    assert _status(bad)["claude-code"] == "loads"
+    assert "CC-FIELD-VALUE" not in _rule_ids(good, "claude-code")
+    assert "CC-FIELD-VALUE" not in _rule_ids(numeric, "claude-code")
+
+
+def test_claude_effort_accepts_whole_number_floats_only(tmp_path: Path):
+    whole = _skill(tmp_path / "whole", extra="effort: 3.0\n")
+    fraction = _skill(tmp_path / "fraction", extra="effort: 3.5\n")
+    flag = _skill(tmp_path / "flag", extra="effort: true\n")
+
+    assert "CC-FIELD-VALUE" not in _rule_ids(whole, "claude-code")
+    for skill, shown in ((fraction, "effort '3.5'"), (flag, "effort 'True'")):
+        finding = next(
+            f for r in evaluate_harnesses(skill, "claude-code") for f in r.findings if f["id"] == "CC-FIELD-VALUE"
+        )
+        assert shown in finding["message"]
+
+
 def test_native_root_skips_root_rules(tmp_path):
     skill = tmp_path / ".claude" / "skills" / "demo"
     skill.mkdir(parents=True)
@@ -1013,3 +1911,354 @@ def test_lowercase_nested_manifest_is_not_a_second_skill_in_codex(tmp_path: Path
     assert facts["nested_skill_md"] is True
     assert facts["nested_skill_md_exact"] is False
     assert _status(skill)["codex"] == "loads"
+
+
+def test_nested_alias_frontmatter_reads_as_empty_manifest(tmp_path):
+
+    skill = tmp_path / "demo-skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(alias_bomb_skill_md(), encoding="utf-8")
+
+    from skillevaluator.harness import overlay
+
+    _manifest, _raw, _text, fm_yaml, data = overlay._read_manifest(skill)
+
+    assert data == {}
+    assert overlay._tab_indent_breaks_yaml(fm_yaml) is False
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [merge_bomb_yaml(), deeply_nested_flow(), "policy:\n  allow_implicit_invocation: false\nreleased: 2026-13-45\n"],
+    ids=["merge-key-bomb", "deep-nesting", "invalid-date"],
+)
+def test_unreadable_codex_policy_file_is_not_expanded_and_does_not_abort_the_check(tmp_path: Path, policy: str):
+    skill = _rooted(tmp_path)
+    (skill / "agents").mkdir()
+    (skill / "agents" / "openai.yaml").write_text(policy, encoding="utf-8")
+
+    assert overlay._codex_implicit_disabled(skill) is False
+    assert skill_facts(skill)["codex_implicit_disabled"] is False
+
+
+def test_codex_policy_file_still_disables_implicit_invocation(tmp_path: Path):
+    skill = _rooted(tmp_path)
+    (skill / "agents").mkdir()
+    (skill / "agents" / "openai.yaml").write_text("policy:\n  allow_implicit_invocation: false\n", encoding="utf-8")
+
+    assert overlay._codex_implicit_disabled(skill) is True
+
+
+def test_frontmatter_nested_past_the_composer_recursion_limit_does_not_abort_the_check(tmp_path: Path):
+    skill = _rooted(tmp_path)
+    (skill / "SKILL.md").write_text(f"---\nname: demo-skill\n{deeply_nested_flow()}\n---\nBody\n", encoding="utf-8")
+
+    assert skill_facts(skill)["frontmatter_duplicate_keys"] is False
+
+
+def test_pi_frontmatter_survives_a_native_scanner_overflow(monkeypatch):
+    # PyYAML's scanner raises OverflowError on Python 3.12 for a code point above a C int
+    # (``"\UFFFFFFFF"``), where newer versions raise ValueError; both are unparseable frontmatter.
+    def overflow(*_args, **_kwargs):
+        raise OverflowError("Python int too large to convert to C int")
+
+    monkeypatch.setattr(overlay.yaml, "parse", overflow)
+
+    assert overlay._pi_frontmatter("description: x\n") is None
+
+
+def test_over_limit_frontmatter_is_not_reported_as_tab_indentation():
+    # A tab inside a block scalar is valid YAML; the graph around it is over the parser limits.
+    frontmatter = "name: demo\n" + "\n".join(alias_graph_lines(5)) + "\ntext: |\n  one\n  \ttwo\n"
+
+    assert overlay._tab_indent_breaks_yaml(frontmatter) is False
+
+
+def test_pi_name_collision_needs_both_skills_to_load(tmp_path: Path):
+    """Only skills pi loads can collide (verified against the pinned loader): with `sky/` in the
+    root's .gitignore, same-named sky/ and other/ load just other/, with no collision diagnostic."""
+    root = tmp_path / "proj" / ".pi" / "skills"
+    root.mkdir(parents=True)
+    (root / ".gitignore").write_text("sky/\n", encoding="utf-8")
+    for folder in ("sky", "other"):
+        _install(root, folder, name="sky")
+
+    rows = _rows(root / "sky")
+    assert rows["pi"]["status"] == "not_loaded"
+    assert "PI-IGNORED" in _ids(rows, "pi")
+    assert "PI-NAME-COLLISION" not in _ids(rows, "pi")
+    assert "PI-NAME-COLLISION" not in _ids(_rows(root / "other"), "pi")
+
+    (root / ".gitignore").unlink()
+    assert "PI-NAME-COLLISION" in _ids(_rows(root / "sky"), "pi")
+    assert "PI-NAME-COLLISION" in _ids(_rows(root / "other"), "pi")
+
+
+@pytest.mark.parametrize(
+    "frontmatter",
+    ["name: x\n", "name: x\ndescription: a\ndescription: b\n", "name: x\n\tdescription: b\n"],
+    ids=["no-description", "duplicate-keys", "tab-indent"],
+)
+def test_pi_dropped_manifest_is_no_name_collision(tmp_path: Path, frontmatter: str):
+    """A same-named skill pi drops is no collision for either side (verified against the pinned
+    loader): the dropped row names its own cause and the loaded one is not degraded."""
+    root = tmp_path / "proj" / ".pi" / "skills"
+    _install(root, "a", name="x")
+    dropped = root / "b"
+    dropped.mkdir(parents=True)
+    (dropped / "SKILL.md").write_text(f"---\n{frontmatter}---\nBody\n", encoding="utf-8")
+
+    rows = _rows(dropped)
+    assert rows["pi"]["status"] == "not_loaded"
+    assert "PI-NAME-COLLISION" not in _ids(rows, "pi")
+    assert _rows(root / "a")["pi"]["status"] == "loads"
+    assert "PI-NAME-COLLISION" not in _ids(_rows(root / "a"), "pi")
+
+
+@pytest.mark.parametrize(
+    ("ignore_file", "rule", "manifest"),
+    [
+        (".gitignore", "sky/\n", "SKILL.md"),
+        (".gitignore", "sky/SKILL.md\n", "SKILL.md"),
+        ("sky/.ignore", "SKILL.md\n", "SKILL.md"),
+        ("sky/.fdignore", "/SKILL.md\n", "SKILL.md"),
+        (".gitignore", "sky/\n", "skill.md"),
+    ],
+    ids=["gitignore-folder", "gitignore-file", "nested-ignore", "nested-fdignore", "gitignore-non-canonical"],
+)
+def test_pi_ignored_manifest_names_the_ignore_file_and_rule(tmp_path: Path, ignore_file: str, rule: str, manifest: str):
+    """An ignore-rule exclusion is its own finding naming the file and the line: pi skips such
+    entries silently (verified against the pinned loader), so the manifest-name advice is wrong here."""
+    root = tmp_path / "proj" / ".pi" / "skills"
+    skill = root / "sky"
+    skill.mkdir(parents=True)
+    (skill / manifest).write_text("---\nname: sky\ndescription: Use when testing ignores.\n---\nBody\n")
+    (root / ignore_file).parent.mkdir(parents=True, exist_ok=True)
+    (root / ignore_file).write_text(rule, encoding="utf-8")
+
+    row = _rows(skill)["pi"]
+    ids = {f["id"] for f in row["findings"]}
+    assert row["status"] == "not_loaded"
+    assert "PI-IGNORED" in ids and not ids & {"PI-CASING", "PI-HIDDEN"}
+    message = next(f["message"] for f in row["findings"] if f["id"] == "PI-IGNORED")
+    assert f".pi/skills/{ignore_file}" in message and rule.strip() in message
+
+
+@pytest.mark.parametrize(("rule", "ignored"), [("sky/\n!sky/SKILL.md\n", True), ("sky/\n!sky/\n", False)])
+def test_pi_ignored_folder_is_not_re_entered_by_a_negated_rule(tmp_path: Path, rule: str, ignored: bool):
+    """pi tests a folder before its contents and never re-enters an excluded one (verified against
+    the pinned loader): `!sky/SKILL.md` under `sky/` does not bring the file back, `!sky/` does."""
+    root = tmp_path / "proj" / ".pi" / "skills"
+    skill = _install(root, "sky")
+    (root / ".gitignore").write_text(rule, encoding="utf-8")
+
+    row = _rows(skill)["pi"]
+    assert row["status"] == ("not_loaded" if ignored else "loads")
+    assert ("PI-IGNORED" in {f["id"] for f in row["findings"]}) is ignored
+
+
+@pytest.mark.parametrize(
+    ("manifest", "cause"),
+    [
+        ("---\nname: tabbed\n\tdescription: x\n---\nBody\n", "PI-FRONTMATTER-TABS"),
+        ("---\ndescription: x\ndescription: y\n---\nBody\n", "PI-FRONTMATTER-DUPKEYS"),
+        ("Body without frontmatter.\n", "PI-UNPARSEABLE"),
+    ],
+    ids=["tab-indent", "duplicate-keys", "no-frontmatter"],
+)
+def test_pi_dropped_manifest_reports_only_its_cause(tmp_path: Path, manifest: str, cause: str):
+    """The row of a file pi never loads names its real cause: loads-under-the-folder-name is false for it."""
+    skill = _skill(tmp_path)
+    (skill / "SKILL.md").write_text(manifest, encoding="utf-8")
+
+    ids = _ids(_rows(skill), "pi")
+    assert cause in ids and "PI-NAME-FALLBACK" not in ids
+
+
+@pytest.mark.parametrize(("description", "chars"), [("yes", 3), ("on", 2), ('"yes"', 3), ('"on"', 2)])
+def test_pi_census_counts_descriptions_as_pi_resolves_them(tmp_path: Path, description: str, chars: int):
+    """pi's YAML 1.2 core parser lists plain yes and on as strings (verified against the pinned
+    loader), so its census counts them; the canonical catalog keeps the YAML 1.1 reading."""
+    skill = _skill(tmp_path / "proj" / ".pi" / "skills", desc=description)
+
+    facts = facts_for([skill], load_profiles("pi"))[skill]
+    row = _rows(skill)["pi"]
+    assert facts["census_desc_chars"] == row["catalog"]["desc_chars"] == chars
+    assert row["listed"] == {"mode": "full", "text": description.strip('"')}
+    assert facts["catalog_desc_chars"] == (chars if description.startswith('"') else 0)
+
+
+@pytest.mark.parametrize(
+    ("root", "install_root", "ancestor"),
+    [
+        ("proj/.pi/skills", ".pi/skills", "SKILL.md"),
+        ("proj/.agents/skills", ".agents/skills", "SKILL.md"),
+        ("proj/.pi/skills/a", ".pi/skills", "a/SKILL.md"),
+        ("home/.pi/agent/skills", "~/.pi/agent/skills", "SKILL.md"),
+    ],
+    ids=["pi-root", "agents-root", "deeper", "user-root"],
+)
+def test_pi_ancestor_manifest_hides_the_nested_skill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root: str, install_root: str, ancestor: str
+):
+    """pi's default scan of a root stops at a folder's SKILL.md and never enters the folders below it
+    (verified against the pinned loader): the catalog saw that, the selected skill still loaded."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    base = tmp_path / root
+    skill = _install(base, "sky")
+    _ancestor_manifest(base)
+
+    row = _rows(skill)["pi"]
+    ids = {f["id"] for f in row["findings"]}
+    assert row["status"] == "not_loaded" and row["listed"] == {"mode": "dropped", "text": ""}
+    assert "PI-ANCESTOR-MANIFEST" in ids and not ids & {"PI-HIDDEN", "PI-NAME-COLLISION", "PI-CASING"}
+    assert f"{install_root} holds {ancestor}" in next(
+        f["message"] for f in row["findings"] if f["id"] == "PI-ANCESTOR-MANIFEST"
+    )
+    assert _rows(base)["pi"]["status"] == "loads"  # the ancestor itself loads
+
+    (base / "SKILL.md").unlink()
+    assert _rows(skill)["pi"]["status"] == "loads"
+
+
+def _ancestor_manifest(base: Path) -> None:
+    """A skill at the base itself, the manifest pi's scan of the base stops at."""
+    base.mkdir(parents=True, exist_ok=True)
+    (base / "SKILL.md").write_text(
+        f"---\nname: root\ndescription: Use when testing catalogs.\n---\n{BODY}", encoding="utf-8"
+    )
+
+
+def test_pi_ignored_ancestor_manifest_is_no_cutoff(tmp_path: Path):
+    """An ancestor SKILL.md that the ignore rules exclude stops nothing (verified against the pinned loader)."""
+    root = tmp_path / "proj" / ".pi" / "skills"
+    skill = _install(root, "sky")
+    _ancestor_manifest(root)
+    (root / ".gitignore").write_text("SKILL.md\n!sky/SKILL.md\n", encoding="utf-8")
+
+    row = _rows(skill)["pi"]
+    assert row["status"] == "loads" and "PI-ANCESTOR-MANIFEST" not in {f["id"] for f in row["findings"]}
+
+
+@pytest.mark.parametrize(
+    ("manifest", "extra", "advice"),
+    [
+        ("SKILL.md", "\ndisable-model-invocation: true\n", "PI-HIDDEN"),
+        ("SKILL.md", '\ndisable-model-invocation: "true"\n', "PI-HIDDEN-INVALID"),
+        ("skill.md", "\n", "PI-CASING"),
+    ],
+    ids=["hidden-flag", "quoted-hidden-flag", "non-canonical-name"],
+)
+def test_pi_hidden_by_ancestor_reports_only_that_cause(tmp_path: Path, manifest: str, extra: str, advice: str):
+    """A skill pi never discovers gets neither advice about loading it nor about its manifest's spelling."""
+    root = tmp_path / "proj" / ".pi" / "skills"
+    _ancestor_manifest(root)
+    skill = root / "sky"
+    skill.mkdir()
+    (skill / manifest).write_text(
+        f"---\nname: sky\ndescription: Use when testing ancestors.{extra}---\nBody\n", encoding="utf-8"
+    )
+
+    ids = _ids(_rows(skill), "pi")
+    assert "PI-ANCESTOR-MANIFEST" in ids and advice not in ids
+
+
+def test_pi_ancestor_manifest_checked_as_a_file(tmp_path: Path):
+    """A check of the manifest file itself selects the skill pi does load; the file below it stays hidden."""
+    root = tmp_path / "proj" / ".pi" / "skills"
+    _ancestor_manifest(root)
+    _install(root, "a")
+    sky = _install(root / "a", "sky")
+
+    assert "PI-ANCESTOR-MANIFEST" not in _ids(_rows(root / "SKILL.md"), "pi")
+    for hidden in (root / "a" / "SKILL.md", sky):
+        row = _rows(hidden)["pi"]
+        assert ".pi/skills holds SKILL.md" in next(
+            f["message"] for f in row["findings"] if f["id"] == "PI-ANCESTOR-MANIFEST"
+        )
+
+
+def test_pi_ancestor_finding_stays_inside_the_default_roots(tmp_path: Path):
+    """Outside pi's roots the verdict stays: pi reaches such a skill only through a settings path this check cannot see."""
+    root = tmp_path / "proj" / "myskills"
+    skill = _install(root, "sky")
+    _ancestor_manifest(root)
+
+    row = _rows(skill)["pi"]
+    assert row["status"] == "loads" and "PI-ANCESTOR-MANIFEST" not in {f["id"] for f in row["findings"]}
+
+
+def _case_insensitive(path: Path) -> bool:
+    """True when the volume treats two spellings of one name as one file (macOS APFS by default)."""
+    (path / "CasingProbe").mkdir()
+    return (path / "casingprobe").is_dir()
+
+
+@pytest.mark.parametrize("alias", ["middle", "root"])
+def test_pi_ancestor_manifest_survives_a_casing_alias(tmp_path: Path, alias: str):
+    """A cased alias reaches the same file, so the verdict and the manifest it names match the on-disk spelling."""
+    if not _case_insensitive(tmp_path):
+        pytest.skip("a case-sensitive volume has no alias path")
+    root = tmp_path / "proj" / ".pi" / "skills"
+    _ancestor_manifest(root / "group")
+    sky = _install(root / "group", "sky")
+    canonical = _rows(sky)["pi"]
+    selected = {
+        "middle": root / "GROUP" / "sky",
+        "root": tmp_path / "proj" / ".PI" / "skills" / "group" / "sky",
+    }[alias]
+
+    row = _rows(selected)["pi"]
+
+    assert row["status"] == canonical["status"] == "not_loaded"
+    assert {f["id"] for f in row["findings"]} == {f["id"] for f in canonical["findings"]}
+    assert "group/SKILL.md" in next(f["message"] for f in row["findings"] if f["id"] == "PI-ANCESTOR-MANIFEST")
+
+
+def test_casing_alias_without_an_ancestor_stays_loadable(tmp_path: Path):
+    """The alias changes only the spelling: with no manifest above it the skill still loads."""
+    if not _case_insensitive(tmp_path):
+        pytest.skip("a case-sensitive volume has no alias path")
+    root = tmp_path / "proj" / ".pi" / "skills"
+    _install(root / "group", "sky")
+
+    assert _rows(root / "GROUP" / "sky")["pi"]["status"] == "loads"
+
+
+def test_on_disk_spelling_keeps_missing_components(tmp_path: Path):
+    """A path that does not exist is left as typed: no alias resolution can invent a folder."""
+    missing = tmp_path / "nope" / "sky"
+
+    assert overlay._on_disk_spelling(missing) == missing.absolute()
+
+
+@pytest.mark.parametrize("stored", [".PI/skills", ".pi/Skills"])
+def test_pi_root_stored_with_other_case_is_the_same_root(tmp_path: Path, stored: str):
+    """Pi's lowercase default reaches a root stored with other case on a case-insensitive volume, so the verdict matches."""
+    if not _case_insensitive(tmp_path):
+        pytest.skip("a case-sensitive volume has no cased alias")
+    proj = tmp_path / "proj"
+    group = proj / stored / "group"
+    _ancestor_manifest(group)
+    sky = _install(group, "sky")
+    (sky / "SKILL.md").write_text(
+        "---\nname: sky\ndescription: Use when testing catalogs.\ndisable-model-invocation: true\n---\n" + BODY,
+        encoding="utf-8",
+    )
+
+    row = _rows(proj / ".pi" / "skills" / "group" / "sky")["pi"]
+
+    ids = {f["id"] for f in row["findings"]}
+    assert row["status"] == "not_loaded" and "PI-ANCESTOR-MANIFEST" in ids and "PI-HIDDEN" not in ids
+
+
+def test_distinct_cased_root_is_not_the_pi_root(tmp_path: Path):
+    """A `.PI` folder that is not `.pi` is outside pi's discovery: its ancestor manifest is not pi's cutoff."""
+    root, other = tmp_path / "proj" / ".pi" / "skills", tmp_path / "proj" / ".PI" / "skills"
+    other.mkdir(parents=True)
+    if _case_insensitive(tmp_path):
+        pytest.skip("a case-insensitive volume cannot hold both spellings")
+    _ancestor_manifest(root)
+    sky = _install(other, "sky")
+
+    assert "PI-ANCESTOR-MANIFEST" not in {f["id"] for f in _rows(sky)["pi"]["findings"]}

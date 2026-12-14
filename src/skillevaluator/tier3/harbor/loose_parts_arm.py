@@ -172,16 +172,25 @@ def plan_loose_parts(
     return plan
 
 
+def loose_parts_refusal(agent: str, decision: Any, source: Any) -> str | None:
+    """Why ``agent``'s loose-parts arm cannot run given its load decision and the native snapshot, or ``None``.
+
+    This is the planning rule only. Staging the arm can still refuse, which :func:`plan_loose_parts` records.
+    """
+    if agent != LOOSE_AGENT:
+        return not_supported_reason(agent)
+    if source is None:
+        return NOT_SUPPORTED_WRAPPER
+    if decision is None or not getattr(decision, "native", False):
+        return f"{NOT_SUPPORTED_WRAPPER} ({agent}'s plugin arm does not load the plugin natively in this run)"
+    return None
+
+
 def _agent_arm(
     agent: str, decision: Any, source: Any, base_import_path: str | None
 ) -> tuple[str | None, LooseAgentArm | None]:
-
-    if agent != LOOSE_AGENT:
-        return not_supported_reason(agent), None
-    if source is None:
-        return NOT_SUPPORTED_WRAPPER, None
-    if decision is None or not getattr(decision, "native", False):
-        return f"{NOT_SUPPORTED_WRAPPER} ({agent}'s plugin arm does not load the plugin natively in this run)", None
+    if (refusal := loose_parts_refusal(agent, decision, source)) is not None:
+        return refusal, None
     try:
         parts = build_loose_parts(source, agent, plugin_load="native")
         if parts.error is not None:

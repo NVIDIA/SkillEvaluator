@@ -1302,6 +1302,7 @@ def display_findings_report(
     from rich.text import Text
 
     from skillevaluator.reporting.terminal_styles import AMBER, FAINT
+    from skillevaluator.subject_wording import subject_word
     from skillevaluator.utils.rich_markup import escape_markup, strip_terminal_controls
 
     console = Console(emoji=False)
@@ -1317,7 +1318,7 @@ def display_findings_report(
         if best_agent:
             best_agent_label = _agent_model_label(best_agent, harbor_result, agents_data)
             console.print(
-                f"  [dim]Findings from best performing agent/model combination for your skill:[/dim] "
+                f"  [dim]Findings from best performing agent/model combination for your {subject_word()}:[/dim] "
                 f"[bold]{escape_markup(best_agent_label)}[/bold]"
             )
             console.print()

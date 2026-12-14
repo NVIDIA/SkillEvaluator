@@ -1,0 +1,25 @@
+{# Static predictions and coverage remain separate from the run's policy verdict. #}
+{% if harness_compatibility %}
+<details id="harness-compatibility" class="validator-card" open>
+    <summary class="validator-header"><strong>Harness compatibility</strong></summary>
+    <div style="padding:1rem;overflow-x:auto">
+        <p>Static predictions for the recorded profiles. Coverage limitations and parent plugin prerequisites are shown separately; these results do not prove native execution.</p>
+        <table class="summary-table" style="width:100%;min-width:920px">
+            <thead style="white-space:nowrap"><tr><th scope="col">Target</th><th scope="col">Harness</th><th scope="col">Prediction</th><th scope="col">Coverage</th><th scope="col">Context</th></tr></thead>
+            <tbody>
+            {% for source, rows in harness_compatibility.items() %}
+                {% for row in rows %}
+                <tr>
+                    <td style="overflow-wrap:anywhere"><strong>{{ row.get('artifact_type', 'skill') }}</strong><br><code>{{ source }}</code></td>
+                    <td>{{ row.harness }}<br><small>{{ row.get('verified_version', '') }}</small></td>
+                    <td style="white-space:nowrap">{{ row.status | replace('_', ' ') }}</td>
+                    <td style="white-space:nowrap">{{ row.get('coverage', 'assessed') }}</td>
+                    <td>{% if row.get('parent_plugin') %}Requires parent plugin: {{ row.get('parent_plugin_status', 'unassessed') }}<br>Skill content: {{ row.get('skill_content_status', 'unassessed') }}{% elif row.get('manifest_format') %}{{ row.manifest_format }}{% elif row.get('artifact_type') == 'plugin' %}Plugin package{% else %}Skill content{% endif %}</td>
+                </tr>
+                {% endfor %}
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</details>
+{% endif %}

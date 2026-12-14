@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from pathlib import Path
 
@@ -31,6 +31,7 @@ from skillevaluator.constants import (
 from skillevaluator.models.result import ValidationResult
 from skillevaluator.publication_evidence import (
     TIER1_UNSCANNED_PATHS_KEY,
+    result_has_publication_evidence,
     stamp_publication_evidence,
     stamp_tier1_required_checks,
 )
@@ -39,10 +40,21 @@ from skillevaluator.publication_identity import (
     publication_paths_skipped_by_scan,
     publication_target_from_path,
 )
-from skillevaluator.reporting import CLIReporter, HTMLReporter, JSONReporter, MarkdownReporter, SARIFReporter
+from skillevaluator.reporting import (
+    BadgeReporter,
+    CLIReporter,
+    GitHubReporter,
+    HTMLReporter,
+    JSONReporter,
+    JUnitReporter,
+    MarkdownReporter,
+    SARIFReporter,
+)
+from skillevaluator.reporting.junit_reporter import junit_target_identity
 from skillevaluator.reporting.naming import DEFAULT_REPORT_BASENAME
 from skillevaluator.reporting.presentation import FinalRenderContext, build_final_render_context
 from skillevaluator.reporting.run_status import result_tier
+from skillevaluator.tier1.member_scope import SkillMemberScope, member_validator
 from skillevaluator.utils.rich_markup import escape_markup
 from skillevaluator.validators.base import continue_on_failure_scope
 from skillevaluator.validators.code_risk import CodeRiskValidator
@@ -50,8 +62,7 @@ from skillevaluator.validators.dependencies import DependencySecurityValidator
 from skillevaluator.validators.harness import HarnessValidator
 from skillevaluator.validators.hygiene import HygieneValidator
 from skillevaluator.validators.license import LicenseValidator
-from skillevaluator.validators.plugin_schema import PluginSchemaValidator
-from skillevaluator.validators.policy import ValidationPolicy, apply_policy
+from skillevaluator.validators.policy import ValidationPolicy, apply_policy, fails_under_policy, under_policy
 from skillevaluator.validators.quality_score import QualityScoreValidator
 from skillevaluator.validators.rubric_eval import RubricEvalValidator
 from skillevaluator.validators.rules_schema import RulesSchemaValidator
@@ -72,9 +83,7 @@ progress_console = Console(stderr=True)
 
 ValidatorRunner = Callable[[Path], ValidationResult]
 
-_AGENT_ARTIFACT_CONTENT_TYPES = frozenset(
-    {CONTENT_TYPE_SKILL, CONTENT_TYPE_RULES, CONTENT_TYPE_WORKFLOWS, CONTENT_TYPE_PLUGIN}
-)
+_AGENT_ARTIFACT_CONTENT_TYPES = frozenset({CONTENT_TYPE_SKILL, CONTENT_TYPE_RULES, CONTENT_TYPE_WORKFLOWS})
 
 DEFAULT_CHECKS = (
     "schema",
@@ -153,6 +162,9 @@ REPORTERS = {
     "html": HTMLReporter,
     "markdown": MarkdownReporter,
     "sarif": SARIFReporter,
+    "junit": JUnitReporter,
+    "github": GitHubReporter,
+    "badge": BadgeReporter,
 }
 
 
@@ -271,7 +283,7 @@ def runs_security_scan(checks: str | None, skip: str | None) -> bool:
 def _schema_validator_for(content_type: str | None, policy: ValidationPolicy | None):
     """Return the schema validator matching the (forced or detected) content type.
 
-    Rules, workflows, and plugins use their dedicated schema validators; skill
+    Rules and workflows use their dedicated schema validators. Skill
     content, ``None`` and an ``unknown`` folder that holds an artifact
     manifest entry fall back to the skill :class:`SchemaValidator` (the
     historical default). ``run_validation`` records the schema check as not
@@ -281,19 +293,33 @@ def _schema_validator_for(content_type: str | None, policy: ValidationPolicy | N
         return RulesSchemaValidator()
     if content_type == CONTENT_TYPE_WORKFLOWS:
         return WorkflowsSchemaValidator()
-    if content_type == CONTENT_TYPE_PLUGIN:
-        return PluginSchemaValidator()
     return SchemaValidator(policy=policy)
 
 
-def enabled_check_lineup(checks: str | None) -> list[str]:
+def enabled_check_lineup(
+    checks: str | None,
+    *,
+    content_type: str | None = None,
+    resolve_endpoints: bool = False,
+    claude_validate: bool = False,
+) -> list[str]:
     """Return the resolved check names for a run, in canonical pipeline order.
 
     Unrecognized names are kept (sorted, at the end) so the printed lineup
     matches what ``run_validation`` was actually asked to do.
+    Plugin lineups include the mandatory manifest check and opted-in stages.
     """
     enabled = _enabled_checks(checks)
-    ordered = [check for check in (*DEFAULT_CHECKS, *OPTIONAL_CHECKS) if check in enabled]
+    order = (*DEFAULT_CHECKS, *OPTIONAL_CHECKS)
+    if content_type == CONTENT_TYPE_PLUGIN:
+        enabled.add("schema")
+        if resolve_endpoints:
+            enabled.add("endpoint-resolution")
+            order += ("endpoint-resolution",)
+        if claude_validate:
+            enabled.add("claude-validate")
+            order += ("claude-validate",)
+    ordered = [check for check in order if check in enabled]
     return ordered + sorted(enabled - set(ordered))
 
 
@@ -305,6 +331,7 @@ def run_validation(
     llm_verify: bool = False,
     min_score: int = QUALITY_DEFAULT_MIN_SCORE,
     quality_config: Path | None = None,
+    plugin_quality_config: Path | None = None,
     pii_waivers: Path | None = None,
     previous_version: str | None = None,
     policy: ValidationPolicy | None = None,
@@ -315,8 +342,15 @@ def run_validation(
     on_check: Callable[[str], None] | None = None,
     harness: str | None = None,
     harness_profiles: Path | None = None,
+    harness_target: Path | None = None,
+    skill_member_scope: SkillMemberScope | None = None,
     skillspector_baseline: Path | None = None,
+    skillspector_baselines: Mapping[str, Path] | None = None,
+    hook_waivers: Path | None = None,
     skip: str | None = None,
+    repo_root: Path | None = None,
+    resolve_endpoints: bool = False,
+    claude_validate: bool = False,
 ) -> list[ValidationResult]:
     """Run selected Tier 1 validators and return structured results.
 
@@ -327,19 +361,26 @@ def run_validation(
     when provided it replaces the stderr ``[n/total]`` progress lines (the
     caller owns presentation, e.g. the quiet pipeline view).
 
+    *skill_member_scope* restricts folder-style schema, version, quality and
+    lint checks to an independently discovered inventory. Refused member
+    paths remain blocking discovery evidence even when harness coverage is
+    unavailable. Other callers retain the validators' ordinary discovery.
+
     *content_type* (``skill`` | ``rules`` | ``workflows`` | ``plugin`` |
     ``unknown`` | ``None``) selects the schema validator and gates skill-only
-    checks (``quality`` and ``lint`` are skipped for rules, workflows, and
-    plugins). For ``unknown`` (``--type auto`` found no supported artifact) the
-    manifest checks ``schema``, ``version`` and ``quality`` are recorded as not
-    applicable instead of run, and every result carries the
+    checks (``quality`` and ``lint`` are skipped for rules and workflows).
+    Plugins use the bounded manifest and component checks, and selected
+    skill checks run for each bundled skill. For ``unknown`` (``--type auto``
+    found no supported artifact) the manifest checks ``schema``, ``version``
+    and ``quality`` are recorded as not applicable, and every result carries the
     ``tier1_applicability`` record, while the content scans still run. A target
     that holds an artifact manifest entry (``SKILL.md``, ``workflow-rules.mdc``,
     ``agent_plugin.yaml``/``.yml`` or ``.claude-plugin/plugin.json``) in any
     letter case, including a dangling symlink, is a broken artifact, so its
     manifest checks still run and fail.
     ``None`` keeps the historical skill behavior. When *fail_fast* is set, the
-    run stops after the first failing check. *continue_on_failure* overrides
+    run stops after the first check that still fails once *policy* sets its
+    final severities. *continue_on_failure* overrides
     *fail_fast* and also keeps batch folder validation scanning every skill past
     a CRITICAL finding (parity with SkillEvaluator ``--continue-on-failure``).
 
@@ -347,21 +388,64 @@ def run_validation(
     audience-aware author rules; finalized severities for all validators are
     applied centrally in :func:`emit_reports` via the policy.
 
+    *plugin_quality_config* is an optional rules file for the report-only quality
+    score of a plugin's own parts; any other content type refuses it.
     *pii_waivers* is an optional PII waiver file applied by the ``pii`` check.
     *skillspector_baseline* is an audited SkillSpector suppression baseline
     applied to the ``security`` check; it is never discovered from the target.
+    *skillspector_baselines* maps exact bundle scan units to approved files.
+    *hook_waivers* names an explicitly selected file of reviewed command hook
+    waivers for the ``security`` check.
+    Plugin checks use *repo_root* for dependency resolution. *resolve_endpoints*
+    and *claude_validate* opt into additional plugin checks.
     *target_root* is the folder that *target_path* belongs to when a caller
     validates that folder one skill at a time, as ``validate`` does for a
     folder of skills. The ``security`` check then accepts no SkillSpector
     missing reference in the skill, because its instructions may name a file
     elsewhere in the folder that its scan did not inspect.
     """
+    if content_type == CONTENT_TYPE_PLUGIN:
+        from skillevaluator.tier1.plugin_public import run_public_plugin_validation
+
+        return run_public_plugin_validation(
+            target_path,
+            checks=checks,
+            skip=skip,
+            use_llm=use_llm,
+            llm_verify=llm_verify,
+            min_score=min_score,
+            quality_config=quality_config,
+            plugin_quality_config=plugin_quality_config,
+            pii_waivers=pii_waivers,
+            previous_version=previous_version,
+            policy=policy,
+            fail_fast=fail_fast,
+            continue_on_failure=continue_on_failure,
+            on_check=on_check,
+            harness=harness,
+            harness_profiles=harness_profiles,
+            harness_target=harness_target,
+            skillspector_baseline=skillspector_baseline,
+            skillspector_baselines=skillspector_baselines,
+            hook_waivers=hook_waivers,
+            repo_root=repo_root,
+            resolve_endpoints=resolve_endpoints,
+            claude_validate=claude_validate,
+            target_root=target_root,
+        )
+    if skillspector_baselines:
+        raise ValueError("Scoped SkillSpector baselines require a plugin target.")
+    if plugin_quality_config is not None:
+        raise ValueError("A plugin quality config requires a plugin target.")
     enabled = _enabled_checks(checks)
     skipped = skipped_checks(skip)
     results: list[ValidationResult] = []
     initial_target = publication_target_from_path(target_path)
-    skill_like = content_type in (None, CONTENT_TYPE_SKILL, CONTENT_TYPE_UNKNOWN)
-    manifest_not_applicable = content_type == CONTENT_TYPE_UNKNOWN and not _has_manifest_entry(target_path)
+    has_members = bool(skill_member_scope and skill_member_scope.members)
+    skill_like = content_type in (None, CONTENT_TYPE_SKILL, CONTENT_TYPE_UNKNOWN) or has_members
+    manifest_not_applicable = (
+        content_type == CONTENT_TYPE_UNKNOWN and not has_members and not _has_manifest_entry(target_path)
+    )
 
     def _run_result(
         check_id: str,
@@ -402,8 +486,17 @@ def run_validation(
         return result
 
     def _schema_results() -> list[ValidationResult]:
-        v = _schema_validator_for(content_type, policy)
-        return [_run_result("schema", v.name, v.description, v.validate)]
+        if skill_member_scope is None:
+            v = _schema_validator_for(content_type, policy)
+            return [_run_result("schema", v.name, v.description, v.validate)]
+        checks = []
+        if content_type in (CONTENT_TYPE_RULES, CONTENT_TYPE_WORKFLOWS):
+            v = _schema_validator_for(content_type, policy)
+            checks.append(_run_result("schema", v.name, v.description, v.validate))
+            if not has_members:
+                return checks
+        v = member_validator(SchemaValidator, skill_member_scope, policy=policy)
+        return [*checks, _run_result("schema", v.name, v.description, v.validate)]
 
     def _security_results() -> list[ValidationResult]:
         # Agent-security findings are scoped to agent control paths only for a
@@ -413,8 +506,8 @@ def run_validation(
             use_llm=use_llm,
             verify_llm=llm_verify,
             content_type=content_type if content_type in _AGENT_ARTIFACT_CONTENT_TYPES else None,
-            skillspector_reference_root=target_path if content_type == CONTENT_TYPE_PLUGIN else None,
             skillspector_baseline=skillspector_baseline,
+            hook_waivers=hook_waivers,
             target_root=target_root,
         )
         return [_run_result("security", "Security Scan", v.description, v.validate_security_only)]
@@ -436,15 +529,17 @@ def run_validation(
         return [_run_result("unicode", v.name, v.description, v.validate)]
 
     def _quality_results() -> list[ValidationResult]:
-        v = QualityScoreValidator(min_score=min_score, quality_config=quality_config)
+        v = member_validator(
+            QualityScoreValidator, skill_member_scope, min_score=min_score, quality_config=quality_config
+        )
         return [_run_result("quality", v.name, v.description, v.validate)]
 
     def _lint_results() -> list[ValidationResult]:
-        v = ScriptLintValidator()
+        v = member_validator(ScriptLintValidator, skill_member_scope)
         return [_run_result("lint", v.name, v.description, v.validate)]
 
     def _version_results() -> list[ValidationResult]:
-        v = VersionValidator(previous_version=previous_version)
+        v = member_validator(VersionValidator, skill_member_scope, previous_version=previous_version)
         return [_run_result("version", v.name, v.description, v.validate)]
 
     def _license_results() -> list[ValidationResult]:
@@ -453,7 +548,7 @@ def run_validation(
 
     def _harness_results() -> list[ValidationResult]:
         v = HarnessValidator(harness, harness_profiles)
-        return [_run_result("harness", v.name, v.description, v.validate)]
+        return [_run_result("harness", v.name, v.description, lambda path: v.validate(harness_target or path))]
 
     def _dependency_results() -> list[ValidationResult]:
         v = DependencySecurityValidator()
@@ -475,8 +570,12 @@ def run_validation(
         ("unicode", _unicode_results, True),
         ("quality", _quality_results, skill_like),
         ("lint", _lint_results, skill_like),
-        ("harness", _harness_results, skill_like),
+        ("harness", _harness_results, skill_like or harness_target is not None),
     )
+    if skill_member_scope is not None and (discovery := skill_member_scope.discovery_result()) is not None:
+        results.append(
+            _run_result("schema", discovery.validator_name, discovery.validator_description, lambda _: discovery)
+        )
     active = [
         (check_name, builder) for check_name, builder, applicable in steps if check_name in enabled and applicable
     ]
@@ -491,7 +590,11 @@ def run_validation(
             active.remove((check_name, _builder))
             results.append(_not_applicable_result(check_name))
     with continue_on_failure_scope(continue_on_failure):
+        checked = 0  # results[:checked] already passed the stop check below
         for step_number, (check_name, builder) in enumerate(active, 1):
+            if fail_fast and not continue_on_failure and any(fails_under_policy(r, policy) for r in results[checked:]):
+                break
+            checked = len(results)
             if on_check is not None:
                 on_check(check_name)
             else:
@@ -500,28 +603,23 @@ def run_validation(
             step_results = builder()
             results.extend(step_results)
 
-            error_count = sum(r.summary.errors for r in step_results)
-            warning_count = sum(r.summary.warnings for r in step_results)
-            if any(r.is_incomplete for r in step_results):
-                scanners = list(dict.fromkeys(tool for r in step_results for tool in r.incomplete_scans))
-                outcome = f"incomplete: {', '.join(scanners)}"
-            else:
-                outcome = "ok" if all(r.passed for r in step_results) else f"{error_count} error(s)"
-            if warning_count:
-                outcome += f", {warning_count} warning(s)"
             if on_check is None:
+                # Report each check's verdict under the policy, which is what --fail-fast stops on.
+                judged = [under_policy(r, policy) for r in step_results]
+                error_count = sum(r.summary.errors for r in judged)
+                warning_count = sum(r.summary.warnings for r in judged)
+                if any(r.is_incomplete for r in judged):
+                    scanners = list(dict.fromkeys(tool for r in judged for tool in r.incomplete_scans))
+                    outcome = f"incomplete: {', '.join(scanners)}"
+                else:
+                    outcome = "ok" if all(r.passed for r in judged) else f"{error_count} error(s)"
+                if warning_count:
+                    outcome += f", {warning_count} warning(s)"
                 progress_console.print(
                     f"[{step_number}/{len(active)}] {check_name} done in {time.monotonic() - started:.1f}s ({outcome})",
                     markup=False,
                     highlight=False,
                 )
-
-            if fail_fast and not continue_on_failure and any(not r.passed for r in results):
-                if manifest_not_applicable:
-                    _stamp_tier1_applicability(results)
-                _stamp_tier1_scan_scope(results, target_path)
-                finalize_publication_target(results, target_path, initial_target)
-                return results
 
     unknown = (enabled - RECOGNIZED_CHECKS) | (skipped - SKIPPABLE_CHECKS)
     if unknown:
@@ -576,8 +674,14 @@ def run_security_scan(
     use_llm: bool = False,
     llm_verify: bool = False,
     skillspector_baseline: Path | None = None,
+    hook_waivers: Path | None = None,
 ) -> list[ValidationResult]:
-    validator = SecurityValidator(use_llm=use_llm, verify_llm=llm_verify, skillspector_baseline=skillspector_baseline)
+    validator = SecurityValidator(
+        use_llm=use_llm,
+        verify_llm=llm_verify,
+        skillspector_baseline=skillspector_baseline,
+        hook_waivers=hook_waivers,
+    )
     return [
         _as_result(
             "Security Scan",
@@ -643,11 +747,14 @@ def emit_reports(
     explicit_skill_name: str | None = None,
     content_label: str = "Skill",
     announce_paths: bool = True,
-    sarif_scan_root: Path | None = None,
-    sarif_repository_root: Path | None = None,
+    scan_root: Path | None = None,
+    repository_root: Path | None = None,
+    catalog_root: Path | None = None,
     requested_tiers: tuple[int, ...] | None = None,
     displayed_tiers: tuple[int, ...] | None = None,
     presentation_context: FinalRenderContext | None = None,
+    html_target_label: str | None = None,
+    json_target_path: str | None = None,
 ) -> bool:
     """Render reports and return whether every result passed.
 
@@ -660,9 +767,16 @@ def emit_reports(
     correct content noun. HTML navigation tabs are derived from the tiers
     present in *results*, matching SkillEvaluator's combined report.
 
-    The JSON report records *target_path* too. *explicit_skill_name* names
+    The JSON report records *target_path* unless *json_target_path* overrides it.
+    The optional *html_target_label* names a target in the HTML heading without
+    recording a path.
+    *explicit_skill_name* names
     the one skill a single-skill run validated, so the JSON ``skills`` list
     names it even when no finding path or quality score does.
+
+    *scan_root* is the evaluated target and *repository_root* the base that
+    SARIF, JUnit, and GitHub annotation file paths are made relative to (the Git
+    root when the target is inside a repository); those formats get the same pair.
     """
     if policy is not None:
         apply_policy(results, policy)
@@ -672,13 +786,39 @@ def emit_reports(
         displayed_tiers=displayed_tiers,
         expected_skill_name=expected_skill_name,
     )
+    # The static projection describes a single scanned bundle. Catalog-only
+    # runs report each comparison in the existing Tier 2 views.
+    has_static_plugin_evidence = content_label == "Plugin" and any(
+        result_has_publication_evidence(result, tier=1)
+        and isinstance(plugin := result.metadata.get("plugin"), dict)
+        and plugin
+        for result in results
+    )
+    plugin_report_options = {"plugin_static": True} if has_static_plugin_evidence else {}
+    # A live bundle run keeps its runtime evidence on the Tier 3 result; the combined report carries it too.
+    if any(isinstance(result.metadata.get("plugin_runtime_report"), dict) for result in results):
+        plugin_report_options["plugin_runtime"] = True
     if "cli" in report_formats:
         # The CLI report previews failed Tier 3 source checks only when a file written below lists them all.
-        CLIReporter(console=console, report_formats=report_formats, presentation_context=context).print_all(results)
+        CLIReporter(console=console, report_formats=report_formats, presentation_context=context).print_all(
+            results, **plugin_report_options
+        )
+    if "github" in report_formats:
+        github_reporter = GitHubReporter(
+            workspace_root=repository_root,
+            scan_root=scan_root,
+            catalog_root=catalog_root,
+            report_formats=report_formats,
+        )
+        if console.is_terminal:
+            # A stopped Rich status leaves its cursor-restore escapes without a newline;
+            # workflow commands are only parsed at the start of a line.
+            console.line()
+        github_reporter.print_all(results)
 
     html_tabs = _derive_html_tabs(results)
     for fmt in report_formats:
-        if fmt == "cli":
+        if fmt in {"cli", "github"}:
             continue
         reporter_cls = REPORTERS[fmt]
         if fmt == "html":
@@ -690,22 +830,36 @@ def emit_reports(
                 requested_tiers=requested_tiers,
                 displayed_tiers=displayed_tiers,
                 expected_skill_name=expected_skill_name,
+                explicit_skill_name=explicit_skill_name,
+                target_label=html_target_label,
             )
         elif fmt == "sarif":
+            reporter = reporter_cls(workspace_root=repository_root, scan_root=scan_root)
+        elif fmt == "junit":
             reporter = reporter_cls(
-                workspace_root=sarif_repository_root,
-                scan_root=sarif_scan_root,
+                workspace_root=repository_root,
+                scan_root=scan_root,
+                target_identity=junit_target_identity(scan_root, repository_root, catalog_root),
             )
+        elif fmt == "badge":
+            reporter = reporter_cls()
         elif fmt == "json":
+            target_kind = None
+            if scan_root is not None:
+                if scan_root.is_dir():
+                    target_kind = "directory"
+                elif scan_root.is_file():
+                    target_kind = "file"
             reporter = reporter_cls(
                 expected_skill_name=expected_skill_name,
-                target_path=target_path,
+                target_path=json_target_path if json_target_path is not None else target_path,
                 explicit_skill_name=explicit_skill_name,
+                target_kind=target_kind,
             )
         else:
             reporter = reporter_cls(expected_skill_name=expected_skill_name)
         output_path = output_dir / f"{basename}{reporter.get_file_extension()}"
-        reporter.save(results, output_path)
+        reporter.save(results, output_path, **plugin_report_options)
         if announce_paths:
             console.print(f"[dim]{fmt} report:[/dim] [cyan]{escape_markup(str(output_path))}[/cyan]")
 

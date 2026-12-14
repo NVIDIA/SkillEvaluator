@@ -2,5 +2,13 @@
 # LF so a Windows checkout cannot turn "#!/bin/bash" into "#!/bin/bash\r".
 *.sh text eol=lf
 
-# Vendored report assets are verified by digest; never convert their newlines.
+# Vendored assets are verified by digest; never convert their newlines.
 src/skillevaluator/reporting/assets/** -text
+src/skillevaluator/config/skillspector-openai-model-registry.yaml -text
+
+# The captured JSON layout check compares exact LF output from scripts/layout_json.py.
+tests/fixtures/skillspector-*.json text eol=lf
+tests/fixtures/skillspector-*/*.json text eol=lf
+tests/golden/cli_surface.json text eol=lf
+tests/reporting/fixtures/*.json text eol=lf
+tests/tier3/fixtures/*.json text eol=lf

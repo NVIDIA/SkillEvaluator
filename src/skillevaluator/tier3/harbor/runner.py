@@ -2966,8 +2966,10 @@ def _is_operator_owned_runtime_name(name: str, *, env_mode: str = DEFAULT_ENV_MO
 
 
 # Inspect and substitute the same tokens. A literal fallback may be empty.
+# Match expandvars' ASCII word boundary for a legacy unbraced reference.
 _RUNTIME_REFERENCE = re.compile(
-    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^${}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)\b|%([A-Za-z_][A-Za-z0-9_]*)%"
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^${}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)\b|%([A-Za-z_][A-Za-z0-9_]*)%",
+    re.ASCII,
 )
 
 

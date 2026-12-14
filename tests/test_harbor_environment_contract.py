@@ -614,6 +614,13 @@ def test_runtime_env_literal_defaults(monkeypatch: pytest.MonkeyPatch, value: st
     assert resolved == {"SOURCE": expected, "MIRROR": "", "URL": f"https://example.org/wheels/{expected}"}
 
 
+def test_runtime_env_plain_reference_before_unicode_suffix(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_PATH", "fixtures")
+    resolved, errors = runner._resolve_runtime_env({"RESULT_PATH": "$DATA_PATHé"}, env_mode="docker")
+    assert not errors
+    assert resolved == {"RESULT_PATH": "fixturesé"}
+
+
 @pytest.mark.parametrize(
     "template",
     [

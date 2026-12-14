@@ -386,7 +386,8 @@ def task_mcp_error(
             if server.command is not None or server.args:
                 return "NeMo Gym remote MCP servers cannot take a command or arguments"
             url = AnyHttpUrl(server.url or "")
-            if url_credentials(str(url), userinfo_rule="any"):
+            # Both arms get the declared text, and clients disagree on where its authority ends.
+            if any(url_credentials(form, userinfo_rule="any") for form in (server.url or "", str(url))):
                 return "NeMo Gym MCP URLs cannot contain credentials"
             if server.transport == "sse" and set(agents) - {"claude-code", "opencode"}:
                 return "NeMo Gym SSE MCP requires Claude Code or OpenCode 1. Use streamable-http for other agents."
@@ -405,6 +406,8 @@ def task_mcp_error(
                 "OpenCode and Pi MCP server names must remain distinct after replacing dots with underscores. "
                 "A server name followed by an underscore cannot start another server name."
             )
+    if "claude-code" in agents and len({re.sub(r"[^A-Za-z0-9_-]", "_", name) for name in names}) != len(names):
+        return "Claude Code MCP server names must remain distinct after replacing dots with underscores."
     return None
 
 

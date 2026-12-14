@@ -140,6 +140,8 @@ def test_gym_mcp_requires_explicit_opt_in(tmp_path: Path, monkeypatch: pytest.Mo
         {"name": "orders", "transport": "stdio", "command": "server", "url": "https://orders"},
         {"name": "orders", "transport": "streamable-http", "url": "http://orders", "headers": {"A": "secret-value"}},
         {"name": "orders", "transport": "streamable-http", "url": "https://operator:secret-value@orders"},
+        {"name": "orders", "transport": "streamable-http", "url": "https://secret-value\\@orders.example/mcp"},
+        {"name": "orders", "transport": "streamable-http", "url": "https:operator:secret-value@orders.example/mcp"},
         {"name": "orders", "transport": "streamable-http", "url": "file:///secret-value"},
         {"name": "orders", "transport": "streamable-http", "url": "https://orders?api_key=secret-value"},
         {"name": "orders", "transport": "unknown", "url": "https://orders"},
@@ -199,6 +201,9 @@ def test_gym_task_mcp_checks_all_agents_and_server_names(monkeypatch: pytest.Mon
 @pytest.mark.parametrize(
     ("agent", "first", "second", "usable"),
     [
+        ("claude-code", "orders.history", "orders_history", False),
+        ("claude-code", "orders-history", "orders_history", True),
+        ("claude-code", "orders", "orders_history", True),
         ("hermes", "orders-history", "orders_history", False),
         ("hermes", "orders.history", "orders_history", False),
         ("hermes", "orders.history", "orders-history", False),
@@ -217,9 +222,8 @@ def test_gym_task_mcp_checks_agent_tool_names(
     monkeypatch.setenv(TASK_MCP_ENV, "1")
     server = {"name": first, "transport": "stdio", "command": "orders"}
     servers = [server, {**server, "name": second}]
-    assert task_mcp_error(servers, ["claude-code"]) is None
     error = task_mcp_error(servers, ["claude-code", agent])
     if usable:
         assert error is None
     else:
-        assert error and agent in error.lower()
+        assert error and agent.replace("-", " ") in error.lower()

@@ -34,8 +34,7 @@ from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN
 from skillevaluator.validators.schema import _duplicate_frontmatter_keys
 
 PROFILES_DIR = Path(__file__).parent / "profiles"
-# Stands for "no target": a path at the filesystem root, outside every skills folder, that should not exist.
-# Every path gets the same fact names and value types, so a profile is checked against the facts of this one.
+# Stands for "no target": a path outside every skills folder that should not exist. Every path has the same fact names.
 _NO_TARGET = Path(os.sep).resolve() / "no-such-target"
 HARNESS_STATUSES = ("loads", "degraded", "not_loaded")
 _EFFECT_RANK = {"advisory": 0, "degraded": 1, "not_loaded": 2}

@@ -45,6 +45,13 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Terminate the entire scanner process group or Windows process tree when
+  `ExternalTool.run` times out or is interrupted (`KeyboardInterrupt`,
+  `SIGTERM`, or `SIGHUP`), preventing descendant processes from remaining
+  running or hanging Windows pipe cleanup past the drain timeout; custom and
+  ignored (`SIG_IGN`) `SIGTERM`/`SIGHUP` dispositions are preserved across
+  `ExternalTool.run` and Tier 3 NeMo Gym, and the CI Tier 1 runner sends
+  `SIGTERM` before `SIGKILL` on scan timeouts.
 - The verdict panel under the compact view names a blocking Tier 3 run
   stored as passed. With `--block-on-agent-eval`, a run with verdict FAIL or
   NEUTRAL read `Changes required: validation failed`, and an inconclusive run

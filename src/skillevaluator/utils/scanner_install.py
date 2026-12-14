@@ -12,6 +12,7 @@ SkillEvaluator. The runtime directory also holds the pinned Gitleaks binary.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import os
 import platform
@@ -54,6 +55,15 @@ DOWNLOAD_TIMEOUT_SECONDS = 120
 _MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 
 
+_CHECKSUM_FAILED = "download failed checksum verification"
+_SIZE_LIMIT_EXCEEDED = "download exceeded the size limit"
+
+
+def is_rejected_scanner_download(error: str) -> bool:
+    """Tell callers when manual installation would bypass an artifact verification failure."""
+    return error.endswith((_CHECKSUM_FAILED, _SIZE_LIMIT_EXCEEDED))
+
+
 class _InstallError(Exception):
     pass
 
@@ -70,15 +80,23 @@ def _runtime_path(*parts: str) -> Path | None:
 def _download_verified(url: str, sha256: str, name: str) -> bytes:
     try:
         with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+            declared_length = getattr(response, "length", None)
             payload = response.read(_MAX_DOWNLOAD_BYTES + 1)
+    except (http.client.IncompleteRead, http.client.RemoteDisconnected) as exc:
+        raise _InstallError(f"couldn't download {name} (the reply ended early)") from exc
+    except http.client.HTTPException as exc:
+        raise _InstallError(f"couldn't download {name} (the reply was not valid HTTP)") from exc
     except OSError as exc:
         reason = getattr(exc, "reason", exc)
         detail = getattr(reason, "strerror", None) or str(reason)
         raise _InstallError(f"couldn't download {name} ({detail.lower()})") from exc
     if len(payload) > _MAX_DOWNLOAD_BYTES:
-        raise _InstallError(f"{name} download exceeded the size limit")
+        raise _InstallError(f"{name} {_SIZE_LIMIT_EXCEEDED}")
+    # A bounded HTTPResponse.read can return a short body without raising.
+    if declared_length is not None and len(payload) < declared_length:
+        raise _InstallError(f"couldn't download {name} (the reply ended early)")
     if hashlib.sha256(payload).hexdigest() != sha256:
-        raise _InstallError(f"{name} download failed checksum verification")
+        raise _InstallError(f"{name} {_CHECKSUM_FAILED}")
     return payload
 
 

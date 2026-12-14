@@ -611,6 +611,165 @@ class TestExternalTool:
                         if self._pid_is_alive(pid):
                             os.kill(pid, signal.SIGKILL)
 
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX SIGINT handling")
+    @pytest.mark.parametrize("during_creation", [True, False], ids=["creation_and_cleanup", "running_and_cleanup"])
+    def test_repeated_sigint_across_creation_and_cleanup_stops_scanner(self, tmp_path: Path, during_creation: bool):
+        """A second SIGINT arriving during cleanup must not leave the scanner tree alive."""
+        import signal
+        import subprocess
+        from contextlib import suppress
+
+        scanner_pid_file = tmp_path / "scanner.pid"
+        child_pid_file = tmp_path / "child.pid"
+        scanner_code = (
+            "import os, pathlib, subprocess, sys, time;"
+            f"pathlib.Path({str(scanner_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8');"
+            "child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)']);"
+            f"pathlib.Path({str(child_pid_file)!r}).write_text(str(child.pid), encoding='utf-8');"
+            "time.sleep(60)"
+        )
+        parent_code = (
+            "import os, pathlib, signal, subprocess, sys, threading, time\n"
+            "import skillevaluator.utils.tool_runner as tr\n"
+            "from skillevaluator.utils.tool_runner import ExternalTool\n"
+            "assert signal.getsignal(signal.SIGINT) is signal.default_int_handler\n"
+            f"during_creation = {during_creation!r}\n"
+            "orig_exec = subprocess.Popen._execute_child\n"
+            "orig_terminate = tr._terminate_process_tree\n"
+            f"s_pf = pathlib.Path({str(scanner_pid_file)!r})\n"
+            f"c_pf = pathlib.Path({str(child_pid_file)!r})\n"
+            "def signalled_exec(self, *args, **kwargs):\n"
+            "    orig_exec(self, *args, **kwargs)\n"
+            "    if during_creation:\n"
+            "        deadline = time.monotonic() + 5.0\n"
+            "        while not (s_pf.exists() and c_pf.exists()) and time.monotonic() < deadline:\n"
+            "            time.sleep(0.01)\n"
+            "        os.kill(os.getpid(), signal.SIGINT)\n"
+            "def send_first_once_running():\n"
+            "    deadline = time.monotonic() + 5.0\n"
+            "    while not (s_pf.exists() and c_pf.exists()) and time.monotonic() < deadline:\n"
+            "        time.sleep(0.01)\n"
+            "    time.sleep(0.05)\n"
+            "    os.kill(os.getpid(), signal.SIGINT)\n"
+            "def signalled_terminate(process):\n"
+            "    os.kill(os.getpid(), signal.SIGINT)\n"
+            "    return orig_terminate(process)\n"
+            "subprocess.Popen._execute_child = signalled_exec\n"
+            "tr._terminate_process_tree = signalled_terminate\n"
+            "if not during_creation:\n"
+            "    threading.Thread(target=send_first_once_running, daemon=True).start()\n"
+            "os.environ['SKILLEVALUATOR_TEST_PYTHON'] = sys.executable\n"
+            "tool = ExternalTool('Python', 'python', override_env='SKILLEVALUATOR_TEST_PYTHON')\n"
+            "try:\n"
+            f"    tool.run(['-I', '-c', {scanner_code!r}], log_command=False, timeout=60)\n"
+            "except KeyboardInterrupt:\n"
+            "    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler\n"
+            "    sys.exit(42)\n"
+        )
+        env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")}
+        parent = subprocess.Popen([sys.executable, "-c", parent_code], env=env)
+        try:
+            parent.wait(timeout=10)
+            assert parent.returncode == 42
+            assert scanner_pid_file.exists(), "scanner did not start"
+            assert child_pid_file.exists(), "child did not start"
+            scanner_pid = int(scanner_pid_file.read_text(encoding="utf-8").strip())
+            child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+            assert self._wait_until_dead(scanner_pid)
+            assert self._wait_until_dead(child_pid)
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+                with suppress(subprocess.TimeoutExpired):
+                    parent.wait(timeout=2)
+            for pf in (child_pid_file, scanner_pid_file):
+                if pf.exists():
+                    with suppress(ValueError, ProcessLookupError):
+                        pid = int(pf.read_text(encoding="utf-8").strip())
+                        if self._pid_is_alive(pid):
+                            os.kill(pid, signal.SIGKILL)
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX signal cleanup with exited leader")
+    @pytest.mark.parametrize("sig_name", ["SIGINT", "SIGTERM"])
+    def test_signal_stops_descendant_after_scanner_leader_exits_with_open_pipe(self, tmp_path: Path, sig_name: str):
+        """A single SIGINT/SIGTERM kills pipe-holding descendants even after the scanner leader exits."""
+        import signal
+        import subprocess
+        from contextlib import suppress
+
+        scanner_pid_file = tmp_path / "scanner.pid"
+        child_pid_file = tmp_path / "child.pid"
+        child_code = (
+            "import os, pathlib, time; "
+            f"pathlib.Path({str(child_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8'); "
+            "time.sleep(60)"
+        )
+        scanner_code = (
+            "import os, pathlib, subprocess, sys, time\n"
+            f"c_pf = pathlib.Path({str(child_pid_file)!r})\n"
+            f"child = subprocess.Popen([sys.executable, '-I', '-c', {child_code!r}])\n"
+            "deadline = time.monotonic() + 5.0\n"
+            "while not c_pf.exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(0.01)\n"
+            f"pathlib.Path({str(scanner_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
+            "os._exit(0)\n"
+        )
+        parent_code = (
+            "import os, pathlib, signal, sys, threading, time\n"
+            "from skillevaluator.utils.tool_runner import ExternalTool\n"
+            f"s_pf = pathlib.Path({str(scanner_pid_file)!r})\n"
+            f"c_pf = pathlib.Path({str(child_pid_file)!r})\n"
+            f"sig = getattr(signal, {sig_name!r})\n"
+            "def signal_after_leader_exit():\n"
+            "    deadline = time.monotonic() + 5.0\n"
+            "    while not (s_pf.exists() and c_pf.exists()) and time.monotonic() < deadline:\n"
+            "        time.sleep(0.01)\n"
+            "    s_pid = int(s_pf.read_text(encoding='utf-8').strip())\n"
+            "    stat_path = pathlib.Path(f'/proc/{s_pid}/stat')\n"
+            "    if stat_path.exists():\n"
+            "        while time.monotonic() < deadline:\n"
+            "            parts = stat_path.read_text(encoding='utf-8').rsplit(')', 1)[-1].split()\n"
+            "            if parts and parts[0] == 'Z':\n"
+            "                break\n"
+            "            time.sleep(0.01)\n"
+            "    else:\n"
+            "        time.sleep(0.1)\n"
+            "    os.kill(os.getpid(), sig)\n"
+            "threading.Thread(target=signal_after_leader_exit, daemon=True).start()\n"
+            "os.environ['SKILLEVALUATOR_TEST_PYTHON'] = sys.executable\n"
+            "tool = ExternalTool('Python', 'python', override_env='SKILLEVALUATOR_TEST_PYTHON')\n"
+            "try:\n"
+            f"    res = tool.run(['-I', '-c', {scanner_code!r}], log_command=False, timeout=60)\n"
+            "    sys.stderr.write(f'UNEXPECTED RETURN: {res!r}\\n')\n"
+            "    sys.exit(99)\n"
+            "except KeyboardInterrupt:\n"
+            "    sys.exit(42)\n"
+        )
+        env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")}
+        parent = subprocess.Popen([sys.executable, "-c", parent_code], env=env)
+        sig = getattr(signal, sig_name)
+        expected_code = 42 if sig == signal.SIGINT else -sig
+        try:
+            parent.wait(timeout=10)
+            assert parent.returncode == expected_code
+            assert scanner_pid_file.exists(), "scanner did not start"
+            assert child_pid_file.exists(), "child did not start"
+            scanner_pid = int(scanner_pid_file.read_text(encoding="utf-8").strip())
+            child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+            assert self._wait_until_dead(scanner_pid)
+            assert self._wait_until_dead(child_pid)
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+                with suppress(subprocess.TimeoutExpired):
+                    parent.wait(timeout=2)
+            for pf in (child_pid_file, scanner_pid_file):
+                if pf.exists():
+                    with suppress(ValueError, ProcessLookupError):
+                        pid = int(pf.read_text(encoding="utf-8").strip())
+                        if self._pid_is_alive(pid):
+                            os.kill(pid, signal.SIGKILL)
+
     @pytest.mark.skipif(os.name != "posix", reason="POSIX SIGTERM handling")
     def test_sigterm_preserves_caller_installed_signal_handler(self, monkeypatch: pytest.MonkeyPatch):
         """A caller-installed SIGTERM handler must still run while ExternalTool.run waits."""
@@ -1081,12 +1240,25 @@ class TestExternalTool:
     def test_skillspector_install_hint_uses_release_wheel(self):
         with patch("shutil.which", return_value=None):
             tool = ExternalTool("SkillSpector", "skillspector")
+        with patch("skillevaluator.utils.tool_runner.sys.platform", "darwin"):
+            hint = tool.get_install_hint()
 
         assert (
-            tool.get_install_hint() == "Install with: uv tool install "
+            hint == 'Install with: uv tool install --python ">=3.12,<3.14" '
             "https://github.com/NVIDIA/SkillSpector/releases/download/v2.13.7/skillspector-2.13.7-py3-none-any.whl"
         )
-        assert "[security]" not in tool.get_install_hint()
+        assert "[security]" not in hint
+
+    def test_windows_skillspector_install_hint_scopes_python_range_to_uv(self):
+        with patch("shutil.which", return_value=None):
+            tool = ExternalTool("SkillSpector", "skillspector")
+        with patch("skillevaluator.utils.tool_runner.sys.platform", "win32"):
+            hint = tool.get_install_hint()
+
+        assert hint.startswith("Install in PowerShell with: & { $previousUvPython = $env:UV_PYTHON; ")
+        assert "try { $env:UV_PYTHON = '>=3.12,<3.14'; uv tool install https://" in hint
+        assert hint.endswith("finally { $env:UV_PYTHON = $previousUvPython } }")
+        assert "--python" not in hint
 
     def test_bundled_scanner_hints_point_at_reinstalling_skillevaluator(self):
         """Bundled scanners hint at reinstalling SkillEvaluator, not a bare pip install.

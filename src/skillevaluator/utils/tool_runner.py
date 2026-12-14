@@ -33,6 +33,7 @@ from skillevaluator.models.result import Severity
 from skillevaluator.models.skill import SEMVER_RE
 from skillevaluator.utils.scanner_install import (
     GITLEAKS_VERSION,
+    SKILLSPECTOR_PYTHON,
     SKILLSPECTOR_UV_ENV,
     SKILLSPECTOR_VERSION,
     SKILLSPECTOR_WHEEL_URL,
@@ -128,6 +129,7 @@ class ToolResult:
     stderr: str
     exit_code: int
     error_message: str | None = None
+    managed_install_failed: bool = False
 
 
 def _captured_text(value: str | bytes | None) -> str:
@@ -203,26 +205,35 @@ def _verified_windows_taskkill_path(system_directory: Path | None = None) -> Pat
 
 
 class _SignalInterruptScope:
-    """Coordinate signal deferral during process creation with immediate cleanup once started."""
+    """Coordinate signal deferral during process creation/cleanup and immediate PG kill on interrupt."""
 
-    def __init__(self, on_arm: Any = None, on_consume: Any = None) -> None:
+    def __init__(self, on_consume: Any = None) -> None:
         self._defer = False
         self.pending = False
-        self._on_arm = on_arm
         self._on_consume = on_consume
+        self._on_interrupt: Any = None
+
+    def set_on_interrupt(self, on_interrupt: Any) -> None:
+        self._on_interrupt = on_interrupt
+
+    def notify_interrupt(self) -> None:
+        if self._on_interrupt is not None:
+            on_interrupt = self._on_interrupt
+            self._on_interrupt = None
+            on_interrupt()
+
+    def defer(self) -> None:
+        self._defer = True
 
     def _raise_deferred(self) -> Any:
         if self._on_consume is not None:
             self._on_consume()
+        self.notify_interrupt()
         self._defer = False
         self.pending = False
         raise KeyboardInterrupt
 
     def arm(self) -> None:
-        if self._on_arm is not None:
-            on_arm = self._on_arm
-            self._on_arm = None
-            on_arm()
         if self.pending:
             self._raise_deferred()
         self._defer = False
@@ -253,7 +264,7 @@ def _signals_raise_keyboard_interrupt(*, reraise_default: bool = False, defer_cr
         nonlocal raised_immediate
         raised_immediate = True
 
-    scope = _SignalInterruptScope(on_arm=_restore_sigint, on_consume=_mark_interrupt_raised)
+    scope = _SignalInterruptScope(on_consume=_mark_interrupt_raised)
     scope._defer = defer_creation
 
     def _handler(signum: int, _frame: object) -> None:
@@ -265,14 +276,19 @@ def _signals_raise_keyboard_interrupt(*, reraise_default: bool = False, defer_cr
             return
         if not raised_immediate:
             raised_immediate = True
+            scope.notify_interrupt()
             raise KeyboardInterrupt
 
     def _sigint_creation_handler(_signum: int, _frame: object) -> None:
+        nonlocal raised_immediate
         if scope._defer:
-            scope.pending = True
+            if not raised_immediate:
+                scope.pending = True
             return
-        _restore_sigint()
-        raise KeyboardInterrupt
+        if not raised_immediate:
+            raised_immediate = True
+            scope.notify_interrupt()
+            raise KeyboardInterrupt
 
     try:
         for name in names:
@@ -282,18 +298,19 @@ def _signals_raise_keyboard_interrupt(*, reraise_default: bool = False, defer_cr
                 continue
             previous[sig] = orig
             signal.signal(sig, _handler)
-        if defer_creation and sigint is not None and signal.getsignal(sigint) is signal.default_int_handler:
+        if sigint is not None and signal.getsignal(sigint) is signal.default_int_handler:
             previous_sigint = signal.default_int_handler
             signal.signal(sigint, _sigint_creation_handler)
         yield scope
     finally:
         scope._defer = True
+        scope.set_on_interrupt(None)
         for sig, handler in previous.items():
             signal.signal(sig, handler)
         _restore_sigint()
         if reraise_default and raised_signum is not None:
             signal.raise_signal(raised_signum)
-        elif scope.pending:
+        elif scope.pending and not raised_immediate:
             raise KeyboardInterrupt
 
 
@@ -397,8 +414,10 @@ def _run_subprocess(
     ``KeyboardInterrupt`` so the scanner process group is cleaned up. ``SIGQUIT``
     (Ctrl-\\) and descendants that leave the process group (``setsid``,
     ``setpgid``, double-fork) or detached/orphaned descendants on Windows are
-    not stopped; if any surviving process keeps ``stdout``/``stderr`` open,
-    cleanup stops waiting after ``_PROCESS_REAP_TIMEOUT_SECONDS``.
+    not stopped; ``SIGKILL`` to the caller's process group also does not reach
+    the scanner or its descendants because the child runs in its own session.
+    If any surviving process keeps ``stdout``/``stderr`` open, cleanup stops
+    waiting after ``_PROCESS_REAP_TIMEOUT_SECONDS``.
     """
     launch_kwargs: dict[str, Any] = {}
     if os.name == "posix":
@@ -417,10 +436,18 @@ def _run_subprocess(
             **launch_kwargs,
         ) as process,
     ):
+
+        def _kill_active_process_group() -> None:
+            if os.name == "posix" and process.returncode is None:
+                with suppress(ProcessLookupError, PermissionError):
+                    os.killpg(process.pid, signal.SIGKILL)
+
         try:
+            signal_scope.set_on_interrupt(_kill_active_process_group)
             signal_scope.arm()
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
+            signal_scope.defer()
             try:
                 _terminate_process_tree(process)
             except OSError as cleanup_exc:
@@ -448,6 +475,7 @@ def _run_subprocess(
                 exc.stderr = drained_err
             raise
         except BaseException:
+            signal_scope.defer()
             try:
                 _terminate_process_tree(process)
             except OSError as cleanup_exc:
@@ -667,9 +695,16 @@ class ExternalTool:
             'uv tool install "skillevaluator[all] @ git+https://github.com/NVIDIA/SkillEvaluator.git"'
         )
         gitleaks_go = "go install github.com/zricethezav/gitleaks/v8@latest"
+        skillspector_hint = f'Install with: uv tool install --python "{SKILLSPECTOR_PYTHON}" {SKILLSPECTOR_WHEEL_URL}'
         if sys.platform == "win32":
             gitleaks_hint = f"Install with: winget install Gitleaks.Gitleaks or {gitleaks_go}"
             semgrep_hint = "Optional; install separately with: uv tool install semgrep"
+            # PowerShell can invoke a batch shim, so pass the range through the environment.
+            skillspector_hint = (
+                "Install in PowerShell with: & { $previousUvPython = $env:UV_PYTHON; "
+                f"try {{ $env:UV_PYTHON = '{SKILLSPECTOR_PYTHON}'; uv tool install {SKILLSPECTOR_WHEEL_URL} }} "
+                "finally { $env:UV_PYTHON = $previousUvPython } }"
+            )
         elif sys.platform == "darwin":
             gitleaks_hint = f"Install with: brew install gitleaks or {gitleaks_go}"
             semgrep_hint = "Optional; install separately with: brew install semgrep or uv tool install semgrep"
@@ -684,7 +719,7 @@ class ExternalTool:
             "safety": "Optional secondary scanner; install separately with: uv tool install safety",
             "bandit": bundled_scanner_hint,
             "semgrep": semgrep_hint,
-            "skillspector": f"Install with: uv tool install {SKILLSPECTOR_WHEEL_URL}",
+            "skillspector": skillspector_hint,
             "skillevaluator": (
                 'Install with: uv tool install "skillevaluator[all] @ git+https://github.com/NVIDIA/SkillEvaluator.git"'
             ),
@@ -757,7 +792,9 @@ class ExternalTool:
 
         launch_args = self._launch_args()
         if self._ensure is not None and self._path == self._ensure[0] and (error := self._ensure[1]()):
-            return ToolResult(success=False, stdout="", stderr="", exit_code=-1, error_message=error)
+            return ToolResult(
+                success=False, stdout="", stderr="", exit_code=-1, error_message=error, managed_install_failed=True
+            )
 
         executable = self._path
         if cwd is not None and not Path(executable).is_absolute():

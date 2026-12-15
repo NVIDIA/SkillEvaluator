@@ -425,18 +425,33 @@ def test_malformed_portable_manifest_remains_invalid(tmp_path: Path, payload: st
         assert _result(tmp_path, target).status == "not_loaded"
 
 
-def test_target_specific_root_alias_is_refused_before_any_content_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def _fail_on_compatibility_read(monkeypatch: pytest.MonkeyPatch, message: str, *roots: Path) -> None:
+    """Fail the test when the compatibility facts of one of the roots are read.
+
+    Other reads go through: loading a profile reads the facts of a path that does not exist, and whether
+    that has already happened in this process depends on which tests ran before.
+    """
     from skillevaluator.harness import plugin
 
+    compatibility_facts = plugin._compatibility_facts
+
+    def read(path, *args, **kwargs):
+        if Path(path) in roots:
+            pytest.fail(message)
+        return compatibility_facts(path, *args, **kwargs)
+
+    monkeypatch.setattr(plugin, "_compatibility_facts", read)
+
+
+def test_target_specific_root_alias_is_refused_before_any_content_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     real = tmp_path / "real"
     _manifest(real, MANIFESTS["claude"])
     alias = tmp_path / "alias"
     alias.symlink_to(real, target_is_directory=True)
 
-    def unexpected_read(*args, **kwargs):
-        pytest.fail("A refused plugin root must not reach compatibility manifest or MCP reads")
-
-    monkeypatch.setattr(plugin, "_compatibility_facts", unexpected_read)
+    _fail_on_compatibility_read(
+        monkeypatch, "A refused plugin root must not reach compatibility manifest or MCP reads", alias, real
+    )
     facts = plugin_facts(alias, harness="claude-code")
     assert facts["root"] == str(alias)
     assert facts["coverage"] == "unassessed" and not facts["child_skill_paths"]
@@ -494,8 +509,6 @@ def test_unreadable_plugin_root_is_unknown_before_compatibility_reads(
 ):
     import os
 
-    from skillevaluator.harness import plugin
-
     if os.name != "posix":
         pytest.skip("requires POSIX directory permissions")
     root = tmp_path / "plugin"
@@ -503,14 +516,11 @@ def test_unreadable_plugin_root_is_unknown_before_compatibility_reads(
     if has_manifest:
         _manifest(root, MANIFESTS["claude"])
 
-    def unexpected_read(*args, **kwargs):
-        pytest.fail("An unreadable root must not reach manifest or component reads")
-
     root.chmod(mode)
     try:
         if os.access(root, os.R_OK | os.X_OK):
             pytest.skip("filesystem or account bypasses directory permissions")
-        monkeypatch.setattr(plugin, "_compatibility_facts", unexpected_read)
+        _fail_on_compatibility_read(monkeypatch, "An unreadable root must not reach manifest or component reads", root)
         facts = plugin_facts(root, harness="claude-code")
         assert facts["coverage"] == "unassessed" and not facts["manifest_invalid"]
         assert facts["manifest_path"] is None

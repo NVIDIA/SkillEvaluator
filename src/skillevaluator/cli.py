@@ -49,6 +49,7 @@ from skillevaluator.doctor import (
     TIER3_EXTRA_MISSING,
     TIER3_EXTRA_MISSING_ROWS,
     failed_readiness,
+    print_readiness_table,
     readiness_payload,
 )
 from skillevaluator.harness.report import harness_block, harness_note, harness_panel, write_json_block
@@ -2370,15 +2371,17 @@ def _finish_pipeline_view(
         return
 
     # The same rule as the gate: a Tier 3 run stored as passed fails it on a FAIL or
-    # NEUTRAL verdict, or when its budget stopped it.
-    failed = [result for result in tier_gate_results if not passes_required_gate(result) and not _is_skipped(result)]
+    # NEUTRAL verdict, or when its budget stopped it, and so does one recorded as skipped.
+    failed = [result for result in tier_gate_results if not passes_required_gate(result)]
     if len(failed) == 1:
         only = failed[0]
         tier_no = (only.metadata.get("gating") or {}).get("tier")
         from skillevaluator.reporting.console_ui import _scanner_setup_issue
 
         state = "failed"
-        if context.result_statuses[id(only)] == "incomplete":
+        if _is_skipped(only):
+            state = "didn't run"
+        elif context.result_statuses[id(only)] == "incomplete":
             state = "didn't run" if _scanner_setup_issue(only) else "was incomplete"
         headline = f"{only.validator_name or 'validation'} {state}" + (
             f" in Tier {tier_no}" if tier_no is not None else ""
@@ -3734,7 +3737,7 @@ def harness_check(
     harness_versions: tuple[str, ...],
 ) -> None:
     """Show static skill and plugin compatibility with each harness (advisory; exits 0)."""
-    from skillevaluator.cli_validation_scope import standalone_harness_target
+    from skillevaluator.cli_validation_scope import harness_usage_error, standalone_harness_target
     from skillevaluator.harness.overlay import profile_names
     from skillevaluator.harness.report import run_harness_check, schema_hints
     from skillevaluator.reporting.console_ui import make_view_console
@@ -3765,7 +3768,7 @@ def harness_check(
             skill_manifest=skill_manifest,
         )
     except ValueError as exc:
-        raise click.BadParameter(str(exc), param_hint="--harness") from exc
+        raise harness_usage_error(exc, harness_profiles) from exc
     if not block:
         raise click.ClickException(f"No skills or plugins found in {target_path.resolve()}")
     for hint in schema_hints(block, target, skill_manifest):
@@ -5067,6 +5070,16 @@ def _json_option(func):
 def _tier3_doctor_options(func):
     """Add the Tier 3 options shared by doctor and tier3 doctor."""
     func = click.option(
+        "--skill",
+        type=click.Path(exists=True, file_okay=False, resolve_path=True, path_type=Path),
+        help="Trusted skill directory for --verify-setup.",
+    )(func)
+    func = click.option(
+        "--verify-setup",
+        is_flag=True,
+        help="Run the first selected task's setup in Harbor Docker without a model or grading. Requires --skill.",
+    )(func)
+    func = click.option(
         "--backend",
         default="harbor",
         show_default=True,
@@ -5105,6 +5118,8 @@ def _run_doctor(
     agent_model: tuple[str, ...] = (),
     verify_models: bool = False,
     backend: str = "harbor",
+    skill: Path | None = None,
+    verify_setup: bool = False,
     as_json: bool = False,
 ) -> int:
     """Validate every option before any probe, then check each selected tier in order."""
@@ -5112,6 +5127,15 @@ def _run_doctor(
 
     def explicit(name: str) -> bool:
         return ctx.get_parameter_source(name) not in (None, click.core.ParameterSource.DEFAULT)
+
+    if verify_setup != (skill is not None):
+        raise click.UsageError("Use --skill PATH and --verify-setup together.")
+    if verify_setup:
+        if tier != "3" or env_mode != "docker" or backend != "harbor":
+            raise click.UsageError("--verify-setup requires --tier 3, --backend harbor and --env-mode docker.")
+        for name in ("agents", "agent_model", "verify_models", "environment_kwarg"):
+            if explicit(name):
+                raise click.UsageError(f"--{name.replace('_', '-')} cannot be used with --verify-setup.")
 
     for name, tiers in _DOCTOR_OPTION_TIERS.items():
         if explicit(name) and tiers.isdisjoint(selected_tiers):
@@ -5140,7 +5164,9 @@ def _run_doctor(
         for selected in selected_tiers:
             if selected == "3":
                 try:
-                    if as_json:
+                    if verify_setup:
+                        from skillevaluator.tier3.harbor.setup_check import setup_readiness_rows
+                    elif as_json:
                         from skillevaluator.tier3.commands import readiness_rows as collect_tier3
                     else:
                         from skillevaluator.tier3.commands import doctor as collect_tier3
@@ -5154,6 +5180,15 @@ def _run_doctor(
                     else:
                         click.echo(TIER3_EXTRA_MISSING, err=True)
                     exit_codes.append(1)
+                    continue
+
+                if verify_setup and skill is not None:
+                    rows = setup_readiness_rows(skill)
+                    if as_json:
+                        collected.append(("3", rows))
+                    else:
+                        print_readiness_table(rows, title="SkillEvaluator Doctor (skill setup)")
+                    exit_codes.append(1 if failed_readiness(rows) else 0)
                     continue
 
                 tier3_options = {

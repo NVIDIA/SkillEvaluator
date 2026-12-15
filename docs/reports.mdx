@@ -529,17 +529,18 @@ the Tier 3 verdict, or the skip reason. An advisory group (Tier 3 without
 `--block-on-agent-eval`, Tier 2 with `--no-block-on-dedup`) never adds a
 `failure` or `error`; its findings, errors, and execution errors are kept in
 `system-out` with an `Advisory, does not gate:` prefix, and its incomplete
-scanners are `skipped`. A scored Tier 3 verdict of FAIL has no failing case of
-its own, so the summary case's `system-out` starts with
-`Advisory, does not gate: Tier 3 verdict FAIL`. An advisory Tier 3 run that did not complete, because
+scanners are `skipped`. An advisory Tier 3 run that did not complete, because
 its run budget left planned attempts not run or the skill never activated, is
 `skipped` too: its summary case carries the reason, so `skipped` on its suite
 and on `testsuites` counts it while `tests` stays the same. A run made
 incomplete only by an incomplete scanner (a bundle whose prepared package was
 incomplete) keeps a passing summary case, and the scanner's case is the
-skipped one; when the run did not complete either, both are skipped. Where
-Tier 3 blocks, a run that did not complete fails its `gate_failure` case, or
-the `error` case of its incomplete scanner when it has one.
+skipped one; when the run did not complete either, both are skipped. An
+advisory Tier 3 run with verdict FAIL has no failing case of its own, so its
+summary case's `system-out` starts with
+`Advisory, does not gate: Tier 3 verdict FAIL`, followed by the summary line.
+Where Tier 3 blocks, a run that did not complete fails its `gate_failure`
+case, or the `error` case of its incomplete scanner when it has one.
 
 ## GitHub annotations
 

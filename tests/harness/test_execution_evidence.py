@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from skillevaluator.harness import ProfileError
 from skillevaluator.models.result import ValidationResult
 from skillevaluator.publication_evidence import tier1_required_checks
 from skillevaluator.reporting.base import assess_publication, result_has_execution_evidence
@@ -88,10 +89,8 @@ def test_no_profiles_does_not_claim_completed_harness_evaluations(tmp_path: Path
     profiles = tmp_path / "profiles"
     profiles.mkdir()
 
-    result = HarnessValidator(profiles_dir=profiles).validate(skill)
-
-    assert result.success_details == []
-    assert not result_has_execution_evidence(result)
+    with pytest.raises(ProfileError, match="No harness profiles"):
+        HarnessValidator(profiles_dir=profiles).validate(skill)
 
 
 @pytest.mark.parametrize(

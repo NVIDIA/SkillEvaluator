@@ -9,6 +9,7 @@ import io
 import pytest
 from rich.console import Console
 
+from skillevaluator.evaluation.tier3_report import advisory_skip_result
 from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.reporting.console_ui import ValidateView, summarize_tier1
 
@@ -273,6 +274,19 @@ def _agent_eval(verdict, *, run_budget=False):
     return result
 
 
+def _agent_eval_that_could_not_start():
+    result = advisory_skip_result("Tier 3 live evaluation skipped: No provider is configured.")
+    result.metadata["gating"] = {"tier": 3, "blocking": True}
+    return result
+
+
+def _agent_eval_denied_by_its_budget():
+    # The run budget denied every attempt, so the result is both skipped and incomplete.
+    result = _agent_eval("incomplete", run_budget=True)
+    result.metadata["agent_eval"]["execution_status"] = "skipped"
+    return result
+
+
 def _context_dedup():
     result = ValidationResult(validator_name="Context Deduplication", metadata={"gating": {"tier": 2}})
     result.mark_scan_incomplete("embedding-provider")
@@ -287,6 +301,8 @@ def _context_dedup():
         (lambda: _agent_eval("inconclusive"), 1, "AGENT_EVAL was incomplete in Tier 3"),
         (lambda: _agent_eval("inconclusive", run_budget=True), 1, "AGENT_EVAL was incomplete in Tier 3"),
         (lambda: _agent_eval("fail", run_budget=True), 1, "AGENT_EVAL failed in Tier 3"),
+        (_agent_eval_that_could_not_start, 1, "Changes required: AGENT_EVAL didn't run in Tier 3"),
+        (_agent_eval_denied_by_its_budget, 1, "Incomplete: AGENT_EVAL didn't run in Tier 3"),
         (_context_dedup, 1, "Context Deduplication was incomplete in Tier 2"),
         (_context_dedup, 2, "Tier 2: 2 incomplete"),
     ],
@@ -296,6 +312,8 @@ def _context_dedup():
         "inconclusive-agent-eval",
         "run-budget-inconclusive",
         "run-budget-fail",
+        "agent-eval-not-started",
+        "run-budget-denied",
         "tier2-provider-error",
         "two-tier2-provider-errors",
     ],
@@ -304,9 +322,39 @@ def test_final_verdict_keeps_setup_issues_apart_from_incomplete_and_failed_check
     text = _headline(tmp_path, [make() for _ in range(count)])
 
     assert headline in text
+    assert "see what to fix above, then rerun" in text
     for other in ("didn't run", "was incomplete", "failed in"):
         if other not in headline:
             assert other not in text
+
+
+@pytest.mark.parametrize(
+    ("make_agent_eval", "headline"),
+    [
+        (_agent_eval_that_could_not_start, "Tier 1: 1 failed · Tier 3: 1 failed"),
+        (_agent_eval_denied_by_its_budget, "Tier 1: 1 failed · Tier 3: 1 incomplete"),
+    ],
+    ids=["agent-eval-not-started", "run-budget-denied"],
+)
+def test_final_verdict_counts_a_skipped_agent_eval_next_to_a_failed_tier1(tmp_path, make_agent_eval, headline):
+    schema = ValidationResult(validator_name="Schema", metadata={"gating": {"tier": 1, "blocking": True}})
+    schema.add_finding(Finding("SCHEMA", Severity.HIGH, "author", "Author not specified", "SKILL.md"))
+
+    assert headline in _headline(tmp_path, [schema, make_agent_eval()])
+
+
+def test_long_skip_reason_wraps_under_its_own_column():
+    stream = io.StringIO()
+    console = Console(file=stream, width=100, color_system=None)
+    view = ValidateView("demo", [(3, "Live Agent Eval", "live agent eval")], console=console)
+
+    view.start()
+    view.tier_skip(0, "Budget exhausted (attempts 0 of 0): 2 of 2 attempts not run; results are partial")
+    view.stop()
+
+    lines = stream.getvalue().splitlines()
+    [first] = [index for index, line in enumerate(lines) if "Budget exhausted" in line]
+    assert lines[first + 1].index("partial") == lines[first].index("Budget exhausted")
 
 
 def test_incomplete_fix_quotes_only_the_first_bounded_diagnostics():

@@ -97,7 +97,8 @@ All notable changes to SkillEvaluator are documented in this file.
   (`--skip harness`, or `--checks` without it). A rule such as
   `3 < trigger_end` no longer fails on a skill where the fact has no value: it
   does not fire. Its negation, `not 3 < trigger_end`, does fire there, and so
-  does `'x' not in` a fact with no value.
+  does a plugin rule such as `'x' not in skill_namespace` on a plugin where
+  that fact has no value.
 
 ## 1.5.0 - 2026-12-14
 

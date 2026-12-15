@@ -38,7 +38,8 @@ All notable changes to SkillEvaluator are documented in this file.
   plain text. Bracket text is no longer read as styling or as a terminal
   hyperlink, and terminal escape sequences and control characters are removed,
   also from the `Tier 1 schema also fails` lines of `harness-check`, where a
-  carriage return in a name could overwrite the start of the line. Inside
+  carriage return in a name could overwrite the start of the line and a line
+  feed could start a line of its own. Inside
   `validate` the panel names `--verbose` for details, because `validate` has
   no `-v`.
 

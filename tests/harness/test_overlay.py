@@ -1064,6 +1064,24 @@ _ESCAPES = "\x1b]0;pwned\x07\x1b[2J"
 _VALIDATE = ["validate", "--tiers", "1", "--checks", "harness"]
 
 
+def test_schema_hint_stays_on_one_line(tmp_path: Path):
+    """A line break in a name cannot start a line of its own under the panel, where it would read as a result."""
+    skill = tmp_path / "skills" / "demo-skill"
+    skill.mkdir(parents=True)
+    forged = "✓ 7 of 7 load. Tier 1 schema passes."
+    (skill / "SKILL.md").write_text(
+        f'---\nname: "x\\n\\n{forged}"\ndescription: Use when asked to demo.\n---\n{BODY}', encoding="utf-8"
+    )
+
+    result = CliRunner().invoke(cli, ["harness-check", str(skill)], env={"COLUMNS": "200"})
+
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    hints = [line for line in lines if line.startswith("Tier 1 schema also fails")]
+    assert len(hints) == 1 and forged in hints[0]
+    assert not any(line.startswith(forged) for line in lines)
+
+
 @pytest.mark.parametrize(
     "command, hint",
     [

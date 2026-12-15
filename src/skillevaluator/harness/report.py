@@ -305,10 +305,11 @@ def schema_hints(block: Block, target: Path, skill_manifest: Path | None) -> Ite
 
     The lines name folders and quote schema errors, and the caller prints them as they are. Terminal
     escape sequences and control characters are removed. So is a carriage return, which Rich drops
-    from the panels and which would let the rest of a name overwrite the start of the line.
+    from the panels and which would let the rest of a name overwrite the start of the line. Each hint
+    is one line: a line break in a name becomes a space, so the name cannot start a line of its own.
     """
     for hint in _schema_hints(block, target, skill_manifest):
-        yield strip_terminal_controls(hint).replace("\r", "")
+        yield " ".join(strip_terminal_controls(hint).replace("\r", "").splitlines())
 
 
 def _schema_hints(block: Block, target: Path, skill_manifest: Path | None) -> Iterable[str]:

@@ -17,6 +17,15 @@ All notable changes to SkillEvaluator are documented in this file.
   limit that stopped the run instead of `Prerequisite unavailable`, also where
   Tier 3 is advisory, and a long skip reason wraps under its own column. Exit
   codes and report files do not change.
+- When the NeMo Gym worker check for native task skills fails with `hermes` or
+  `pi`, the error names only the agents it could not verify and why: the
+  worker's Python was not found or cannot import `nemo_gym`, the worker has no
+  task skill staging helper, or the worker does not declare support for that
+  agent. It used to name every selected agent with no cause.
+- `skillevaluator tier3 evaluate --backend nemo-gym` reports both a bad
+  `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
+  in one error, as `skillevaluator tier3` already does, instead of only the
+  first.
 
 ## 1.5.0 - 2026-12-15
 
@@ -459,7 +468,7 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   budget left planned attempts not run, or the skill never activated) as a
   skipped test case with the reason, as it does an advisory scanner that did
   not complete, instead of as a passing test case. `skipped` on the
-  `AGENT_EVAL` suite and on `testsuites` goes from 0 to 1 for such a run, and
+  `AGENT_EVAL` suite and on `testsuites` goes up by one for such a run, and
   `tests` stays the same. Where Tier 3 blocks, the run still fails the gate
   as before. Exit codes do not change.
 - The JUnit report notes an advisory Tier 3 run with verdict FAIL as it does

@@ -120,14 +120,22 @@ NEMO_GYM_SOURCE = "git+https://github.com/NVIDIA-NeMo/Gym@792fa142f58277aecff05d
 # The pinned and native-capable workers share a version string. Before any servers
 # exist, inspect the selected worker's built-in agents without importing their
 # optional runtimes. The base agent's default capability is false.
-_TASK_SKILL_PROBE = """
+# Exit codes name the cause; Python itself uses 1 for an uncaught error and 2 for bad options.
+_PROBE_NO_GYM, _PROBE_NO_HELPER, _PROBE_UNSUPPORTED = 3, 4, 5
+_TASK_SKILL_PROBE = f"""
 import ast
 import sys
-from nemo_gym import PARENT_DIR
+try:
+    from nemo_gym import PARENT_DIR
+except Exception:
+    sys.exit({_PROBE_NO_GYM})
 
 def declares_task_skills(agent):
     source = PARENT_DIR / "responses_api_agents" / agent / "app.py"
-    tree = ast.parse(source.read_bytes())
+    try:
+        tree = ast.parse(source.read_bytes())
+    except (OSError, SyntaxError, ValueError):
+        return False
     for cls in tree.body:
         if not isinstance(cls, ast.ClassDef) or cls.name != agent.title().replace("_", ""):
             continue
@@ -140,7 +148,12 @@ def declares_task_skills(agent):
     return False
 
 helper = PARENT_DIR / "nemo_gym" / "agents" / "utils" / "task_skills.py"
-sys.exit(0 if helper.is_file() and all(declares_task_skills(agent) for agent in sys.argv[1:]) else 1)
+if not helper.is_file():
+    sys.exit({_PROBE_NO_HELPER})
+unsupported = [agent for agent in sys.argv[1:] if not declares_task_skills(agent)]
+if unsupported:
+    print(" ".join(unsupported))
+    sys.exit({_PROBE_UNSUPPORTED})
 """
 
 
@@ -151,10 +164,13 @@ def _native_skill_error(gym_bin: str, agents: Sequence[str]) -> str | None:
 
     from skillevaluator.tier3.nemo_gym.runner import gym_launch_environment
 
+    unverified = required
+    cause = "no Python interpreter was found for this Gym executable"
     interpreters = _gym_interpreters(gym_bin)
     if interpreters:
         # Prefer the actual entry point's interpreter. A sibling Python can belong to a different install.
         python = interpreters[0]
+        cause = "the check did not complete with this Gym worker's Python"
         try:
             # Keep the worker's user site available, while excluding cwd and Python environment overrides.
             probe = subprocess.run(
@@ -162,17 +178,32 @@ def _native_skill_error(gym_bin: str, agents: Sequence[str]) -> str | None:
                 cwd=python.parent,
                 env=gym_launch_environment({}),
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                encoding="utf-8",
+                errors="replace",
                 timeout=_GYM_HELP_TIMEOUT_S,
                 check=False,
             )
-            if probe.returncode == 0:
-                return None
         except (OSError, subprocess.SubprocessError):
             pass
+        else:
+            if probe.returncode == 0:
+                return None
+            if probe.returncode == _PROBE_NO_GYM:
+                cause = "this Gym worker's Python cannot import nemo_gym"
+            elif probe.returncode == _PROBE_NO_HELPER:
+                cause = "this Gym worker has no task skill staging helper"
+            elif probe.returncode == _PROBE_UNSUPPORTED:
+                # Name only agents of this selection, never free-form output from the worker.
+                printed = set(probe.stdout.split())
+                if unsupported := [agent for agent in required if NEMO_GYM_AGENTS[agent] in printed]:
+                    unverified = unsupported
+                    cause = "this Gym worker does not declare support for " + (
+                        "that agent" if len(unsupported) == 1 else "those agents"
+                    )
     return (
-        f"Cannot verify native task skills for {', '.join(required)}. "
+        f"Cannot verify native task skills for {', '.join(unverified)}: {cause}. "
         f"Set {NEMO_GYM_BIN_ENV} to a Gym worker with NVIDIA-NeMo/Gym#6351 "
         "or use codex, claude-code or opencode on the pinned worker."
     )

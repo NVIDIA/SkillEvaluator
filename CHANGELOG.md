@@ -9,6 +9,26 @@ All notable changes to SkillEvaluator are documented in this file.
 - Interrupted Docker and Kata Codex trials retain a bounded timeline of
   progress events in `codex.partial.jsonl` when available. It excludes
   prompts, commands, model text and tool output.
+- With `--block-on-agent-eval`, the verdict panel under the compact view names
+  a Tier 3 run that could not start, as without an LLM provider, one that
+  failed before anything was scored or whose results could not be read, and one
+  whose budget denied every attempt: `Changes required: AGENT_EVAL didn't run in
+  Tier 3`, or `Incomplete: AGENT_EVAL didn't run in Tier 3` for the budget,
+  with the `fix` row. They used to read `validation failed` with no `fix` row.
+  When another tier fails too, the headline counts both, such as
+  `Tier 1: 1 failed · Tier 3: 1 failed`. The Tier 3 block now gives the budget
+  limit that stopped the run instead of `Prerequisite unavailable`, also where
+  Tier 3 is advisory, and a long skip reason wraps under its own column. Exit
+  codes and report files do not change.
+- When the NeMo Gym worker check for native task skills fails with `hermes` or
+  `pi`, the error names only the agents it could not verify and why: the
+  worker's Python was not found or cannot import `nemo_gym`, the worker has no
+  task skill staging helper, or the worker does not declare support for that
+  agent. It used to name every selected agent with no cause.
+- `skillevaluator tier3 evaluate --backend nemo-gym` reports both a bad
+  `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
+  in one error, as `skillevaluator tier3` already does, instead of only the
+  first.
 
 ## 1.5.0 - 2026-12-15
 
@@ -20,6 +40,9 @@ Watch the 90-second walkthrough to see how to fix a missing heading in Anthropic
 https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ### Added
+
+- Set `SKILL_EVAL_CODEX_REASONING_EFFORT` to `low`, `medium` or `high` for
+  Harbor Codex runs on GPT-5 and GPT-6. The default remains `high`.
 
 - Add opt-in [task MCP servers](docs/nemo-gym.mdx#task-mcp-servers) for
   generated and native tasks on compatible NeMo Gym workers. Set
@@ -448,7 +471,7 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   budget left planned attempts not run, or the skill never activated) as a
   skipped test case with the reason, as it does an advisory scanner that did
   not complete, instead of as a passing test case. `skipped` on the
-  `AGENT_EVAL` suite and on `testsuites` goes from 0 to 1 for such a run, and
+  `AGENT_EVAL` suite and on `testsuites` goes up by one for such a run, and
   `tests` stays the same. Where Tier 3 blocks, the run still fails the gate
   as before. Exit codes do not change.
 - The JUnit report notes an advisory Tier 3 run with verdict FAIL as it does

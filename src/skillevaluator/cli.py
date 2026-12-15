@@ -2370,16 +2370,19 @@ def _finish_pipeline_view(
         view.finish(Verdict(passed=True, headline=context.command_label, details=details), links)
         return
 
-    # The same rule as the gate: a Tier 3 run stored as passed fails it on a FAIL or
-    # NEUTRAL verdict, or when its budget stopped it.
-    failed = [result for result in tier_gate_results if not passes_required_gate(result) and not _is_skipped(result)]
+    # The same rule as the gate: a Tier 3 run stored as passed fails it on a FAIL,
+    # NEUTRAL or inconclusive verdict, or when its budget stopped it, and so does one
+    # recorded as skipped.
+    failed = [result for result in tier_gate_results if not passes_required_gate(result)]
     if len(failed) == 1:
         only = failed[0]
         tier_no = (only.metadata.get("gating") or {}).get("tier")
         from skillevaluator.reporting.console_ui import _scanner_setup_issue
 
         state = "failed"
-        if context.result_statuses[id(only)] == "incomplete":
+        if _is_skipped(only):
+            state = "didn't run"
+        elif context.result_statuses[id(only)] == "incomplete":
             state = "didn't run" if _scanner_setup_issue(only) else "was incomplete"
         headline = f"{only.validator_name or 'validation'} {state}" + (
             f" in Tier {tier_no}" if tier_no is not None else ""

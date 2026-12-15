@@ -198,9 +198,11 @@ using Harbor 0.27:
   meaning. Disabling `.env` loading needs python-dotenv 1.2.0 or newer, which
   the `tier3` extra requires; with an older release, `doctor` and
   `tier3 evaluate` fail the prerequisite check until you reinstall the extra.
-- Codex runs GPT-5 and GPT-6 models with `reasoning_effort=high`, the effort
-  Harbor 0.22 used by default, so results stay comparable across Harbor
-  upgrades. The choice is made from the model name, or with the
+- Codex runs GPT-5 and GPT-6 models with `reasoning_effort=high` by default.
+  To change both arms for one run, prefix your command with
+  `SKILL_EVAL_CODEX_REASONING_EFFORT=medium`. Accepted values are `low`,
+  `medium` and `high`. A blank value preserves the default. SkillEvaluator
+  identifies eligible models by name, or with the
   `openai-compatible` provider from `SKILL_EVAL_LLM_REASONING_MODEL` for the
   deployment in `SKILL_EVAL_LLM_MODEL`.
   Every other model runs at Codex's default effort, so its Codex results are
@@ -216,7 +218,8 @@ using Harbor 0.27:
   compare the effort with the model, so runs with different efforts, or a
   pinned and an unpinned run, do not match. A run recorded before the effort
   was stored has no `reasoning_effort` key and still matches on the rest of
-  the agent's entry when both runs come from the same evaluator version.
+  the agent's entry when both runs come from the same evaluator version,
+  except when the other run requests low or medium effort for Codex.
 - With the `nv_build` provider in Docker, Kata or local mode, Codex and Claude
   Code run through the NVIDIA Build compatibility bridge, which does not
   forward the effort to the model. The recorded value is the CLI's setting.

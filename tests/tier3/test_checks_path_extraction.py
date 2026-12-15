@@ -161,12 +161,13 @@ def test_resolve_acceptable_skills_supports_legacy_alias_and_dedupes():
 # ---------------------------------------------------------------------------
 
 
-def test_check_routing_recognizes_claude_code_read_file_path():
+@pytest.mark.parametrize("folder", ("api-caller", "API-Caller"))  # Skill names match case-insensitively.
+def test_check_routing_recognizes_claude_code_read_file_path(folder: str):
     """REGRESSION: agent reads correct SKILL.md via Read({file_path:...}) — must route correctly."""
     tool_calls = [
         {
             "action": "Read",
-            "action_input": {"file_path": "/workspace/skills/api-caller/SKILL.md"},
+            "action_input": {"file_path": f"/workspace/skills/{folder}/SKILL.md"},
             "observation": "...",
         }
     ]

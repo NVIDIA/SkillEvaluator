@@ -15233,7 +15233,7 @@ def check_routing(
         elif match and match["match_type"] == "acceptable_alternate":
             matched_alternate = True
             matched_alternates.append(str(match["matched_skill"]))
-        if skill_name and skill_name not in allowed_skills:
+        if skill_name and skill_name not in allowed_skills and not match:
             wrong_skills.append(path)
 
     for call in tool_calls:

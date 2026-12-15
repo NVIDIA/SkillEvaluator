@@ -12,6 +12,9 @@ error otherwise fails the trial before the agent starts.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+from collections import deque
 from collections.abc import Awaitable, Callable
 from time import monotonic
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -25,6 +28,8 @@ from skillevaluator.tier3.eval_core.log_converters import OPENCODE_FILE_TOOLS
 from skillevaluator.utils.redaction import redact_sensitive_text
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from harbor.agents.installed.base import BaseInstalledAgent
     from harbor.environments.base import BaseEnvironment
     from harbor.models.trajectories import Trajectory
@@ -139,8 +144,112 @@ async def _installer_dependencies(
     return bundled
 
 
+class _CodexProgress:
+    """Keep only event metadata on the host. Cancellation can remove the container before log export."""
+
+    def __init__(self) -> None:
+        self.started = monotonic()
+        self.events: deque[dict[str, str | int | float]] = deque(maxlen=256)
+        self.pending = ""
+        self.skipping = False
+
+    async def feed(self, text: str, stream: str) -> None:
+        if stream != "stdout":
+            return
+        # Skip an oversized record through its newline, even if a suffix looks like valid JSON.
+        pieces = text.split("\n")
+        for index, piece in enumerate(pieces):
+            complete = index < len(pieces) - 1
+            if self.skipping or len(self.pending) + len(piece) > 65536:
+                self.pending = ""
+                self.skipping = not complete
+            elif complete:
+                self._record(self.pending + piece)
+                self.pending = ""
+            else:
+                self.pending += piece
+
+    def _record(self, line: str) -> None:
+        try:
+            obj = json.loads(line)
+        except (ValueError, RecursionError):
+            return
+        kind = obj.get("type") if isinstance(obj, dict) else None
+        if kind not in (
+            "thread.started",
+            "turn.started",
+            "turn.completed",
+            "turn.failed",
+            "error",
+            "item.started",
+            "item.updated",
+            "item.completed",
+        ):
+            return
+        event: dict[str, str | int | float] = {"type": kind, "elapsed_sec": round(monotonic() - self.started, 3)}
+        item = obj.get("item")
+        if isinstance(item, dict):
+            item_type = item.get("type")
+            if item_type in (
+                "command_execution",
+                "file_change",
+                "agent_message",
+                "mcp_tool_call",
+                "reasoning",
+                "web_search",
+            ):
+                event["item_type"] = item_type
+            code = item.get("exit_code")
+            if item_type == "command_execution" and type(code) is int and -255 <= code <= 255:
+                event["exit_code"] = code
+        self.events.append(event)
+
+    def save(self, logs_dir: Path) -> None:
+        if not self.events:
+            return
+        try:
+            # Never follow an agent-created file or clobber evidence from a previous attempt.
+            if logs_dir.is_symlink():
+                return
+            fd = os.open(logs_dir / "codex.partial.jsonl", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                for event in self.events:
+                    handle.write(json.dumps(event) + "\n")
+        except OSError:
+            pass  # Best effort. Preserve the original timeout or cancellation.
+
+
 class SkillEvaluatorCodex(Codex):
     """Avoid a redundant distribution Node/npm install before Harbor's NVM."""
+
+    async def exec_as_agent(
+        self,
+        environment: BaseEnvironment,
+        command: str,
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+        timeout_sec: int | None = None,
+    ) -> Any:
+        from skillevaluator.tier3.harbor.secure_docker_environment import SkillEvaluatorDockerEnvironment
+
+        async def execute() -> Any:
+            return await super(SkillEvaluatorCodex, self).exec_as_agent(
+                environment, command=command, env=env, cwd=cwd, timeout_sec=timeout_sec
+            )
+
+        if (
+            not isinstance(environment, SkillEvaluatorDockerEnvironment)
+            or "codex exec " not in command
+            or "--json " not in command
+        ):
+            return await execute()
+        progress = _CodexProgress()
+        try:
+            with environment.scoped_output_callback(progress.feed):
+                return await execute()
+        except (asyncio.CancelledError, TimeoutError):
+            progress.save(self.logs_dir)
+            raise
 
     async def install(self, environment: BaseEnvironment) -> None:
         await _install_with_retries(self, super().install, environment)

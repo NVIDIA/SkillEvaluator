@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import json
 import shlex
 from pathlib import Path
 
@@ -10,10 +11,13 @@ import toml
 from harbor.agents.factory import AgentFactory
 from harbor.environments.base import ExecResult
 from harbor.models.agent.context import AgentContext
+from harbor.models.task.config import EnvironmentConfig
 from harbor.models.trial.config import AgentConfig
+from harbor.models.trial.paths import TrialPaths
 
 from skillevaluator.provider_config import ProviderConfig
-from skillevaluator.tier3.harbor import local_agents, runner
+from skillevaluator.tier3.harbor import collector, installed_agents, local_agents, runner
+from skillevaluator.tier3.harbor.secure_docker_environment import SkillEvaluatorSecureDockerEnvironment
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "nv_build", "openai-compatible"])
@@ -170,3 +174,92 @@ def test_gateway_codex_preserves_model_and_prompt(monkeypatch, tmp_path, model):
     launcher, _, prompt = commands[0].partition(" -- ")
     assert f"--model {model} " in launcher
     assert prompt == "'quote --model gpt-5.6-sol literally'"
+
+
+@pytest.mark.parametrize("failure", [asyncio.CancelledError, TimeoutError, None])
+def test_codex_interrupt_keeps_only_progress_in_trial_and_step_logs(tmp_path, monkeypatch, failure):
+    trial = tmp_path / "trial"
+    logs = trial / "agent"
+    logs.mkdir(parents=True)
+    environment_dir = tmp_path / "environment"
+    environment_dir.mkdir()
+    (environment_dir / "Dockerfile").write_text("FROM scratch\n")
+    environment = SkillEvaluatorSecureDockerEnvironment(
+        environment_dir=environment_dir,
+        environment_name="codex-progress",
+        session_id="codex-progress",
+        trial_paths=TrialPaths(trial),
+        task_env_config=EnvironmentConfig(),
+    )
+    agent = local_agents.SkillEvaluatorGatewayCodex(logs_dir=logs, model_name="openai/gpt-5")
+    seen = []
+
+    async def observer(text, stream):
+        seen.append(stream)
+
+    async def execute(command, **kwargs):
+        callback = environment._output_callback()
+        await callback('{"type":"thread.started","thread_id":"private"}\r\n{"type":"item.', "stdout")
+        await callback(
+            'completed","item":{"type":"command_execution","command":"private",'
+            '"aggregated_output":"private","exit_code":7}}\n',
+            "stdout",
+        )
+        await callback('{"type":"item.completed","item":{"type":"agent_message","text":"private"}}\n', "stdout")
+        await callback('{"type":"turn.completed"}\n', "stderr")
+        if failure:
+            raise failure("original interruption")
+        return ExecResult(return_code=0, stdout="", stderr="")
+
+    monkeypatch.setattr(environment, "exec", execute)
+    with environment.scoped_output_callback(observer):
+        launch = agent.exec_as_agent(environment, "codex exec --json -- 'private'")
+        if failure:
+            with pytest.raises(failure, match="original interruption"):
+                asyncio.run(launch)
+        else:
+            asyncio.run(launch)
+        assert environment._output_callback() is not None
+    assert environment._output_callback() is None
+    assert seen == ["stdout", "stdout", "stdout", "stderr"]
+    partial = logs / "codex.partial.jsonl"
+    assert not (logs / "trajectory.json").exists()
+    if not failure:
+        assert not partial.exists()
+        return
+
+    assert "private" not in partial.read_text()
+    events = [json.loads(line) for line in partial.read_text().splitlines()]
+    assert all(event.pop("elapsed_sec") >= 0 for event in events)
+    assert events == [
+        {"type": "thread.started"},
+        {"type": "item.completed", "item_type": "command_execution", "exit_code": 7},
+        {"type": "item.completed", "item_type": "agent_message"},
+    ]
+    out = tmp_path / "published"
+    assert collector._copy_trial_artifacts(trial, out) == [partial.name]
+    assert (out / partial.name).read_bytes() == partial.read_bytes()
+    (trial / "steps" / "one").mkdir(parents=True)
+    logs.rename(trial / "steps" / "one" / "agent")
+    (trial / "result.json").write_text(json.dumps({"step_results": [{"step_name": "one"}]}))
+    assert collector._copy_step_artifacts(trial, out) == [f"steps/one/{partial.name}"]
+
+
+def test_codex_progress_bounds_untrusted_input_and_preserves_existing_files(tmp_path):
+    progress = installed_agents._CodexProgress()
+
+    async def feed():
+        await progress.feed('{"type":"turn.started"}\n' * 300, "stdout")
+        await progress.feed("[" * 4000 + ']\nnull\n{"type":[]}\n{"type":"private"}\n', "stdout")
+        await progress.feed("x" * 65537, "stdout")
+        await progress.feed('{"type":"error"}\n{"type":"item.started","item":{"type":[]}}\n{"type":', "stdout")
+
+    asyncio.run(feed())
+    assert len(progress.events) == 256
+    assert [event["type"] for event in progress.events] == ["turn.started"] * 255 + ["item.started"]
+    target = tmp_path / "existing"
+    target.write_text("preserved")
+    (tmp_path / "codex.partial.jsonl").symlink_to(target)
+    progress.save(tmp_path)
+    progress.save(tmp_path / "missing")
+    assert target.read_text() == "preserved"

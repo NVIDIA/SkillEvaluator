@@ -51,6 +51,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Interrupted Docker and Kata Codex trials retain a bounded timeline of
+  progress events in `codex.partial.jsonl` when available. It excludes
+  prompts, commands, model text and tool output.
+
 - `harness-check` and `validate` report a custom harness profile they cannot
   read (`--harness-profiles`) as a usage error (exit 2) before anything runs,
   naming the file and the problem, and `validate` leaves no report folder

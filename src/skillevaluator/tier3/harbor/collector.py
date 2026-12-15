@@ -132,12 +132,13 @@ _COLLECTOR_IDENTITY_KEYS = (
     "_trusted_case_identity_unresolved",
 )
 TRIAL_DIAGNOSTIC_ARTIFACTS = ("result.json", "config.json", "exception.txt", "trial.log")
-STEP_VERIFIER_ARTIFACTS = ("test-stdout.txt",)
+STEP_LOG_ARTIFACTS = (("verifier", "test-stdout.txt"), ("agent", "codex.partial.jsonl"))
 AGENT_LOG_ARTIFACTS = (
     "trajectory.json",
     "cursor-cli.txt",
     "claude-code.txt",
     "codex.txt",
+    "codex.partial.jsonl",
     "aider.txt",
     "goose.txt",
     "mini-swe-agent.txt",
@@ -1693,10 +1694,7 @@ def _copy_trial_artifacts(
 
 
 def _copy_step_artifacts(trial_dir: Path, trial_out: Path, *, secret_values: set[str] | None = None) -> list[str]:
-    """Publish each named step's redacted trajectory and verifier output under ``steps/<name>/``.
-
-    A partial episode keeps the steps that ran even when its merged trajectory is incomplete.
-    """
+    """Keep redacted step logs and trajectories even when the merged episode is incomplete."""
     names = _expected_step_trajectory_names(trial_dir)
     if names is None:
         return []
@@ -1723,8 +1721,8 @@ def _copy_step_artifacts(trial_dir: Path, trial_out: Path, *, secret_values: set
                 encoding="utf-8",
             )
             copied.append(f"steps/{name}/trajectory.json")
-        for artifact_name in STEP_VERIFIER_ARTIFACTS:
-            src = trial_dir / "steps" / name / "verifier" / artifact_name
+        for directory, artifact_name in STEP_LOG_ARTIFACTS:
+            src = trial_dir / "steps" / name / directory / artifact_name
             if src.exists() or src.is_symlink():
                 ok, _record = _write_redacted_text_copy(
                     src, step_out / artifact_name, source_root=trial_dir, secret_values=secret_values

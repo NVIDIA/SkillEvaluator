@@ -529,7 +529,9 @@ the Tier 3 verdict, or the skip reason. An advisory group (Tier 3 without
 `--block-on-agent-eval`, Tier 2 with `--no-block-on-dedup`) never adds a
 `failure` or `error`; its findings, errors, and execution errors are kept in
 `system-out` with an `Advisory, does not gate:` prefix, and its incomplete
-scanners are `skipped`. An advisory Tier 3 run that did not complete, because
+scanners are `skipped`. A scored Tier 3 verdict of FAIL has no failing case of
+its own, so the summary case's `system-out` starts with
+`Advisory, does not gate: Tier 3 verdict FAIL`. An advisory Tier 3 run that did not complete, because
 its run budget left planned attempts not run or the skill never activated, is
 `skipped` too: its summary case carries the reason, so `skipped` on its suite
 and on `testsuites` counts it while `tests` stays the same. A run made
@@ -1461,8 +1463,8 @@ reasons. A recorded lift of zero remains a real zero. Older summaries expose
 whatever identity and score fields they recorded; missing facts stay unknown.
 
 Each agent has its own chronological segments. The P0 baseline comparison
-identity excludes skill revisions but includes model, dataset/cases,
-environment, judge/scorer, attempts, score policy, and evaluator version.
+identity excludes skill revisions but includes model, pinned reasoning
+effort, dataset/cases, environment, judge/scorer, attempts, score policy, and evaluator version.
 Configuration changes start a numbered segment, set `config_changed`, and
 list mismatch reasons; Markdown exports insert a break line. Known changes
 in unavailable rows also break the segment. `lift_change` compares only

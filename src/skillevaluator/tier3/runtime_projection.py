@@ -1,14 +1,43 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Runtime-only exclusions; publication source identity has its own contract."""
+"""Runtime skill staging and exclusions for generated and native tasks."""
 
 from __future__ import annotations
 
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from skillevaluator.utils.path_security import matches_filesystem_name
+
+_WORKSPACE_SKILL_PATH = "COPY skills/ /workspace/skills/"
+_AGENT_SKILL_PATHS: ContextVar[tuple[str, ...]] = ContextVar(
+    "agent_skill_paths",
+    default=(
+        "COPY skills/ /root/.claude/skills/",
+        "COPY skills/ /root/.agents/skills/",
+        "COPY skills/ /root/.config/opencode/skills/",
+    ),
+)
+
+
+@contextmanager
+def workspace_only_task_skills() -> Iterator[None]:
+    """Leave CLI discovery to the runner while retaining the managed workspace and resets."""
+    token = _AGENT_SKILL_PATHS.set(())
+    try:
+        yield
+    finally:
+        _AGENT_SKILL_PATHS.reset(token)
+
+
+def task_skill_copy_lines() -> tuple[str, ...]:
+    """Project the managed workspace and any runner-specific agent copies."""
+    return (_WORKSPACE_SKILL_PATH, *_AGENT_SKILL_PATHS.get())
+
 
 _CACHE_DIRECTORIES = frozenset({".pytest_cache", ".mypy_cache", ".ruff_cache"})
 _OS_METADATA_FILES = frozenset({".DS_Store", "Thumbs.db"})

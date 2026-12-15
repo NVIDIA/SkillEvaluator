@@ -68,6 +68,12 @@ All notable changes to SkillEvaluator are documented in this file.
   domain could pass as `CC0-1.0`, and is now reported as a license file that
   could not be identified.
 
+- `create-eval-dataset` keeps a wrapped `EVAL.md` list item whole in template
+  generation: a line indented deeper than the line that began a hint continues
+  it, so a long question is no longer cut off as the test prompt, and its second
+  half no longer becomes a prompt of its own in `--full` mode. HTML comments in
+  `EVAL.md` are skipped instead of read as questions or behaviors.
+
 ## 1.5.0 - 2026-12-15
 
 ### Skill Validator Demo

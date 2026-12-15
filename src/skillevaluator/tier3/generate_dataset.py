@@ -463,10 +463,10 @@ _SECTION_CUES = (
     r"(?:questions?|prompts?|quer(?:y|ies)|scenarios?|behaviou?rs?|expectations?|criteri(?:a|on)|negatives?|"
     r"off.skill|counterexamples?)\b"
 )
-# A comment spans lines only on a line of comments that `-->` ends; a line keeps its indent; comment-only lines go.
+# A comment spans lines only alone, from a line's start to a line's end; a line keeps its indent; comment-only lines go.
+_C, _S = r"<!--(?:(?!<!--|-->).)*-->", r"[^\S\n]*+"
 _EVAL_COMMENT = re.compile(
-    r"(?m)^[^\S\n]*+(?:<!--(?s:(?!<!--|-->).)*-->[^\S\n]*+)+$\n?|^([^\S\n]*+)(?:<!--(?:(?!<!--|-->).)*-->[^\S\n]*+)+"
-    r"|^[^\S\n]*+(?:[-*+]|\d+[.)])?(?:[^\S\n]*+<!--(?:(?!<!--|-->).)*-->)+[^\S\n]*$|<!--(?:(?!<!--|-->).)*-->"
+    rf"(?m)^{_S}(?:(?s:{_C}){_S}|(?:{_C}{_S})+)$\n?|^({_S})(?:{_C}{_S})+|^{_S}(?:[-*+]|\d+[.)])(?:{_S}{_C})+{_S}$|{_C}"
 )
 _NOTES_HEADING = re.compile(
     rf"^(?:notes?|(?:(?!{_SECTION_WORDS}).)*\b(?:question|prompt|query|scenario)s?[ -]notes?)\b"

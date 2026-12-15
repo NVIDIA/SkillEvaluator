@@ -503,7 +503,7 @@ def test_notes_heading_after_questions_starts_a_notes_section():
             "## Questions\n```\n<!-- start\n```\n## Behaviors\n- Closed with `-->` here.\n- Ends -->\n",
             {"questions": ["```", "<!-- start", "```"], "behaviors": ["Closed with `-->` here.", "Ends -->"]},
         ),
-        ("## Questions\n- <!-- a\n- Q\n## Notes\n- B -->\n", {"questions": ["<!-- a", "Q"], "notes": ["B -->"]}),
+        ("- <!-- a\n- Q -->\n<!-- b --> <!-- c\n- D -->\n", {"notes": ["<!-- a", "Q -->", "<!-- c", "D -->"]}),
     ],
     ids=[
         "wrapped",
@@ -527,7 +527,7 @@ def test_notes_heading_after_questions_starts_a_notes_section():
         "wrapped-number",
         "comment-only-sub-item",
         "comment-marker-in-fence-then-arrow",
-        "item-starting-with-comment-marker",
+        "unclosed-comment-after-marker-or-comment",
     ],
 )
 def test_eval_hints_join_wrapped_items_and_skip_comments(text, expected):

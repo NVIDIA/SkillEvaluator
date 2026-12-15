@@ -27,8 +27,8 @@ this same policy `external`; that label does not publish your repository or repo
 
 ### Copy the ready-to-use template
 
-Open [skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/skill-checks.yml)
-from the [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.4.0).
+Open [skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.5.0/skill-checks.yml)
+from the [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.5.0).
 Use GitHub's **Raw** view to copy it into `.github/workflows/skill-checks.yml`.
 The template already supplies pinned workflow and image versions.
 
@@ -307,10 +307,10 @@ error, 10 warning, and 10 notice annotations per step; see
     does not accept it, and an older image rejects the flag. For hosted
     reports and PR comments, also set the `uses:` revision and `tools-ref` of
     the publisher and comment workflows to that release: an older publisher
-    rejects a green run whose summary records an incomplete scan. The stable
-    entry point `skill-checks-stable.yml` does not forward `incomplete` until
-    the next release. Omit the input, or set `incomplete: fail`, to keep the
-    default.
+    rejects a green run whose summary records an incomplete scan.
+    The v1.5.0 `skill-checks-stable.yml` wrapper does not forward `incomplete`.
+    Use the pinned v1.5.0 workflow and image to opt in. Omit the input or
+    set `incomplete: fail` to keep the default.
   </Accordion>
   <Accordion title="Why is an author email reported as PII?">
     The `metadata.author` attribution is accepted. Extra copies in contact
@@ -387,7 +387,7 @@ For versioned checks, follow the pinned setup below.
 1. Keep the **Skill checks** scan as one reusable job in
    `.github/workflows/skill-checks.yml`, with its reviewed evaluator and image
    pins. Enable `id-token: write` for signed execution receipts.
-2. Add the [comment workflow template](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/comment-skill-checks.yml)
+2. Add the [comment workflow template](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.5.0/comment-skill-checks.yml)
    as `.github/workflows/comment-skill-checks.yml`. Pin its workflow and tools to
    the reviewed comment revision, approve the scanner revision, and set
    `trusted-caller-blobs` to the output of
@@ -415,7 +415,7 @@ succeeds**. It needs a second workflow plus one-time hosting and approval settin
   get both workflows.
 </Card>
 
-Copy [publish-skill-reports.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/publish-skill-reports.yml)
+Copy [publish-skill-reports.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.5.0/publish-skill-reports.yml)
 from the same template folder as your scan workflow. Complete the one-time setup below,
 or let the [CLI](/skills/skillevaluator/cli-onboarding) handle it.
 

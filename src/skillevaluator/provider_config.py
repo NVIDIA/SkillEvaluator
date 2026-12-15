@@ -205,6 +205,20 @@ def reasoning_model_override(model: str, environ: Mapping[str, str] | None = Non
     return value if configured_model and model == configured_model else None
 
 
+def codex_reasoning_effort(model: str | None) -> str | None:
+    """Resolve the Harbor Codex CLI effort independently of the judge and other agents."""
+    identity = model
+    if model and os.environ.get("SKILL_EVAL_LLM_PROVIDER", "").strip().lower() == "openai-compatible":
+        identity = reasoning_model_override(model) or model
+    if identity and not is_openai_reasoning_model(identity):
+        return None
+    # Preserve Harbor 0.22's high effort for existing runs, including an implicit model.
+    effort = os.environ.get("SKILL_EVAL_CODEX_REASONING_EFFORT", "").strip().lower() or "high"
+    if effort not in {"low", "medium", "high"}:
+        raise ValueError("SKILL_EVAL_CODEX_REASONING_EFFORT must be low, medium, or high")
+    return effort
+
+
 def capability_model(config: ProviderConfig) -> str:
     """Return the model name reasoning-capability checks should key off."""
     return config.reasoning_model or config.model

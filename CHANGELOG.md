@@ -34,6 +34,29 @@ All notable changes to SkillEvaluator are documented in this file.
   Preambles and paragraphs now count lone carriage returns, and oversized
   Markdown sections, shell functions and shell comment blocks use the same
   line breaks when reporting ranges.
+- Tier 3 routing credits a Read tool read of the expected skill's SKILL.md
+  when the folder name differs only in case, such as `PDF-Tools` for
+  `pdf-tools`, as it already did for shell reads and the Skill tool. It used
+  to report `Agent read wrong skill(s)` with routing 0.0 while activation
+  scored 1.0.
+
+- `tier3 validate` reports an error for a case that gives both names of a
+  field different values: `prompt` and `question`, `expected_output` and
+  `ground_truth`, or `assertions` and `expected_behavior`. The agent and the
+  built-in grader get the legacy name, while other readers, such as a custom
+  grader, may use the agentskills.io name, so such a case passed although the
+  two could disagree. Values are compared as written, as `migrate-dataset`
+  compares them before it refuses such a case: `true` and `1` differ, and so
+  do two different blank values, or assertion lists that differ only in an
+  `n/a` item, although the run reads those the same way. `init-harbor-task`,
+  `tier3 PATH` and `tier3 interact` already refused most such cases in an
+  agentskills.io dataset. The same check runs in the Tier 3 step of
+  `validate PATH`, in CI's strict dataset preflight, in `tier3 PATH`,
+  `tier3 interact` and `tier3 accept-traces`, so these now stop on such a
+  case: `validate PATH` no longer starts the Tier 3 run, the CI Tier 3 row
+  becomes `incomplete`, and `accept-traces` exits 1. A repository with such a
+  case committed sees this after upgrading. Keep one of the two keys; the run
+  has been using the legacy one, so keeping it leaves results as they were.
 
 ## 1.5.0 - 2026-12-15
 

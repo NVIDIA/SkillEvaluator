@@ -24,17 +24,17 @@ jobs:
       contents: read
       actions: read
       pull-requests: write
-    uses: NVIDIA/SkillEvaluator/.github/workflows/comment-skill-checks.yml@9289897df6e09bd96dad982fa8136707e2718ffc
+    uses: NVIDIA/SkillEvaluator/.github/workflows/comment-skill-checks.yml@f6b4357ef8d2f0fa13642cccf7db324cb0d4a7d2
     with:
       run-id: ${{ format('{0}', github.event.workflow_run.id || inputs.run-id) }}
       run-attempt: ${{ format('{0}', github.event.workflow_run.run_attempt || inputs.run-attempt) }}
-      trusted-evaluator-shas: 9289897df6e09bd96dad982fa8136707e2718ffc
-      trusted-caller-blobs: a4a107f507d02c20249dda84f285f665e57386cc
+      trusted-evaluator-shas: f6b4357ef8d2f0fa13642cccf7db324cb0d4a7d2
+      trusted-caller-blobs: 376648a16cbab1e61f4da35e7a8be49e65b28fe4
       # Shared wrappers use the same approvals as the hosted publisher.
       # trusted-wrapper-workflows: your-org/shared-ci/.github/workflows/skill-checks.yml@FULL_COMMIT_SHA
       # To delegate evaluator pin selection to one reviewed shared wrapper:
       # trusted-wrapper-workflows: your-org/shared-ci/.github/workflows/skill-checks.yml@v3
       # delegated-evaluator-wrapper: your-org/shared-ci/.github/workflows/skill-checks.yml@v3
       # Omit trusted-evaluator-shas when delegating; caller blob approval stays required.
-      tools-ref: 9289897df6e09bd96dad982fa8136707e2718ffc
+      tools-ref: f6b4357ef8d2f0fa13642cccf7db324cb0d4a7d2
       tools-repository: NVIDIA/SkillEvaluator

@@ -27,9 +27,9 @@ jobs:
       contents: read
       actions: read
       pull-requests: write
-    uses: NVIDIA/SkillEvaluator/.github/workflows/comment-skill-checks.yml@9289897df6e09bd96dad982fa8136707e2718ffc
+    uses: NVIDIA/SkillEvaluator/.github/workflows/comment-skill-checks.yml@f6b4357ef8d2f0fa13642cccf7db324cb0d4a7d2
     with:
-      tools-ref: 9289897df6e09bd96dad982fa8136707e2718ffc
+      tools-ref: f6b4357ef8d2f0fa13642cccf7db324cb0d4a7d2
       run-id: ${{ inputs.run-id }}
       run-attempt: ${{ inputs.run-attempt }}
       trusted-caller-blobs: ${{ inputs.trusted-caller-blobs }}

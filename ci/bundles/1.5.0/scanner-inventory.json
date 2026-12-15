@@ -25,9 +25,9 @@
   },
   "verification": {
     "method": "Version commands executed in the anonymously pulled image used in all five smoke cases.",
-    "image": "ghcr.io/nvidia/skillevaluator-tier1@sha256:96e5ef241d0c315b8f9b4cb168e0db136cab9e317b01cf1b59a03e842cf4763b",
-    "source_revision": "9289897df6e09bd96dad982fa8136707e2718ffc",
-    "build_run": "https://github.com/NVIDIA/SkillEvaluator/actions/runs/49510883551",
-    "runtime_observation_sha256": "e9a17f6694f386a0e8d4437881c7bdf3428be1cf2f24373514169396fcecf693"
+    "image": "ghcr.io/nvidia/skillevaluator-tier1@sha256:5c75c7fbb74be9a5c38648031a15a29c6e7ac8a79234cb8c37edfa1ae580e011",
+    "source_revision": "f6b4357ef8d2f0fa13642cccf7db324cb0d4a7d2",
+    "build_run": "https://github.com/NVIDIA/SkillEvaluator/actions/runs/49515820527",
+    "runtime_observation_sha256": "b7290f2add2312f39eccf850c80b0fb02eb0eea023fec7adc3576ede9caab742"
   }
 }

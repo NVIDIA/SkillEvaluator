@@ -4,10 +4,10 @@
 # The image uses the default OSS policy for public and private repositories.
 # No internal/external variable is needed; artifacts follow repository access.
 include:
-  - remote: https://raw.githubusercontent.com/NVIDIA/SkillEvaluator/9289897df6e09bd96dad982fa8136707e2718ffc/ci/gitlab/skill-evaluation.yml
+  - remote: https://raw.githubusercontent.com/NVIDIA/SkillEvaluator/f6b4357ef8d2f0fa13642cccf7db324cb0d4a7d2/ci/gitlab/skill-evaluation.yml
 
 variables:
-  SKILL_EVAL_IMAGE: ghcr.io/nvidia/skillevaluator-tier1@sha256:96e5ef241d0c315b8f9b4cb168e0db136cab9e317b01cf1b59a03e842cf4763b
+  SKILL_EVAL_IMAGE: ghcr.io/nvidia/skillevaluator-tier1@sha256:5c75c7fbb74be9a5c38648031a15a29c6e7ac8a79234cb8c37edfa1ae580e011
   SKILL_EVAL_PATHS: "skills"
   SKILL_EVAL_MIN_SCORE: "70"
   SKILL_EVAL_SECURITY_BASELINES: "false"

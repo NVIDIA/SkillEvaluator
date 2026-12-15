@@ -1,16 +1,16 @@
 {
   "all_verified": true,
-  "image": "ghcr.io/nvidia/skillevaluator-tier1@sha256:96e5ef241d0c315b8f9b4cb168e0db136cab9e317b01cf1b59a03e842cf4763b",
-  "source_revision": "9289897df6e09bd96dad982fa8136707e2718ffc",
+  "image": "ghcr.io/nvidia/skillevaluator-tier1@sha256:5c75c7fbb74be9a5c38648031a15a29c6e7ac8a79234cb8c37edfa1ae580e011",
+  "source_revision": "f6b4357ef8d2f0fa13642cccf7db324cb0d4a7d2",
   "platform": {
     "os": "linux",
     "architecture": "amd64"
   },
   "public_manifest_matches_smoke_tested_image": true,
   "anonymous_pull_verified": true,
-  "official_build_run": "https://github.com/NVIDIA/SkillEvaluator/actions/runs/49510883551",
-  "public_manifest_digest": "sha256:96e5ef241d0c315b8f9b4cb168e0db136cab9e317b01cf1b59a03e842cf4763b",
-  "smoke_runtime_id": "sha256:cd531488a5c132d0b5ef861db6918fa2f737cc8070ff517328f2cb5843ff42c7",
+  "official_build_run": "https://github.com/NVIDIA/SkillEvaluator/actions/runs/49515820527",
+  "public_manifest_digest": "sha256:5c75c7fbb74be9a5c38648031a15a29c6e7ac8a79234cb8c37edfa1ae580e011",
+  "smoke_runtime_id": "sha256:88c0ebbc89aeea1c6595b4d45fed1db7967359497ba153d8405356f5edc18e8d",
   "image_smoke_cases": [
     {
       "case": "all-pass",
@@ -22,9 +22,9 @@
       "failed": 0,
       "incomplete": 0,
       "summary_bytes": 405,
-      "summary_json_sha256": "d72bf40a79a57dac31455e6347add7df9af999fa0df9a8aefb40c3c3ea4339ee",
-      "base_sha": "e080ce55240da4f4dc8a1ae7b2d603079e5a2b71",
-      "head_sha": "e080ce55240da4f4dc8a1ae7b2d603079e5a2b71"
+      "summary_json_sha256": "e3dd4ef09012a844ca3be7d8573209b44cabd6f5c5ed99808315a345e8b96281",
+      "base_sha": "677881f1519e5f5cebc6bb77fc01ea519b273160",
+      "head_sha": "677881f1519e5f5cebc6bb77fc01ea519b273160"
     },
     {
       "case": "invalid-name",
@@ -36,9 +36,9 @@
       "failed": 1,
       "incomplete": 0,
       "summary_bytes": 718,
-      "summary_json_sha256": "d01ee09684952859f1670cb17de7187748929d94a28b56b96ed842aa39db8abf",
-      "base_sha": "e080ce55240da4f4dc8a1ae7b2d603079e5a2b71",
-      "head_sha": "4d8bee764de0fbe7eeb62ca5c2c48fd9d7724ae8"
+      "summary_json_sha256": "f5c669411d6783d886f864f2f393948ae8d2a1a296c9b04ae7f33c99b20c70a4",
+      "base_sha": "677881f1519e5f5cebc6bb77fc01ea519b273160",
+      "head_sha": "3e7665ab6595fdab1a32582366ca65244580c67c"
     },
     {
       "case": "changed-one",
@@ -50,9 +50,9 @@
       "failed": 0,
       "incomplete": 0,
       "summary_bytes": 405,
-      "summary_json_sha256": "0e35dbd42b043831142f01780a5650d58532df331eb20669bbc50b357ec0939c",
-      "base_sha": "e080ce55240da4f4dc8a1ae7b2d603079e5a2b71",
-      "head_sha": "00349b88e3e4bab438832c9f174d92cef3b05a28"
+      "summary_json_sha256": "8e24b1675765261c17a03c2f3cca35845ff5351c3f44df460cbc833299af1d34",
+      "base_sha": "677881f1519e5f5cebc6bb77fc01ea519b273160",
+      "head_sha": "4dc55f1b87b966f1616cf31a2d25c3174afd789e"
     },
     {
       "case": "no-change",
@@ -64,9 +64,9 @@
       "failed": 0,
       "incomplete": 0,
       "summary_bytes": 365,
-      "summary_json_sha256": "91ee0a5764518fbb92b9e0fb31725eb7b9a63b2241a43d05289b6f36154fa29c",
-      "base_sha": "e080ce55240da4f4dc8a1ae7b2d603079e5a2b71",
-      "head_sha": "c7ffb3486a75db0c14db1459a8c3f588e0d03330"
+      "summary_json_sha256": "2b6fcbbef622a21210937e882e60a13d199941888b0fd819c8bc2053874dd335",
+      "base_sha": "677881f1519e5f5cebc6bb77fc01ea519b273160",
+      "head_sha": "93975cde3574e40b88a0c606a30101e0b223709a"
     },
     {
       "case": "missing-llm-key",
@@ -78,10 +78,10 @@
       "failed": 0,
       "incomplete": 0,
       "summary_bytes": 464,
-      "summary_json_sha256": "f3185bac1c05166ab31f6a193162f4fced8d3844c507e4f0d38b6cfa9787f710",
-      "base_sha": "e080ce55240da4f4dc8a1ae7b2d603079e5a2b71",
-      "head_sha": "e080ce55240da4f4dc8a1ae7b2d603079e5a2b71"
+      "summary_json_sha256": "643b8519771b4ae1e4cdd57490f2bb7b2d85a8cd077e771cdb2ee15664c636a0",
+      "base_sha": "677881f1519e5f5cebc6bb77fc01ea519b273160",
+      "head_sha": "677881f1519e5f5cebc6bb77fc01ea519b273160"
     }
   ],
-  "runtime_observation_sha256": "e9a17f6694f386a0e8d4437881c7bdf3428be1cf2f24373514169396fcecf693"
+  "runtime_observation_sha256": "b7290f2add2312f39eccf850c80b0fb02eb0eea023fec7adc3576ede9caab742"
 }

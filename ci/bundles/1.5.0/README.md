@@ -16,7 +16,7 @@ Choose one feedback workflow. The workflow and image pins are already filled in.
 
 The standard scored Tier 1 comment is updated for eligible current-head, same-repository PRs, including failed scans with valid evidence. Full reports remain downloadable from the scan run. Manual retries require both the completed run ID and attempt number.
 
-[Full comment setup](https://github.com/NVIDIA/SkillEvaluator/blob/9289897df6e09bd96dad982fa8136707e2718ffc/ci/README.md#pr-comments-without-hosted-reports).
+[Full comment setup](https://github.com/NVIDIA/SkillEvaluator/blob/f6b4357ef8d2f0fa13642cccf7db324cb0d4a7d2/ci/README.md#pr-comments-without-hosted-reports).
 
 ### One-time publisher setup
 
@@ -30,7 +30,7 @@ New eligible PR scans trigger publication automatically. After successful deploy
 
 Without the signing permission, ordinary scans and downloadable reports still run; hosting is skipped. Commit the setup and trigger a new scan; rerunning an old job keeps its original workflow.
 
-[Full publisher setup](https://github.com/NVIDIA/SkillEvaluator/blob/9289897df6e09bd96dad982fa8136707e2718ffc/ci/README.md#optional-hosted-reports-and-pr-feedback).
+[Full publisher setup](https://github.com/NVIDIA/SkillEvaluator/blob/f6b4357ef8d2f0fa13642cccf7db324cb0d4a7d2/ci/README.md#optional-hosted-reports-and-pr-feedback).
 
 ## GitLab
 

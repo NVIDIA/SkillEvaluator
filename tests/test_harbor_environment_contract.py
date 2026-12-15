@@ -598,6 +598,74 @@ def test_pinned_harbor_loads_env_local_from_its_working_directory() -> None:
     assert (major, minor) >= (1, 2)
 
 
+@pytest.mark.parametrize(
+    ("env_mode", "runtime_env", "blocked"),
+    [
+        ("docker", "{OPENSSL_CONF: config.cnf}", "OPENSSL_CONF"),
+        ("ack", "[OPENSSL_MODULES]", "OPENSSL_MODULES"),
+        ("docker", "{OpenSSL_Engines: engines}", "OpenSSL_Engines"),
+        ("docker", "{LABEL: '${OPENSSL_CONF_INCLUDE:-data}'}", "OPENSSL_CONF_INCLUDE"),
+        ("docker", "{LABEL: '$NVIDIA_API_KEYé'}", "NVIDIA_API_KEY"),
+    ],
+)
+def test_invalid_runtime_env_stops_before_backend_preflight(
+    sample_skill_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env_mode: str,
+    runtime_env: str,
+    blocked: str,
+) -> None:
+    (sample_skill_dir / "evals").mkdir()
+    (sample_skill_dir / "evals/config.yml").write_text(
+        f"schema_version: 1\nharbor:\n  runtime_env: {runtime_env}\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "nv_build")
+    monkeypatch.setenv("NVIDIA_API_KEY", "private-value")
+    monkeypatch.setenv("OPENSSL_MODULES", "private-value")
+    monkeypatch.setattr(runner, "_check_prerequisites", lambda **_: pytest.fail("unexpected backend preflight"))
+
+    result = runner.run_harbor_eval(sample_skill_dir, ["opencode"], env_mode=env_mode, output_dir=tmp_path / "results")
+
+    assert len(result["error"]) == 1 and blocked in result["error"][0]
+    assert "private-value" not in result["error"][0]
+    assert not (tmp_path / "results").exists()
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "${OPENA\u0131_API_KEY}",
+        "%OPENA\u0131_API_KEY%",
+        "%%X%OPENA\u0131_API_KEY%",
+        "%PROJECT_\u017fECRET%",
+        "$PROJECT-API-KEY",
+        "${PROJECT-API-KEY}",
+        "${PROJECT_SECRET$SCOPE}",
+    ],
+)
+def test_runtime_env_checks_windows_lookup_names(monkeypatch: pytest.MonkeyPatch, template: str) -> None:
+    # Windows uppercases the lookup key, including a dotless i inside a delimited name.
+    class WindowsEnviron(dict):
+        def __getitem__(self, name):
+            return super().__getitem__(name.upper())
+
+        def __contains__(self, name):
+            return super().__contains__(name.upper())
+
+    env = WindowsEnviron.fromkeys(
+        ["OPENAI_API_KEY", "PROJECT-API-KEY", "PROJECT_SECRET", "PROJECT_SECRET$SCOPE"], "private-value"
+    )
+    monkeypatch.setattr(os, "environ", env)
+    monkeypatch.setattr(os.path, "expandvars", ntpath.expandvars)
+
+    resolved, errors = runner._resolve_runtime_env({"LABEL": template}, env_mode="docker")
+
+    assert not resolved
+    assert len(errors) == 1 and "operator-owned" in errors[0]
+    assert "private-value" not in errors[0]
+
+
 @pytest.mark.parametrize(("value", "expected"), [(None, "public"), ("", "public"), ("local", "local")])
 def test_runtime_env_literal_defaults(monkeypatch: pytest.MonkeyPatch, value: str | None, expected: str) -> None:
     monkeypatch.delenv("DATA_SOURCE", raising=False)
@@ -647,6 +715,7 @@ def test_runtime_env_plain_references_keep_the_platform_rules(
         ("SOURCE", "${MISSING:-%OPENAI_API_KEY%}", "operator-owned credential"),
         ("SOURCE", "${MISSING:-$OPENAI_API_KEY}", "operator-owned credential"),
         ("SOURCE", "$OPENAI_API_KEYé", "operator-owned credential"),
+        ("SOURCE", "$1_API_KEY-suffix", "operator-owned credential"),
         ("SOURCE", "%%X%OPENAI_API_KEY%", "operator-owned credential"),
         ("SOURCE", "${MISSING:-}%a b%X%OPENAI_API_KEY%", "operator-owned credential"),
         # A host value is used as it is. A reference inside it is not followed.
@@ -666,6 +735,7 @@ def test_runtime_env_refuses_indirect_references_and_credential_defaults(
     monkeypatch: pytest.MonkeyPatch, name: str, template: str, reason: str
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "private-value")
+    monkeypatch.setenv("1_API_KEY", "private-value")
     monkeypatch.setenv("DATA_PATH", "$OPENAI_API_KEY")
     monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SERVICE_API_TOKEN")
     monkeypatch.delenv("SERVICE_API_TOKEN", raising=False)

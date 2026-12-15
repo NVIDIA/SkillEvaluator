@@ -4269,7 +4269,7 @@ def test_output_redaction_balances_component_names_and_legacy_fallback(
         assert callback_output == value
 
 
-@pytest.mark.parametrize("name", ["BASH_ENV", "ENV", "LD_PRELOAD", "PYTHONPATH"])
+@pytest.mark.parametrize("name", ["BASH_ENV", "ENV", "LD_PRELOAD", "OPENSSL_CONF", "PYTHONPATH"])
 def test_empty_runtime_injection_env_is_dropped(name: str) -> None:
     assert SkillEvaluatorLocalEnvironment._filter_command_env({name: ""}, protected=set()) == {}
 
@@ -4278,14 +4278,14 @@ def test_unblocked_empty_runtime_env_is_preserved() -> None:
     assert SkillEvaluatorLocalEnvironment._filter_command_env({"EXAMPLE": ""}, protected=set()) == {"EXAMPLE": ""}
 
 
+@pytest.mark.parametrize("name", ["NODE_OPTIONS", "OPENSSL_CONF"])
 @pytest.mark.skipif(os.name == "nt", reason=_NATIVE_WINDOWS_LOCAL_REASON)
-def test_persistent_runtime_injection_env_is_blocked_before_launcher(tmp_path: Path) -> None:
-    environment = _local_environment(tmp_path, persistent_env={"NODE_OPTIONS": "--require=/tmp/attack.js"})
-
+def test_persistent_runtime_injection_env_is_blocked_before_launcher(tmp_path: Path, name: str) -> None:
+    environment = _local_environment(tmp_path, persistent_env={name: "task-controlled"})
     result = asyncio.run(environment.exec("true"))
 
     assert result.return_code == 126
-    assert "NODE_OPTIONS" in (result.stderr or "")
+    assert name in (result.stderr or "")
 
 
 def test_validate_local_agents_rejects_unsupported() -> None:

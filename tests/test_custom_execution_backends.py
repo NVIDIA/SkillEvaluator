@@ -259,6 +259,7 @@ def test_backend_host_variables_reach_harbor_and_are_protected_from_skills(acme:
         "RUNTA_TOKEN",
         "AWS_SECRET_ACCESS_KEY",
         "LD_PRELOAD",
+        "OPENSSL_CONF",
         "SKILLEVALUATOR_X",
     ],
 )

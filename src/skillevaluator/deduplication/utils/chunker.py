@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.+)", re.MULTILINE)
+HEADING_PATTERN = re.compile(r"^(#{1,6})[ \t]+(.+)", re.MULTILINE)
 SHELL_FUNC_PATTERN = re.compile(r"^(?:function\s+)?(\w+)\s*\(\)\s*\{", re.MULTILINE)
 # Lines end at \r\n, \r or \n, as in markdown-it; str.splitlines() also breaks
 # at form feeds and Unicode separators, which would shift fences and line numbers.
@@ -145,6 +145,10 @@ def _bounded_pieces(chunk: ContentChunk) -> list[ContentChunk]:
     return pieces
 
 
+def _count_line_breaks(text: str, start: int, end: int) -> int:
+    return text.count("\n", start, end) + text.count("\r", start, end) - text.count("\r\n", start, end)
+
+
 def chunk_markdown(
     collected: CollectedFile,
     min_chars: int,
@@ -169,7 +173,7 @@ def chunk_markdown(
             if current_lines:
                 raw_text = "".join(current_lines)
                 text = raw_text.strip()
-                leading_lines = raw_text[: len(raw_text) - len(raw_text.lstrip())].count("\n")
+                leading_lines = _count_line_breaks(raw_text, 0, len(raw_text) - len(raw_text.lstrip()))
                 if len(text) >= min_chars and not (current_heading == "(preamble)" and is_spdx_only_html_comment(text)):
                     sections.append(
                         ContentChunk(
@@ -190,7 +194,7 @@ def chunk_markdown(
     if current_lines:
         raw_text = "".join(current_lines)
         text = raw_text.strip()
-        leading_lines = raw_text[: len(raw_text) - len(raw_text.lstrip())].count("\n")
+        leading_lines = _count_line_breaks(raw_text, 0, len(raw_text) - len(raw_text.lstrip()))
         if len(text) >= min_chars and not (current_heading == "(preamble)" and is_spdx_only_html_comment(text)):
             sections.append(
                 ContentChunk(
@@ -244,7 +248,8 @@ def split_into_paragraphs(
 ) -> list[ContentChunk]:
     """Split an oversized section into paragraph-level chunks."""
     paragraphs: list[ContentChunk] = []
-    separators = list(re.finditer(r"\n\s*\n", section.text))
+    # Keep the first break atomic so a single CRLF cannot become a blank line.
+    separators = re.finditer(r"(?>\r\n?|\n)\s*(?:\r\n?|\n)", section.text)
     spans: list[tuple[int, int]] = []
     start = 0
     for separator in separators:
@@ -262,8 +267,8 @@ def split_into_paragraphs(
             content_end = block_start + len(block.rstrip())
             # Retained paragraphs advance monotonically. Scan only the next
             # range, including skipped short paragraphs and intervening whitespace.
-            start_line = counted_line + section.text.count("\n", counted_until, content_start)
-            end_line = counted_line + section.text.count("\n", counted_until, content_end)
+            start_line = counted_line + _count_line_breaks(section.text, counted_until, content_start)
+            end_line = counted_line + _count_line_breaks(section.text, counted_until, content_end)
             counted_until = content_end
             counted_line = end_line
             paragraphs.append(
@@ -381,7 +386,7 @@ def chunk_shell(
 
 def _iter_shell_chunks(collected: CollectedFile, min_chars: int) -> Iterator[ContentChunk]:
     """Yield bodies on demand so nested functions cannot bypass the piece budget."""
-    lines = collected.content.splitlines()
+    lines = _LINE_PATTERN.findall(collected.content)
 
     comment_start = None
     comment_lines: list[str] = []

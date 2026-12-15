@@ -286,7 +286,7 @@ def test_harness_check_alone_marks_ticker_and_panel(tmp_path: Path):
     text = _render(harness_panel(block))
     assert "Harness compatibility" in text and "advisory" not in text
     assert "not found" in text and "[CC-ROOT]" not in text
-    assert "1 of 7 not loaded" in text and "Details and fixes: -v" in text
+    assert "1 of 7 not loaded" in text and "Details and fixes: --verbose" in text
     full = _render(harness_panel(block, verbose=True))
     assert "NOT LOADED" in full and "[CC-ROOT]" in full
 
@@ -1057,6 +1057,116 @@ def test_every_listing_mode_renders_in_verbose_panel(tmp_path: Path, mode: str):
     rows = next(rows for rows in block.values() if any(r["harness"] == "pi" for r in rows))
     next(r for r in rows if r["harness"] == "pi")["listed"] = listed
     assert _LISTING[mode].format(limit=listed.get("limit", "")) in _render(harness_panel(block, verbose=True))
+
+
+# A window-title sequence and a clear-screen sequence. Rich prints both when they sit in a Text.
+_ESCAPES = "\x1b]0;pwned\x07\x1b[2J"
+_VALIDATE = ["validate", "--tiers", "1", "--checks", "harness"]
+
+
+def test_schema_hint_stays_on_one_line(tmp_path: Path):
+    """A line break in a name cannot start a line of its own under the panel, where it would read as a result."""
+    skill = tmp_path / "skills" / "demo-skill"
+    skill.mkdir(parents=True)
+    forged = "✓ 7 of 7 load. Tier 1 schema passes."
+    (skill / "SKILL.md").write_text(
+        f'---\nname: "x\\n\\n{forged}"\ndescription: Use when asked to demo.\n---\n{BODY}', encoding="utf-8"
+    )
+
+    result = CliRunner().invoke(cli, ["harness-check", str(skill)], env={"COLUMNS": "200"})
+
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    hints = [line for line in lines if line.startswith("Tier 1 schema also fails")]
+    assert len(hints) == 1 and forged in hints[0]
+    assert not any(line.startswith(forged) for line in lines)
+
+
+@pytest.mark.parametrize(
+    "command, hint",
+    [
+        (["harness-check"], "Details and fixes: -v "),
+        (["harness-check", "-v"], None),
+        (_VALIDATE, "Details and fixes: --verbose "),
+        ([*_VALIDATE, "--verbose"], None),
+    ],
+    ids=["harness-check", "harness-check-verbose", "validate", "validate-verbose"],
+)
+def test_harness_output_prints_skill_and_profile_text_literally(tmp_path: Path, command: list[str], hint: str | None):
+    """Brackets in a name, a description or a custom profile are text, not Rich markup. Escape codes and
+    carriage returns are dropped, also from the schema line that click prints under the harness-check panel."""
+    skill = tmp_path / "skills" / "demo-skill"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        '---\nname: "de\\e]0;pwned\\am\\ro"\n'
+        'description: "Use when [/bold] asked \\e[2Jfor \\e]0;pwned\\a[link=x]this[/link] and more."\n'
+        f"---\n{BODY}",
+        encoding="utf-8",
+    )
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    (profiles / "acme.yaml").write_text(
+        'harness: "ac[/bold]me"\n'
+        "roots: {project: [.claude/skills], user: []}\n"
+        "listing: {cut: 60}\n"
+        "rules:\n"
+        '  - {id: AC-TEXT, when: "True", effect: degraded, message: "Skill {skill_name} has [/red] \\e[2Jtext.",'
+        ' fix: "Read [link=https://example.test]this[/link]."}\n',
+        encoding="utf-8",
+    )
+    args = [command[0], str(skill), *command[1:], "--harness", "acme", "--harness-profiles", str(profiles)]
+    if command[0] == "validate":
+        args += ["-o", str(tmp_path / "reports")]
+
+    result = CliRunner().invoke(cli, args, env={"COLUMNS": "200"})
+
+    assert result.exit_code == 0, result.output
+    assert "pwned" not in result.output and "\x1b[2J" not in result.output and "\r" not in result.output
+
+    def squash(text: str) -> str:
+        """Drop panel borders and all whitespace: validate sizes its panel from the console it made at
+        import, so a line can wrap anywhere and the text must be found at any terminal width."""
+        return "".join(text.replace("│", "").split())
+
+    shown = squash(result.output)
+    assert "ac[/bold]me" in shown and squash("Skill demo has [/red] text.") in shown
+    if command[0] == "harness-check":
+        assert squash("Tier 1 schema also fails for demo-skill") in shown
+    if hint:
+        # Each command names its own option: validate has no -v.
+        assert squash(hint) in shown
+    else:
+        assert squash("→ Read [link=https://example.test]this[/link].") in shown
+        assert squash("cut to 60 chars “Use when [/bold] asked for [link=x]this[/link]”") in shown
+
+
+@pytest.mark.parametrize("verbose", [False, True], ids=["compact", "verbose"])
+def test_harness_panel_drops_escape_codes_from_every_printed_field(verbose: bool):
+    def field(value: str) -> str:
+        return value[:2] + _ESCAPES + value[2:]
+
+    finding = {"id": "AC-ONE", "effect": "degraded", "outcome": "outcome", "message": "message [/m]"}
+    finding.update(fix="fix [/f]", versions="versions", confidence="confidence")
+    row = {
+        "harness": field("acme"),
+        "status": "degraded",
+        "verified_version": field("version"),
+        "verified_date": field("date"),
+        "coverage": field("partial"),
+        "findings": [{key: value if key == "effect" else field(value) for key, value in finding.items()}],
+        "listed": {"mode": "cut", "limit": 9, "text": field("description [/d]")},
+        "catalog": {"size": 2, "desc_chars": 10, "folder": field("/folder")},
+    }
+    # The folder name is printed in front of each skill's row when the panel holds more than one skill.
+    block = {"/skills/" + field("one"): [row], "/skills/two": [row]}
+
+    text = _render(harness_panel(block, title=field("title [/t]"), verbose=verbose))
+
+    assert "\x1b" not in text and "pwned" not in text
+    shown = ["title [/t]", "catalog  2 skills in /folder", "one   ", "! acme", "Coverage: partial", "message [/m]"]
+    if verbose:
+        shown += ["verified version, date", "[AC-ONE]", "fix [/f]", "versions", "confidence", "“description [/d]”"]
+    assert [value for value in shown if value not in text] == []
 
 
 def test_harness_check_ignores_an_explicit_non_manifest_file(tmp_path: Path):

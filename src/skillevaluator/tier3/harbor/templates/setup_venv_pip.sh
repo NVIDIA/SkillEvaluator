@@ -13,6 +13,8 @@ bin_dir=${interpreter%/*}
 # Use the selected interpreter and bundled wheels offline. The repair is best
 # effort: a setup that passed stays passed when this environment cannot be
 # repaired, for example a venv without bundled wheels or one that is read-only.
+# Harbor does not keep the output of a setup that passed, so the warning is
+# for a run of this script by hand.
 "$interpreter" -I - <<'PY' || echo "Warning: could not give the virtual environment ${bin_dir%/bin} its own pip. Bare pip still installs outside it." >&2
 from importlib.util import find_spec
 import os
@@ -40,9 +42,10 @@ if sys.prefix != sys.base_prefix and inside(prefix, Path.home().resolve()):
         import ensurepip
 
         ensurepip.bootstrap(default_pip=True)
-    elif not pip.exists():
+    elif not os.path.lexists(pip):
         # ensurepip can install only versioned launchers. Keep the installed module
-        # and add the two bare names that are missing.
+        # and add the two bare names that are missing. A pip name that is taken but
+        # leads nowhere is left alone, and pip3 with it, so the two never disagree.
         for name in ("pip", "pip3"):
             if os.path.lexists(pip.with_name(name)):
                 continue

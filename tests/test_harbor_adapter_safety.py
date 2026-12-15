@@ -760,6 +760,8 @@ def test_setup_that_cannot_be_repaired_still_passes_with_a_warning(tmp_path: Pat
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
     bin_dir = venv / "bin"
     subprocess.run([bin_dir / "python", "-m", "ensurepip"], check=True)
+    for launcher in bin_dir.glob("pip*"):
+        launcher.unlink()
     # A name that is taken but leads nowhere cannot be replaced by the launcher.
     (bin_dir / "pip").symlink_to(tmp_path / "missing")
     external = _external_pip(tmp_path / "system")
@@ -769,3 +771,5 @@ def test_setup_that_cannot_be_repaired_still_passes_with_a_warning(tmp_path: Pat
     )
     assert done.returncode == 0
     assert f"Warning: could not give the virtual environment {venv} its own pip" in done.stderr
+    # pip3 is not added on its own: it would install into the environment while pip does not.
+    assert not os.path.lexists(bin_dir / "pip3")

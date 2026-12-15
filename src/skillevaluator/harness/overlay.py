@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import ast
+import errno
 import functools
 import json
 import os
@@ -469,6 +470,9 @@ def _read_manifest(skill_path: Path, explicit: Path | None = None) -> tuple[Path
                 ),
                 manifest,
             )
+    if manifest.parent.is_dir() and not os.access(manifest.parent, os.X_OK):
+        # Nothing in a folder that cannot be searched can be opened; Python 3.14 answers is_file() with False there.
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(manifest))
     raw = manifest.read_bytes() if manifest.is_file() else b""
     text = raw.decode("utf-8-sig", errors="replace")
     match = FRONTMATTER_PATTERN.match(text)
@@ -580,6 +584,8 @@ def _shipped_paths(skill_path: Path) -> list[Path]:
     """Files and symlinks a skill ships, without descending into VCS or cache folders."""
     found = []
     for folder, dirs, files in os.walk(skill_path):
+        if not os.access(folder, os.X_OK):
+            continue  # listed or not, nothing in a folder that cannot be searched can be opened
         dirs[:] = [d for d in dirs if d not in SKILL_NOT_SHIPPED_DIRS]
         here = Path(folder)
         found.extend(here / name for name in files)
@@ -1003,16 +1009,21 @@ class Catalog:
         cutoffs: list[Path] | None = None,
     ) -> Catalog:
         """Count the skills in one folder; ``pi_resolved`` measures descriptions as pi's parser resolves them."""
-        names, descriptions, chars = {}, {}, 0
+        names, descriptions, chars, unread = {}, {}, 0, 0
         for skill in skills:
-            # Loose manifest files (pi's root .md skills) stand for their folder;
-            # entries key on the manifest file so an explicit check can match it.
-            folder = skill.parent if skill.is_file() else skill
-            # A file entry is its own explicit manifest; a folder entry only uses
-            # the manifest an explicit check selected for it.
-            manifest, _, text, _, data = _read_manifest(
-                folder, skill if skill.is_file() else (manifests or {}).get(folder.resolve())
-            )
+            try:
+                # Loose manifest files (pi's root .md skills) stand for their folder;
+                # entries key on the manifest file so an explicit check can match it.
+                folder = skill.parent if skill.is_file() else skill
+                # A file entry is its own explicit manifest; a folder entry only uses
+                # the manifest an explicit check selected for it.
+                manifest, _, text, _, data = _read_manifest(
+                    folder, skill if skill.is_file() else (manifests or {}).get(folder.resolve())
+                )
+            except OSError:
+                # A harness cannot list a skill it cannot open, so it is left out like any unreadable copy.
+                unread += 1
+                continue
             names[manifest.resolve()] = _skill_name(folder, data)
             description = data.get("description")
             if pi_resolved:
@@ -1023,7 +1034,7 @@ class Catalog:
             descriptions[manifest.resolve()] = description if isinstance(description, str) else ""
         return cls(
             names=names,
-            size=len(skills),
+            size=len(skills) - unread,
             desc_chars=chars,
             base=base,
             descriptions=descriptions,
@@ -1275,6 +1286,8 @@ def _pi_manifests(base: Path, cutoffs: list[Path] | None = None) -> list[Path]:
     mode = _pi_skills_mode(base) or "pi"
 
     def scan(folder: Path, root_level: bool, patterns: list[str]) -> list[Path]:
+        if not os.access(folder, os.X_OK):
+            return []  # listed or not, nothing in a folder that cannot be searched can be opened
         try:
             children = sorted(folder.iterdir())
         except OSError:
@@ -1342,6 +1355,7 @@ def facts_for(
     skills: list[Path],
     profiles: list[dict[str, Any]] | None = None,
     manifests: dict[Path, Path] | None = None,
+    unreadable: dict[Path, OSError] | None = None,
 ) -> dict[Path, dict[str, Any]]:
     """Facts per skill, with the catalog they are installed in.
 
@@ -1351,7 +1365,8 @@ def facts_for(
 
     ``profiles`` are the harnesses being checked: only the user-level skills folders they read are searched for
     same-named copies (every known folder when omitted). ``manifests`` maps a skill folder
-    to the manifest file an explicit check selected for it.
+    to the manifest file an explicit check selected for it. ``unreadable`` collects each skill whose
+    files cannot be read, with the error, in place of facts; without it that error is raised.
     """
     # A path spelled with a cased alias of the on-disk name is the same skill: compare and key by the stored spelling.
     on_disk = {skill: _on_disk_spelling(skill) for skill in skills}
@@ -1374,15 +1389,19 @@ def facts_for(
         if base_ is not None and _pi_skills_mode(base_) is not None:
             canon = Catalog.of(_find_skills(base_) or members, base_, explicit)
             canonical.update(dict.fromkeys(members, canon))
-    facts = {
-        skill: skill_facts(
-            on_disk[skill],
-            catalogs[on_disk[skill]],
-            explicit.get(on_disk[skill].resolve()),
-            canonical.get(on_disk[skill]),
-        )
-        for skill in skills
-    }
+    facts: dict[Path, dict[str, Any]] = {}
+    for skill in skills:
+        try:
+            facts[skill] = skill_facts(
+                on_disk[skill],
+                catalogs[on_disk[skill]],
+                explicit.get(on_disk[skill].resolve()),
+                canonical.get(on_disk[skill]),
+            )
+        except OSError as exc:
+            if unreadable is None:
+                raise
+            unreadable[skill] = exc
     for skill_facts_ in facts.values():
         skill_facts_["user_copies"] = _user_copies(skill_facts_, user_skills, user_roots)
     return facts

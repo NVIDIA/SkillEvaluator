@@ -391,7 +391,8 @@ def test_sibling_fallback_says_which_folder_it_used_and_leaves_out_the_target(tm
     target = _skill(tmp_path / "skills" / "target")
     sibling = _skill(target.parent / "shared")
     with caplog.at_level("WARNING"):
-        assert runner._workspace_skills(target, ["../shared", "../target", "shared"]) == [sibling]
+        for _ in range(2):  # Reading the same include again says nothing more.
+            assert runner._workspace_skills(target, ["../shared", "../target", "shared"]) == [sibling]
     notes = [record.getMessage() for record in caplog.records if "../shared" in record.getMessage()]
     assert len(notes) == 1
     assert str(tmp_path / "shared") in notes[0] and str(sibling) in notes[0]

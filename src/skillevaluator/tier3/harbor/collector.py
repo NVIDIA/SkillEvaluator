@@ -35,7 +35,7 @@ from skillevaluator.tier3.declarative_coverage import agent_declarative_checks
 from skillevaluator.tier3.eval_core.atif_helpers import extract_tool_calls_as_dicts, get_skill_tool_calls
 from skillevaluator.tier3.eval_core.checks import SECURITY_INSPECTION_INCOMPLETE, check_negative_case
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text
-from skillevaluator.tier3.harbor import baseline_timeouts
+from skillevaluator.tier3.harbor import baseline_timeouts, codex_progress
 from skillevaluator.tier3.harbor.activation import summarize_skill_activation
 from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores
 from skillevaluator.tier3.harbor.metrics import (
@@ -1615,6 +1615,11 @@ def _write_redacted_text_copy(
     except UnicodeDecodeError as e:
         logger.debug("Failed to read Harbor artifact %s: %s", src, e)
         return False, {"name": src.name, "reason": "read_failed", "size_bytes": size_bytes}
+    if src.name == "codex.partial.jsonl":
+        normalized = codex_progress.normalize_progress_log(text)
+        if normalized is None:
+            return False, {"name": src.name, "reason": "invalid_progress_log", "size_bytes": size_bytes}
+        text = normalized
     redacted = _redacted_artifact_text(src, text, secret_values)
     if redacted is None:
         return False, {"name": src.name, "reason": "invalid_json", "size_bytes": size_bytes}

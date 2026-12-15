@@ -25,6 +25,7 @@ from harbor.agents.installed.codex import Codex
 from harbor.agents.installed.opencode import OpenCode
 
 from skillevaluator.tier3.eval_core.log_converters import OPENCODE_FILE_TOOLS
+from skillevaluator.tier3.harbor import codex_progress
 from skillevaluator.utils.redaction import redact_sensitive_text
 
 if TYPE_CHECKING:
@@ -150,7 +151,7 @@ class _CodexProgress:
 
     def __init__(self) -> None:
         self.started = monotonic()
-        self.events: deque[dict[str, str | int | float]] = deque(maxlen=256)
+        self.events: deque[dict[str, str | int | float]] = deque(maxlen=codex_progress.MAX_EVENTS)
         self.pending = ""
         self.skipping = False
 
@@ -176,32 +177,16 @@ class _CodexProgress:
         except (ValueError, RecursionError):
             return
         kind = obj.get("type") if isinstance(obj, dict) else None
-        if kind not in (
-            "thread.started",
-            "turn.started",
-            "turn.completed",
-            "turn.failed",
-            "error",
-            "item.started",
-            "item.updated",
-            "item.completed",
-        ):
+        if kind not in codex_progress.EVENT_TYPES:
             return
         event: dict[str, str | int | float] = {"type": kind, "elapsed_sec": round(monotonic() - self.started, 3)}
         item = obj.get("item")
         if isinstance(item, dict):
             item_type = item.get("type")
-            if item_type in (
-                "command_execution",
-                "file_change",
-                "agent_message",
-                "mcp_tool_call",
-                "reasoning",
-                "web_search",
-            ):
+            if item_type in codex_progress.ITEM_TYPES:
                 event["item_type"] = item_type
             code = item.get("exit_code")
-            if item_type == "command_execution" and type(code) is int and -255 <= code <= 255:
+            if item_type == "command_execution" and codex_progress.is_exit_code(code):
                 event["exit_code"] = code
         self.events.append(event)
 
@@ -230,7 +215,7 @@ class SkillEvaluatorCodex(Codex):
         progress = _CodexProgress()
         self._run_progress = progress
         try:
-            await super().run(instruction, environment, context)
+            await super().run(instruction=instruction, environment=environment, context=context)
         except (asyncio.CancelledError, TimeoutError):
             progress.save(self.logs_dir)
             raise

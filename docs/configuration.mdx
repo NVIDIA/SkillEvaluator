@@ -3,13 +3,12 @@ title: "Providers & Credentials"
 description: "Configure LLM providers, embeddings, and agent credentials for SkillEvaluator — and see exactly which commands run with no key at all."
 ---
 
-**Use one NVIDIA Build key for all three tiers.** Set the provider and key,
-then select the active embedding model for Tier 2 on PyPI 1.2.1.
+**Use one NVIDIA Build key for all three tiers.** PyPI 1.4.0 selects the
+Tier 2 embedding model automatically.
 
 ```bash title="One provider and key for all three tiers"
 export SKILL_EVAL_LLM_PROVIDER=nv_build
 export NVIDIA_API_KEY='nvapi-...'
-export SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b
 ```
 
 The same key covers Tier 1 LLM checks, Tier 2 embeddings and chat, and supported
@@ -126,8 +125,7 @@ For an Azure OpenAI v1 deployment configured through `openai-compatible`, set `S
 
     <Tip>
     A free NVIDIA API Catalog key from [build.nvidia.com](https://build.nvidia.com/)
-    covers LLM judging and Tier 2 embeddings. For Tier 2 on PyPI 1.2.1,
-    [select the active embedding model](#embeddings).
+    covers LLM judging and [Tier 2 embeddings](#embeddings).
     </Tip>
   </Tab>
   <Tab title="AI/ML API (aimlapi)" language="aimlapi">
@@ -200,7 +198,7 @@ Tier 2 uses an OpenAI-compatible embeddings API. `SKILL_EVAL_EMBEDDING_PROVIDER`
 | Provider (`SKILL_EVAL_EMBEDDING_PROVIDER`) | Credential | Default embedding model |
 | --- | --- | --- |
 | `openai` | `OPENAI_API_KEY` | `text-embedding-3-small` |
-| `nv_build` | `NVIDIA_API_KEY` | `nvidia/nemotron-3.5-embed-1b` on GitHub main |
+| `nv_build` | `NVIDIA_API_KEY` | `nvidia/nemotron-3.5-embed-1b` on PyPI 1.4.0 and GitHub main |
 | `aimlapi` | `AIMLAPI_API_KEY` | `text-embedding-3-small` |
 | `openai-compatible` | `SKILL_EVAL_EMBEDDING_API_KEY` (falls back to `SKILL_EVAL_LLM_API_KEY`) | `nvidia/nvidia/nemotron-3-embed-1b` |
 
@@ -208,7 +206,7 @@ Use `SKILL_EVAL_EMBEDDING_MODEL` and `SKILL_EVAL_EMBEDDING_BASE_URL` to override
 
 On PyPI 1.2.1, set `SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b`.
 NVIDIA Build retired the hosted endpoints for `nvidia/nemotron-3-embed-1b` and
-`nvidia/nv-embed-v1`. GitHub main selects the active model by default.
+`nvidia/nv-embed-v1`. PyPI 1.4.0 and GitHub main select the active model by default.
 Deduplication sends document inputs with `input_type=passage`, as required by
 the [NVIDIA embedding API](https://build.nvidia.com/nvidia/nemotron-3_5-embed-1b/apireference).
 
@@ -446,7 +444,9 @@ SkillSpector sends its own structured-output requests, so it has its own default
 
 With its built-in OpenAI model registry, SkillSpector 2.13.7 uses a fallback budget of 96,000 input tokens and 32,000 output tokens for the qualified AI/ML API request ID `openai/gpt-6.1-sol`.
 
-Setting `SKILLSPECTOR_PROVIDER` yourself overrides the bridge, but it must name a supported public provider (`openai`, `anthropic`, or `bedrock` — or `nv_build` to force the Build mapping); anything else fails closed and the subprocess receives no credential.
+Setting `SKILLSPECTOR_PROVIDER` yourself overrides the bridge, but it must name a supported public provider (`openai`, `anthropic`, or `bedrock` — or `nv_build` to force the Build mapping) or a local CLI provider; anything else fails closed and the subprocess receives no credential.
+
+The local CLI providers (`claude_cli` and `opencode_cli`) run the analysis through an agent CLI you are already logged in to. No API key or other credential is forwarded by SkillEvaluator, and the LLM stage runs outside the scanned directory. They are for local use on your own account and on skills you are evaluating yourself: SkillEvaluator never selects one on its own and refuses them in CI, where an API-key provider belongs. See [Local CLI providers](/skills/skillevaluator/environment-variables#local-cli-providers).
 
 ## Troubleshooting
 

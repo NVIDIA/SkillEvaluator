@@ -352,6 +352,8 @@ PACKAGED_ERROR_HANDLING = {
         "suggestion": "Library code should handle errors explicitly with try/except or raise",
         "markers": ["raise", "assert", "ValueError", "TypeError", "RuntimeError"],
     },
+    # The opt-in rule is pinned word for word in test_quality_config_unbounded_retry.py.
+    "unbounded_retry": load_quality_config()["error_handling"]["unbounded_retry"],
 }
 
 

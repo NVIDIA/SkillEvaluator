@@ -33,6 +33,7 @@ commands referenced below.
 | [draft-hook-waivers](#draft-hook-waivers) | Generate a YAML draft for command hook review | JSON security report for the exact packaged plugin |
 | [pii-scan](#pii-scan) | Scan for PII and local identifiers | Nothing (key only with `--llm-verify`) |
 | [lint-scripts](#lint-scripts) | Advisory lint checks on skill scripts | Nothing |
+| [watch](#watch) | Rerun offline quality, schema, and script lint checks when skill files change | Nothing |
 | [harness-check](#harness-check) | Show whether each agent harness loads, degrades or drops a skill | Nothing |
 | [context-optimization-check](#context-optimization-check) | Detect redundant content within one skill | Embeddings + LLM provider key |
 | [dedup-scan](#dedup-scan) | Alias of `context-optimization-check` | Embeddings + LLM provider key |
@@ -242,7 +243,10 @@ Promote only explicitly reviewed candidates into `evals/evals.json`. Requires
 `SKILL_PATH` and `REVIEW_DIR`. `accept` requires a reviewer-written expectation;
 `accept_observed` is allowed only for successful sessions with non-empty output.
 Pending and rejected candidates are skipped. All decision/redaction errors abort
-before writing; dataset validation errors after writing return a non-zero status.
+before writing. The dataset with the new cases is validated before anything is
+written, `--dry-run` included; on an error no files are written and the command
+exits non-zero. When every accepted case is already present, the existing
+dataset is validated instead, so a retry still reports a case that fails.
 
 ```bash
 skillevaluator tier3 accept-traces ./my-skill ./review --dry-run
@@ -329,7 +333,7 @@ Static checks; LLM-free by default. Tier 1 gates the exit code and always runs.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `--checks, --tier1-checks TEXT` | all applicable | Comma-separated subset of Tier 1 checks. Default choices: `schema`, `version`, `security`, `pii`, `license`, `code-integrity`, `unicode`, `quality`, `lint`; opt-in (not run by default): `dependency`. `quality`/`lint`/`version` are skill-only and skipped for rules and workflows. |
+| `--checks, --tier1-checks TEXT` | all applicable | Comma-separated subset of Tier 1 checks. Default choices: `schema`, `version`, `security`, `pii`, `license`, `code-integrity`, `unicode`, `quality`, `lint`; opt-in (not run by default): `dependency`. `quality`/`lint`/`version` are skill-only and skipped for rules and workflows. On a plugin they run on its bundled skills, and `quality` also reports a separate, report-only [score for the plugin's own parts](/skills/skillevaluator/tier1-reference#the-checks) as `plugin_quality` in the JSON report. |
 | `--skip CHECKS` | none | Comma-separated Tier 1 checks to leave out: any check above or `secrets` (the Gitleaks scan inside `code-integrity`). Skipped checks show as skipped in the terminal and reports, nothing is installed for them, and the run cannot certify Tier 1 for publication. |
 | `--previous-version VERSION` | `SKILLEVALUATOR_PREVIOUS_VERSION`, else unset | Previous released version; the skill's version must be a strictly greater SemVer. Single-skill targets only. |
 | `--fail-fast` | off | Stop on the first failing check instead of collecting all issues. |
@@ -339,8 +343,9 @@ Static checks; LLM-free by default. Tier 1 gates the exit code and always runs.
 | `--skillspector-baseline FILE` | unset | Audited SkillSpector suppression baseline for the `security` check; never discovered from the skill. See [Audited SkillSpector baselines](/skills/skillevaluator/tier1-reference#audited-skillspector-baselines). |
 | `--skillspector-baseline-for UNIT FILE` | unset | Repeat to apply a reviewed baseline to each named bundle scan unit. Use `.` for bundle-owned content or the exact bundle-relative member path. See [Audited SkillSpector baselines](/skills/skillevaluator/tier1-reference#audited-skillspector-baselines). |
 | `--hook-waivers FILE` | none | Reviewed command hook waivers for eligible hooks in a packaged bundle. See [Reviewed command hook waivers](/skills/skillevaluator/tier1-reference#reviewed-command-hook-waivers). |
-| `--min-score INTEGER RANGE` | `70` | Minimum quality score (0–100) required per skill when the `quality` check runs; policy severity overrides cannot waive this gate. |
+| `--min-score INTEGER RANGE` | `70` | Minimum quality score (0–100) required per skill when the `quality` check runs; policy severity overrides cannot waive this gate. A plugin's own quality score is report-only: it records this value as `min_score` and `meets_min_score` and is not gated by it. |
 | `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the quality check's expected headings, error-handling rules, token budget, description length limits, keyword lists, and reserved name words; settings it omits keep their packaged values. See [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks). |
+| `--plugin-quality-config PATH` | packaged `plugin-quality-default.yaml` | YAML file that adjusts the rules of a plugin's own quality score, including point deductions, description limits, README headings, the context budget, and hook events. Settings it omits keep their packaged values. The score is report-only, and its context budget counts the plugin's own always-on text, not its bundled skills, which keep their own scores. Plugin targets only: for any other target the option is a usage error (exit code 2). A standalone skill and the skills in a catalog use `--quality-config`. See [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks). |
 | `--pii-waivers PATH` | none | Reviewed, expiring PII waivers applied by the `pii` check; forwarded to each skill of a catalog run. See [PII waivers](/skills/skillevaluator/tier1-reference#pii-waivers). |
 | `--repo-root DIRECTORY` | unset | Repository root used to resolve same-repository plugin component references. A bundle's Tier 3 run gets it too. |
 | `--resolve-endpoints` | off | Opt into bounded DNS and redirect checks for declared plugin endpoints. |
@@ -514,20 +519,39 @@ Run advisory lint checks on skill scripts. Takes only the standard report option
 skillevaluator lint-scripts ./my-skill
 ```
 
+## watch
+
+Run the offline Tier 1 checks once, then poll and rerun them for each skill folder whose files changed. The checks are quality, schema, and script lint: the same offline checks the pre-commit hook runs, with no API key and no report files. Polling reads file mtimes and sizes. The walk skips the directories Tier 1 excludes (`.git`, `node_modules`, `evals`, and the rest of the scan exclusions), so edits there do not start a run. It does not follow symlinks, junctions, or reparse points inside a skill, so edits behind them do not start a run, but adding, removing, or retargeting one reruns that skill. Saves that land within one poll interval produce one run. Each skill folder settles on its own, so a skill that keeps changing does not delay a finished edit in another. Ctrl-C exits 0. A missing path, or a file outside every skill folder, is a usage error and exits 2. A failing check is printed and the loop keeps running.
+
+```bash title="Watch one skill"
+skillevaluator watch ./my-skill
+```
+
+```bash title="Watch a folder of skills"
+skillevaluator watch ./skills --min-score 80 --interval 0.5
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--min-score INTEGER` | `70` | Minimum composite quality score, from 0 to 100. |
+| `--interval SECONDS` | `0.5` | Seconds between polls (greater than 0, up to 3600). Changes within one interval trigger one run. |
+| `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the quality check, the same file `quality-check` and the pre-commit quality hook take; settings it omits keep their packaged values. |
+
+`PATHS` defaults to the current directory. Each path is a skill folder, a parent folder of skills, or a file inside a skill. A parent folder is searched only downward, so a manifest above that folder is left alone. The walk skips the folders Tier 1 skips (such as `.git`, `.venv`, and `node_modules`), folders named `site-packages`, and any folder that holds a `pyvenv.cfg` (a virtualenv). A file is mapped to its skill folder once at startup, so that whole skill (nested skills included) stays watched even if the file is later deleted or renamed. A symlinked file you name maps to the skill folder that holds the link. A file outside every skill is a usage error (exit 2). A symlinked folder you name is followed once at startup and watched at its target; links found inside the tree are not followed. The command prints a UTC timestamp and one PASS/FAIL line per check. A script lint with findings lists them on indented lines below it, whether it passes or fails, capped with an "... and N more" line. A skill that stops being found (its `SKILL.md` deleted, or its folder renamed or removed) prints one `gone  <name>  (no SKILL.md under <path>)` line, so its last PASS line is not left as the current result.
+
 ## harness-check
 
 Show versioned static compatibility findings for skills and plugins. This runs
 the keyless Tier 1 `harness` check on its own, without agent execution or inference.
 `TARGET_PATH` can be a skill folder, a collection of skills and plugins, or a plugin folder with a
 [supported manifest](/skills/skillevaluator/harness-check#plugin-compatibility).
-A plugin gets its own compatibility panel; child-skill rows retain the package
-loading prerequisite. Passing an explicit manifest file
+A plugin gets its own compatibility panel. On GitHub main, child-skill rows
+also show whether the package can load. Passing an explicit manifest file
 such as `.claude-plugin/plugin.json` checks the owning plugin even when the
 manifest folder is itself a plugin. Passing the folder checks the nested plugin
 if the folder has an independent manifest. Without an independent manifest,
 the folder selects the owning plugin only when it contains the expected file,
-such as `plugin.json` in `.claude-plugin/`. Use the plugin root with
-SkillEvaluator 1.2.1 or earlier.
+such as `plugin.json` in `.claude-plugin/`. Pass the plugin root to check the whole bundle.
 See [Harness Check](/skills/skillevaluator/harness-check) for example output and
 [Tier 1: Validation](/skills/skillevaluator/tier1-validation) for the rules.
 
@@ -544,7 +568,7 @@ skillevaluator harness-check ./my-skill --context-tokens 200000 --headless
 | `--harness TEXT` | `all` | Comma-separated harnesses to check, for example `codex,claude-code`. |
 | `--harness-profiles DIRECTORY` | packaged profiles | Directory of harness profile YAMLs to use instead of the packaged ones. |
 | `-v, --verbose` | off | List every harness with its verified version and date. |
-| `--json FILE` | unset | Also write the `harness_compatibility` block to this JSON file. |
+| `--json FILE` | unset | Write `harness_compatibility` to this JSON file. See [plugin keys and migration from PyPI 1.4.0](/skills/skillevaluator/harness-check#migrate-plugin-json). |
 | `--context-tokens INTEGER` | `0` | Context window of your model in tokens, for the loader limits that depend on it. `0` means unknown, so the smallest window is assumed, except that with `--custom-provider` OpenClaw assumes 128,000 tokens. A value you pass is always used as given. |
 | `--custom-provider` | off | Your model is served through a custom or OpenAI-compatible provider, or is a model the harness ships no metadata for. With an unknown context window, OpenClaw then assumes 128,000 tokens instead of the smallest. |
 | `--explicit-invocation` | off | Skills are activated by an explicit mention (for example Codex `$skill`), not opened by the model. |
@@ -553,7 +577,7 @@ skillevaluator harness-check ./my-skill --context-tokens 200000 --headless
 
 Without the four model-setup flags (`--context-tokens`, `--custom-provider`, `--explicit-invocation`, `--headless`), the check assumes an unknown context window, a native provider, model-initiated activation and an interactive session.
 
-This command does not take the standard report options; use `--json` for a file. It is advisory: findings never change the exit code. An unknown `--harness` name is a usage error (`2`), and a path with no skills and no plugin manifest exits `1`. A plugin folder with a recognized manifest still gets its plugin panel and exits `0`, even when it has no skills.
+This command does not take the standard report options; use `--json` for a file. It is advisory: findings never change the exit code. An unknown `--harness` name is a usage error (`2`). So is a `--harness-profiles` folder that holds a selected profile this version cannot read, or no profile files. A path with no skills and no plugin manifest exits `1`. A plugin folder with a recognized manifest still gets its plugin panel and exits `0`, even when it has no skills.
 
 ## context-optimization-check
 
@@ -718,7 +742,7 @@ Use `skillevaluator tier3 PATH` for the complete workflow with automatic missing
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `-a, --agents TEXT` | provider-native | Comma-separated Harbor agents. Defaults: NVIDIA Build=`opencode`, OpenAI and OpenAI-compatible=`codex`, Anthropic and Bedrock=`claude-code`. Supported: `claude-code`, `codex`, `opencode`; Experimental: `hermes` (Docker with NVIDIA Build only; see [Experimental Hermes](/skills/skillevaluator/agents-and-sandboxes#experimental-hermes)), `pi` (see [Experimental pi](/skills/skillevaluator/agents-and-sandboxes#experimental-pi)). The alias `claude` is accepted for `claude-code`. See [Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes). |
+| `-a, --agents TEXT` | provider-native | Comma-separated Tier 3 agents. Defaults: NVIDIA Build=`opencode`, OpenAI and OpenAI-compatible=`codex`, Anthropic and Bedrock=`claude-code`. Supported: `claude-code`, `codex`, `opencode`; Experimental: `hermes` (on Harbor, Docker with NVIDIA Build only; see [Experimental Hermes](/skills/skillevaluator/agents-and-sandboxes#experimental-hermes)), `pi` (see [Experimental pi](/skills/skillevaluator/agents-and-sandboxes#experimental-pi)). With `--backend nemo-gym`, every agent, `hermes` and `pi` included, uses the model endpoint configured for NeMo Gym; see [NeMo Gym integration](/skills/skillevaluator/nemo-gym#supported-configurations). The alias `claude` is accepted for `claude-code`. See [Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes). |
 | `--env-mode` | `docker` | Where trials run. SkillEvaluator exposes 27 environment modes: 26 Harbor-native modes — `docker`, `daytona`, `e2b`, `modal`, `runloop`, `langsmith`, `ec2`, `gke`, `ack`, `openshift`, `novita`, `apple-container`, `singularity`, `islo`, `tensorlake`, `cwsandbox`, `wandb`, `use-computer`, `blaxel`, `beam`, `skypilot`, `hyperbrowser`, `vercel`, `kata`, `runta`, `mosaic` — plus SkillEvaluator `local` mode. `wandb` runs Harbor's `cwsandbox` backend with W&B authentication, so it needs the `harbor[cwsandbox]` extra at the Harbor version pinned by your SkillEvaluator release. Harbor's `cua-cloud`, `opensandbox`, `hf-sandbox`, `podman`, `prime`, `smol`, `sbx`, `sail`, `kernel`, `snowflake`, `boxd`, `superserve`, and `aca-sandbox` backends are not selectable. See the complete extras and prerequisites matrix in [Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes#where-trials-run). Installed packages can add more modes; see [Custom execution backends](/skills/skillevaluator/agents-and-sandboxes#custom-execution-backends). |
 | `--backend` | `harbor` | Execution backend: `harbor`, or the experimental `nemo-gym` task-folder adapter. Public Gym 0.7.0 is incompatible; see [NeMo Gym integration](/skills/skillevaluator/nemo-gym). |
 | `--environment-kwarg`, `--ek` | none | Operator-only `KEY=VALUE` constructor option for Harbor-native non-Docker backends (repeatable). Values accept JSON-compatible types; skill-owned `evals/config.yml` cannot set them. Never pass secrets. Docker and local reject all kwargs, Kata accepts only `kata_runtime` and `kata_dns`, and Harbor runtime-policy fields for overrides, mounts, networks, extra Compose, lifecycle, and pod security are reserved, as are `stream`, `enable_environment_dir_upload`, `auto_mounts`, `auto_mounting`, and `auth`/`forward_compose_env` for `cwsandbox`/`wandb`. Option names must be accepted by the selected backend. E2B also accepts the legacy `sandbox_timeout_secs` spelling. See [Native backend constructor options](/skills/skillevaluator/agents-and-sandboxes#native-backend-constructor-options). |
@@ -798,7 +822,9 @@ retained traces from a completed run scoped to the skill. If neither exists,
 generation fails before provider access, collection, or writes. Write task
 requests and observable outcomes in `evals/EVAL.md` or a `--prompt` file, or
 explicitly choose `--grounding skill` for the previous skill-only workflow.
-Uses the configured LLM provider unless you pass `--no-llm`. See
+Uses the configured LLM provider unless you pass `--no-llm`. When the provider
+is unavailable or its reply cannot be used, the command falls back to local
+templates and still exits `0`; pass `--require-llm` to exit `1` instead. See
 [Eval Datasets](/skills/skillevaluator/eval-datasets#choose-a-grounding-source)
 for source selection and migration details.
 
@@ -819,6 +845,7 @@ continues to opt into in-place refinement without either flag. Preview with
 | --- | --- | --- |
 | `--full` | off | Generate the full four-bucket dataset (LLM). With `--no-llm`, template mode omits the negative bucket without an authored off-skill prompt in `EVAL.md`. |
 | `--no-llm` | off | Use local templates only (no API key needed). |
+| `--require-llm` | off | Fail instead of falling back to templates. If the provider is not configured, the request fails, or the reply cannot be used, during generation or refinement, the command exits `1` with the reason and leaves `evals/evals.json` as it was. Combining it with `--no-llm` is a usage error (exit `2`). |
 | `--dry-run` | off | Preview without writing. |
 | `--force` | off | Overwrite existing `evals/evals.json`. |
 | `--prompt PATH` | none | Developer eval-guidance file for generation (default: auto-detects `evals/EVAL.md`). |
@@ -886,8 +913,8 @@ The report keeps runtime evidence alongside the scores. This command runs on
 Harbor and uses the [same provider and agent credential setup as `tier3 evaluate`](#tier3-evaluate).
 See [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation) for a walkthrough.
 
-Use the [all-tier GitHub source install](/skills/skillevaluator/installation#all-tiers).
-This command and `--plugin-load` are unreleased as of PyPI 1.2.1. Run
+PyPI 1.4.0 includes this command and `--plugin-load`. Use the
+[all-tier install](/skills/skillevaluator/installation#all-tiers). Run
 `skillevaluator tier3 evaluate-plugin --help` to verify your installation.
 
 ```bash title="Evaluate a bundle in Docker, keeping results outside it"
@@ -979,8 +1006,8 @@ the results location and how to read the evidence.
 ## tier3 report-plugin
 
 Render a retained `plugin_runtime_report.json` snapshot from a run directory.
-Use the [GitHub source install](/skills/skillevaluator/installation#install)
-with the base dependencies. This command is unreleased as of PyPI 1.2.1.
+The [base installation](/skills/skillevaluator/installation#install) of
+PyPI 1.4.0 supports this command.
 Replay reports the saved observations from the self-contained snapshot.
 Canonical scores and publication eligibility are unavailable in the snapshot.
 
@@ -1402,7 +1429,7 @@ skillevaluator doctor --tier all
 skillevaluator doctor --tier 1 --json
 ```
 
-- **Tier 1** reports each external scanner the selected checks run: SkillSpector for `security`, Bandit, Semgrep and Gitleaks for `code-integrity`, and pip-audit for `dependency`. Each row shows the resolved executable, the override variable when one selected it, and the version from a bounded version probe. The probe never starts a shell. A scanner fails when it is missing, its override is malformed, or the probe exits nonzero or times out. It also fails when it is older than the release the validators parse: Bandit 1.9.4 or Gitleaks 8. An unreported version is a warning.
+- **Tier 1** reports each external scanner the selected checks run: SkillSpector for `security`, Bandit, Semgrep and Gitleaks for `code-integrity`, and pip-audit for `dependency`. Each row shows the resolved executable, the override variable when one selected it, and the version from a bounded version probe. The probe never starts a shell. A scanner fails when it is missing, its override is malformed, or the probe exits nonzero or times out. It also fails when it is older than the release the validators parse: Bandit 1.9.4 or Gitleaks 8. An unreported version is a warning. The probe sets up a missing or unsupported SkillSpector and, on Linux and macOS, a missing Gitleaks as the [first Tier 1 run](/skills/skillevaluator/installation-options#system-tools) does: it downloads the pinned, checksum-verified release into `SKILLEVALUATOR_RUNTIME_DIR` and builds SkillSpector's uv environment, for which uv downloads Python 3.12 or 3.13 when neither is installed. It needs the same network access the first time. It never prompts, runs no system package manager, and leaves the tools on `PATH` unchanged; Bandit, Semgrep and pip-audit are only probed. If SkillEvaluator cannot download or save the pinned scanner artifact, the row reports the error and names the command to install the scanner yourself. If the download arrives but fails its checksum or exceeds the size limit, the row reports that and names no command, because a manual install does not check what it fetches against the pinned checksum.
 - **Tier 2** checks that the embedding provider and the LLM provider used for duplicate analysis resolve, without a network request. With `--verify-models`, it also sends one embedding request and one chat request, each bounded by `--timeout` and sent without retries. The chat request uses the same output ceiling as a skill's duplicate-content verdict requests, listed under [Defaults and safety limits](/skills/skillevaluator/tier2-reference#defaults-and-safety-limits) in the Tier 2 reference. Failures show only the HTTP status and a remedy, never the provider's response body.
 - **all** runs Tiers 1, 2 and 3 in order. A failed tier does not stop the next, and the exit code is nonzero when any tier fails.
 
@@ -1418,6 +1445,8 @@ An option for a tier that is not selected exits with a usage error before any ch
 | `--backend [harbor\|nemo-gym]` | `harbor` | Execution backend to check, as in [tier3 evaluate](#tier3-evaluate). `nemo-gym` checks the Gym CLI, the Docker daemon, the `SKILL_EVAL_NEMO_GYM_*` settings and each agent's policy endpoint. |
 | `--environment-kwarg`, `--ek` | none | `KEY=VALUE` non-secret constructor option for a Harbor-native non-Docker backend (repeatable). Pass the same values intended for evaluation. Docker and local reject all kwargs, and Kata accepts only `kata_runtime` and `kata_dns`; policy-owned fields are rejected for every eligible backend. |
 | `--agent-model TEXT` | unset | Per-agent model override, `AGENT=MODEL` (repeatable) — check readiness with the model each agent will actually run. |
+| `--skill DIRECTORY` | unset | Trusted skill to stage with `--verify-setup`. Supply both options together. |
+| `--verify-setup` | off | Run the [Docker setup check](/skills/skillevaluator/agents-and-sandboxes#verify-skill-setup) for one selected case without model credentials or grading. Requires Harbor, Docker and Tier 3. Use a separate invocation for agent, model and environment keyword options. |
 | `--verify-models` | off | In Tier 3 with Harbor, probes each agent's model. Prints pass for verified access, warn for an inconclusive or non-authoritative result, and fail for a definitive credential, model, or configuration rejection. With NeMo Gym, prints a warning that model verification is unsupported. In Tier 2, sends one embedding and one chat request. |
 | `--json` | off | Write one JSON object to stdout instead of the table. Nothing else is written to stdout, including when a check fails. Click usage errors still exit `2` and print to stderr, not JSON. |
 
@@ -1451,7 +1480,7 @@ A missing Tier 3 extra is a tier `3` entry with status `fail` and that detail, n
 
 ## health-check
 
-Quick readiness check for the CLI and the selected live-eval backend. Use it as an install smoke test or a fast CI preflight. It differs from [doctor](#doctor) by two flags: `health-check` has no `--agent-model` and no `--verify-models`, so it never sends a live provider request. `--tier` and `--checks` work as in `doctor`, and `--timeout` bounds only the Tier 1 scanner probes.
+Quick readiness check for the CLI and the selected live-eval backend. Use it as an install smoke test or a fast CI preflight. It has fewer options than [doctor](#doctor): `health-check` has no `--agent-model` and no `--verify-models`, so it never sends a live provider request, no `--skill` and no `--verify-setup`, so it never starts a skill's Docker setup, and no `--backend`. `--tier` and `--checks` work as in `doctor`, and `--timeout` bounds only the Tier 1 scanner probes.
 
 ```bash title="Quick readiness check"
 skillevaluator health-check

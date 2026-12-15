@@ -33,6 +33,7 @@ from skillevaluator.reporting.base import (
     ReporterBase,
     get_skip_reason,
     is_cleanly_skipped,
+    is_tier3_result,
     passes_required_gate,
 )
 from skillevaluator.reporting.run_status import Status, finding_blocks, result_status
@@ -44,6 +45,7 @@ from skillevaluator.reporting.sarif_reporter import (
     _resolve_for_reporting,
     _workspace_relative_path,
 )
+from skillevaluator.subject_wording import reword
 
 if TYPE_CHECKING:
     from skillevaluator.models import Finding, ValidationResult
@@ -272,6 +274,38 @@ def _incomplete_reason(result: ValidationResult, tool: str) -> str:
     return _xml_text(f"{tool} scan did not complete")
 
 
+def _tier3_verdicts(result: ValidationResult) -> set[str]:
+    """Return the Tier 3 verdicts *result* records on its payload and its summary, lowercased."""
+    metadata = result.metadata if isinstance(result.metadata, dict) else {}
+    payload = metadata.get("agent_eval")
+    payload = payload if isinstance(payload, dict) else {}
+    summary = payload.get("summary")
+    summary = summary if isinstance(summary, dict) else {}
+    return {str(payload.get("verdict") or "").lower(), str(summary.get("verdict") or "").lower()}
+
+
+def _tier3_run_unfinished(result: ValidationResult) -> bool:
+    """Whether the Tier 3 run itself did not complete: its verdict is incomplete or inconclusive."""
+    return bool(_tier3_verdicts(result) & {"incomplete", "inconclusive"})
+
+
+def _tier3_incomplete_reason(result: ValidationResult) -> str:
+    """Return why a Tier 3 run did not complete, as the terminal's result table words it.
+
+    The skill never activated, or the run budget left planned attempts not run.
+    """
+    metadata = result.metadata if isinstance(result.metadata, dict) else {}
+    payload = metadata.get("agent_eval")
+    payload = payload if isinstance(payload, dict) else {}
+    if payload.get("verdict") == "inconclusive":
+        # A bundle run reads "Bundle activation unverified", as in the terminal.
+        return reword("Evaluation completed. Skill never activated")
+    reason = payload.get("verdict_reason")
+    if isinstance(reason, str) and reason.strip():
+        return _xml_text(reason)
+    return "Tier 3 evaluation did not complete"
+
+
 def _cases_for_result(
     result: ValidationResult,
     workspace_root: Path | None,
@@ -314,12 +348,34 @@ def _cases_for_result(
                 system_out="" if failed else detail,
             )
         )
+    gating = _gating(result)
+    advisory = gating is not None and not gating.get("blocking", True)
+    # An advisory Tier 3 run that did not complete (its budget left planned attempts
+    # not run, or the skill never activated) is skipped like an incomplete scanner,
+    # so its summary is not a passing case. A run made incomplete only by an
+    # incomplete scan (a bundle whose prepared package was incomplete) scored as its
+    # summary says, and the scan's own case carries the skip.
+    unfinished = (
+        advisory
+        and is_tier3_result(result)
+        and result_status(result) == Status.INCOMPLETE
+        and (not result.incomplete_scans or _tier3_run_unfinished(result))
+    )
+    unfinished_reason = _tier3_incomplete_reason(result) if unfinished else ""
+    # An advisory Tier 3 verdict of FAIL has no failing case of its own, so its summary
+    # notes it the way the other advisory failures are kept.
+    advisory_verdict = (
+        "Advisory, does not gate: Tier 3 verdict FAIL" if advisory and "fail" in _tier3_verdicts(result) else ""
+    )
     for success in result.success_details:
         cases.append(
             _Case(
                 name=_unique_name(_xml_text(success.check_name) or "check", used),
                 classname=classname,
-                system_out=_xml_text(success.message),
+                skipped=unfinished,
+                message=unfinished_reason,
+                body=unfinished_reason,
+                system_out="\n".join(text for text in (advisory_verdict, _xml_text(success.message)) if text),
             )
         )
     gate_failures = set(result.gate_failures)
@@ -354,8 +410,7 @@ def _cases_for_result(
                 body=reason,
             )
         )
-    gating = _gating(result)
-    if gating is not None and not gating.get("blocking", True):
+    if advisory:
         # An advisory result never fails the exit gate, so it fails or errors no case here:
         # incomplete scanners are skipped, and failures and execution errors move to system-out.
         cases = [
@@ -387,8 +442,12 @@ def _cases_for_result(
                 body=message,
             )
         )
+    elif unfinished and not cases:
+        cases.append(
+            _Case(name=validator, classname=classname, skipped=True, message=unfinished_reason, body=unfinished_reason)
+        )
     elif not cases:
-        note = _failure_reason(result) if not result.passed else "passed"
+        note = advisory_verdict or (_failure_reason(result) if not result.passed else "passed")
         cases.append(_Case(name=validator, classname=classname, system_out=note))
     return cases
 

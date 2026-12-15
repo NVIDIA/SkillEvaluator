@@ -11,6 +11,7 @@ import re
 from collections.abc import Callable
 from functools import partial
 from importlib.resources import files
+from importlib.resources.abc import Traversable
 from math import isfinite
 from pathlib import Path
 from typing import Literal, TypedDict
@@ -61,12 +62,29 @@ class CodeErrorHandlingRule(TypedDict):
     markers: list[str]
 
 
+class UnboundedRetryRule(TypedDict):
+    """Deduction when an instruction repeats an action without a bound; packaged with points 0 (off).
+
+    A sentence is reported when it holds an action and an unbounded term, no negation governs
+    them, and neither it nor the next sentence holds a bound (all whole words or phrases, any case).
+    """
+
+    points: int | float
+    message: str
+    suggestion: str
+    actions: list[str]
+    terms: list[str]
+    bounds: list[str]
+    negations: list[str]
+
+
 class ErrorHandlingConfig(TypedDict):
     """Reliability error-handling rules; a rule with points 0 is skipped."""
 
     mentioned: MentionedRule
     scripts: CodeErrorHandlingRule
     lib: CodeErrorHandlingRule
+    unbounded_retry: UnboundedRetryRule
 
 
 class TokenBudgetRule(TypedDict):
@@ -342,6 +360,12 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
         "mentioned": _TERMS,
         "scripts": _MARKERS,
         "lib": _MARKERS,
+        "unbounded_retry": {
+            **_TERMS,
+            "actions": partial(_validate_entries, matching="regex"),
+            "bounds": partial(_validate_entries, matching="regex"),
+            "negations": partial(_validate_entries, matching="regex"),
+        },
     },
     "efficiency": {
         "token_budget": {"max_tokens": _validate_positive_int},
@@ -380,9 +404,14 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
 _TOP_LEVEL_KEYS = frozenset({"expected_headers", *_RULE_SECTIONS})
 
 
-def _parse_rule_section(section: str, raw: object, source: str, base: dict | None) -> dict:
-    """Validate one rule section. With a base, keys the section omits keep the base value."""
-    rules = _RULE_SECTIONS[section]
+def _parse_rule_section(
+    section: str, raw: object, source: str, base: dict | None, rules: dict[str, _RuleSettings] | None = None
+) -> dict:
+    """Validate one rule section. With a base, keys the section omits keep the base value.
+
+    ``rules`` names the section's rules and their settings; the skill sections are the default.
+    """
+    rules = _RULE_SECTIONS[section] if rules is None else rules
     if not isinstance(raw, dict):
         raise QualityConfigError(f"{source}: {section} must be a mapping")
     _reject_unknown_keys(raw, frozenset(rules), source, section)
@@ -464,10 +493,15 @@ def load_quality_config_with_provenance(path: Path | None = None) -> tuple[Quali
     return config, provenance
 
 
-def _load(path: Path | None) -> tuple[QualityConfig, dict]:
-    source = str(path) if path else "packaged quality-default.yaml"
+def _declared_rules(parsed: dict, raw_section: dict) -> dict:
+    """The validated values of only the keys a custom file sets, so its digest ignores inherited ones."""
+    return {rule: {key: parsed[rule][key] for key in block} for rule, block in raw_section.items() if block}
+
+
+def _read_config(path: Path | None, packaged: Traversable, source: str) -> object:
+    """Parse a custom config file, or the packaged one, as bounded YAML with unique keys."""
     try:
-        text = path.read_text(encoding="utf-8") if path else DEFAULT_QUALITY_CONFIG.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8") if path else packaged.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
         raise QualityConfigError(f"{source}: file is not valid UTF-8") from exc
     except OSError as exc:
@@ -489,6 +523,12 @@ def _load(path: Path | None) -> tuple[QualityConfig, dict]:
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             raise QualityConfigError(f"{source}: invalid YAML: cannot parse a value: {exc}") from exc
         raise QualityConfigError(f"{source}: invalid YAML") from bounded
+    return raw
+
+
+def _load(path: Path | None) -> tuple[QualityConfig, dict]:
+    source = str(path) if path else "packaged quality-default.yaml"
+    raw = _read_config(path, DEFAULT_QUALITY_CONFIG, source)
     if not isinstance(raw, dict):
         raise QualityConfigError(f"{source}: expected_headers must be a list")
     # A custom file may omit expected_headers and inherit the packaged list; the packaged file may not.
@@ -559,10 +599,7 @@ def _load(path: Path | None) -> tuple[QualityConfig, dict]:
     for name in _RULE_SECTIONS:
         raw_section = raw.get(name, {})
         sections[name] = _parse_rule_section(name, raw_section, source, base=packaged[name])  # type: ignore[literal-required]
-        # Only the keys the file sets are declared, so the digest ignores inherited packaged values.
-        declared_rules = {
-            rule: {key: sections[name][rule][key] for key in block} for rule, block in raw_section.items() if block
-        }
+        declared_rules = _declared_rules(sections[name], raw_section)
         if declared_rules:
             declared[name] = declared_rules
     return {"expected_headers": expected_headers, **sections}, declared  # type: ignore[typeddict-item]

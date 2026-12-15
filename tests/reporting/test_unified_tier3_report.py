@@ -3838,7 +3838,7 @@ def test_pass_at_k_final_column_has_a_narrow_viewport_scroll_contract() -> None:
     assert 'class="summary-table pass-at-k-table"' in region.group("table")
     assert re.search(r"<th>Pass-rate difference</th>\s*</tr>", region.group("table"))
     assert "Pass@1 (supporting reliability)" in html
-    assert "attempt passes at Overall ≥ 0.50" in html
+    assert "attempt passes at Overall ≥ 0.50 when no required goal or security check fails." in html
     number_key = re.search(r'<details[^>]*id="tier3-number-key">(.*?)</details>', html, re.DOTALL)
     assert number_key is not None
     assert "<summary>What each number means</summary>" in number_key.group(1)

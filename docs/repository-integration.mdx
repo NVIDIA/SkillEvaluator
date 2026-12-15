@@ -41,11 +41,11 @@ filled-in version, and set your skill folders and score threshold.
 
 | Your platform | Ready-to-use template | Put it in your repository |
 | --- | --- | --- |
-| GitHub | [skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/skill-checks.yml) | `.github/workflows/skill-checks.yml` |
-| GitHub PR comments without hosting | [comment-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/comment-skill-checks.yml) | `.github/workflows/comment-skill-checks.yml`, alongside the scan |
-| GitLab | [gitlab-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/gitlab-skill-checks.yml) | `.gitlab-ci.yml`, or merge into your existing root configuration |
+| GitHub | [skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.5.0/skill-checks.yml) | `.github/workflows/skill-checks.yml` |
+| GitHub PR comments without hosting | [comment-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.5.0/comment-skill-checks.yml) | `.github/workflows/comment-skill-checks.yml`, alongside the scan |
+| GitLab | [gitlab-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.5.0/gitlab-skill-checks.yml) | `.gitlab-ci.yml`, or merge into your existing root configuration |
 
-The [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.4.0)
+The [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.5.0)
 include the scan configurations, comments without hosting and optional GitHub
 publisher, with reviewed workflow
 and image versions already filled in. Open a file and use GitHub's **Raw** view
@@ -230,6 +230,10 @@ does, pass the same config file, with a path relative to the repository root:
         args: ["--min-score", "80", "--quality-config", "quality.yaml"]
 ```
 
+[`skillevaluator watch`](/skills/skillevaluator/cli-reference#watch) takes the
+same two options, so `skillevaluator watch --min-score 80 --quality-config
+quality.yaml` scores skills the way this hook does while you edit.
+
 ### What each hook checks
 
 | Hook id | Check | Needs |
@@ -274,9 +278,9 @@ call, and it does not write reports. Pytest is not a dependency of
 SkillEvaluator; pytest loads the plugin, and the plugin collects nothing until
 you enable it.
 
-Releases through 1.4.0 do not include the plugin. Install a later
-SkillEvaluator release into the environment that runs pytest. That
-environment needs Python 3.12, 3.13, or 3.14, the same range as the hooks.
+The plugin requires SkillEvaluator 1.5.0 or later. Install it into
+the environment that runs pytest. Use Python 3.12, 3.13, or 3.14, the same
+range as the hooks.
 The checks need pytest 7.2 or newer. An older pytest still loads the plugin
 and runs its own tests as before; enabling the checks there stops with a
 usage error that names the minimum.

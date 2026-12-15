@@ -52,6 +52,7 @@ from skillevaluator.reporting.base import (
     source_validation_errors,
     source_validation_preview,
 )
+from skillevaluator.reporting.plugin_static import plugin_quality_score
 from skillevaluator.reporting.presentation import FixItem, result_execution_status, traversal_stop_fixes
 from skillevaluator.reporting.run_status import Status, result_status
 from skillevaluator.reporting.terminal_styles import (
@@ -643,8 +644,10 @@ class ValidateView:
         block.status = SKIP
         self._complete_progress(index, "skipped", reason)
         # Multi-line reasons (setup instructions) continue on unlabeled rows.
-        lines = reason.split("\n") or [""]
-        block.rows = [TierRow("skipped" if index == 0 else "", [(line, MUTED)]) for index, line in enumerate(lines)]
+        lines = strip_terminal_controls(reason).split("\n")
+        block.rows = [
+            TierRow("skipped" if index == 0 else "", [(line, MUTED)], fit="wrap") for index, line in enumerate(lines)
+        ]
         self._flush_static()
         self._refresh()
 
@@ -1330,6 +1333,10 @@ def summarize_tier1(
         rows.append(
             TierRow("quality", [(grade, f"bold {grade_style(grade, status=status)}"), (f"  {score:.1f} / 100", TEXT)])
         )
+    if plugin_quality := plugin_quality_score(results):
+        grade, score = str(plugin_quality.get("grade"))[:1], f"  {plugin_quality['overall_score']:.1f} / 100"
+        note = ("  plugin's own parts, report-only", MUTED)
+        rows.append(TierRow("plugin", [(grade, f"bold {grade_style(grade)}"), (score, TEXT), note]))
     items = [item for r in broken for item in _tier1_fixes(r)]
     items += [item for r in failed for item in _unresolved_reference_fixes(r)]
     items += [item for r in broken for item in _later_gate_fixes(r)]
@@ -1542,7 +1549,7 @@ def _llm_fix(results: list[ValidationResult]) -> FixItem:
     )
     # SkillSpector reads its own provider settings when SKILLSPECTOR_PROVIDER names an adapter, so the
     # public provider matters only for the other stages.
-    direct = _skillspector_adapter_fix() if "skillspector-llm" in scans else None
+    direct = _skillspector_adapter_fix(results) if "skillspector-llm" in scans else None
     parts = [direct] if direct else []
     if direct is None or "llm-verification" in scans:
         reason, fixes = _public_provider_fix()
@@ -1576,14 +1583,57 @@ def _public_provider_fix() -> tuple[str, list[str]]:
     ]
 
 
-def _skillspector_adapter_fix() -> tuple[str, list[str]] | None:
-    """The problem and actions for a failed SkillSpector LLM stage when ``SKILLSPECTOR_PROVIDER`` names its adapter.
+def _skillspector_adapter_fix(results: list[ValidationResult]) -> tuple[str, list[str]] | None:
+    """Describe a SkillSpector workdir refusal or explicit adapter failure."""
+    from skillevaluator.validators.security import (
+        _CLI_BINARY_IN_SCANNED_TREE,
+        _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV,
+        _SKILLSPECTOR_LLM_WORKDIR_CREATE_FAILED,
+        _SKILLSPECTOR_LLM_WORKDIR_INSIDE_SCAN,
+        _skillspector_cli_provider_status,
+    )
 
-    ``None`` when it does not: SkillSpector then runs on the provider bridged from ``SKILL_EVAL_LLM_*``.
-    """
-    from skillevaluator.validators.security import _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV
+    # Folder results prefix errors with the skill name. Workdir refusals apply to every provider.
+    errors = [str(error) for result in results for error in result.errors]
+    if any(_SKILLSPECTOR_LLM_WORKDIR_INSIDE_SCAN in error for error in errors):
+        return "the SkillSpector LLM working directory is inside the scanned tree", [
+            "point TMPDIR at a directory outside the target"
+        ]
+    if any(_SKILLSPECTOR_LLM_WORKDIR_CREATE_FAILED in error for error in errors):
+        return "the SkillSpector LLM working directory could not be created", [
+            "point TMPDIR at a writable directory outside the target"
+        ]
 
     adapter = os.environ.get("SKILLSPECTOR_PROVIDER", "").strip().lower()
+    cli = _skillspector_cli_provider_status()
+    if cli is not None:
+        # SkillEvaluator forwards no key to a local CLI provider: name the CLI and its login instead.
+        selected = f"SKILLSPECTOR_PROVIDER={cli.provider}"
+        if cli.ci_marker is not None:
+            return f"{selected} runs on a local {cli.binary} login and is refused in CI ({cli.ci_marker} is set)", [
+                "use an API-key provider in CI: unset SKILLSPECTOR_PROVIDER and set SKILL_EVAL_LLM_PROVIDER with its key"
+            ]
+        # Only the scan knows its directories, so its own refusal names a CLI found inside them.
+        issue = cli.binary_issue or next(
+            (
+                _CLI_BINARY_IN_SCANNED_TREE
+                for error in errors
+                if selected in error and _CLI_BINARY_IN_SCANNED_TREE in error
+            ),
+            None,
+        )
+        if issue is not None:
+            return f"the {cli.binary} on PATH for {selected} {issue} and is not used", [
+                f"put a {cli.binary} installed elsewhere first on PATH through an absolute entry"
+            ]
+        if cli.binary_path is None:
+            return f"the {cli.binary} CLI for {selected} is not on PATH", [
+                f"install {cli.binary}, then log in with: {cli.login_command}"
+            ]
+        actions = [f"check the {cli.binary} login ({cli.login_command}) and SKILLSPECTOR_MODEL for {selected}"]
+        if cli.provider == "opencode_cli":
+            actions.append("check that the installed OpenCode release is supported by SkillSpector")
+        return f"SkillSpector's {cli.provider} provider call failed", actions
     if adapter not in _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV:
         return None
     key = next(
@@ -1762,7 +1812,14 @@ def summarize_tier3(
     payload = raw_payload if isinstance(raw_payload, dict) else {}
     raw_summary = payload.get("summary")
     has_summary = isinstance(raw_summary, dict) and bool(raw_summary)
+    budget = payload.get("budget")
     if _is_skipped(result) or (not result.passed and not has_summary):
+        if isinstance(budget, dict) and not payload.get("execution_errors"):
+            from skillevaluator.tier3.harbor.run_budget import budget_fully_denied, budget_line
+
+            # A run whose budget denied every attempt records no skip reason; its budget line names the limit.
+            if budget_fully_denied(budget):
+                return False, True, [], budget_line(budget)
         return False, True, [], _skip_reason(result)
     summary = raw_summary if has_summary else payload
     raw_agents = summary.get("agents_run")
@@ -1788,7 +1845,6 @@ def summarize_tier3(
 
         if selection_line := partial_case_selection_line(selection):
             rows.append(TierRow("cases", [(selection_line, AMBER)], fit="wrap"))
-    budget = payload.get("budget")
     if isinstance(budget, dict):
         from skillevaluator.tier3.harbor.run_budget import budget_incomplete_reason, budget_line
 

@@ -296,7 +296,9 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: release-control
           persist-credentials: false
-      - name: Verify the dated changelog and public GHCR digest
+      - name: Verify rendered release notes, dated changelog and public GHCR digest
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # Run the current check against the reviewed source, which may predate the command.
           python3 ../release-control/ci/github_release.py verify-release-metadata --version "$VERSION" \

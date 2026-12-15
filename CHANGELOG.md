@@ -4,7 +4,93 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- With `--block-on-agent-eval`, the verdict panel under the compact view names
+  a Tier 3 run that could not start, as without an LLM provider, one that
+  failed before anything was scored or whose results could not be read, and one
+  whose budget denied every attempt: `Changes required: AGENT_EVAL didn't run in
+  Tier 3`, or `Incomplete: AGENT_EVAL didn't run in Tier 3` for the budget,
+  with the `fix` row. They used to read `validation failed` with no `fix` row.
+  When another tier fails too, the headline counts both, such as
+  `Tier 1: 1 failed · Tier 3: 1 failed`. The Tier 3 block now gives the budget
+  limit that stopped the run instead of `Prerequisite unavailable`, also where
+  Tier 3 is advisory, and a long skip reason wraps under its own column. Exit
+  codes and report files do not change.
+- When the NeMo Gym worker check for native task skills fails with `hermes` or
+  `pi`, the error names only the agents it could not verify and why: the
+  worker's Python was not found or cannot import `nemo_gym`, the worker has no
+  task skill staging helper, or the worker does not declare support for that
+  agent. It used to name every selected agent with no cause.
+- `skillevaluator tier3 evaluate --backend nemo-gym` reports both a bad
+  `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
+  in one error, as `skillevaluator tier3` already does, instead of only the
+  first.
+
+- The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
+  without an extension whose `#!` line names Python, such as
+  `#!/usr/bin/env python3`. A skill whose only Python was in such a file was
+  reported as having no code files, and such a script next to a `.py` file was
+  never read, so `shell=True` or `pickle.loads` in it passed the check. The
+  scripts are found as the PII check finds them and are given to Bandit by
+  name, so a skill that ships them can now fail Tier 1.
+
+## 1.5.0 - 2026-12-15
+
+### Skill Validator Demo
+
+Watch the 90-second walkthrough to see how to fix a missing heading in Anthropic's
+`internal-comms` skill and compare OpenCode's results with and without the skill.
+
+https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
+
 ### Added
+
+- Set `SKILL_EVAL_CODEX_REASONING_EFFORT` to `low`, `medium` or `high` for
+  Harbor Codex runs on GPT-5 and GPT-6. The default remains `high`.
+
+- Add opt-in [task MCP servers](docs/nemo-gym.mdx#task-mcp-servers) for
+  generated and native tasks on compatible NeMo Gym workers. Set
+  `SKILL_EVAL_NEMO_GYM_TASK_MCP=1` to give both arms the same servers.
+  SkillEvaluator checks for conflicting server names before launch.
+  The default remains off for the pinned worker.
+
+- Tier 3 can delegate skill discovery to NeMo Gym with
+  `SKILL_EVAL_NEMO_GYM_TASK_SKILLS=1` on workers that support `skills_dir`.
+  The pinned worker keeps its existing staging behavior by default.
+
+- Tier 3 accepts `--agents hermes` and `--agents pi` with `--backend nemo-gym`
+  on Gym workers that support native task skills for these agents.
+  `tier3 doctor` and evaluation preflight reject incompatible workers
+  before any selected agent starts.
+  [Worker requirements](docs/nemo-gym.mdx#supported-configurations)
+
+- Record each agent's reasoning effort in `run_config.json`. An `agents` entry
+  now holds `reasoning_effort` next to the model: the effort SkillEvaluator
+  pins, such as `high` for Codex and `medium` for Claude Code on Claude 5.5
+  and later, or `null` for an agent that runs at its CLI's default effort, so
+  two runs can be compared by hand. Baseline reuse, `--compare-to`,
+  `tier3 compare-versions` and `tier3 history` now compare the effort with the
+  model, so runs with different efforts, or a pinned and an unpinned run, no
+  longer match. A run recorded before this change has no `reasoning_effort`
+  key and still matches on its model when both runs come from the same
+  evaluator version. With the `nv_build` provider, the NVIDIA Build bridge
+  that runs Codex and Claude Code does not forward the effort to the model.
+  [Tier 3 runtime](docs/tier3-runtime.mdx)
+- Harbor runtime environment mappings accept `${NAME:-default}` for missing
+  or empty values, including an empty default. An entry with a credential
+  name takes no default. A reference followed directly by a non-ASCII letter,
+  such as `$OPENAI_API_KEYé`, is checked as a reference to that variable and
+  no longer resolves an operator-owned credential.
+  [Run policy](docs/eval-datasets.mdx)
+
+- Set `SKILL_EVAL_NEMO_GYM_REWARD_KEY=overall` on compatible NeMo Gym workers
+  to use the verifier's overall score as the rollout reward for generated Tier 3
+  tasks. The pinned worker keeps the existing dataset format by default.
+
+- `doctor --skill PATH --verify-setup` and `tier3 doctor` can check the first
+  selected task's setup in Harbor Docker without a model or grading.
+  [Docker setup check](docs/agents-and-sandboxes.mdx#verify-skill-setup)
 
 - `skillevaluator watch [PATHS...]` reruns the offline quality, schema, and
   script-lint checks when skill files change. It polls mtimes and sizes (no
@@ -24,6 +110,22 @@ All notable changes to SkillEvaluator are documented in this file.
   reads larger reports within limits specific to report parsing.
   [Command reference](docs/cli-reference.mdx#draft-hook-waivers)
 
+- Tier 1 plugin validation reports a quality score for the plugin's own parts,
+  on the scale of the skill quality score: the same four categories and weights,
+  100 points per category, and A to F grades. Its 19 rules cover the manifest
+  and marketplace entry, command and agent descriptions, Claude Code hook
+  wiring (`${CLAUDE_PLUGIN_ROOT}` paths, timeouts, matchers, the `"hooks"`
+  wrapper), the README and the plugin's own always-on context cost, which
+  leaves out bundled skills and their hooks. The score runs with the
+  `quality` check and is report-only: it adds no finding and does not change
+  whether a plugin passes. Bundled skills keep their own scores. The JSON report
+  has a new `plugin_quality` object, the CLI, Markdown and HTML reports a
+  **Plugin quality score (report-only)** section, and the Tier 1 panel a
+  `plugin` row. `validate --plugin-quality-config FILE` overlays the packaged
+  `plugin-quality-default.yaml`; `points: 0` turns a rule off and an unknown key
+  is a usage error, as is the option on a target that is not a plugin. Skill
+  quality scores do not change.
+  See [Tier 1 reference](docs/tier1-reference.mdx#the-checks).
 - `aimlapi` provider for AI/ML API: set `SKILL_EVAL_LLM_PROVIDER=aimlapi` and
   `AIMLAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
   and model discovery against the fixed `https://api.aimlapi.com/v1` endpoint.
@@ -57,8 +159,58 @@ All notable changes to SkillEvaluator are documented in this file.
   HarnessCheck is enabled, preserving individual quality details in JSON and
   retained HTML alongside the aggregate summary. Duplicate member names use
   consistent relative paths across checks and retained reports.
-  Standalone JSON keys now identify source paths; group package rows by
-  `plugin_root` instead of the former synthetic `<root> (plugin)` key.
+  **JSON compatibility:** PyPI 1.4.0 groups standalone plugin results under
+  `<root> (plugin)`. Package results now use the selected source paths as keys.
+  Group `artifact_type: "plugin"` rows by `plugin_root` and keep each harness's
+  verdict. See the [migration example](docs/harness-check.mdx#migrate-plugin-json).
+
+- Installation guides now distinguish PyPI 1.4.0 features and dependency pins
+  from changes available on GitHub main.
+
+- The Tier 1 reusable workflow accepts `incomplete: fail|report` (default
+  `fail`). With `enforcement-mode: advisory`, opt-in `report` keeps an
+  incomplete scan from failing the job when its scanner ran and returned a
+  report, such as a SkillSpector `partial` analysis. The skill stays
+  `INCOMPLETE` in the step summary, PR comment, reports and `summary.json`,
+  and the run emits a workflow warning naming the skills.
+  A scanner that did not start, crashed or timed out still blocks, even when
+  another run of it on the same skill returned a report. So do an incomplete
+  LLM stage, a missing exact version pin for a dependency in audit scope, evaluator
+  errors, the scan time limit and missing or contradictory evidence. A report
+  covering other dependencies does not account for an unpinned requirement.
+  With `upload-sarif`, a reported incomplete full scan skips the Code Scanning
+  upload with a warning; it is never published. `incomplete: report` with
+  `enforcement-mode: strict`, or an unknown value, is a configuration error.
+  The option requires workflow and scanner image pins from a release that
+  includes it, and the same release as the `tools-ref` of the report publisher
+  and PR comment workflows; the released 1.4.0 bundle does not accept this
+  input, and the Stable wrapper does not forward it until the next release.
+
+- JSON reports list `pip-audit` under a check's `scanners` once it has returned
+  a report. A check also lists under `reported_incomplete_scans` each
+  incomplete scan whose gaps all come from the scanner's own validated report;
+  the field is omitted when there is none. The CI `summary.json` adds
+  `incomplete_coverage`, the number of skills with an incomplete scan, and
+  records `incomplete` and `incomplete_reported` under `enforcement`.
+
+- The `--llm` security analysis can run on a local agent CLI login: set
+  `SKILLSPECTOR_PROVIDER` to `claude_cli` or `opencode_cli`. The provider is
+  used only when named, no API key or other provider credential is forwarded
+  by SkillEvaluator, and `SKILLSPECTOR_MODEL` and slot-specific model settings
+  are forwarded when set. For calls without either override, the CLI picks
+  the model without loading its saved default model preference. The report records the CLI provider as
+  `skillspector_provider_id`. These
+  providers are for local use on your own account and on skills you are
+  evaluating yourself, because the text of the skill is sent to your agent
+  CLI: the LLM stage is refused when a CI variable such as `CI` or
+  `GITHUB_ACTIONS` is set, and `--llm-verify` still needs an API-key provider.
+  A CLI found through a relative `PATH` entry, in the current directory, or
+  inside the scanned directory (for one scanned file, the directory that
+  holds it) is not used. `doctor --tier 1` reports whether
+  the selected CLI is on `PATH`. SkillSpector's `gemini_cli` provider is not
+  enabled and stays fail-closed, because its non-interactive permission model
+  has not been verified to the same standard as the other two. See
+  [Local CLI providers](docs/environment-variables.mdx#local-cli-providers).
 
 - Repositories that already run pytest can check skills as test items. Pass
   `pytest --skillevaluator=skills/` or set `skillevaluator_paths` in pytest
@@ -147,7 +299,64 @@ All notable changes to SkillEvaluator are documented in this file.
   `statistics.json` under `power_planning` and shown as the "Power Analysis
   (advisory)" table. Scores, verdicts and gates are unchanged.
 
+- `create-eval-dataset --require-llm`, and `require_llm` on `DatasetOptions`,
+  make dataset generation fail instead of falling back to template cases. If
+  the LLM provider is not configured, the request fails, or the reply cannot be
+  used, during generation or refinement, the command exits `1` with the
+  fallback reason. It writes no dataset and leaves an existing
+  `evals/evals.json` as it was. With the flag, trace refinement of an existing
+  dataset keeps each authored case's prompt and routing fields
+  (`expected_skill`, `expected_script`, `should_trigger`, `acceptable_skills`
+  and its legacy alias `acceptable_alternates`); the reply refines
+  expectations only, and a case whose expected outcome is authored or taken
+  from the observed run needs a new assertion. A case the reply returns as it
+  was given, a generated starter case included, or with only a placeholder
+  outcome such as `"N/A"`, does not count as refined. Combining the flag with
+  `--no-llm` is a usage error (exit `2`). Without the flag nothing changes:
+  the command still falls back and records
+  `generation.mode: template_fallback`.
+  See [Generate a dataset](docs/eval-datasets.mdx#generate-a-dataset).
+
+- Add an opt-in `error_handling.unbounded_retry` rule to the `--quality-config`
+  file. With points, the quality check reports an instruction in the `SKILL.md`
+  body that repeats an action without a bound, such as `Retry until success.`
+  or `Continue indefinitely until the task is complete.`, and suggests a retry
+  count, a time budget or a stop condition. The rule compares wording only: it
+  skips frontmatter, headings, code and quoted text, prohibitions such as
+  `Do not retry until success`, descriptions such as
+  `The event loop runs forever`, and an instruction whose sentence or next
+  sentence states a bound. In a table, a bound counts only in the cell right
+  after its instruction, in the same row. It gives one LOW finding
+  per skill with the source lines of distinct instructions and makes no model call.
+  The packaged rule has `points: 0`, so
+  scores, findings and `finding_id`s do not change until a custom file turns
+  it on. The packaged `quality_config` digest changes once. A custom file keeps
+  its digest.
+  [Tier 1 reference](docs/tier1-reference.mdx#the-checks)
+
 ### Changed
+
+- The Markdown report's Finding Reconciliation table shows the source location
+  (`file:line`) under a finding that the per-check tables leave out because of
+  their ten-row limit.
+
+- The Markdown report writes a finding's message as plain text in the per-check
+  tables and the detail list, as the Finding Reconciliation table already did.
+  Characters that start Markdown syntax, such as `#`, `*`, `_`, `[` and
+  backticks, are written as character references, so the raw Markdown of
+  existing reports changes. The rendered text is the same, except that
+  backticks in a message now show as backticks instead of code formatting and
+  a name such as `__init__.py` is no longer shown in bold.
+
+- SARIF's formatted quality messages show excerpts and suggestions as plain
+  text. The plain-text message and source location fields keep their format.
+
+- The `--llm` security analysis starts SkillSpector in a new, empty temporary
+  directory instead of the directory the command is run from, for every
+  provider. Relative paths you pass still resolve from your directory. A
+  scanner that runs in another directory and was found through a relative
+  `PATH` entry is now started from where it was found, not looked up again
+  below that directory.
 
 - SARIF reports resolve each finding's artifact path once per report, avoiding
   repeated filesystem access when multiple validators report on the same file.
@@ -195,8 +404,150 @@ All notable changes to SkillEvaluator are documented in this file.
   meets the model's minimum cacheable length, later turns can read it from
   the provider's five-minute cache.
 
+- JSON reports list Bandit, Semgrep and Gitleaks under a check's `scanners`
+  only after their report could be read. Before, a run that crashed without
+  a readable report could be listed too.
+
+- With `llm: true` and `enforcement-mode: advisory`, the Tier 1 CI job now
+  fails when the rubric could not be run for a skill (`rubric_eval` records
+  `execution_status: failed`, for example after a rejected API key). Before,
+  the job stayed green as an advisory result. A rubric that runs and gives a
+  low score is still advisory. The report publisher rejects an advisory
+  result that holds a failed rubric execution.
+
 ### Fixed
 
+- `harness-check` and `validate` report a custom harness profile they cannot
+  read (`--harness-profiles`) as a usage error (exit 2) before anything runs,
+  naming the file and the problem, and `validate` leaves no report folder
+  behind. That covers invalid YAML, a missing `harness` name, a rule without a
+  text `id`, `when` or `message` or a known `effect`, a rule that reads an
+  unknown fact or compares unlike values, a `listing` or `config_defaults`
+  limit that is not a plain number (a quoted, empty or decimal value such as
+  `8000.0` is refused where a whole number is expected), a `listing` fact name
+  such as `size_fact` that is unknown or of the wrong kind, `roots` that are
+  not lists of text, an unknown plugin component outcome and a folder with no
+  profile files. Most of these ended in a traceback. A rule without an
+  `effect`, a `when` written as a list and an unknown `size_fact` or
+  `chars_fact` passed silently. Rules are checked without a target, so
+  `validate` refuses the profile even when the harness check is not run
+  (`--skip harness`, or `--checks` without it). A rule such as
+  `3 < trigger_end` no longer fails on a skill where the fact has no value: it
+  does not fire. Its negation, `not 3 < trigger_end`, does fire there, and so
+  does a plugin rule such as `'x' not in skill_namespace` on a plugin where
+  that fact has no value.
+- Terminate the entire scanner process group or Windows process tree when
+  `ExternalTool.run` times out or is interrupted (`KeyboardInterrupt`,
+  `SIGTERM`, or `SIGHUP`), preventing descendant processes from remaining
+  running or hanging Windows pipe cleanup past the drain timeout; custom and
+  ignored (`SIG_IGN`) `SIGTERM`/`SIGHUP` dispositions are preserved across
+  `ExternalTool.run` and Tier 3 NeMo Gym, and the CI Tier 1 runner sends
+  `SIGTERM` before `SIGKILL` on scan timeouts.
+- `harness-check -v` and `validate --verbose` no longer stop with a Rich
+  `MarkupError` when a skill description holds bracket text such as `[/bold]`.
+  The harness panels print names, descriptions, paths and profile messages as
+  plain text. Bracket text is no longer read as styling or as a terminal
+  hyperlink, and terminal escape sequences and control characters are removed,
+  also from the `Tier 1 schema also fails` lines of `harness-check`, where a
+  carriage return in a name could overwrite the start of the line and a line
+  feed could start a line of its own. Inside
+  `validate` the panel names `--verbose` for details, because `validate` has
+  no `-v`.
+- Group workspaces resolve `../name` to a sibling skill
+  when the documented parent-relative path is absent, and a warning names
+  the resolved folder. [Run policy](docs/eval-datasets.mdx)
+- The verdict panel under the compact view names a blocking Tier 3 run
+  stored as passed. With `--block-on-agent-eval`, a run with verdict FAIL or
+  NEUTRAL read `Changes required: validation failed`, and an inconclusive run
+  or one its budget stopped after it scored some attempts read
+  `Incomplete: validation failed`, both without the `fix` row. They now read
+  `Changes required: AGENT_EVAL failed in Tier 3` and
+  `Incomplete: AGENT_EVAL was incomplete in Tier 3`, with the `fix` row, as a
+  run whose execution failed does. With a failure in another tier as well,
+  the headline counts both, for example `Tier 1: 1 failed · Tier 3: 1 failed`
+  in place of `SCHEMA failed in Tier 1`.
+- Docker setup adds a pip launcher to a newly selected Python virtual
+  environment under the user's home when it would otherwise use system pip.
+  It installs pip from bundled wheels if the environment needs the module.
+  A repair that cannot run leaves the setup passing, and bare `pip` then
+  still installs outside the environment.
+  [Docker setup](docs/agents-and-sandboxes.mdx)
+- The JUnit report lists an advisory Tier 3 run that did not complete (its
+  budget left planned attempts not run, or the skill never activated) as a
+  skipped test case with the reason, as it does an advisory scanner that did
+  not complete, instead of as a passing test case. `skipped` on the
+  `AGENT_EVAL` suite and on `testsuites` goes up by one for such a run, and
+  `tests` stays the same. Where Tier 3 blocks, the run still fails the gate
+  as before. Exit codes do not change.
+- The JUnit report notes an advisory Tier 3 run with verdict FAIL as it does
+  the other advisory failures: the summary case's `system-out` starts with
+  `Advisory, does not gate: Tier 3 verdict FAIL`. It read only
+  `Tier 3 evaluation complete: verdict FAIL`, the same line a passing run
+  gets apart from the verdict. The case still passes, and the counts, blocking
+  runs and exit codes do not change.
+- A multi-step OpenCode trial keeps its cached tokens when one step read
+  nothing from cache. Harbor's OpenCode leaves the cache count out for such a
+  step, and the merged trial lost its cached total, so token usage counted
+  every cached token as uncached and overstated the efficiency tokens of the
+  trial. A left-out count reads as 0 only for OpenCode, when another step of
+  the trial counts cached tokens and the calls of the step show no cache
+  reads; otherwise, and for a resumed step or a step whose count was invalid,
+  the total stays unknown. The fix applies when a run is collected, so re-run
+  a baseline stored by an earlier release to compare its tokens like for like.
+- Docker runtime preflight reports missing agent output without assuming that
+  Docker file sharing failed. Real agent checks still require usable output.
+- A Docker image build failure in the runtime preflight is reported as a short
+  cause: a failed Dockerfile step with its exit code, a pip or APT download
+  failure, a Dockerfile syntax error, a base image that could not be pulled,
+  a registry that could not be reached, or a lost engine connection. It showed
+  the start of the Compose log, which ended before the failing step.
+- Generated default Docker images allow 120 seconds for a pip socket read
+  during dependency installation. This helps on slow networks and leaves
+  pip settings in custom Dockerfiles and running containers unchanged. The
+  new option changes the generated Dockerfile, so these images and the shared
+  base image rebuild their dependency layer once after the upgrade.
+- `harness-check` and the Tier 1 `harness` check no longer stop with a
+  `PermissionError` traceback when a `SKILL.md` cannot be opened, for example a
+  file without read permission. The other skills are still checked. The skill
+  that cannot be read is shown as `degraded` with coverage `unassessed` and the
+  finding `Skill content was not assessed`, and the check stays advisory. A
+  skill that cannot be opened is left out of the catalog size and the name
+  clashes of the skills installed next to it, and files in a folder that can be
+  listed but not searched are skipped.
+
+- The plugin quality score no longer deducts `hooks_file_unwrapped` from a
+  Claude Code mod. A mod's `hooks/hooks.json` names its hooks module under
+  `"modules"` and needs no `"hooks"` key; the rule read that list as a hook
+  event. An event list at the top level of a hooks file still fires the rule.
+- Tier 1 invisible-Unicode detection scans TypeScript (`.ts`) files. They were
+  skipped on hosts whose MIME table maps `.ts` to a video type. The scanned-file
+  count no longer includes files skipped as binary.
+- `doctor --tier 1`, `health-check --tier 1` and `validate` report the
+  provisioning error and a manual install command when SkillEvaluator cannot
+  download or save pinned SkillSpector or Gitleaks. The SkillSpector command
+  accepts Python 3.12 or 3.13. Checksum and size rejections report the reason without
+  suggesting manual installation. Interrupted and invalid HTTP replies are
+  reported as failed downloads.
+- The terminal reports show a result stored as passed by its status, as the
+  Markdown report does. A completed Tier 3 run is stored as passed whatever
+  its verdict, so with `--block-on-agent-eval` a run with verdict FAIL printed
+  `[PASS] Validation passed` and an `[OK]` line above `[FAIL] Changes
+  required`, and its table row could read `FAIL` with `1 checks passed`. The
+  full report (`-r cli`) now prints `[FAIL] Validation failed` with the
+  details unmarked, also for an advisory run listed under
+  `Non-blocking Findings`. The compact view closes the Tier 3 block as failed
+  for a FAIL verdict and as incomplete for an inconclusive run or one its
+  budget stopped, instead of with a pass mark. The plain progress line then
+  reads `Tier 3: failed` or `Tier 3: incomplete` instead of
+  `Tier 3: complete`, and an advisory run adds
+  `advisory tier reported findings (see report)` or
+  `advisory tier did not complete (see report)` to the verdict panel. Exit
+  codes do not change.
+- Tier 3 Harbor progress reports each agent's start and result in the order
+  they happened. It no longer reports the next agent as running before the
+  previous agent's result when the agents run one at a time
+  (`max_agents: 1`), or an agent's result before the start of another agent
+  that was already running alongside it.
 - BENCHMARK.md's Blocking Findings list ends with a count of the items its
   five lines leave out, split into gate failures and findings, such as
   `2 more not listed: 1 gate failure(s), 1 finding(s).` Gate failures still
@@ -207,6 +558,34 @@ All notable changes to SkillEvaluator are documented in this file.
   allow rules before checking dangerous interpreter and wrapper prefixes, so
   rules such as `Bash(python3  -c *)` or `PowerShell(pwsh.exe  -Command *)` no
   longer bypass broad-permission risk detection.
+- The Required checks passed, Goals met and Security clean rows in
+  `BENCHMARK.md` Results at a Glance now read baseline → with skill (difference),
+  like the Overall row and the column heading. They printed the with-skill count
+  first, so the two arms read backwards under the "Baseline → Skill Uplift"
+  heading. A zero difference is written `±0` (or `±0.0 pp`), as the Overall row
+  writes an exact zero, instead of `+0`.
+- The Pass@k sentence in Tier 3 reports and terminal summaries now states the
+  rule for a passing attempt: it passes at the Overall threshold when no
+  required goal or security check fails. It previously named only the Overall
+  threshold, so attempts above it that missed their goal looked miscounted.
+
+- `tier3 validate` reports an error for a case whose `prompt` (legacy: `question`)
+  is empty, whitespace only, or not a string. It only checked that the key was
+  present, so a case with no task passed with "all checks passed", while
+  `migrate-dataset` and `init-harbor-task` already rejected it. A value that is
+  not a string is named by type, as in `prompt must be a non-empty string, got
+  bool.` The same check runs in the Tier 3 step of `validate PATH`, in CI's
+  strict dataset preflight and in `tier3 accept-traces`, so these now stop on
+  such a case too: `validate PATH` no longer starts the Tier 3 run, the CI Tier 3
+  row becomes `incomplete`, and `accept-traces` exits 1. A repository with such
+  a case committed sees this after upgrading.
+- `tier3 accept-traces` validates the dataset with the new cases before it
+  writes anything, `--dry-run` included. A case that fails validation, or an
+  invalid case already in `evals/evals.json`, no longer leaves the new case and
+  its copied fixtures on disk after the command exits 1, and an identical retry
+  no longer exits 0 with "already present" while `tier3 validate` rejects the
+  dataset: when every accepted case is already present, the existing dataset is
+  validated and errors exit 1.
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding
   that the policy lowers no longer stops the run early with later checks, the
@@ -419,6 +798,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `--url` query before its `#fragment`. They were appended after the
   fragment, so `--url "https://api.example.com/items#top"` with
   `--params '{"limit": 5}'` requested `/items` without `limit=5`.
+- The api-caller reference skill's `call_api.py` reports an unknown
+  `--operation` with its usual JSON error and exit code 1 when the spec's
+  `paths` is `null` or not an object. It stopped with an `AttributeError`
+  traceback. `parse_openapi.py` already lists such a spec with no operations.
 - The api-caller reference skill's `call_api.py` sends `--params` booleans as
   `true`/`false`, a list as one `key=value` pair per item (`tags=a&tags=b`),
   and leaves out `null` values, both for `--url` and for an OpenAPI
@@ -430,6 +813,13 @@ All notable changes to SkillEvaluator are documented in this file.
   non-ASCII character was reported as a failure with a decode error and no
   body, and a non-UTF-8 error body was dropped. A valid UTF-8 body is still
   decoded as UTF-8 whatever charset it declares.
+- The api-caller reference skill reads a JSON response or OpenAPI spec that
+  starts with a UTF-8 byte order mark. `json.loads` rejects the mark, so
+  `call_api.py` returned such a JSON body as a string and reported
+  `Failed to fetch OpenAPI spec` for such a spec, and `parse_openapi.py`
+  failed with `Unexpected UTF-8 BOM`. The caller also removes a leading
+  UTF-8 byte order mark from plain text and other non-JSON response bodies,
+  including error responses.
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.
@@ -501,6 +891,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - The text-analyzer reference skill rejects `--file ""` with a usage error
   and exit code 2. An empty path fell through to the inline-text branch and
   stopped with an `AttributeError` traceback.
+- The text-analyzer reference skill ignores a UTF-8 byte order mark at the
+  start of a `--file`, as Windows editors and PowerShell 5 write it. The mark
+  previously split `hello hello world` into two separate entries for `hello`
+  with one occurrence each. It also inflated the character count and average
+  word length.
 - Concurrent Tier 2 verdict requests initialize one shared provider SDK
   client and connection pool. Initialization failures remain retryable, and
   completion requests continue to run concurrently.
@@ -635,13 +1030,6 @@ All notable changes to SkillEvaluator are documented in this file.
   now exits with the usual `Invalid input` error, and a Swagger 2.0 `schemes`
   list holding a list or an object is treated like one with no HTTP or HTTPS
   scheme.
-- The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
-  without an extension whose `#!` line names Python, such as
-  `#!/usr/bin/env python3`. A skill whose only Python was in such a file was
-  reported as having no code files, and such a script next to a `.py` file was
-  never read, so `shell=True` or `pickle.loads` in it passed the check. The
-  scripts are found as the PII check finds them and are given to Bandit by
-  name, so a skill that ships them can now fail Tier 1.
 - The Markdown report's Passed count and result headings follow each result's
   status. A completed Tier 3 run with a FAIL verdict, or a graded result with a
   confirmed failure, is no longer counted as both passed and failed or headed
@@ -658,7 +1046,25 @@ All notable changes to SkillEvaluator are documented in this file.
   `Error: number is outside the floating-point range` or
   `Error: result is too large`, as arithmetic does. It printed `inf` or `nan`
   instead, such as `inf celsius = inf fahrenheit`.
+- A Tier 3 run that the run budget stopped before all planned attempts ran is
+  incomplete, not passed, when both arms produced scores and it is stored as
+  passed. Markdown heads and counts it as incomplete, the HTML report no longer
+  counts it as passed, and its result `status` in the JSON report reads
+  `incomplete`. With `--block-on-agent-eval`, the run's `overall_status`, badge
+  and headlines read incomplete instead of failed; the exit code is still `1`.
+  The terminal table gives the budget reason, and when Tier 3 is advisory the
+  detailed Tier 3 block under the table is no longer printed. The `jq` check in
+  the CI guide that fails on an incomplete result now fails for such a run. A
+  failed run that the budget also stopped still reads as failed. JSON reports
+  written before this change still load and read the run as incomplete; earlier
+  versions reject a report written by this one, so update a separately pinned
+  evaluator image and CI tools together.
 
+- The repository link for a report target keeps the port of an HTTPS `origin`
+  that carries credentials, such as
+  `https://user:token@gitlab.example.com:8443/group/repo.git`. It read the URL
+  as an SSH `user@host:path` remote and linked to
+  `https://gitlab.example.com/8443/group/repo`.
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.
 - JUnit reports preserve leading and trailing whitespace in filenames. JUnit
@@ -667,6 +1073,13 @@ All notable changes to SkillEvaluator are documented in this file.
 - Retain destructive-command findings when a recursive `rm` receives its first
   deletion target through a backtick substitution, while preserving force-only
   cleanup and unrelated command arguments.
+- Tier 3 runs Codex with `reasoning_effort=high` only for GPT-5 and GPT-6
+  models, chosen from the model name, or with the `openai-compatible` provider
+  from `SKILL_EVAL_LLM_REASONING_MODEL` for the deployment in
+  `SKILL_EVAL_LLM_MODEL`. Every other model, such as Qwen
+  behind an OpenAI-compatible gateway, runs at Codex's default effort, so its
+  Codex results are not comparable with earlier releases. A model that rejects
+  `high` failed every trial before the agent started, so no attempt was scored.
 - A policy overlay that lowers one Bandit finding, such as
   `"BANDIT.B113:request_without_timeout": low`, no longer turns the other
   blocking MEDIUM Bandit findings of that check into warnings. A finding that
@@ -680,9 +1093,22 @@ All notable changes to SkillEvaluator are documented in this file.
   it. Each Bandit finding records Bandit's confidence as `bandit_confidence`
   in its metadata, and a MEDIUM finding with MEDIUM or HIGH confidence also
   records `fail_on_medium: true`.
+- `create-eval-dataset` and autopilot no longer write an LLM-generated case ID
+  that `tier3 validate` and Tier 3 runs reject: a repeated ID, IDs that differ
+  only in case such as `demo-001` and `DEMO-001`, an ID ending in `.`, or a
+  Windows device name such as `con`. Such a reply now counts as invalid, like
+  any other malformed generation, and the command falls back to template cases
+  with a warning.
+
+- A pinned requirement that pip-audit skips is warned about once instead of
+  twice: the "did not return evidence for every requested pin" warning no
+  longer repeats the "pip-audit skipped" warning.
 
 ### Documentation
 
+- The scanner readiness guide explains first-run provisioning of missing
+  scanners. The Tier 1 reference explains why SkillSpector runs in a separate
+  environment outside the SkillEvaluator package's dependencies.
 - The CI guide says how to require that a tier ran: `validate --tiers 1,2`
   without an embedding provider exits `0` with Tier 2 skipped, even with
   `--block-on-dedup`, and that a check of the saved reports cannot show that

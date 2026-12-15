@@ -7,6 +7,8 @@ import json
 import re
 import xml.etree.ElementTree as ET
 
+import pytest
+
 from skillevaluator.models import ValidationResult
 from skillevaluator.reporting import (
     BenchmarkReporter,
@@ -170,6 +172,43 @@ def test_json_report_lists_every_unparsed_semgrep_file_and_round_trips() -> None
     assert payload["results"][0]["semgrep_unparsed_files"] == paths
     (restored,) = retained_results(payload)
     assert restored.metadata["semgrep_unparsed_files"] == paths
+
+
+def test_json_report_lists_reported_incomplete_scans_and_round_trips() -> None:
+    """A check names the incomplete scans whose gaps all come from the scanner's own report."""
+    from skillevaluator.reporting.retained import retained_results
+
+    result = ValidationResult(validator_name="Code Risk Analysis", validator_description="Static code analysis")
+    result.mark_scan_incomplete("bandit", reported=True)
+    result.mark_scan_incomplete("semgrep")
+    result.add_error("Bandit scan error: syntax error while parsing")
+    unreported = ValidationResult(validator_name="Secrets", validator_description="Secret scan")
+    unreported.mark_scan_incomplete("gitleaks")
+    unreported.add_error("Gitleaks error (exit code 1)")
+    complete = ValidationResult(validator_name="Schema", validator_description="Schema checks")
+
+    payload = json.loads(JSONReporter(include_timestamp=False).render_all([result, unreported, complete]))
+
+    check = payload["results"][0]
+    assert (check["incomplete_scans"], check["reported_incomplete_scans"]) == (["bandit", "semgrep"], ["bandit"])
+    # The field is left out when it would be empty, so other reports keep their shape.
+    assert all("reported_incomplete_scans" not in other for other in payload["results"][1:])
+    restored = retained_results(payload)
+    assert [row.reported_incomplete_scans for row in restored] == [["bandit"], [], []]
+    assert json.loads(JSONReporter(include_timestamp=False).render_all(restored))["results"] == payload["results"]
+
+
+def test_retained_report_rejects_a_reported_scan_that_is_not_incomplete() -> None:
+    from skillevaluator.reporting.retained import RetainedReportError, retained_results
+
+    result = ValidationResult(validator_name="Code Risk Analysis", validator_description="Static code analysis")
+    result.mark_scan_incomplete("bandit", reported=True)
+    result.add_error("Bandit scan error: syntax error while parsing")
+    payload = json.loads(JSONReporter(include_timestamp=False).render_all([result]))
+    payload["results"][0]["reported_incomplete_scans"] = ["bandit", "semgrep"]
+
+    with pytest.raises(RetainedReportError, match="Reported scanner gaps must belong to incomplete scans"):
+        retained_results(payload)
 
 
 def test_json_report_omits_malformed_unparsed_semgrep_files() -> None:

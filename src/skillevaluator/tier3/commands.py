@@ -445,6 +445,7 @@ def create_dataset(
     refine: bool = False,
     from_results: Path | None = None,
     results_dir: Path | None = None,
+    require_llm: bool = False,
 ) -> DatasetGenerationResult:
     """Generate a synthetic evaluation dataset using the migrated generator."""
     from skillevaluator.tier3 import generate_dataset
@@ -468,6 +469,8 @@ def create_dataset(
         argv.extend(["--from-results", str(from_results.resolve())])
     if results_dir:
         argv.extend(["--results-dir", str(results_dir.expanduser().resolve())])
+    if require_llm:
+        argv.append("--require-llm")
 
     try:
         return generate_dataset.main(argv)
@@ -715,7 +718,12 @@ def evaluate(
     environment_kwargs: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run a live-agent evaluation for a skill on the selected execution backend."""
-    from skillevaluator.tier3.nemo_gym.backend import NEMO_GYM_BACKEND, nemo_gym_capability_errors, normalize_backend
+    from skillevaluator.tier3.nemo_gym.backend import (
+        NEMO_GYM_AGENTS,
+        NEMO_GYM_BACKEND,
+        nemo_gym_capability_errors,
+        normalize_backend,
+    )
 
     env_mode = _engine_env_mode(env_mode)
     execution_backend = normalize_backend(backend)
@@ -758,7 +766,9 @@ def evaluate(
             raise ValueError("--compare-to is mutually exclusive with --skip-with-skill")
         unknown = validate_agents(agent_list)
         if unknown:
-            supported = ", ".join(sorted(HARBOR_AGENTS_SUPPORTED))
+            # Name the agents of the selected backend: the Gym adapter also maps Hermes and Pi.
+            supported_agents = NEMO_GYM_AGENTS if execution_backend == NEMO_GYM_BACKEND else HARBOR_AGENTS_SUPPORTED
+            supported = ", ".join(sorted(supported_agents))
             raise ValueError(f"Unknown agent(s): {', '.join(unknown)}. Supported agents: {supported}")
 
         if agents is not None:
@@ -1240,7 +1250,7 @@ def _nemo_gym_doctor_rows(
                 "public nemo-gym 0.7.0 is incompatible and the candidate source still needs runtime qualification",
             )
         )
-    elif cli_error := nemo_gym_cli_error(gym):
+    elif cli_error := nemo_gym_cli_error(gym, agents=agents):
         rows.append(("NeMo Gym CLI", "fail", cli_error))
     elif version := nemo_gym_version(gym):
         rows.append(("NeMo Gym CLI", "pass", f"{gym} (nemo-gym {version})"))

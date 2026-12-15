@@ -33,15 +33,22 @@ _PREVIOUS_VERSION_ERROR = (
 )
 
 
+def harness_usage_error(error: ValueError, profiles: Path | None) -> click.BadParameter:
+    """The usage error for a harness selection or a harness profile, naming the option the problem belongs to."""
+    from skillevaluator.harness import ProfileError
+
+    option = "--harness-profiles" if profiles is not None and isinstance(error, ProfileError) else "--harness"
+    return click.BadParameter(str(error), param_hint=option)
+
+
 def validate_harness_profiles(harness: str | None, profiles: Path | None) -> None:
     if harness or profiles:
         from skillevaluator.harness import load_profiles
 
         try:
-            if not load_profiles(harness or "all", profiles):
-                raise ValueError("No harness profiles found in the selected profiles directory")
+            load_profiles(harness or "all", profiles)
         except ValueError as exc:
-            raise click.BadParameter(str(exc), param_hint="--harness") from exc
+            raise harness_usage_error(exc, profiles) from exc
 
 
 def _skill_manifest(path: Path) -> Path | None:

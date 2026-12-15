@@ -647,6 +647,8 @@ def test_runtime_env_plain_references_keep_the_platform_rules(
         ("SOURCE", "${MISSING:-%OPENAI_API_KEY%}", "operator-owned credential"),
         ("SOURCE", "${MISSING:-$OPENAI_API_KEY}", "operator-owned credential"),
         ("SOURCE", "$OPENAI_API_KEYé", "operator-owned credential"),
+        ("SOURCE", "%%X%OPENAI_API_KEY%", "operator-owned credential"),
+        ("SOURCE", "${MISSING:-}%a b%X%OPENAI_API_KEY%", "operator-owned credential"),
         # A host value is used as it is. A reference inside it is not followed.
         ("SOURCE", "${MISSING:-${DATA_PATH}}", "references an unset environment variable"),
         ("SOURCE", "${DATA_PATH}", "references an unset environment variable"),

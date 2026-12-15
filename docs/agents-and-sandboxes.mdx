@@ -696,14 +696,15 @@ leave the container behind. On Windows there is no wait: Harbor is stopped at
 once.
 
 For a case generated from `evals.json` with the default Dockerfile, the setup
-check allows 30 minutes to build the image unless `harbor.timeout_multiplier`
-is set. A custom Dockerfile and a native Harbor task keep Harbor's 10-minute
-build limit. An explicit
-multiplier scales Harbor's timeouts. The setup check caps the Harbor run
-at 35 minutes for the default build extension or when the multiplier
-exceeds one. Otherwise the cap is 15 minutes. The overall cap can end the
-setup check before a scaled Harbor timeout expires. Regular evaluations
-keep their existing timeouts.
+check allows 30 minutes to build the image unless you set
+`harbor.timeout_multiplier`. For a custom Dockerfile or a native Harbor task,
+the setup check uses Harbor's build timeout. Harbor defaults to 10 minutes, and
+a native task can set `build_timeout_sec` under `[environment]` in `task.toml`.
+An explicit `harbor.timeout_multiplier` scales Harbor's timeouts. The setup
+check caps the Harbor run at 35 minutes for the default build extension or
+when the multiplier exceeds one. Otherwise the cap is 15 minutes. The overall
+cap can end the setup check before Harbor's build timeout expires. Regular
+evaluations keep their existing timeouts.
 
 A pass confirms setup for the named case. It does not check model credentials,
 run an evaluation agent or grader, or establish that a later shell will use

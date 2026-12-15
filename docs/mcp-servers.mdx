@@ -265,4 +265,4 @@ for the sandbox policy and its variables.
 | `Custom Docker Compose service 'main' may set only depends_on` | `main` carries other keys | Move them to the Dockerfile or a sidecar |
 | `Custom Docker Compose service '...' cannot use a host bind mount` | A `volumes` entry names a host path | Use a named volume or bake the files into the image |
 | `Custom environment must not contain both docker-compose.yaml and docker-compose.yml` | Both files exist | Keep one |
-| `--backend nemo-gym` rejects the run | NeMo Gym does not accept MCP declarations | See [NeMo Gym Integration](/skills/skillevaluator/nemo-gym) |
+| `--backend nemo-gym` rejects the run | Task MCP grants require a compatible worker and explicit opt-in | See [Task MCP servers](/skills/skillevaluator/nemo-gym#task-mcp-servers) |

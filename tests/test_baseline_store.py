@@ -107,6 +107,30 @@ def test_config_identity_reasons(field: str, value: object, reason: str) -> None
     assert any(reason in item for item in baseline_store.comparison_mismatches(current, old))
 
 
+@pytest.mark.parametrize(
+    ("old_effort", "new_effort", "matches"),
+    [
+        ("absent", "high", True),  # Recorded before the effort was stored.
+        ("absent", None, True),
+        ("high", "absent", True),  # The same runs compared in the other direction.
+        (None, "absent", True),
+        ("high", "high", True),
+        (None, None, True),
+        ("high", "medium", False),
+        (None, "high", False),  # An agent with no pinned effort does not match a pinned one.
+        ("high", None, False),
+    ],
+)
+def test_an_agent_entry_recorded_before_the_effort_still_matches(
+    old_effort: str | None, new_effort: str | None, matches: bool
+) -> None:
+    old, current = _identity(), _identity()
+    for identity, effort in ((old, old_effort), (current, new_effort)):
+        if effort != "absent":
+            identity["config"]["agents"]["codex"]["reasoning_effort"] = effort
+    assert (baseline_store.comparison_mismatches(current, old) == []) is matches
+
+
 def test_identity_separates_skill_and_ignores_only_operational_settings() -> None:
     config = {
         "harbor": {"n_concurrent": 1},

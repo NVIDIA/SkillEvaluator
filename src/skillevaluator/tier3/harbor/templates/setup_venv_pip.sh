@@ -45,7 +45,7 @@ if sys.prefix != sys.base_prefix and inside(prefix, Path.home().resolve()):
     elif not os.path.lexists(pip):
         # ensurepip can install only versioned launchers. Keep the installed module
         # and add the two bare names that are missing. A pip name that is taken but
-        # leads nowhere is left alone, and pip3 with it, so the two never disagree.
+        # leads nowhere is left alone, and pip3 is not added on its own then.
         for name in ("pip", "pip3"):
             if os.path.lexists(pip.with_name(name)):
                 continue

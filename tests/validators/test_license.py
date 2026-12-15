@@ -915,8 +915,17 @@ this software without specific prior written permission.
                 APACHE_2_LICENSE_TEXT + "Images: Creative Commons Attribution 4.0 International License.\n",
             ),
             ("MIT", MIT_LICENSE_TEXT + "Icons: CC0 1.0 Universal.\n"),
+            (
+                "MIT",
+                MIT_LICENSE_TEXT
+                + "Docs: Creative Commons Attribution-NonCommercial 4.0 International. You are free to open issues.\n",
+            ),
+            (
+                "CC-BY-4.0",
+                "Licensed under Creative Commons Attribution 4.0 International.\nYou are free to share and adapt it.\n",
+            ),
         ],
-        ids=["cc0", "dual-license", "cc-by-mention", "cc0-mention"],
+        ids=["cc0", "dual-license", "cc-by-mention", "cc0-mention", "cc-by-nc-mention", "cc-by-sentence"],
     )
     def test_license_file_with_creative_commons_text_matches_frontmatter(
         self, tmp_path: Path, declared: str, text: str

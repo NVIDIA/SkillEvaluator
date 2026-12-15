@@ -180,16 +180,28 @@ def test_validate_reports_a_conflict_next_to_an_invalid_prompt(
     assert _conflict("prompt", "question") in _errors(_write_skill(tmp_path, shape, prompt=prompt, question=question))
 
 
-def test_validate_compares_yaml_mappings_with_mixed_key_types(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("expected_output", "ground_truth", "conflict"),
+    [
+        ("{1: one, lines: 2}", "{1: one, lines: 3}", True),
+        ("{1: one, lines: true}", "{1: one, lines: 1}", True),
+        ("{1: one, lines: true}", "{lines: true, 1: one}", False),
+        ("{1: one}", "{true: one}", True),
+        ("{1: one, lines: .nan}", "{1: one, lines: .nan}", False),
+    ],
+)
+def test_validate_compares_yaml_mappings_with_mixed_key_types(
+    tmp_path: Path, expected_output: str, ground_truth: str, conflict: bool
+) -> None:
     skill = _write_skill(tmp_path, "agentskills")
     (skill / "evals" / "evals.json").unlink()
     (skill / "evals" / "evals.yaml").write_text(
         "skill_name: summarizer\nevals:\n  - id: case-1\n    prompt: Summarize notes.txt\n"
-        "    expected_output: {1: one, two: 2}\n    ground_truth: {1: one, two: 3}\n",
+        f"    expected_output: {expected_output}\n    ground_truth: {ground_truth}\n",
         encoding="utf-8",
     )
 
-    assert _errors(skill) == [_conflict("expected_output", "ground_truth")]
+    assert _errors(skill) == ([_conflict("expected_output", "ground_truth")] if conflict else [])
 
 
 def test_validate_error_names_the_entry_and_never_echoes_the_value(tmp_path: Path) -> None:

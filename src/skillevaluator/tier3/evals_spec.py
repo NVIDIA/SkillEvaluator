@@ -15,8 +15,8 @@ Every file and directory that the SkillEvaluator toolchain recognises inside a s
 from __future__ import annotations
 
 import functools
-import json
 import logging
+import math
 import os
 import re
 import unicodedata
@@ -1085,11 +1085,22 @@ def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
 
 
 def _same_authored_value(left: Any, right: Any) -> bool:
-    """Compare as ``migrate-dataset`` does, so ``true`` and ``1`` differ at any depth."""
-    try:
-        return json.dumps(left, sort_keys=True, default=repr) == json.dumps(right, sort_keys=True, default=repr)
-    except (TypeError, ValueError, RecursionError):
-        return type(left) is type(right) and left == right
+    """Compare as authored: the same type at every level, so ``true`` and ``1`` differ.
+
+    Mapping keys are compared with their types too, and in any order, so this also
+    holds for YAML mappings that mix integer and string keys.
+    """
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return {(type(key), key) for key in left} == {(type(key), key) for key in right} and all(
+            _same_authored_value(value, right[key]) for key, value in left.items()
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(map(_same_authored_value, left, right))
+    if isinstance(left, float) and math.isnan(left):
+        return math.isnan(right)
+    return bool(left == right)
 
 
 def _dataset_alias_conflict_errors(entry: Mapping[str, Any]) -> list[str]:

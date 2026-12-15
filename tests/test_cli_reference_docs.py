@@ -197,6 +197,16 @@ def test_validate_section_documents_the_report_only_plugin_quality_score() -> No
     assert "Plugin targets only: for any other target the option is a usage error (exit code 2)" in config
 
 
+def test_tier3_evaluate_agents_row_follows_the_help_on_the_nemo_gym_backend() -> None:
+    # Hermes is tied to Docker and NVIDIA Build on Harbor only; --backend nemo-gym runs it, and Pi, on Gym's endpoint.
+    agents = _flag_row(_section(REFERENCE.read_text(encoding="utf-8"), "tier3 evaluate"), "--agents")
+
+    assert "Comma-separated Tier 3 agents." in agents
+    assert "`hermes` (on Harbor, Docker with NVIDIA Build only;" in agents
+    assert "With `--backend nemo-gym`, every agent, `hermes` and `pi` included, uses" in agents
+    assert "the model endpoint configured for NeMo Gym" in agents
+
+
 def test_changelog_announces_the_plugin_quality_score_and_its_option() -> None:
     # Found by its opening words in any section, so a release that moves Unreleased into a dated section keeps it valid.
     release, subsection, entry = changelog_entry("- Tier 1 plugin validation reports a quality score")

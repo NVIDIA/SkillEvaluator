@@ -4089,9 +4089,11 @@ def _terminate_harbor_process_tree(
     """Terminate the POSIX process group or Windows task tree and reap Harbor.
 
     On POSIX the group receives SIGTERM, then SIGKILL once the leader exits or
-    ``grace_seconds`` pass, whichever is first; a set ``end_grace`` or an
-    interrupt of the wait skips the rest of the grace period. Windows has no SIGTERM that Harbor handles, so
-    its task tree is always stopped with ``taskkill /T /F`` and ``grace_seconds``
+    ``grace_seconds`` pass, whichever is first. A set ``end_grace`` skips the
+    rest of the grace period. So does an interrupt of the wait, such as another
+    Ctrl+C: the group is killed and the interrupt is raised again, without
+    waiting to reap Harbor. Windows has no SIGTERM that Harbor handles, so its
+    task tree is always stopped with ``taskkill /T /F`` and ``grace_seconds``
     does not apply. ``taskkill`` gets up to ``_HARBOR_WINDOWS_TREE_KILL_SECONDS``;
     a set ``end_grace`` stops that wait early, kills ``taskkill`` and fails
     closed, because the tree was then not confirmed stopped. The error says how
@@ -4106,12 +4108,16 @@ def _terminate_harbor_process_tree(
         _signal_harbor_process_group(process, signal.SIGTERM)
         try:
             _wait_for_harbor_leader(process, grace_seconds, end_grace=end_grace)
-        finally:
-            # Always signal the original group after the grace period. The leader
-            # may already have exited while a descendant retained the output pipe.
-            # An interrupt of the wait, such as a second Ctrl+C, ends the grace
-            # period here, so Harbor does not outlive the caller.
-            _signal_harbor_process_group(process, signal.SIGKILL)
+        except BaseException:
+            # An interrupt of the wait, such as another Ctrl+C, ends the grace
+            # period, so Harbor does not outlive the caller. The interrupt is
+            # what the caller must see, not a failure to signal a dying group.
+            with suppress(OSError):
+                _signal_harbor_process_group(process, signal.SIGKILL)
+            raise
+        # Always signal the original group after the grace period. The leader
+        # may already have exited while a descendant retained the output pipe.
+        _signal_harbor_process_group(process, signal.SIGKILL)
         try:
             process.wait(timeout=_HARBOR_RUN_REAP_SECONDS)
         except subprocess.TimeoutExpired as exc:

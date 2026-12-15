@@ -363,3 +363,15 @@ def test_interrupted_cleanup_wait_still_kills_the_process_group(monkeypatch):
     finally:
         child.kill()
         child.stdout.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX only")
+def test_interrupt_is_not_replaced_by_a_failed_kill(monkeypatch):
+    def refuse(_process, value):
+        if value == signal.SIGKILL:
+            raise PermissionError("not permitted")
+
+    monkeypatch.setattr(runner, "_signal_harbor_process_group", refuse)
+    monkeypatch.setattr(runner, "_wait_for_harbor_leader", lambda *_a, **_kw: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        runner._terminate_harbor_process_tree(object(), grace_seconds=30.0)

@@ -2969,7 +2969,7 @@ def _is_operator_owned_runtime_name(name: str, *, env_mode: str = DEFAULT_ENV_MO
     return name.strip() not in McpSecurityPolicy.from_environ().allowed_secrets
 
 
-# Inspect and substitute the same tokens. A literal fallback may be empty.
+# The references a template names. A literal fallback may be empty.
 # Match expandvars' ASCII word boundary for a legacy unbraced reference.
 _RUNTIME_REFERENCE = re.compile(
     r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^${}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)\b|%([A-Za-z_][A-Za-z0-9_]*)%",
@@ -2977,10 +2977,18 @@ _RUNTIME_REFERENCE = re.compile(
 )
 
 
-def _runtime_replacement(match: re.Match[str]) -> str:
-    if match[2] is not None:
-        return os.environ.get(match[1]) or match[2]
-    return os.path.expandvars(match[0])
+def _expand_runtime_template(template: str) -> str:
+    """Replace each ``${NAME:-default}`` once and expand the text around it as ``os.path.expandvars`` does.
+
+    What a default form gives is not expanded again. The rest keeps the platform's rules, which on Windows
+    cover a name with punctuation such as ``%ProgramFiles(x86)%``, a quoted span and a doubled percent sign.
+    """
+    parts, end = [], 0
+    for match in _RUNTIME_REFERENCE.finditer(template):
+        if match[2] is not None:
+            parts += [os.path.expandvars(template[end : match.start()]), os.environ.get(match[1]) or match[2]]
+            end = match.end()
+    return "".join(parts) + os.path.expandvars(template[end:])
 
 
 def _resolve_runtime_env(
@@ -3012,7 +3020,7 @@ def _resolve_runtime_env(
                 f"harbor.runtime_env.{name} references operator-owned credential(s): " + ", ".join(owned_references)
             )
             continue
-        value = _RUNTIME_REFERENCE.sub(_runtime_replacement, template)
+        value = _expand_runtime_template(template)
         if "$" in value:
             errors.append(f"harbor.runtime_env.{name} references an unset environment variable")
         else:

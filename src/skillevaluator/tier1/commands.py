@@ -331,6 +331,7 @@ def run_validation(
     llm_verify: bool = False,
     min_score: int = QUALITY_DEFAULT_MIN_SCORE,
     quality_config: Path | None = None,
+    plugin_quality_config: Path | None = None,
     pii_waivers: Path | None = None,
     previous_version: str | None = None,
     policy: ValidationPolicy | None = None,
@@ -387,6 +388,8 @@ def run_validation(
     audience-aware author rules; finalized severities for all validators are
     applied centrally in :func:`emit_reports` via the policy.
 
+    *plugin_quality_config* is an optional rules file for the report-only quality
+    score of a plugin's own parts; any other content type refuses it.
     *pii_waivers* is an optional PII waiver file applied by the ``pii`` check.
     *skillspector_baseline* is an audited SkillSpector suppression baseline
     applied to the ``security`` check; it is never discovered from the target.
@@ -412,6 +415,7 @@ def run_validation(
             llm_verify=llm_verify,
             min_score=min_score,
             quality_config=quality_config,
+            plugin_quality_config=plugin_quality_config,
             pii_waivers=pii_waivers,
             previous_version=previous_version,
             policy=policy,
@@ -431,6 +435,8 @@ def run_validation(
         )
     if skillspector_baselines:
         raise ValueError("Scoped SkillSpector baselines require a plugin target.")
+    if plugin_quality_config is not None:
+        raise ValueError("A plugin quality config requires a plugin target.")
     enabled = _enabled_checks(checks)
     skipped = skipped_checks(skip)
     results: list[ValidationResult] = []

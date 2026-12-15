@@ -131,7 +131,8 @@ manual qualification and recovery.
    list of changes. Check each merged PR and its author against the range from
    the last published tag, including the bundle PR itself. Leave the package
    publication status and draft markers to the workflow. Validation and
-   publication read the notes from the selected commit. When the file is
+   publication check the notes from the selected commit with GitHub’s
+   Markdown renderer using the existing workflow token. When the file is
    absent the workflow uses the dated changelog.
 4. Merge the pin PR and freeze its merge SHA as the product release source.
    If candidate runtime, scanner, dependency, or reusable-workflow inputs

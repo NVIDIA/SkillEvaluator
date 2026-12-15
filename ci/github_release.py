@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.request import urlopen
 from zipfile import BadZipFile, ZipFile
@@ -406,6 +407,30 @@ def changelog_entry(version: str, source_sha: str) -> str:
     return re.split(r"^## ", changelog[title.end() :], maxsplit=1, flags=re.MULTILINE)[0].strip()
 
 
+class RenderedNotes(HTMLParser):
+    """Inspect the links GitHub will actually render, excluding code examples and comments."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.links: set[str] = set()
+        self.text: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a" and (href := dict(attrs).get("href")):
+            self.links.add(href)
+
+    def handle_data(self, data):
+        self.text.append(data)
+
+
+def render_notes(notes: str) -> RenderedNotes:
+    request = {"mode": "gfm", "context": REPOSITORY, "text": notes}
+    rendered = RenderedNotes()
+    rendered.feed(gh("api", "markdown", "--input", "-", data=json.dumps(request)))
+    rendered.close()
+    return rendered
+
+
 def release_notes(version: str, source_sha: str, assets: Path) -> str:
     changes = changelog_entry(version, source_sha)
     tag = f"v{version}"
@@ -420,10 +445,9 @@ def release_notes(version: str, source_sha: str, assets: Path) -> str:
         # The workflow owns the status line and the draft recovery marker.
         if "**Package publication:**" in notes or "<!-- skillevaluator-stage:" in notes:
             raise ValueError(f"Remove publication status and staging markers from {path}.")
-        # Compare the actual Markdown link destinations, including the repository.
-        links = set(re.findall(r"\]\((https://[^\s)]+)\)", notes))
-        links.update(re.findall(r"<(https://[^<>\s]+)>", notes))
-        links.update(line.strip() for line in notes.splitlines() if line.strip().startswith("https://"))
+        rendered = render_notes(notes)
+        links = rendered.links
+        text = "".join(rendered.text)
         downloads = {
             f"https://pypi.org/project/skillevaluator/{version}/",
             f"{GITHUB}/releases/download/{tag}/skillevaluator-ci-{version}.zip",
@@ -434,7 +458,7 @@ def release_notes(version: str, source_sha: str, assets: Path) -> str:
                 {f"{GITHUB}/blob/{suffix}", f"{GITHUB_RAW}/{suffix}", f"{GITHUB_RAW}/refs/tags/{suffix}"}
             ):
                 raise ValueError(f"{path} must link to the official tagged {name}.")
-        if f"SkillEvaluator {tag}" not in notes or manifest["image"] not in notes or not downloads <= links:
+        if f"SkillEvaluator {tag}" not in text or manifest["image"] not in text or not downloads <= links:
             raise ValueError(f"{path} must reference this release, its package, CI bundle and verified image.")
         return f"{notes}\n\n{PENDING}\n"
 

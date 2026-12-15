@@ -144,6 +144,7 @@ def test_validate_checks_release_metadata_with_the_current_workflow_from_the_rev
     steps = job["steps"]
     metadata = [i for i, step in enumerate(steps) if "github_release.py verify-release-metadata" in step.get("run", "")]
     assert len(metadata) == 1
+    assert steps[metadata[0]]["env"]["GH_TOKEN"] == "${{ github.token }}"
     (metadata_index,) = metadata
     assert "../release-control/ci/github_release.py" in steps[metadata_index]["run"]
     assert job["defaults"]["run"]["working-directory"] == "source"
@@ -271,6 +272,19 @@ def test_reviewed_notes_come_from_source_and_keep_publication_status_separate(re
         f"[GitHub]({bundle}/skill-checks.yml)\n[GitLab]({bundle}/gitlab-skill-checks.yml)\n{image}\n"
         "## New Contributors\n\n- @contributor\n\n## What's Changed\n\n<details>Changes</details>"
     )
+
+    def render(*args, data):
+        from markdown_it import MarkdownIt
+
+        assert args == ("api", "markdown", "--input", "-")
+        request = json.loads(data)
+        assert request["mode"] == "gfm" and request["context"] == release.REPOSITORY
+        # CommonMark supports angle links. Model GitHub's bare URL for the standalone example.
+        text = request["text"].replace(f"\n{pypi}\n", f"\n<{pypi}>\n")
+        return MarkdownIt().render(text)
+
+    pypi = f"https://pypi.org/project/skillevaluator/{VERSION}/"
+    monkeypatch.setattr(release, "gh", render)
     path.write_text(notes, encoding="utf-8")
     source = commit()
     path.write_text("Uncommitted edit", encoding="utf-8")
@@ -282,13 +296,16 @@ def test_reviewed_notes_come_from_source_and_keep_publication_status_separate(re
     assert release.release_notes(VERSION, commit(), tmp_path).startswith(raw)
 
     qualified = raw.replace(release.GITHUB_RAW, f"{release.GITHUB_RAW}/refs/tags")
-    pypi = f"https://pypi.org/project/skillevaluator/{VERSION}/"
     standalone = notes.replace(f"[PyPI]({pypi})", pypi)
     for valid in (qualified, standalone, notes.replace(f"[PyPI]({pypi})", f"<{pypi}>")):
         path.write_text(valid, encoding="utf-8")
         assert release.release_notes(VERSION, commit(), tmp_path).startswith(valid)
 
     for wrong in (
+        standalone.replace(pypi, f"```text\n{pypi}\n```"),
+        standalone.replace(pypi, f"<!-- <{pypi}> -->"),
+        standalone.replace(pypi, f"`[PyPI]({pypi})`"),
+        notes.replace(image, f"<!-- {image} -->"),
         qualified.replace("refs/tags/", "refs/heads/"),
         standalone.replace(pypi, f"{pypi}other/"),
         notes.replace(f"[PyPI]({pypi})", f"[{pypi}](https://example.com/)"),

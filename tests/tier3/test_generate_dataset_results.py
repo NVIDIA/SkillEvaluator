@@ -1049,3 +1049,17 @@ def test_llm_full_generation_skips_fenced_dataset_with_colliding_ids(tmp_path, m
     )
 
     assert [case["id"] for case in generated] == ["case-0", "case-1", "case-2", "case-3"]
+
+
+@pytest.mark.parametrize("rejected_id", ["case-0", "CASE-0", "case-1.", "con"])
+def test_llm_full_generation_rejects_a_single_dataset_with_colliding_ids(tmp_path, monkeypatch, rejected_id):
+    cases = [{**_REPLY_CASE, "id": f"case-{number}"} for number in range(4)]
+    cases[1]["id"] = rejected_id
+    _fake_llm_reply(monkeypatch, f"```json\n{json.dumps(cases)}\n```")
+    skill_path = tmp_path / "my-skill"
+    skill_path.mkdir()
+    (skill_path / "SKILL.md").write_text("---\nname: my-skill\ndescription: Does useful work\n---\n", encoding="utf-8")
+    skill = generate_dataset._parse_skill(skill_path)
+
+    with pytest.raises(DatasetGenerationError):
+        asyncio.run(generate_dataset._generate_with_llm(skill, full=True, fallback_to_template=False))

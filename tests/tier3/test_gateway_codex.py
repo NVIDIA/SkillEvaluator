@@ -156,6 +156,34 @@ def test_selected_codex_launcher_preserves_provider_model_contract(
     assert launch_env.get("OPENAI_BASE_URL") == base_url
 
 
+@pytest.mark.parametrize(
+    ("effort", "model", "expected"),
+    [
+        ("", "gpt-5.4-mini", "high"),
+        ("low", "gpt-6", "low"),
+        (" MeDium ", "azure/openai/gpt-5.4-mini", "medium"),
+        ("high", "gpt-5", "high"),
+        ("medium", "gpt-4.1", None),
+        ("medium", "eval-prod", "medium"),
+    ],
+)
+def test_codex_effort_override(monkeypatch, tmp_path, effort, model, expected) -> None:
+    from harbor.cli.utils import parse_kwargs
+
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "eval-prod")
+    monkeypatch.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-5-mini")
+    monkeypatch.setenv("SKILL_EVAL_CODEX_REASONING_EFFORT", effort)
+    command = runner.build_harbor_run_command(
+        dataset_path="/tmp/dataset", agent="codex", job_name="effort", model=model, env_mode="docker"
+    )
+    kwargs = parse_kwargs([command[i + 1] for i, arg in enumerate(command) if arg == "--ak"])
+    assert kwargs.get("reasoning_effort") == expected
+    if expected:
+        agent = local_agents.SkillEvaluatorGatewayCodex(logs_dir=tmp_path, model_name=model, **kwargs)
+        assert f"-c model_reasoning_effort={expected}" in agent.build_cli_flags()
+
+
 @pytest.mark.parametrize("model", ["azure/openai/gpt-5.6-sol", "gpt-5.6-sol"])
 def test_gateway_codex_preserves_model_and_prompt(monkeypatch, tmp_path, model):
     commands = []

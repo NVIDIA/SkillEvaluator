@@ -750,11 +750,43 @@ def test_public_tree_has_no_legacy_root_version_module() -> None:
     assert not (REPO_ROOT / "version.py").exists()
 
 
+def _personal_staging_reference(path: Path, line: str) -> bool:
+    handle = "@chris" + "knvidia"
+    if handle not in line.casefold():
+        return False
+    # A credited PR author in a versioned release is not a staging assignment.
+    # Only the author position is exempt. Keep checking the title and the rest of the file.
+    if re.fullmatch(r"docs/releases/v[0-9]+\.[0-9]+\.[0-9]+\.md", path.as_posix()):
+        credit = re.fullmatch(
+            rf"- (.+) by {re.escape(handle)} in \[#([1-9][0-9]*)\]\(https://github\.com/NVIDIA/SkillEvaluator/pull/\2\)",
+            line,
+        )
+        if credit and handle not in credit[1].casefold():
+            return False
+    return True
+
+
+def test_release_credits_preserve_the_staging_ownership_check() -> None:
+    path = Path("docs/releases/v1.5.0.md")
+    handle = "@chris" + "knvidia"
+    credit = f"- Improve reports by {handle} in [#123](https://github.com/NVIDIA/SkillEvaluator/pull/123)"
+    assert not _personal_staging_reference(path, credit)
+    assert _personal_staging_reference(Path("README.md"), credit)
+    assert _personal_staging_reference(path, credit.replace("pull/123", "pull/124"))
+    assert _personal_staging_reference(path, credit.replace("NVIDIA", "fork"))
+    assert _personal_staging_reference(path, credit.replace("Improve reports", f"Assign staging to {handle}"))
+    assert _personal_staging_reference(path, f"Stage with {handle.upper()}.")
+
+
 def test_public_docs_have_no_personal_staging_ownership() -> None:
     source_files = set(_public_source_files(REPO_ROOT)) - {REPO_ROOT / ".github" / "CODEOWNERS"}
-    source_text = "\n".join(path.read_text(encoding="utf-8") for path in source_files)
+    for path in sorted(source_files):
+        relative = path.relative_to(REPO_ROOT)
+        text = path.read_text(encoding="utf-8")
+        if ("@chris" + "knvidia") in text.casefold():
+            for number, line in enumerate(text.splitlines(), 1):
+                assert not _personal_staging_reference(relative, line), f"{relative}:{number}"
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert ("@chris" + "knvidia") not in source_text
     assert ("MAINTAINERS" + ".md") not in readme
     assert ("[CODE" + "OWNERS]") not in readme
 

@@ -45,20 +45,13 @@ class HarnessValidator(ValidatorBase):
         except OSError:
             # Unreadable existing targets still need coverage diagnostics.
             pass
-        # A missing input or empty profile selection performs no evaluation.
+        # A missing input performs no evaluation.
         # lstat preserves existing dangling references for bounded assessment.
         manifest = skill_path.absolute() if skill_path.name.casefold() == "skill.md" and skill_path.is_file() else None
         target = manifest.parent if manifest is not None else skill_path
-        block = (
-            evaluate_target(target, profiles, self.config, skill_manifest=manifest)
-            if profiles and not missing_target
-            else {}
-        )
+        block = {} if missing_target else evaluate_target(target, profiles, self.config, skill_manifest=manifest)
         if not block:
-            result.metadata.update(
-                skipped=True,
-                skip_reason="No supported skills or plugins found" if profiles else "No harness profiles found",
-            )
+            result.metadata.update(skipped=True, skip_reason="No supported skills or plugins found")
         for source, rows in block.items():
             for row in rows:
                 for finding in row["findings"]:

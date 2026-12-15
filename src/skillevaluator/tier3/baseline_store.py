@@ -34,6 +34,8 @@ _NON_COMPARISON_FIELDS = frozenset(
         "tolerate_baseline_timeouts",
         "case_selection",
         "max_cases",
+        # Gym's own rollout reward. SkillEvaluator scores come from the verifier files either way.
+        "reward_key",
     }
 )
 _ARM_TASK_NAME_SUFFIX = re.compile(r"(?m)^(\s*name\s*=\s*['\"][^'\"\r\n]*)-(?:with|without)-skill(['\"]\s*(?:#.*)?)$")
@@ -233,6 +235,18 @@ def comparison_mismatches(current: dict[str, Any], source: dict[str, Any]) -> li
     current_config, source_config = current["config"], source["config"]
     for agent, model in current_config.get("agents", {}).items():
         old = source_config.get("agents", {}).get(agent)
+        if (
+            isinstance(old, dict)
+            and isinstance(model, dict)
+            and ("reasoning_effort" in old) != ("reasoning_effort" in model)
+            # Older Codex runs without this field could not opt into low or medium effort.
+            and not (
+                agent == "codex" and (old.get("reasoning_effort") or model.get("reasoning_effort")) in ("low", "medium")
+            )
+        ):
+            old, model = (
+                {key: value for key, value in entry.items() if key != "reasoning_effort"} for entry in (old, model)
+            )
         if old != model:
             reasons.append(f"model changed for {agent}: {old} -> {model}")
     added = sorted(set(current.get("expected_case_ids", [])) - set(source.get("expected_case_ids", [])))

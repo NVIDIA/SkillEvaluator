@@ -75,6 +75,7 @@ def test_benchmark_lists_gate_before_findings(with_findings: bool) -> None:
 
     assert blocking.startswith(f"- **GATE** QUALITY: {_GATE_MESSAGE}\n")
     assert blocking.count(_GATE_MESSAGE) == 1
+    assert "more not listed" not in blocking
     if with_findings:
         assert blocking.index(_GATE_MESSAGE) < blocking.index("Advisory quality observation")
 
@@ -88,7 +89,8 @@ def test_benchmark_prioritizes_gates_within_blocking_findings_limit() -> None:
     output = BenchmarkReporter(include_timestamp=False, max_findings_shown=2).render(result)
     blocking = _blocking_section(output)
 
-    assert len([line for line in blocking.splitlines() if line.startswith("- ")]) == 2
+    bullets = [line for line in blocking.splitlines() if line.startswith("- ")]
+    assert bullets[2:] == ["- 2 more not listed: 1 gate failure(s), 1 finding(s)."]
     assert _GATE_MESSAGE in blocking
     assert "Second required quality check failed" in blocking
     assert "Third required quality check failed" not in blocking
@@ -106,9 +108,27 @@ def test_benchmark_shares_limit_between_gates_and_findings() -> None:
     )
     blocking = _blocking_section(output)
 
-    assert len([line for line in blocking.splitlines() if line.startswith("- ")]) == 2
+    bullets = [line for line in blocking.splitlines() if line.startswith("- ")]
+    assert bullets[2:] == ["- 1 more not listed: 0 gate failure(s), 1 finding(s)."]
     assert blocking.index(_GATE_MESSAGE) < blocking.index("Critical quality finding")
     assert "High quality finding" not in blocking
+
+
+def test_benchmark_counts_gate_lines_and_findings_past_the_limit() -> None:
+    """Six dead links fill the five lines; the summary still names the hidden HIGH finding."""
+    hygiene = ValidationResult(validator_name="Code Integrity & Hygiene")
+    for name in ("one", "two", "three", "four", "five", "six"):
+        hygiene.fail_gate(f"Dead link in SKILL.md: docs/{name}.md")
+    pii = ValidationResult(validator_name="PII")
+    _add_finding(pii, Severity.HIGH, "Social Security Number")
+
+    blocking = _blocking_section(BenchmarkReporter(include_timestamp=False).render_all([hygiene, pii]))
+    bullets = [line for line in blocking.splitlines() if line.startswith("- ")]
+
+    assert all(line.startswith("- **GATE** Code Integrity") for line in bullets[:5])
+    assert "docs/six.md" not in blocking
+    assert "Social Security Number" not in blocking
+    assert bullets[5:] == ["- 2 more not listed: 1 gate failure(s), 1 finding(s)."]
 
 
 @pytest.mark.parametrize(

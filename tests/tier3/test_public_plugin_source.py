@@ -13,8 +13,17 @@ from test_public_plugin_workflow import _default_results_location, _plugin, eval
 from skillevaluator.evaluation import EvaluationOptions, EvaluationService
 
 
-@pytest.mark.parametrize("absolute", [False, True], ids=["sibling", "absolute"])
-def test_workspace_includes_keep_authored_source_context(tmp_path, monkeypatch, absolute):
+@pytest.mark.parametrize(
+    "include",
+    ["helper", "../helper", "~/helper", None],
+    ids=[
+        "sibling",
+        "explicit-sibling",
+        "tilde",
+        "absolute",
+    ],
+)
+def test_workspace_includes_keep_authored_source_context(tmp_path, monkeypatch, include):
     import yaml
 
     from skillevaluator.tier3.evals_config import load_evals_config
@@ -22,6 +31,8 @@ def test_workspace_includes_keep_authored_source_context(tmp_path, monkeypatch, 
 
     root = _plugin(tmp_path / "plugin")
     helper = tmp_path / "helper"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     helper.mkdir()
     (helper / "SKILL.md").write_text(
         "---\nname: helper\ndescription: Separate helper.\n---\nHelper body.\n", encoding="utf-8"
@@ -31,7 +42,7 @@ def test_workspace_includes_keep_authored_source_context(tmp_path, monkeypatch, 
         yaml.safe_dump(
             {
                 "schema_version": 1,
-                "skill_workspace": {"mode": "group", "include": [str(helper) if absolute else "helper"]},
+                "skill_workspace": {"mode": "group", "include": [include or str(helper)]},
             }
         ),
         encoding="utf-8",

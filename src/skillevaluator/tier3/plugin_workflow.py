@@ -165,6 +165,7 @@ def evaluate_plugin(
     from skillevaluator.provider_config import resolve_llm_provider
     from skillevaluator.tier3.commands import parse_agents, resolve_agents, validate_agents
     from skillevaluator.tier3.dataset_utils import DATASET_EXTENSIONS
+    from skillevaluator.tier3.evals_config import workspace_include_path
     from skillevaluator.tier3.nemo_gym.backend import HARBOR_BACKEND, normalize_backend
     from skillevaluator.tier3.plugin_comparisons import ComparisonOptions
     from skillevaluator.tier3.plugin_evidence import EvidenceOptions, RuntimeEvidenceObserver, probe_targets
@@ -301,13 +302,11 @@ def evaluate_plugin(
             return RuntimeEvidenceObserver(prepared_package, wrapper, hooks, evidence_options)
 
     # The engine resolves relative paths against the skill it runs, which is the temporary wrapper.
-    # Resolve them against the authored source first: ``include`` and ``decoy_manifest`` from the
-    # source's real parent directory, ``price_file`` from the source directory, as the engine does
-    # from a skill's resolved path (a lexical parent of ``.`` or a link would be wrong).
+    # Apply the same path rules as a skill using the authored source.
     source_root = inventory.root.resolve()
     workspace_config = config.get("skill_workspace", {})
     if include := workspace_config.get("include"):
-        workspace_config["include"] = [str(source_root.parent / Path(path).expanduser()) for path in include]
+        workspace_config["include"] = [str(workspace_include_path(source_root, path)) for path in include]
     if manifest := workspace_config.get("decoy_manifest"):
         workspace_config["decoy_manifest"] = str(source_root.parent / Path(manifest).expanduser())
     harbor_config = config.get("harbor", {})

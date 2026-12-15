@@ -1049,6 +1049,7 @@ def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
 
     ``expected_skill`` decides whether a case is positive, so a number, list or
     whitespace-only value would be scored as a case it was never meant to be.
+    ``should_trigger`` overrides it, and a string such as ``"false"`` is truthy.
     ``expected_behavior`` and ``assertions`` are judged item by item, so a
     string would be judged character by character. An omitted field, ``null``,
     an empty ``expected_skill`` (a negative case) and an empty list (a case
@@ -1069,6 +1070,9 @@ def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
         )
     elif expected_skill and not expected_skill.strip():
         errors.append("expected_skill contains only whitespace. Name the skill, or use null for a negative case.")
+    should_trigger = entry.get("should_trigger")
+    if should_trigger is not None and not isinstance(should_trigger, bool):
+        errors.append(f"should_trigger must be true or false, got {type(should_trigger).__name__}.")
 
     for field_name in ("assertions", "expected_behavior"):
         value = entry.get(field_name)

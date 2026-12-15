@@ -26,6 +26,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
   in one error, as `skillevaluator tier3` already does, instead of only the
   first.
+- `skillevaluator tier3 validate`, and Tier 3 evaluation before the run,
+  report a `should_trigger` that is not `true` or `false`, such as the string
+  `"false"` from quoted YAML, as an error. Such a value used to be accepted and
+  scored as a positive case, so the dataset summary counted no negative cases.
 
 ## 1.5.0 - 2026-12-15
 

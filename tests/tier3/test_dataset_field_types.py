@@ -60,6 +60,18 @@ def test_validate_rejects_an_expected_skill_that_is_not_a_string_or_null(
 
 
 @SHAPES
+@pytest.mark.parametrize(
+    ("value", "type_name"), [("false", "str"), ("true", "str"), (0, "int"), (1, "int"), (["no"], "list")]
+)
+def test_validate_rejects_a_should_trigger_that_is_not_a_boolean(
+    tmp_path: Path, shape: str, value: object, type_name: str
+) -> None:
+    errors = _errors(_write_skill(tmp_path, shape, expected_skill=None, should_trigger=value))
+
+    assert errors == [f"should_trigger must be true or false, got {type_name}."]
+
+
+@SHAPES
 @pytest.mark.parametrize("value", ["  ", "\t\n"])
 def test_validate_rejects_a_whitespace_only_expected_skill(tmp_path: Path, shape: str, value: str) -> None:
     errors = _errors(_write_skill(tmp_path, shape, expected_skill=value))
@@ -116,6 +128,9 @@ def test_validate_rejects_behaviors_that_are_not_a_list_of_strings(
         {},
         {"expected_skill": None},
         {"expected_skill": ""},
+        {"should_trigger": False},
+        {"should_trigger": True, "expected_skill": "summarizer"},
+        {"should_trigger": None},
         {"expected_behavior": []},
         {"assertions": []},
         {"assertions": None, "expected_behavior": None},

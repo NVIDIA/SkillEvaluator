@@ -45,12 +45,35 @@ All notable changes to SkillEvaluator are documented in this file.
   to use the verifier's overall score as the rollout reward for generated Tier 3
   tasks. The pinned worker keeps the existing dataset format by default.
 
+- `doctor --skill PATH --verify-setup` and `tier3 doctor` can check the first
+  selected task's setup in Harbor Docker without a model or grading.
+  [Docker setup check](docs/agents-and-sandboxes.mdx#verify-skill-setup)
+
 ### Fixed
 
 - Tier 3 accepts a custom Dockerfile that declares `ARG` instructions before
   its first `FROM`, as Docker allows. `tier3 validate` reported that the
   Dockerfile must start with a FROM instruction, generated tasks dropped it for
   the default image, and native Harbor tasks failed to stage.
+- `harness-check` and `validate` report a custom harness profile they cannot
+  read (`--harness-profiles`) as a usage error (exit 2) before anything runs,
+  naming the file and the problem, and `validate` leaves no report folder
+  behind. That covers invalid YAML, a missing `harness` name, a rule without a
+  text `id`, `when` or `message` or a known `effect`, a rule that reads an
+  unknown fact or compares unlike values, a `listing` or `config_defaults`
+  limit that is not a plain number (a quoted, empty or decimal value such as
+  `8000.0` is refused where a whole number is expected), a `listing` fact name
+  such as `size_fact` that is unknown or of the wrong kind, `roots` that are
+  not lists of text, an unknown plugin component outcome and a folder with no
+  profile files. Most of these ended in a traceback. A rule without an
+  `effect`, a `when` written as a list and an unknown `size_fact` or
+  `chars_fact` passed silently. Rules are checked without a target, so
+  `validate` refuses the profile even when the harness check is not run
+  (`--skip harness`, or `--checks` without it). A rule such as
+  `3 < trigger_end` no longer fails on a skill where the fact has no value: it
+  does not fire. Its negation, `not 3 < trigger_end`, does fire there, and so
+  does a plugin rule such as `'x' not in skill_namespace` on a plugin where
+  that fact has no value.
 - Terminate the entire scanner process group or Windows process tree when
   `ExternalTool.run` times out or is interrupted (`KeyboardInterrupt`,
   `SIGTERM`, or `SIGHUP`), preventing descendant processes from remaining
@@ -68,6 +91,9 @@ All notable changes to SkillEvaluator are documented in this file.
   feed could start a line of its own. Inside
   `validate` the panel names `--verbose` for details, because `validate` has
   no `-v`.
+- Group workspaces resolve `../name` to a sibling skill
+  when the documented parent-relative path is absent, and a warning names
+  the resolved folder. [Run policy](docs/eval-datasets.mdx)
 - The verdict panel under the compact view names a blocking Tier 3 run
   stored as passed. With `--block-on-agent-eval`, a run with verdict FAIL or
   NEUTRAL read `Changes required: validation failed`, and an inconclusive run
@@ -78,6 +104,12 @@ All notable changes to SkillEvaluator are documented in this file.
   run whose execution failed does. With a failure in another tier as well,
   the headline counts both, for example `Tier 1: 1 failed · Tier 3: 1 failed`
   in place of `SCHEMA failed in Tier 1`.
+- Docker setup adds a pip launcher to a newly selected Python virtual
+  environment under the user's home when it would otherwise use system pip.
+  It installs pip from bundled wheels if the environment needs the module.
+  A repair that cannot run leaves the setup passing, and bare `pip` then
+  still installs outside the environment.
+  [Docker setup](docs/agents-and-sandboxes.mdx)
 - The JUnit report lists an advisory Tier 3 run that did not complete (its
   budget left planned attempts not run, or the skill never activated) as a
   skipped test case with the reason, as it does an advisory scanner that did
@@ -102,6 +134,16 @@ All notable changes to SkillEvaluator are documented in this file.
   a baseline stored by an earlier release to compare its tokens like for like.
 - Docker runtime preflight reports missing agent output without assuming that
   Docker file sharing failed. Real agent checks still require usable output.
+- A Docker image build failure in the runtime preflight is reported as a short
+  cause: a failed Dockerfile step with its exit code, a pip or APT download
+  failure, a Dockerfile syntax error, a base image that could not be pulled,
+  a registry that could not be reached, or a lost engine connection. It showed
+  the start of the Compose log, which ended before the failing step.
+- Generated default Docker images allow 120 seconds for a pip socket read
+  during dependency installation. This helps on slow networks and leaves
+  pip settings in custom Dockerfiles and running containers unchanged. The
+  new option changes the generated Dockerfile, so these images and the shared
+  base image rebuild their dependency layer once after the upgrade.
 - `harness-check` and the Tier 1 `harness` check no longer stop with a
   `PermissionError` traceback when a `SKILL.md` cannot be opened, for example a
   file without read permission. The other skills are still checked. The skill

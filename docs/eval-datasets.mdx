@@ -177,6 +177,11 @@ case, as `null` does. Without the check, a nonzero number or a non-empty list
 in `expected_skill` fails late with a `TypeError` while tasks are generated, and
 a whitespace-only name is scored as a positive case that never matches.
 
+`prompt` (legacy `question`) must be a non-empty string. The same checks, and
+`tier3 accept-traces` before it writes the dataset, report an empty,
+whitespace-only or non-string value as an error, because the agent would
+receive no task.
+
 Use JSON `null` when no script is expected. Case-insensitive whole-value
 placeholders such as `"None"`, `"null"`, `"N/A"`, `"-"`, empty strings, and
 whitespace-only values are treated as `null`; exact matching keeps real script
@@ -309,8 +314,9 @@ surrounding spaces.
 }
 ```
 
-Without at least one such case among the cases the run will use (the first `--max-cases` or
-`harbor.max_cases` cases, when either is set), `--lift-mode integration` is refused and `both`
+Without at least one such case among the cases the run will use (`--case` or `harbor.cases`,
+the failed cases from `--rerun-failed`, or the first `--max-cases` or `harbor.max_cases` cases,
+when one of those selectors is set), `--lift-mode integration` is refused and `both`
 and `ladder` fall back to effectiveness (see
 [Dataset readiness](/skills/skillevaluator/bundle-evaluation#dataset-readiness)).
 One case is enough to start the run, but the integration verdict of a `ladder` run
@@ -427,6 +433,7 @@ matching retained results to refine existing cases.
 | --- | --- |
 | `--full` | Generate the full bucket set instead of one. LLM mode targets four cases; `--no-llm` template mode emits three cases unless `EVAL.md` includes a negative prompt. |
 | `--no-llm` | Use local templates only — no API key required. |
+| `--require-llm` | Exit `1` without writing a dataset when LLM generation or refinement would fall back to templates. |
 | `--dry-run` | Preview without writing. |
 | `--force` | Overwrite existing `evals/evals.json`. |
 | `--prompt PATH` | Use a developer guidance file instead of auto-detected `evals/EVAL.md`. |
@@ -441,6 +448,50 @@ guidance, matching retained traces, or explicit `--grounding skill`. Missing
 automatic grounding fails before provider access, trajectory collection, or
 writing a dataset. Exact defaults are in the
 [CLI Reference](/skills/skillevaluator/cli-reference#create-eval-dataset).
+
+The fallback still exits `0`, so a script has to read `generation.mode` to notice
+it. To make an unattended run fail instead, pass `--require-llm`:
+
+```bash title="Fail instead of writing template cases"
+skillevaluator create-eval-dataset ./my-skill --full --prompt eval-guidance.md --require-llm
+```
+
+If the provider is not configured, the request fails, or the reply cannot be
+used, the command exits `1` with the reason the fallback would have recorded.
+It writes no dataset, and an existing `evals/evals.json` is left as it was. The
+same applies to LLM refinement (`--refine` or trace grounding). A refinement
+reply that returns only some of the cases is still used: the cases it left out
+get template-based updates and `review.status: needs_review`, as they do
+without the flag. A returned case with no prompt or no refined expectation
+counts as left out. A refined expectation is an assertion or an expected
+outcome that the case did not already have, so a case returned as it was given
+counts as left out too, whether an author wrote it or the command generated it
+as a starter case. A placeholder such as `"N/A"`, which loading a dataset
+drops from the assertions, is not a refined expectation and is not saved, as
+an assertion or as the expected outcome. Neither is text with nothing visible
+in it, such as a no-break space. An assertion that restates an existing one
+with different capitals or punctuation does count as new. A reply's
+expected outcome counts only when the saved case keeps it. A case keeps an
+authored expected outcome, and without one it takes the agent's final message
+from its trajectory when there is one, so in both cases it needs a new usable
+assertion. So does a case whose proposed outcome automatic trace grounding
+leaves empty because it describes skill use. When the reply is well formed
+but no returned case adds a refined
+expectation, the reason says that the reply added no new expectation instead
+of reporting an invalid response. A trajectory with no agent action is
+refined as it is without the flag; one whose steps cannot be read, such as a
+step that is not an object, also ends the run with exit `1`. With the flag,
+an authored case that the command loads and
+refines keeps its prompt and routing fields (`expected_skill`,
+`expected_script`, `should_trigger`, `acceptable_skills` and its legacy
+alias `acceptable_alternates`). Without the flag, `--grounding trace`
+can still rewrite them, except that it never writes `should_trigger`. The
+command keeps results from trajectory collection that finished before the
+failure.
+`--require-llm` cannot be combined with
+`--no-llm`; that is a usage error and exits `2`. From Python, set
+`require_llm=True` on `DatasetOptions`; the failure is raised as
+`DatasetGenerationError`.
 
 You don't have to generate a dataset up front at all: `validate PATH`,
 `tier3 PATH`, or `tier3 evaluate PATH --autopilot` creates exactly
@@ -550,6 +601,47 @@ supported negative heading (see below).
 | Contextual | The task appears inside a realistic project scenario. |
 | Negative | A request that should not activate the skill. |
 
+### SKILL.md prompt budget
+
+LLM generation includes a verbatim `SKILL.md` section in its prompt. The
+budget caps that section and nothing else. By default, the section contains
+the first 4,000 characters of the file, including frontmatter. The prompt also
+includes the parsed skill name and description separately, in full, whatever
+the budget. With the default budget, later sections such as examples, edge
+cases or "when not to use" may be outside the excerpt.
+[Tier 1](/skills/skillevaluator/tier1-reference) recommends keeping `SKILL.md`
+within about 5,000 tokens, roughly 20,000 characters, so a skill near that
+size is cut to about its first fifth by default.
+
+When the file is cut, `create-eval-dataset` prints one line with both counts:
+
+```text
+  Note: Generation uses the first 4,000 of 18,240 characters of SKILL.md; set SKILL_EVAL_DATASET_SKILL_MD_BUDGET to change the limit.
+```
+
+The dataset's `generation` record keeps the same counts as
+`skill_md_truncated: {"chars_used": 4000, "chars_total": 18240}`. Autopilot
+prints the line on standard error with its other `Autopilot:` messages and
+writes the same record. The line appears once per run, not once per case.
+Nothing is printed or recorded when the whole file fits, or with `--no-llm` or
+no configured provider, because template cases do not use the prompt. If the
+request fails and generation falls back to templates, the record leaves
+`skill_md_truncated` out. Trajectory refinement does not send `SKILL.md`, so
+the budget does not apply to it.
+
+Set `SKILL_EVAL_DATASET_SKILL_MD_BUDGET` to put more or less of the file in
+that section:
+
+```bash title="Send up to 20,000 characters of SKILL.md"
+SKILL_EVAL_DATASET_SKILL_MD_BUDGET=20000 skillevaluator create-eval-dataset ./my-skill --full --grounding skill
+```
+
+The value is a whole number of characters from `1` to `1000000`. It counts
+Unicode characters, not bytes or tokens. An empty value counts as unset. Any
+other value, such as `20k`, `1.5` or `0`, stops LLM generation with an error
+instead of using the default. A larger budget sends more prompt tokens to the
+provider.
+
 ### Guide generation with EVAL.md
 
 Place an `EVAL.md` in `evals/` and the generator picks it up automatically.
@@ -658,7 +750,8 @@ grading:
 | `harbor.stop_on_pass` | boolean | Stop a case's remaining attempts after the first pass. Requires `n_attempts` > 1. |
 | `harbor.n_concurrent` | integer ≥ 1 | Concurrent trials. |
 | `harbor.max_agents` | integer ≥ 1 | Cap on how many agents run side by side. Every selected agent is still evaluated; the cap only makes the rest wait for a slot. Default: all selected agents at once. |
-| `harbor.max_cases` | integer ≥ 1 | Run only the first N cases in staged order (eval dataset order, or task-directory name order for native Harbor tasks). Unset runs every case. A run that skips cases is not publication evidence. The `--max-cases` CLI flag overrides this value. |
+| `harbor.max_cases` | integer ≥ 1 | Run only the first N cases in staged order (eval dataset order, or task-directory name order for native Harbor tasks). Unset runs every case. A run that skips cases is not publication evidence. Any of `--max-cases`, `--case`, or `--rerun-failed` overrides this value. Mutually exclusive with `harbor.cases`. |
+| `harbor.cases` | list of strings or integers | Run only case ids matching these patterns (exact ids or shell-style globs such as `api-*`), in dataset order. An unknown pattern stops the run and lists the known ids. A run that skips cases is not publication evidence. Any of `--case`, `--rerun-failed`, or `--max-cases` overrides this value. Mutually exclusive with `harbor.max_cases`. Harbor backend only. For a plugin bundle, case ids are the ids the wrapper stages and the reports show: `{member}-{id}` for a member dataset case and `case-NNN` for a case without an id. |
 | `harbor.max_agent_tokens` | integer ≥ 0 | Maximum observed agent-model tokens across the run. |
 | `harbor.max_judge_calls` | integer ≥ 0 | Maximum recorded non-salvage judge attempts; excludes transport retries and RAGAS-internal requests. |
 | `harbor.max_attempts_total` | integer ≥ 0 | Maximum logical Harbor attempts admitted across agents and arms, including private comparison arms. |
@@ -670,11 +763,11 @@ grading:
 | `harbor.trial_retries` | integer 0–5 | Bundle runs only. Runs the whole evaluation again, every arm included, up to this many times, only when every trial of every arm failed because an agent's setup could not reach the network; any other failure is never retried. Default: `0`. `--trial-retries` on `tier3 evaluate-plugin` and `validate` overrides this value. A run that can retry says so before the first agent starts and names the option or the config as the source (see [How agents load the bundle](/skills/skillevaluator/bundle-evaluation#how-agents-load-the-bundle)). |
 | `harbor.agent_workdir` | string | Working directory for the agent inside the container. |
 | `harbor.resources` | `cpus`, `memory_mb`, `storage_mb` | Per-container resource requests. |
-| `harbor.runtime_env` | list or mapping | Non-credential task values passed into the container. Prefer a list of plain names — each expands to `${NAME}` from your shell; a mapping sets explicit templates. Entries that name or reference operator-owned credentials (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`, base-URL variables, AWS credential variables) fail with a hard error. Alias: `passthrough_env`. |
+| `harbor.runtime_env` | list or mapping | Non-credential task values passed into the container. Prefer a list of plain names — each expands to `${NAME}` from your shell; a mapping sets explicit templates. Use `${NAME:-default}` for a literal fallback when the value is missing or empty. `${NAME:-}` permits an empty value. A default is plain text without `$`, `{` or `}`, and an entry with a credential name takes no default. Expansion runs once, without shell evaluation. Entries that name or reference operator-owned credentials (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`, base-URL variables, AWS credential variables) fail with a hard error. Alias: `passthrough_env`. |
 | `harbor.pre_agent_setup` | string or list | Shell commands run in the container before the agent starts. This skill-owned code is allowed only for with-skill-only runs (`--skip-baseline`); paired runs reject it so setup cannot distinguish or alter the baseline arm. Alias: `setup_commands`. Both spellings normalize to the same policy. |
 | `harbor.agents.<name>.model` | string | Per-agent model override; whitespace is trimmed. `claude` is accepted as an alias of `claude-code`, but configuring both spellings in one config is an error. |
 | `skill_workspace.mode` | `isolated`, `group` | Whether sibling skills are visible — see [Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes). |
-| `skill_workspace.include` | list of paths | Extra skills staged into a `group` workspace. |
+| `skill_workspace.include` | list of paths | Extra skills staged into a `group` workspace. Paths resolve from the target skill’s parent. If `../name` is missing there, it can also select a single sibling skill named `name`; a warning names the resolved folder. Write `name` to select the sibling directly. |
 | `skill_workspace.decoy_manifest` | path | Optional frozen selection from `tier3 select-decoys`; requires `group` mode. Relative paths resolve against the target skill's parent directory, as with `include`. Selected runtime-content hashes are checked before evaluation; evaluator-only files do not affect them. See [Workspace modes](/skills/skillevaluator/agents-and-sandboxes#select-a-reproducible-decoy-set). |
 | `grading.mode` | `default`, `default_plus_custom`, `custom_only` | Grading pipeline — see [Custom Graders & Tasks](/skills/skillevaluator/custom-graders). Legacy spellings `aces_default` and `aces_plus_custom` are accepted and normalized to `default` and `default_plus_custom`. |
 | `plugin.load` | `wrapper`, `native`, `auto` | Bundle runs only. How the with-bundle arm receives the bundle: the generated wrapper skill, each agent harness's own loader (refused before any trial for an agent or environment that cannot load natively), or native loading where supported and the wrapper otherwise. Default: `wrapper`. `--plugin-load` on `tier3 evaluate-plugin` and `validate` overrides this value. A mode other than `wrapper` is announced before the first agent starts, with the option or the config as its source. See [How agents load the bundle](/skills/skillevaluator/bundle-evaluation#how-agents-load-the-bundle). |

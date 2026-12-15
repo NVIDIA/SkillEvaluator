@@ -857,7 +857,12 @@ class LLMClient:
             client_kwargs["timeout"] = self._timeout
         if config.provider == "openai-compatible" and config.extra_headers:
             client_kwargs["default_headers"] = config.extra_headers_dict()
-        client = OpenAI(**client_kwargs)
+        if config.provider == "aimlapi":
+            from skillevaluator.utils.aimlapi_client import AIMLAPIOpenAI
+
+            client = AIMLAPIOpenAI(**client_kwargs)
+        else:
+            client = OpenAI(**client_kwargs)
         if (
             config.base_url is not None
             and not _is_canonical_openai_base_url(config.base_url)

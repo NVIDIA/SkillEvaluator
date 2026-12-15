@@ -5335,6 +5335,9 @@ def test_runner_emits_truthful_stages_plan_and_per_agent_state(
         return []
 
     monkeypatch.setattr(runner, "_run_agent_pair", _run_agent)
+    real_wait = runner.wait
+    # The loop wakes only after both agents ran and finished, in one wait: it must still report them in that order.
+    monkeypatch.setattr(runner, "wait", lambda pending, **_kwargs: real_wait(pending, timeout=30))
     monkeypatch.setattr(
         runner,
         "collect_harbor_results",
@@ -5403,9 +5406,6 @@ def test_runner_emits_truthful_stages_plan_and_per_agent_state(
         ("report", "complete"),
         ("run-finished", "complete"),
     ]
-    assert transitions.index(("environment-preflight", "complete")) > transitions.index(
-        ("environment-preflight", "running")
-    )
     assert operations == [
         "environment-preflight",
         "emit-with",

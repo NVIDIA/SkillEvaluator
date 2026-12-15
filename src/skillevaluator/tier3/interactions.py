@@ -292,8 +292,9 @@ def _validate_source(source: Path, metric: str) -> None:
         raise ValueError(
             "Interaction skills are explicit; remove skill_workspace.include/decoy_manifest from the source"
         )
-    if config.get("harbor", {}).get("max_cases"):
-        raise ValueError("Interaction evaluation requires the full reviewed suite; remove harbor.max_cases")
+    for key in ("max_cases", "cases"):
+        if config.get("harbor", {}).get(key):
+            raise ValueError(f"Interaction evaluation requires the full reviewed suite; remove harbor.{key}")
     if config.get("harbor", {}).get("pre_agent_setup"):
         raise ValueError("Interaction evaluation requires a no-skill baseline; remove harbor.pre_agent_setup")
     custom_only = config.get("grading", {}).get("mode") == "custom_only"
@@ -338,6 +339,8 @@ def run_interaction(
         or options.skip_baseline
         or options.skip_with_skill
         or options.max_cases
+        or options.case_ids
+        or options.rerun_failed
     ):
         raise ValueError("Interaction evaluation controls skill selection and requires full, uncopied task suites")
     attempts = options.n_attempts if options.n_attempts is not None else 1

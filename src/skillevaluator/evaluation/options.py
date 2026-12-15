@@ -74,6 +74,9 @@ class EvaluationOptions:
     tolerate_baseline_timeouts: bool | None = None
     # Tier 3 execution backend ("harbor" or "nemo-gym"); appended to keep positional order stable.
     backend: str = "harbor"
+    # Appended so legacy positional construction keeps its field order.
+    case_ids: list[str] | None = None
+    rerun_failed: str | None = None
 
     def engine_kwargs(self) -> dict[str, Any]:
         """Return keyword arguments (excluding ``skill_path``) for the engine."""
@@ -97,6 +100,9 @@ class DatasetOptions:
     refine: bool = False
     from_results: Path | None = None
     results_dir: Path | None = None
+    # Fail instead of writing template cases when LLM generation or refinement cannot be used.
+    # Appended to keep positional order stable.
+    require_llm: bool = False
 
     def engine_kwargs(self) -> dict[str, Any]:
         return {f.name: getattr(self, f.name) for f in fields(self) if f.name != "skill_path"}

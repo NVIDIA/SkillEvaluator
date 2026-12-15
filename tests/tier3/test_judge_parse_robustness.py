@@ -473,15 +473,42 @@ def test_template_behavior_judge_max_tokens_matches_eval_core_constant():
     assert llm_judge.BEHAVIOR_JUDGE_MAX_TOKENS >= 4096
 
 
+# Providers without a last-resort judge row in the template. The judge still
+# runs against aimlapi (``tier3 validate-grader``, ``--backend nemo-gym``): the
+# runner always passes SKILL_EVAL_LLM_MODEL and the fixed endpoint through
+# ``_provider_environment``, so the template never falls back to a default.
+_NON_TIER3_JUDGE_PROVIDERS = frozenset({"aimlapi"})
+_TIER3_JUDGE_CHAT_DEFAULTS = {
+    provider: model
+    for provider, model in provider_config.CHAT_DEFAULT_MODELS.items()
+    if provider not in _NON_TIER3_JUDGE_PROVIDERS
+}
+
+
 def test_template_default_judge_models_match_provider_chat_defaults():
-    assert eval_template.DEFAULT_JUDGE_MODELS == provider_config.CHAT_DEFAULT_MODELS
+    assert eval_template.DEFAULT_JUDGE_MODELS == _TIER3_JUDGE_CHAT_DEFAULTS
 
 
-@pytest.mark.parametrize("provider", sorted(provider_config.CHAT_DEFAULT_MODELS))
+@pytest.mark.parametrize("provider", sorted(_TIER3_JUDGE_CHAT_DEFAULTS))
 def test_template_last_resort_judge_follows_the_selected_provider(judge_env, provider):
     judge_env.setenv("SKILL_EVAL_LLM_PROVIDER", provider)
 
-    assert eval_template._selected_judge_model() == provider_config.CHAT_DEFAULT_MODELS[provider]
+    assert eval_template._selected_judge_model() == _TIER3_JUDGE_CHAT_DEFAULTS[provider]
+
+
+def test_template_aimlapi_authorization_is_only_for_the_initial_request(judge_env):
+    judge_env.setenv("SKILL_EVAL_LLM_PROVIDER", "aimlapi")
+    judge_env.setenv("SKILL_EVAL_LLM_MODEL", provider_config.CHAT_DEFAULT_AIMLAPI)
+    judge_env.setenv("SKILL_EVAL_LLM_BASE_URL", provider_config.AIMLAPI_BASE_URL)
+    judge_env.setenv("SKILL_EVAL_LLM_API_KEY", "aimlapi-test-key")
+    requests = _replay(judge_env, [{"choices": [{"message": {"content": "Done"}}]}])
+
+    assert eval_template.call_public_llm("prompt") == ("Done", None)
+
+    (request,) = requests
+    assert request.full_url == f"{provider_config.AIMLAPI_BASE_URL}/chat/completions"
+    assert request.get_header("Authorization") == "Bearer aimlapi-test-key"
+    assert "Authorization" not in request.headers
 
 
 @pytest.mark.parametrize(

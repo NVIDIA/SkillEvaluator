@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import os
@@ -98,7 +99,7 @@ def test_gym_command_keeps_api_key_out_of_argv(tmp_path: Path, monkeypatch: pyte
     assert "+default_host=172.17.0.1" in command
 
 
-@pytest.mark.parametrize("agent", ["claude-code", "codex", "opencode"])
+@pytest.mark.parametrize("agent", ["claude-code", "codex", "opencode", "hermes", "pi"])
 def test_gym_claude_command_configures_model_server_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: str
 ) -> None:
@@ -639,6 +640,11 @@ def _fake_gym_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str
     from skillevaluator.provider_config import ProviderConfig
     from skillevaluator.tier3.eval_core import llm_judge
 
+    # These modules bind the provider resolver by name. Import them before it is patched below,
+    # or a first import during the test keeps the fake provider for every later test.
+    for module in ("skillevaluator.tier3.commands", "skillevaluator.tier3.harbor.runner"):
+        importlib.import_module(module)
+    monkeypatch.delenv("SKILL_EVAL_NEMO_GYM_TASK_MCP", raising=False)
     # Keep report parsing/rendering real while replacing unrelated remote advice requests.
     monkeypatch.setattr(llm_judge, "call_public_llm", lambda *_args, **_kwargs: ("[]", None))
     monkeypatch.setattr(
@@ -1076,7 +1082,7 @@ def test_fake_gym_run_uses_config_agent_model_and_resources(
 
 @pytest.mark.parametrize(
     "harbor_config",
-    ["  resources:\n    storage_mb: 4096\n"],
+    ["  resources:\n    storage_mb: 4096\n", "  cases:\n    - case-001\n"],
 )
 def test_fake_gym_run_rejects_harbor_only_config_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, harbor_config: str
@@ -1404,6 +1410,11 @@ def test_config_errors_let_cli_overrides_win(tmp_path: Path) -> None:
             "harbor.trial_retries is not supported with --backend nemo-gym yet",
             id="trial-retries",
         ),
+        pytest.param(
+            "harbor:\n  cases: [case-001]\n",
+            "harbor.cases is not supported with --backend nemo-gym yet",
+            id="cases",
+        ),
         pytest.param("plugin:\n  load: wrapper\n", "plugin.load is not supported with --backend nemo-gym", id="load"),
         pytest.param(
             "plugin:\n  lift_mode: effectiveness\n",
@@ -1418,6 +1429,32 @@ def test_config_errors_reject_settings_gym_does_not_read(tmp_path: Path, setting
     (tmp_path / "evals").mkdir()
     (tmp_path / "evals" / "config.yml").write_text(f"schema_version: 1\n{setting}", encoding="utf-8")
     assert nemo_gym_config_errors(tmp_path) == [error]
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        pytest.param({}, ["harbor.cases is not supported with --backend nemo-gym yet"], id="config-only"),
+        pytest.param(
+            {"case_ids": ("case-002",)}, ["--case is not supported with --backend nemo-gym yet"], id="case-flag-wins"
+        ),
+        pytest.param(
+            {"rerun_failed": "latest"},
+            ["--rerun-failed is not supported with --backend nemo-gym yet"],
+            id="rerun-flag-wins",
+        ),
+        pytest.param({"max_cases": 1}, [], id="max-cases-flag-overrides"),
+    ],
+)
+def test_gym_preflight_reports_one_case_selection_error(tmp_path: Path, params: dict, expected: list[str]) -> None:
+    from skillevaluator.tier3.workflow import nemo_gym_preflight_errors
+
+    (tmp_path / "evals").mkdir()
+    (tmp_path / "evals" / "config.yml").write_text(
+        "schema_version: 1\nharbor:\n  cases: [case-001]\n", encoding="utf-8"
+    )
+    errors = nemo_gym_preflight_errors(tmp_path, {"agents": "codex", "env_mode": "docker", **params})
+    assert [error for error in errors if "case" in error or "rerun" in error] == expected
 
 
 def test_config_errors_accept_zero_trial_retries_and_an_empty_block(tmp_path: Path) -> None:
@@ -1462,6 +1499,52 @@ def test_version_probe_ignores_the_callers_directory_and_environment(
     assert calls[0]["args"][1] == "-P"
     assert calls[0]["cwd"] == python.parent
     assert "GITHUB_TOKEN" not in calls[0]["env"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires a POSIX worker shebang and home directory")
+def test_native_skill_probe_can_import_gym_from_the_workers_user_site(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from skillevaluator.tier3.nemo_gym.backend import _native_skill_error
+    from skillevaluator.tier3.nemo_gym.runner import gym_launch_environment
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    worker_dir = tmp_path / "bin"
+    worker_dir.mkdir()
+    python = worker_dir / "python"
+    python.symlink_to(sys._base_executable)
+    worker = worker_dir / "gym"
+    worker.write_text(f"#!{python}\n", encoding="utf-8")
+    (worker_dir / "nemo_gym.py").write_text("PARENT_DIR = None\n", encoding="utf-8")
+
+    user_site = Path(
+        subprocess.check_output(
+            [str(python), "-E", "-P", "-m", "site", "--user-site"],
+            env=gym_launch_environment({}),
+            text=True,
+        ).strip()
+    )
+    assert user_site.is_relative_to(home)
+    package = user_site / "nemo_gym"
+    helper = package / "agents" / "utils" / "task_skills.py"
+    helper.parent.mkdir(parents=True)
+    helper.touch()
+    (package / "__init__.py").write_text(
+        "from pathlib import Path\nPARENT_DIR = Path(__file__).parent.parent\n", encoding="utf-8"
+    )
+    for agent in ("hermes", "pi"):
+        app = user_site / "responses_api_agents" / f"{agent}_agent" / "app.py"
+        app.parent.mkdir(parents=True)
+        app.write_text(
+            f"class {agent.title()}Agent:\n    def supports_task_skills(self):\n        return True\n",
+            encoding="utf-8",
+        )
+
+    assert _native_skill_error(str(worker), ["hermes", "pi"]) is None
 
 
 def test_stage_for_gym_adds_job_level_judge_env(tmp_path: Path) -> None:
@@ -1952,6 +2035,22 @@ def test_tier3_doctor_accepts_backend_option() -> None:
 
     result = CliRunner().invoke(cli, ["tier3", "doctor", "--help"])
     assert result.exit_code == 0 and "--backend" in result.output
+
+
+def test_tier3_doctor_aimlapi_requires_an_explicit_nemo_gym_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from skillevaluator.tier3 import commands
+
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "aimlapi")
+    monkeypatch.setenv("AIMLAPI_API_KEY", "aimlapi-test-key")
+    monkeypatch.setattr(commands, "_nemo_gym_doctor_rows", lambda *_args, **_kwargs: [])
+
+    rows = commands.readiness_rows(agents=None, env_mode="docker", backend="nemo-gym")
+
+    assert (
+        "Harbor agents",
+        "fail",
+        "No automatic NeMo Gym agent is configured for provider 'aimlapi'. Select one with --agents.",
+    ) in rows
 
 
 def test_fake_gym_run_stages_native_harbor_tasks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2505,9 +2604,12 @@ def test_published_turn_diagnostics_mask_configured_credentials(
     assert stdout.splitlines()[::2] == ["start", "end"]
 
 
-def test_malformed_mcp_servers_toml_is_handled_as_on_harbor(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    from skillevaluator.tier3.nemo_gym.backend import MCP_SERVERS_ERROR, nemo_gym_config_errors
+def test_malformed_mcp_servers_toml_is_handled_as_on_harbor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from skillevaluator.tier3.nemo_gym.backend import MCP_SERVERS_ERROR, TASK_MCP_ENV, nemo_gym_config_errors
 
+    monkeypatch.delenv(TASK_MCP_ENV, raising=False)
     skill = tmp_path / "calc"
     (skill / "evals" / "environment").mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: calc\ndescription: Adds numbers.\n---\n# Calc\n")
@@ -2833,6 +2935,72 @@ def test_second_interrupt_during_stop_still_kills_the_gym_group(tmp_path: Path) 
         time.sleep(0.1)
     else:
         pytest.fail("Gym leader survived a second interrupt")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX SIGINT handling")
+def test_two_real_sigints_still_kill_the_gym_group_without_waiting(tmp_path: Path) -> None:
+    """Two real Ctrl-C (SIGINT) signals skip the Gym shutdown grace and force-kill the group."""
+    import signal
+    import subprocess
+    import sys
+    import time
+    from contextlib import suppress
+
+    pid_file = tmp_path / "leader.pid"
+    child_script = (
+        "import os, pathlib, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"tmp = pathlib.Path({str(pid_file) + '.tmp'!r})\n"
+        "tmp.write_text(str(os.getpid()), encoding='utf-8')\n"
+        f"tmp.replace({str(pid_file)!r})\n"
+        "time.sleep(60)\n"
+    )
+    parent_script = (
+        "import os, pathlib, sys\n"
+        "from skillevaluator.tier3.nemo_gym import runner as gym_runner\n"
+        "gym_runner._GYM_SHUTDOWN_GRACE_SECONDS = 15.0\n"
+        f"log_path = pathlib.Path({str(tmp_path / 'gym.log')!r})\n"
+        "try:\n"
+        "    with log_path.open('w') as log:\n"
+        f"        gym_runner._run_gym([sys.executable, '-c', {child_script!r}], cwd=pathlib.Path({str(tmp_path)!r}), env=dict(os.environ), log=log, timeout_s=60)\n"
+        "except KeyboardInterrupt:\n"
+        "    sys.exit(42)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    parent = subprocess.Popen([sys.executable, "-c", parent_script], env=env)
+    try:
+        deadline = time.monotonic() + 10.0
+        while not pid_file.exists() and time.monotonic() < deadline:
+            assert parent.poll() is None, f"parent exited early with {parent.returncode}"
+            time.sleep(0.02)
+        assert pid_file.exists(), "Gym leader did not start"
+        leader = int(pid_file.read_text(encoding="utf-8").strip())
+
+        started = time.monotonic()
+        os.kill(parent.pid, signal.SIGINT)
+        time.sleep(0.5)
+        os.kill(parent.pid, signal.SIGINT)
+        parent.wait(timeout=8)
+        elapsed = time.monotonic() - started
+        assert parent.returncode == 42
+        assert elapsed < 10.0, f"Second SIGINT waited through grace period ({elapsed:.2f}s)"
+
+        for _ in range(50):
+            try:
+                os.kill(leader, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail("Gym leader survived two real SIGINTs")
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            with suppress(subprocess.TimeoutExpired):
+                parent.wait(timeout=2)
+        if pid_file.exists():
+            with suppress(ValueError, ProcessLookupError):
+                os.kill(int(pid_file.read_text(encoding="utf-8").strip()), signal.SIGKILL)
 
 
 def test_eperm_race_while_stopping_is_treated_as_exited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3342,6 +3510,8 @@ def test_gym_cli_probe_ignores_wrapped_option_prose_starting_with_tasks(tmp_path
         ("max_attempts_total", 1, "--max-attempts-total"),
         ("max_cost_usd", 1.0, "--max-cost-usd"),
         ("price_file", Path("prices.json"), "--price-file"),
+        ("case_ids", ["case-001"], "--case"),
+        ("rerun_failed", "latest", "--rerun-failed"),
     ],
 )
 def test_nemo_gym_rejects_unsupported_run_options(
@@ -3523,3 +3693,14 @@ def test_autopilot_skips_harbor_agent_preflight_for_nemo_gym(tmp_path: Path, mon
     assert len(seen) == 1
     assert seen[0]["backend"] == "nemo-gym"
     assert seen[0]["agents"] == "claude-code"
+
+
+@pytest.mark.parametrize(("max_cases", "rejected"), [(None, True), (1, False)])
+def test_gym_run_lets_max_cases_override_harbor_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, max_cases: int | None, rejected: bool
+) -> None:
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch, config="schema_version: 1\nharbor:\n  cases: [calc-001]\n")
+
+    result = _run_fake_gym(skill, tmp_path, max_cases=max_cases)
+
+    assert ("harbor.cases is not supported with --backend nemo-gym yet" in json.dumps(result)) is rejected

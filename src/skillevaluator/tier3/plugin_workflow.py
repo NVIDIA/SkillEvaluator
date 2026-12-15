@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -81,6 +81,76 @@ def _check_results_location(source: Path, results: Path) -> None:
         )
 
 
+def _cases_the_run_will_use(
+    entries: list[Any],
+    *,
+    options: EvaluationOptions,
+    harbor: Mapping[str, Any],
+    results_dir: Path,
+    agents: Sequence[str],
+    expected_skill_name: str | None = None,
+) -> list[Any]:
+    """Keep the dataset rows the Harbor run will stage.
+
+    ``--case`` and ``harbor.cases`` match the ids the wrapper stages
+    (``DatasetCase.case_id``: ``{member}-{id}`` for a member dataset,
+    ``case-NNN`` for an id-less row), the ids the runner and the reports use,
+    as shell globs in dataset order. ``--rerun-failed`` keeps the cases
+    ``agents`` failed, errored, or left unscored in the prior run's with-skill
+    arm. Otherwise the first ``--max-cases`` (else ``harbor.max_cases``) rows
+    are kept.
+    """
+    from skillevaluator.tier3.case_selection import (
+        active_case_selection,
+        failed_case_ids,
+        match_case_ids,
+        resolve_retained_run,
+    )
+
+    patterns, rerun, limit, conflict = active_case_selection(
+        case_ids=options.case_ids,
+        rerun_failed=options.rerun_failed,
+        max_cases=options.max_cases,
+        harbor_cases=harbor.get("cases"),
+        harbor_max_cases=harbor.get("max_cases"),
+    )
+    if conflict:
+        raise ValueError(conflict)
+    if rerun is None and patterns is None:
+        return entries[:limit]
+    known = [case.case_id for case in entries if case.case_id is not None]
+    if rerun is not None:
+        source = resolve_retained_run(results_dir, rerun)
+        matched = match_case_ids(
+            failed_case_ids(source, agents, expected_skill_name=expected_skill_name),
+            known,
+            unknown_label="failed case id",
+            literal=True,
+            unknown_hint="the dataset changed since that run",
+        )
+    else:
+        matched = match_case_ids(patterns or [], known)
+    chosen = set(matched)
+    return [case for case in entries if case.case_id in chosen]
+
+
+def _pin_rerun_source(options: EvaluationOptions, results_dir: Path, plugin_root: Path) -> EvaluationOptions:
+    """Resolve ``--rerun-failed`` once to a concrete retained run.
+
+    A setup-only failure retries the engine with the same options. Left as
+    ``latest``, that retry would resolve to the run that just failed setup
+    instead of the run the readiness check read. Runs live under the
+    per-plugin root the engine writes to, not the shared ``results_dir``.
+    """
+    if options.rerun_failed is None:
+        return options
+    from skillevaluator.tier3.case_selection import resolve_retained_run
+    from skillevaluator.tier3.results_location import resolve_results_root
+
+    source = resolve_retained_run(resolve_results_root(plugin_root, results_dir), options.rerun_failed)
+    return replace(options, rerun_failed=str(source.resolve()))
+
+
 def evaluate_plugin(
     options: EvaluationOptions,
     *,
@@ -95,6 +165,7 @@ def evaluate_plugin(
     from skillevaluator.provider_config import resolve_llm_provider
     from skillevaluator.tier3.commands import parse_agents, resolve_agents, validate_agents
     from skillevaluator.tier3.dataset_utils import DATASET_EXTENSIONS
+    from skillevaluator.tier3.evals_config import workspace_include_path
     from skillevaluator.tier3.nemo_gym.backend import HARBOR_BACKEND, normalize_backend
     from skillevaluator.tier3.plugin_comparisons import ComparisonOptions
     from skillevaluator.tier3.plugin_evidence import EvidenceOptions, RuntimeEvidenceObserver, probe_targets
@@ -154,7 +225,9 @@ def evaluate_plugin(
         agents = resolve_agents(None, provider=resolve_llm_provider().provider)
     if not agents or validate_agents(agents):
         raise ValueError("Select supported agents with --agents")
-    options = replace(options, agents=",".join(agents), results_dir=results_dir)
+    options = _pin_rerun_source(
+        replace(options, agents=",".join(agents), results_dir=results_dir), results_dir, inventory.root
+    )
     dataset = next(
         (
             inventory.root / "evals" / f"evals{extension}"
@@ -165,10 +238,20 @@ def evaluate_plugin(
     )
     # Check the cases the run will use before any arm is planned, so a run that cannot show what was asked
     # for, or whose signal fields cannot be scored, stops here instead of after the agents have run. The
-    # runner keeps the first N staged cases, N being --max-cases, else harbor.max_cases.
+    # runner keeps the same subset: --case / harbor.cases, --rerun-failed, or the first --max-cases
+    # (else harbor.max_cases).
+    from skillevaluator.publication_identity import publication_target_name
+
     member_names = [Path(str(member.path)).name for member in package.skills]
-    case_limit = options.max_cases if options.max_cases is not None else config.get("harbor", {}).get("max_cases")
-    readiness = check_dataset(read_dataset_entries(package, dataset)[:case_limit], member_names)
+    entries = _cases_the_run_will_use(
+        read_dataset_entries(package, dataset),
+        options=options,
+        harbor=config.get("harbor", {}),
+        results_dir=results_dir,
+        agents=agents,
+        expected_skill_name=publication_target_name(inventory.root) or inventory.root.name,
+    )
+    readiness = check_dataset(entries, member_names)
     readiness.require_valid_fields()
     mode, lift_note = choose_lift_mode(requested_mode, readiness)
     comparison = (
@@ -219,13 +302,11 @@ def evaluate_plugin(
             return RuntimeEvidenceObserver(prepared_package, wrapper, hooks, evidence_options)
 
     # The engine resolves relative paths against the skill it runs, which is the temporary wrapper.
-    # Resolve them against the authored source first: ``include`` and ``decoy_manifest`` from the
-    # source's real parent directory, ``price_file`` from the source directory, as the engine does
-    # from a skill's resolved path (a lexical parent of ``.`` or a link would be wrong).
+    # Apply the same path rules as a skill using the authored source.
     source_root = inventory.root.resolve()
     workspace_config = config.get("skill_workspace", {})
     if include := workspace_config.get("include"):
-        workspace_config["include"] = [str(source_root.parent / Path(path).expanduser()) for path in include]
+        workspace_config["include"] = [str(workspace_include_path(source_root, path)) for path in include]
     if manifest := workspace_config.get("decoy_manifest"):
         workspace_config["decoy_manifest"] = str(source_root.parent / Path(manifest).expanduser())
     harbor_config = config.get("harbor", {})

@@ -171,6 +171,7 @@ def run_public_plugin_validation(
     llm_verify=False,
     min_score=70,
     quality_config=None,
+    plugin_quality_config=None,
     pii_waivers=None,
     previous_version=None,
     policy=None,
@@ -212,6 +213,11 @@ def run_public_plugin_validation(
 
     ``schema`` cannot be skipped: the manifest and component check always
     runs and is reported under it.
+
+    When the ``quality`` check runs, the plugin's own quality score is recorded
+    on the schema result as ``metadata["plugin_quality"]``, with the
+    rules of *plugin_quality_config* merged over the packaged ones. It is
+    report-only and never changes a result's pass or fail.
     """
     from skillevaluator.cli_core import resolve_plugin_path
     from skillevaluator.constants import PLUGIN_CONTAINED_MODE, PLUGIN_MANIFEST_TYPE, PLUGIN_MODE
@@ -219,6 +225,7 @@ def run_public_plugin_validation(
     from skillevaluator.tier1.plugin_checks import PrivatePluginChecks, run_plugin_validation
     from skillevaluator.validators.base import continue_on_failure_scope
     from skillevaluator.validators.pii_waivers import PIIWaiverSet, configured_pii_categories
+    from skillevaluator.validators.policy import fails_under_policy, under_policy
 
     root = resolve_plugin_path(target_path)
     enabled, skipped = public._enabled_checks(checks), public.skipped_checks(skip)
@@ -281,6 +288,14 @@ def run_public_plugin_validation(
         inspected_root_components: set[str] = set()
 
         class SnapshotSecurityValidator(public.SecurityValidator):
+            def _scanned_roots(self, scan_root: Path, original_root: Path | None) -> list[Path]:
+                roots = super()._scanned_roots(scan_root, original_root)
+                # The scan receives staged paths, but CLI lookup must also exclude
+                # the source plugin that supplied those files.
+                if plugin_root not in roots:
+                    roots.append(plugin_root)
+                return roots
+
             def _skillspector_issue_scopes(self, issues, components, *, source_root, report_truncated):
                 # Scanner inputs are partitioned, but reachability must include
                 # references from every component in the immutable full tree.
@@ -520,6 +535,8 @@ def run_public_plugin_validation(
         if on_check is not None:
             return
         canonical = "code-integrity" if check in {"hygiene", "secrets"} else check
+        # Report the verdict under the policy, which is what --fail-fast stops on.
+        result = under_policy(result, policy)
         outcome = (
             f"incomplete: {', '.join(result.incomplete_scans)}"
             if result.is_incomplete
@@ -546,11 +563,14 @@ def run_public_plugin_validation(
                 allowed_private_hosts=policy.mcp_allowed_private_hosts if policy else (),
                 hook_allowed_urls=policy.hook_allowed_urls if policy else (),
                 repo_root=repo_root,
+                min_score=min_score,
+                plugin_quality_config=plugin_quality_config,
             ),
             tree_checks_factory=tree_factory,
             skill_checks_factory=skill_factory,
             whole_tree_checks=frozenset({"security"}) if hook_waivers is not None else frozenset(),
             fail_fast=fail_fast and not continue_on_failure,
+            policy=policy,
             on_check=notify,
             on_check_plan=plan_progress,
             on_check_complete=complete_progress,
@@ -563,7 +583,7 @@ def run_public_plugin_validation(
             waiver_result.add_message(f"PII waivers suppressed {len(loaded_waivers.applied)} reviewed PII value(s)")
         results.append(waiver_result)
     if "harness" in active and not (
-        fail_fast and not continue_on_failure and any(not result.passed for result in results)
+        fail_fast and not continue_on_failure and any(fails_under_policy(result, policy) for result in results)
     ):
         notify("harness")
         validator = public.HarnessValidator(harness, harness_profiles)

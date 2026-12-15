@@ -679,8 +679,7 @@ def _collect_dataset(
         if len(entries) + len(source_entries) > max_cases:
             raise PreparationError(f"plugin dataset exceeds the {max_cases}-case limit")
         for index, entry in enumerate(source_entries, start=1):
-            base_id = str(entry.get("id") or f"case-{index:03d}")
-            case_id = _unique_id(_safe_id(f"{skill}-{base_id}" if skill else base_id), seen)
+            case_id = _staged_case_id(entry, index, skill, seen)
             combined = {**entry, "id": case_id, "plugin_eval_target": package.plugin_name}
             if "checks" in combined:
                 from skillevaluator.tier3.eval_core.declarative_checks import validate_declarative_checks
@@ -723,28 +722,44 @@ def _dataset_sources(package: PreparedRuntimePackage, evals_source: Path | None)
     return sources
 
 
+def _staged_case_id(entry: Mapping[str, Any], index: int, skill: str | None, seen: set[str]) -> str:
+    """The id the wrapper stages for the ``index``-th (1-based) case of a dataset file.
+
+    Member cases become ``{member}-{id}``, id-less cases ``case-NNN``, and a collision gets a numeric
+    suffix. ``seen`` carries the ids already assigned across every dataset file, in staging order.
+    """
+    base_id = str(entry.get("id") or f"case-{index:03d}")
+    return _unique_id(_safe_id(f"{skill}-{base_id}" if skill else base_id), seen)
+
+
 class DatasetCase(NamedTuple):
     """One authored evaluation case and the dataset file it was read from."""
 
     #: The dataset file, relative to the bundle root when it lies inside it.
     source: str
     entry: dict[str, Any]
+    #: The id the wrapper stages this case under, which the runner and the reports use.
+    case_id: str | None = None
 
 
 def read_dataset_entries(package: PreparedRuntimePackage, evals_source: Path | None = None) -> list[DatasetCase]:
     """The authored cases the wrapper will stage, read the way staging reads them, without staging any fixture.
 
-    Cases are as authored: the wrapper only adds its own keys and a unique id. An empty list means the
-    bundle has no dataset, which staging reports.
+    Cases are as authored: the wrapper only adds its own keys and a unique id, which ``case_id`` carries
+    exactly as staging assigns it. An empty list means the bundle has no dataset, which staging reports.
     """
     root = package.native_source.plugin_root
     cases: list[DatasetCase] = []
-    for dataset, _skill in _dataset_sources(package, evals_source):
+    seen: set[str] = set()
+    for dataset, skill in _dataset_sources(package, evals_source):
         try:
             source = dataset.relative_to(root).as_posix()
         except ValueError:
             source = str(dataset)
-        cases.extend(DatasetCase(source, entry) for entry in _read_dataset(dataset))
+        cases.extend(
+            DatasetCase(source, entry, _staged_case_id(entry, index, skill, seen))
+            for index, entry in enumerate(_read_dataset(dataset), start=1)
+        )
     return cases
 
 

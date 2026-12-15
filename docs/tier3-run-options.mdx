@@ -79,8 +79,9 @@ than one attempt.
 </Note>
 
 <Accordion title="Use an existing run configuration">
-  Settings in `evals/config.yml` still apply. Check `harbor.max_cases` and
-  budget settings before assuming the run covers the full dataset.
+  Settings in `evals/config.yml` still apply. Check `harbor.max_cases`, `harbor.cases`,
+  and budget settings before assuming the run covers the full dataset. `--case` and
+  `--rerun-failed` also select a subset.
   See [run policy](/skills/skillevaluator/eval-datasets#run-policy-evalsconfigyml).
 
   If that file enables `harbor.stop_on_pass`, turn it off when switching to

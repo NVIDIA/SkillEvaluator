@@ -22,6 +22,7 @@ _CREDENTIALS = {
     "OPENAI_API_KEY": "dummy-openai-credential-DO-NOT-USE",
     "NVIDIA_API_KEY": "dummy-nvidia-credential-DO-NOT-USE",
     "ANTHROPIC_API_KEY": "dummy-anthropic-credential-DO-NOT-USE",
+    "AIMLAPI_API_KEY": "aimlapi-test-key",
     "SKILL_EVAL_LLM_API_KEY": "dummy-generic-credential-DO-NOT-USE",
     "AWS_ACCESS_KEY_ID": "dummy-aws-access-key-id-DO-NOT-USE",
     "AWS_SECRET_ACCESS_KEY": "dummy-aws-secret-credential-DO-NOT-USE",

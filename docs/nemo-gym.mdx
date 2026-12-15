@@ -126,6 +126,18 @@ backends are not supported by this adapter.
 | **Claude Code** | Completed with-skill and baseline live runs on the pinned Gym with Claude Sonnet 4.6; its mapping is experimental. |
 | **OpenCode** | Completed with-skill and baseline live runs on the pinned Gym with GPT-5.4-mini. Use the editable checkout below; its wheel installation fails during agent setup. |
 
+**Hermes and Pi** require a Gym worker with [native task skills for both agents](https://github.com/NVIDIA-NeMo/Gym/pull/6351).
+The pinned worker above predates that support. Set `SKILL_EVAL_NEMO_GYM_BIN`
+to the compatible worker’s `gym` executable. Before launching any trials,
+`tier3 doctor` and `tier3 evaluate` check for Gym’s skill staging helper and
+the selected agents’ native skill support in that Python installation.
+If the check fails, the entire selection stops, including mixed runs.
+Use
+`--agents hermes` or `--agents pi` and the corresponding `--agent-model hermes=MODEL`
+or `--agent-model pi=MODEL`. Both agents always use native task skills because
+Gym runs them in isolated sessions. Pi lets the model server size each response
+using its `remaining_context` output policy.
+
 Support for every agent, grading mode, and custom task combination has not
 been qualified. Use the [Harbor walkthrough](/skills/skillevaluator/tier3-live-evaluation)
 for other environments or unsupported run options.
@@ -149,7 +161,7 @@ for other environments or unsupported run options.
     Review `evals/config.yml` as well as CLI flags. Gym rejects unsupported
     settings before starting; it never silently switches to Harbor. Common
     examples are early stopping, baseline reuse, budget controls, and MCP
-    servers. Use the detailed options reference below or choose Harbor.
+    servers on the pinned worker. Use the detailed options reference below or choose Harbor.
   </Accordion>
   <Accordion title="Docker fails, or a run is interrupted">
     Start Docker and check `docker info`. After a timeout or interruption,
@@ -157,6 +169,32 @@ for other environments or unsupported run options.
     Inspect run status and execution errors before interpreting partial scores.
   </Accordion>
 </AccordionGroup>
+
+## Task MCP servers
+
+SkillEvaluator rejects MCP tasks on Gym by default. To opt in, point
+`SKILL_EVAL_NEMO_GYM_BIN` at a worker with
+[task MCP grants](https://github.com/NVIDIA-NeMo/Gym/pull/6292),
+[Claude Code grants](https://github.com/NVIDIA-NeMo/Gym/pull/6349) and
+[stdio and SSE support](https://github.com/NVIDIA-NeMo/Gym/pull/6350).
+Set `SKILL_EVAL_NEMO_GYM_TASK_MCP=1` for the evaluation. SkillEvaluator
+preserves the same [MCP servers](/skills/skillevaluator/mcp-servers)
+in both arms, from `evals/environment/mcp_servers.toml` for generated
+tasks or `[[environment.mcp_servers]]` in each native task's `task.toml`.
+
+Use `streamable-http` for an endpoint reachable from Docker or `stdio`
+for a trusted command installed inside the sandbox. SSE requires Claude
+Code or OpenCode 1. OpenCode 2 requires `streamable-http`. Use unique
+server names starting with a letter or digit. Codex and Pi disallow dots.
+Claude Code replaces dots with underscores, so `orders.history` and
+`orders_history` cannot be used together.
+Hermes replaces dots and hyphens with underscores, so names such as
+`orders-history` and `orders_history` cannot be used together.
+OpenCode names must stay distinct after replacing dots with underscores.
+For OpenCode and Pi, a name followed by an underscore cannot start another name.
+Gym task grants support `name`, `transport`, `url`, `command` and `args`.
+SkillEvaluator rejects headers, environment entries, variable references
+and URLs containing credentials on this path.
 
 ## Advanced reference
 
@@ -194,10 +232,29 @@ verifier artifacts. These runs show the backend works end to end. They don't mea
 skill quality or cover every model, grading mode, or custom Dockerfile.
 
   </Accordion>
+  <Accordion title="Use Gym to stage task skills">
+
+Set `SKILL_EVAL_NEMO_GYM_TASK_SKILLS=1` only with a Gym worker that supports
+`environment.skills_dir` for every selected agent. See
+[Gym #6293](https://github.com/NVIDIA-NeMo/Gym/pull/6293) for Codex and Claude Code,
+and [Gym #6351](https://github.com/NVIDIA-NeMo/Gym/pull/6351) for OpenCode, Hermes and Pi.
+Leave it unset or set it to `0` for the pinned `792fa142` worker. Hermes and Pi
+always require native task skills, regardless of this setting.
+
+When enabled, SkillEvaluator keeps `skills_dir = "/workspace/skills"` in the
+task and lets Gym install the skills in each agent session. It skips the extra
+Dockerfile copies into agent home and project directories. Both arms keep the
+same inputs. Only the with-skill arm receives the target skill. The run
+configuration records the agents using native staging.
+
+Both Gym pull requests are still open, so no released Gym includes this
+support yet.
+
+  </Accordion>
   <Accordion title="Claude Code model routing and skill discovery">
 
 The Claude Code mapping uses the same pinned runtime version as Harbor, installed
-by Gym inside the sandbox. It enables native discovery and projects staged skills
+by Gym inside the sandbox. By default it enables native discovery and projects staged skills
 into the task workdir's `.claude/skills/` directory because Gym uses a private
 Claude configuration directory. The baseline uses the same discovery settings
 without the target skill. Gym's required Anthropic credential field receives only
@@ -239,6 +296,18 @@ Its help must describe a standalone positional `TARGET`, `tasks`, `task_dir`,
 be collected. The Gym implementation must execute inside Docker and resolve task
 environment templates; a host-only agent harness does not meet this contract.
 
+For Gym workers that support [dataset reward selection](https://github.com/NVIDIA-NeMo/Gym/pull/5733),
+set `SKILL_EVAL_NEMO_GYM_REWARD_KEY=overall` to use the verifier's `overall` as
+Gym's rollout reward. Otherwise Gym can sum the individual metrics and the overall
+score together. This setting applies to both arms of generated `evals.json` tasks.
+Native Harbor tasks are left unchanged, even when SkillEvaluator's verifier
+scores them, so Gym can still sum the scores for those tasks. SkillEvaluator still reads
+the verifier files for its reports and lift calculation. The run configuration
+records the selected reward key for generated tasks.
+
+Leave the variable unset on the pinned worker. Unset or blank preserves the
+existing dataset format. Any value other than `overall` or blank fails validation.
+
 A native multi-step task reports its steps in order in `turns`, each with its own
 `verifier_return_code` and `verifier_logs_dir`; Gym leaves the top-level pair unset.
 SkillEvaluator keeps each step's rewards, verifier files and trajectory under the step's
@@ -268,7 +337,7 @@ source-shaped Gym rollouts; a live multi-step Gym run has not been recorded yet.
 
 **Agents and grading modes**
 
-The adapter maps `codex`, `claude-code` and `opencode` and accepts `default`,
+The adapter maps `codex`, `claude-code`, `opencode`, `hermes` and `pi` and accepts `default`,
 `default_plus_custom` and `custom_only` grading modes. These are adapter capabilities;
 the live-run status in the table above does not qualify every combination.
 
@@ -290,9 +359,9 @@ the live-run status in the table above does not qualify every combination.
 **Rejected before the run starts**
 
 - **Environment modes:** Every non-Docker `--env-mode` (including `local`, `daytona`, `e2b` and `singularity`) is rejected on the NeMo Gym path; use `--backend harbor` for those modes.
-- **Flags:** Gym rejects `--environment-kwarg`, `--stop-on-pass`, `--harbor-keep-jobs`, `--agent-runtime-preflight`, `--override-storage-mb`, `--reuse-baseline`, `--compare-to`, `--max-agent-tokens`, `--max-judge-calls`, `--max-attempts-total`, `--max-cost-usd`, `--price-file` and `--tolerate-baseline-timeouts`.
-- **Configuration keys:** Gym rejects `resources.storage_mb`, `max_agent_tokens`, `max_judge_calls`, `max_attempts_total`, `max_cost_usd`, `price_file` and `tolerate_baseline_timeouts: true` under `harbor`.
-- **Other conditions:** Gym rejects MCP servers in `evals/environment/mcp_servers.toml` or a native task's `[[environment.mcp_servers]]`, a model URL with embedded credentials, and Windows hosts, whether set by flag or config (a flag overrides its config key).
+- **Flags:** Gym rejects `--environment-kwarg`, `--stop-on-pass`, `--harbor-keep-jobs`, `--agent-runtime-preflight`, `--override-storage-mb`, `--reuse-baseline`, `--compare-to`, `--case`, `--rerun-failed`, `--max-agent-tokens`, `--max-judge-calls`, `--max-attempts-total`, `--max-cost-usd`, `--price-file` and `--tolerate-baseline-timeouts`.
+- **Configuration keys:** Gym rejects `cases`, `resources.storage_mb`, `max_agent_tokens`, `max_judge_calls`, `max_attempts_total`, `max_cost_usd`, `price_file` and `tolerate_baseline_timeouts: true` under `harbor`.
+- **Other conditions:** Gym rejects MCP servers by default, a model URL with embedded credentials, and Windows hosts, whether set by flag or config (a flag overrides its config key).
 - These restrictions apply before anything starts. `tier3 PATH --autopilot` checks them before it writes a dataset. Gym never silently switches or falls back to Harbor.
 
 **Credentials and environment**

@@ -563,6 +563,7 @@ def test_checks_original_provenance_key_location_before_snapshot(monkeypatch, tm
         "inside_output",
         "source_selection",
         "partial",
+        "partial_cases",
         "standard_overall",
         "missing_source",
         "missing_evals_dir",
@@ -591,6 +592,10 @@ def test_rejects_invalid_experiments_before_execution(monkeypatch, tmp_path, inv
         )
     elif invalid == "partial":
         (source / "evals" / "config.yml").write_text("schema_version: 1\nharbor:\n  max_cases: 1\n", encoding="utf-8")
+    elif invalid == "partial_cases":
+        (source / "evals" / "config.yml").write_text(
+            "schema_version: 1\nharbor:\n  cases: [case-1]\n", encoding="utf-8"
+        )
     elif invalid == "standard_overall":
         metric = "overall"
     elif invalid == "missing_source":

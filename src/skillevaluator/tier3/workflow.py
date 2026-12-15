@@ -128,11 +128,25 @@ def _preflight_options(skill_path: Path, params: dict[str, Any], *, harbor_runti
         raise ValueError("--skip-baseline and --skip-with-skill are mutually exclusive (no arm would run)")
     if params.get("reuse_baseline") and (params.get("skip_baseline") or params.get("skip_with_skill")):
         raise ValueError("--reuse-baseline is mutually exclusive with --skip-baseline and --skip-with-skill")
+    from skillevaluator.tier3.case_selection import active_case_selection
+
+    # Reject conflicting selectors before any paid dataset generation.
+    _patterns, _rerun, _limit, conflict = active_case_selection(
+        case_ids=params.get("case_ids"),
+        rerun_failed=params.get("rerun_failed"),
+        max_cases=params.get("max_cases"),
+    )
+    if conflict:
+        raise ValueError(conflict)
     provider = resolve_llm_provider()
     config, config_path = load_evals_config(skill_path)
     effective = deepcopy(config)
     effective.setdefault("schema_version", 1)
     harbor = effective.setdefault("harbor", {})
+    if params.get("case_ids") or params.get("rerun_failed") or params.get("max_cases") is not None:
+        # A CLI case selector overrides both config selectors, as the runner does.
+        harbor.pop("cases", None)
+        harbor.pop("max_cases", None)
     for name in (
         "n_attempts",
         "pass_threshold",
@@ -190,9 +204,23 @@ def _preflight_options(skill_path: Path, params: dict[str, Any], *, harbor_runti
     else:
         _workspace_skills(params["skill_path"].resolve(), include_values)
 
-    agents = resolve_agents(params["agents"], provider=provider.provider)
+    agents = resolve_agents(params["agents"], provider=provider.provider, harbor_runtime=harbor_runtime)
     if not agents:
         raise ValueError("Select at least one agent with --agents.")
+    if not harbor_runtime and params["agents"] is None:
+        from skillevaluator.tier3.nemo_gym.backend import task_mcp_config_errors
+
+        # The early Gym preflight cannot check transport compatibility before the default agent is resolved.
+        errors = task_mcp_config_errors(
+            skill_path,
+            agents,
+            harbor.get("task_source", "auto"),
+            harbor.get("max_cases"),
+            grading_mode=(effective.get("grading") or {}).get("mode", "default"),
+            pre_agent_setup=harbor.get("pre_agent_setup"),
+        )
+        if errors:
+            raise ValueError("; ".join(errors))
     # The cloned expert callback receives an explicit, canonical selection so
     # preparation, prerequisite checks, progress, and execution cannot diverge.
     params["agents"] = ",".join(agents)
@@ -271,8 +299,9 @@ def nemo_gym_preflight_errors(skill_path: Path, params: dict[str, Any]) -> list[
         nemo_gym_settings_errors,
     )
 
+    agents = parse_agents(params.get("agents"))
     errors = nemo_gym_capability_errors(
-        agents=parse_agents(params["agents"]) if params.get("agents") else [],
+        agents=agents,
         env_mode=params["env_mode"],
         grading_mode=params.get("grading_mode"),
         harbor_keep_jobs=bool(params.get("harbor_keep_jobs")),
@@ -286,6 +315,7 @@ def nemo_gym_preflight_errors(skill_path: Path, params: dict[str, Any]) -> list[
         run_options=params,
     ) + nemo_gym_config_errors(
         skill_path,
+        agents=agents,
         stop_on_pass=params.get("stop_on_pass"),
         timeout_multiplier=params.get("timeout_multiplier"),
         agent_runtime_preflight=params.get("agent_runtime_preflight"),
@@ -308,7 +338,7 @@ def nemo_gym_preflight_errors(skill_path: Path, params: dict[str, Any]) -> list[
         if config_agents is not None and (
             missing := [
                 agent
-                for agent in parse_agents(params["agents"])
+                for agent in agents
                 if not overrides.get(agent) and not (config_agents.get(agent) or {}).get("model")
             ]
         ):
@@ -323,7 +353,7 @@ def nemo_gym_preflight_errors(skill_path: Path, params: dict[str, Any]) -> list[
     gym = nemo_gym_bin()
     if gym is None:
         errors.append("--backend nemo-gym needs the NeMo Gym CLI: set SKILL_EVAL_NEMO_GYM_BIN to its `gym` executable")
-    elif not errors and (cli_error := nemo_gym_cli_error(gym)):
+    elif not errors and (cli_error := nemo_gym_cli_error(gym, agents=agents)):
         errors.append(cli_error)
     return errors
 

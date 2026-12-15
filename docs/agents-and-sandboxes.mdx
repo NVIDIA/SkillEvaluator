@@ -91,10 +91,10 @@ with Hermes and pi available as explicit experimental options:
 | Agent | Notes |
 | --- | --- |
 | `claude-code` | Anthropic's Claude Code CLI. `claude` is an accepted alias. Harbor installs Claude Code 2.1.292. Claude 5.5 and later models run with `reasoning_effort=medium`; older models keep Claude Code's default effort. |
-| `codex` | OpenAI's Codex CLI. The OpenAI and OpenAI-compatible provider default. Harbor installs Codex 0.161.0. Runs with `reasoning_effort=high` so scores and cost stay comparable across Harbor releases. |
+| `codex` | OpenAI's Codex CLI. The OpenAI and OpenAI-compatible provider default. Harbor installs Codex 0.161.0. Runs GPT-5 and GPT-6 models, chosen from the model name or, with the `openai-compatible` provider, `SKILL_EVAL_LLM_REASONING_MODEL`, at high effort by default. Set `SKILL_EVAL_CODEX_REASONING_EFFORT` to `low`, `medium` or `high` on the host to choose an effort for both arms. Every other model runs at Codex's default effort, so its Codex results are not comparable with earlier releases. |
 | `opencode` | The OpenCode CLI. Harbor installs OpenCode 1.19.5. |
 | `hermes` | Experimental. Hermes v2026.9.24, Docker with NVIDIA Build only; no OpenRouter fallback. |
-| `pi` | Experimental, available from GitHub source. pi Coding Agent 1.6.0 for local mode and Harbor environments. |
+| `pi` | Experimental, included in PyPI 1.4.0. pi Coding Agent 1.6.0 for local mode and Harbor environments. |
 
 ### Experimental Hermes
 
@@ -257,8 +257,8 @@ See the two credential roles in [Providers & Credentials](/skills/skillevaluator
 
 ### Experimental pi
 
-The experimental Earendil Works pi Coding Agent is available with a
-[GitHub source install](/skills/skillevaluator/installation#install). Select
+The experimental Earendil Works pi Coding Agent adapter is included in
+[PyPI 1.4.0 with Tier 3 dependencies](/skills/skillevaluator/installation#all-tiers). Select
 `--agents pi` in Docker, [local mode](#local-mode), or a Harbor environment
 such as GKE, Daytona, or E2B. Managed backends have their own prerequisites
 and may require setup for the selected agent. SkillEvaluator pins pi 1.6.0
@@ -360,9 +360,9 @@ Anthropic evaluator with `opencode` also does not support local mode.
 
 SkillEvaluator exposes 27 environment modes: 26 Harbor-native backends,
 including Docker, plus SkillEvaluator's own `local` host-execution mode.
-Docker is the default. On GitHub main, the `tier3` extra installs
+Docker is the default. On PyPI 1.4.0 and GitHub main, the `tier3` extra installs
 `harbor[gke]==0.27.0`, including GKE/ACK dependencies. The matrix shows the
-extras for that source build. With a PyPI install, use the Harbor version
+extras for Harbor 0.27.0. For other releases, use the Harbor version
 pinned by your [SkillEvaluator release](/skills/skillevaluator/installation-options#release-and-source-differences)
 when adding a backend extra.
 
@@ -675,6 +675,43 @@ own container, and both arms of the comparison are staged from the same
 environment definition — the baseline image differs only by not containing
 the skill — so the skill stays the only variable.
 
+### Verify skill setup
+
+Available from the GitHub checkout. Use this option only with a skill you trust.
+It builds or starts a Docker environment and runs commands supplied by the skill,
+which can use the network and declared runtime variables.
+
+```bash title="Check one skill without a model"
+skillevaluator doctor --env-mode docker --skill ./my-skill --verify-setup
+```
+
+The check stages the first selected with-skill case and runs
+`harbor.pre_agent_setup` (alias `setup_commands`) from the evaluation config
+or the native Harbor task's health check. A missing check or failed command
+returns a nonzero exit code. Add `--json` for a machine-readable result.
+The temporary task and job files are removed after the check. On a timeout
+or Ctrl+C, the check waits up to 30 seconds for Harbor to remove the container
+it started. Ctrl+C during that wait ends it and stops Harbor at once, which can
+leave the container behind. On Windows there is no wait: Harbor is stopped at
+once.
+
+For a case generated from `evals.json` with the default Dockerfile, the setup
+check allows 30 minutes to build the image unless you set
+`harbor.timeout_multiplier`. For a custom Dockerfile or a native Harbor task,
+the setup check uses Harbor's build timeout. Harbor defaults to 10 minutes, and
+a native task can set `build_timeout_sec` under `[environment]` in `task.toml`.
+An explicit `harbor.timeout_multiplier` scales Harbor's timeouts. The setup
+check caps the Harbor run at 35 minutes for the default build extension or
+when the multiplier exceeds one. Otherwise the cap is 15 minutes. The overall
+cap can end the setup check before Harbor's build timeout expires. Regular
+evaluations keep their existing timeouts.
+
+A pass confirms setup for the named case. It does not check model credentials,
+run an evaluation agent or grader, or establish that a later shell will use
+the same Python interpreter. Run plain `doctor` separately for provider
+readiness. Keep `--skip-baseline` on actual evaluations that use
+`harbor.pre_agent_setup`.
+
 ### Windows hosts
 
 On native Windows, use Docker Desktop with Linux containers. Keep the Windows
@@ -728,6 +765,15 @@ tool or module that is unavailable makes the case `environment_invalid` and
 UNSCORED, not a skill defect; the report names the missing dependency and fix.
 When an import or executable name differs from its package name, the report
 asks you to install the package that provides it or ship it with the skill.
+
+If `harbor.pre_agent_setup` changes the login shell’s `python` to a virtual
+environment under `$HOME` and `pip` still points outside that environment,
+Docker setup creates a launcher for the selected interpreter’s existing pip
+module or installs pip offline with its bundled `ensurepip`. Environments
+already selected before setup and the system interpreter are left alone.
+The repair is best effort. If it cannot run, for example in an environment
+without bundled pip wheels or one the setup user cannot write, setup still
+passes and bare `pip` keeps installing outside the environment.
 
 When a skill ships its own `evals/environment/Dockerfile`,
 `--custom-dockerfile-mode` decides how it combines with the eval image:

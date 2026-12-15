@@ -533,12 +533,22 @@ class TestCodeRiskValidator:
 
     @pytest.mark.parametrize(
         ("severity", "confidence", "blocks"),
-        [("HIGH", "LOW", True), ("MEDIUM", "HIGH", True), ("MEDIUM", "MEDIUM", True), ("MEDIUM", "LOW", False)],
+        [
+            ("HIGH", "HIGH", True),
+            ("HIGH", "MEDIUM", True),
+            ("HIGH", "LOW", True),
+            ("MEDIUM", "HIGH", True),
+            ("MEDIUM", "MEDIUM", True),
+            ("MEDIUM", "LOW", False),
+        ],
     )
     def test_bandit_gate_follows_severity_and_confidence(
         self, skill_with_security_issues: Path, mock_tool_available, severity: str, confidence: str, blocks: bool
     ):
-        """tier1-reference.mdx: LOW findings are filtered by -ll; MEDIUM with LOW confidence stays advisory."""
+        """tier1-reference.mdx: LOW findings are filtered by -ll; MEDIUM with LOW confidence stays advisory.
+
+        An overlay that sets the finding to ``medium`` lets a HIGH finding through and leaves a MEDIUM one as it was.
+        """
         validator = CodeRiskValidator(use_semgrep=False)
 
         mock_result = MagicMock()
@@ -565,11 +575,14 @@ class TestCodeRiskValidator:
         assert "-ll" in bandit_run.call_args.args[0]
         assert result.passed is not blocks
         assert [finding.check_name for finding in result.findings] == ["B113:request_without_timeout"]
+        policy = ValidationPolicy(severity_overrides={"BANDIT.B113:request_without_timeout": Severity.MEDIUM})
+        [result] = apply_policy([result], policy)
+        assert result.passed is (severity == "HIGH" or not blocks)
 
-    def test_overlay_lowering_one_bandit_finding_unblocks_the_other_medium_findings(
+    def test_overlay_lowering_one_bandit_finding_keeps_the_other_medium_findings_blocking(
         self, skill_with_security_issues: Path, mock_tool_available
     ):
-        """tier1-reference.mdx: after an overlay changes one finding, only HIGH and CRITICAL findings block."""
+        """tier1-reference.mdx: the overlay changes only the findings it names."""
         validator = CodeRiskValidator(use_semgrep=False)
 
         mock_result = MagicMock()
@@ -603,7 +616,8 @@ class TestCodeRiskValidator:
         policy = ValidationPolicy(severity_overrides={"BANDIT.B113:request_without_timeout": Severity.LOW})
         [result] = apply_policy([result], policy)
 
-        assert result.passed
+        assert not result.passed
+        assert [finding.check_name for finding in result.findings if finding.is_blocking] == ["B301:blacklist"]
         assert {finding.check_name: finding.severity for finding in result.findings} == {
             "B301:blacklist": Severity.MEDIUM,
             "B113:request_without_timeout": Severity.LOW,

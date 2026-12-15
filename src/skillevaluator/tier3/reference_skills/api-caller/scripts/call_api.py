@@ -17,9 +17,9 @@ _UNSET = object()
 
 
 def _decode_body(raw: bytes, headers) -> str:
-    """Decode a response body as UTF-8, or with its declared charset when it is not valid UTF-8."""
+    """Decode a response body as UTF-8 (dropping a leading BOM), or with its declared charset if it is not UTF-8."""
     try:
-        return raw.decode("utf-8")
+        return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         charset = headers.get_content_charset() if headers is not None else None
         if charset:
@@ -138,11 +138,15 @@ def _encode_query(params: dict) -> str:
     return urlencode(pairs)
 
 
+def _spec_paths(spec: dict) -> dict:
+    """Return the spec's ``paths`` object, or an empty one when it is missing or not an object."""
+    paths = spec.get("paths")
+    return paths if isinstance(paths, dict) else {}
+
+
 def find_operation(spec: dict, operation_id: str) -> tuple:
     """Find an operation in the OpenAPI spec by operation ID."""
-    paths = spec.get("paths", {})
-
-    for path, methods in paths.items():
+    for path, methods in _spec_paths(spec).items():
         if not isinstance(methods, dict):
             continue
         for method, details in methods.items():
@@ -171,9 +175,9 @@ def build_url_from_spec(
 ) -> str:
     """Build a URL from OpenAPI spec and parameters."""
     if path_item is None:
-        paths = spec.get("paths")
-        if isinstance(paths, dict) and isinstance(paths.get(path), dict):
-            path_item = paths[path]
+        candidate = _spec_paths(spec).get(path)
+        if isinstance(candidate, dict):
+            path_item = candidate
     if operation is None and isinstance(path_item, dict):
         candidates = [
             details
@@ -275,7 +279,7 @@ def main():
         if not path:
             # List available operations
             available = []
-            for p, methods in spec.get("paths", {}).items():
+            for p, methods in _spec_paths(spec).items():
                 if not isinstance(methods, dict):
                     continue
                 for m, details in methods.items():

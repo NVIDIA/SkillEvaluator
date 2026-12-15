@@ -226,6 +226,34 @@ class Finding:
         digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:20]
         return f"SEF-{digest}"
 
+    @classmethod
+    def occurrence_id_for(
+        cls,
+        finding_id: str,
+        file_path: object,
+        line_number: object,
+        line_content: object = None,
+        *,
+        collection_skill_path: object = None,
+    ) -> str:
+        """Return the occurrence ID for ``finding_id`` at one location.
+
+        ``collection_skill_path`` is the finding's ``metadata["collection_skill_path"]``
+        when it records one; skills of a folder can share a name, so it is part
+        of the identity.
+        """
+        identity = "\x1f".join(
+            (
+                finding_id,
+                ("" if file_path is None else str(file_path)).replace("\\", "/"),
+                str(line_number) if line_number is not None else "",
+                cls._normalize_identity_text(line_content),
+                *([str(collection_skill_path)] if collection_skill_path else []),
+            )
+        )
+        digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:20]
+        return f"SEO-{digest}"
+
     def location_occurrence_id(self, file_path: object, line_number: object, line_content: object = None) -> str:
         """Return the occurrence ID this finding has at another location.
 
@@ -237,17 +265,9 @@ class Finding:
         # Skills of a folder can share a name, so the skill's folder path is part
         # of the location when a finding records it.
         skill_path = self.metadata.get("collection_skill_path") if isinstance(self.metadata, dict) else None
-        identity = "\x1f".join(
-            (
-                self.finding_id,
-                ("" if file_path is None else str(file_path)).replace("\\", "/"),
-                str(line_number) if line_number is not None else "",
-                self._normalize_identity_text(line_content),
-                *([str(skill_path)] if skill_path else []),
-            )
+        return self.occurrence_id_for(
+            self.finding_id, file_path, line_number, line_content, collection_skill_path=skill_path
         )
-        digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:20]
-        return f"SEO-{digest}"
 
     @property
     def occurrence_id(self) -> str:
@@ -461,6 +481,15 @@ class ValidationResult:
         if not isinstance(value, list):
             return []
         return [name for name in value if isinstance(name, str) and name]
+
+    @property
+    def reported_incomplete_scans(self) -> list[str]:
+        """Incomplete scanners whose gaps all came from validated reports."""
+        value = self.metadata.get("reported_incomplete_scans")
+        if not isinstance(value, list):
+            return []
+        incomplete = set(self.incomplete_scans)
+        return list(dict.fromkeys(name for name in value if isinstance(name, str) and name in incomplete))
 
     @property
     def gate_failures(self) -> list[str]:
@@ -729,18 +758,39 @@ class ValidationResult:
         """
         self.messages.append(message)
 
-    def mark_scan_incomplete(self, tool_name: str) -> None:
+    def mark_scan_incomplete(self, tool_name: str, *, reported: bool = False) -> None:
         """Record that an external scanner did not produce complete trustworthy results.
 
         Partial, missing, timed-out, crashed, and malformed scanner runs are
         gate failures. Trustworthy partial findings remain available, while
         reporters distinguish these runs from completed scans with policy
         findings by using the canonical ``incomplete`` status.
+        Set ``reported`` for a gap identified by a validated scanner report.
+        An unreported gap stays unreported even if another invocation reports one.
         """
         scans = self.metadata.setdefault("incomplete_scans", [])
+        reported_scans = self.reported_incomplete_scans
         if tool_name not in scans:
             scans.append(tool_name)
+            if reported:
+                reported_scans.append(tool_name)
+        if not reported and tool_name in reported_scans:
+            reported_scans.remove(tool_name)
+        self._set_reported_incomplete_scans(reported_scans)
         self.passed = False
+
+    def _set_reported_incomplete_scans(self, scans: list[str]) -> None:
+        if scans:
+            self.metadata["reported_incomplete_scans"] = scans
+        else:
+            self.metadata.pop("reported_incomplete_scans", None)
+
+    def _merged_scan_coverage(self, other: ValidationResult) -> tuple[list[str], list[str]]:
+        incomplete = list(dict.fromkeys([*self.incomplete_scans, *other.incomplete_scans]))
+        unreported = (set(self.incomplete_scans) - set(self.reported_incomplete_scans)) | (
+            set(other.incomplete_scans) - set(other.reported_incomplete_scans)
+        )
+        return incomplete, [name for name in incomplete if name not in unreported]
 
     @property
     def scanners(self) -> dict[str, str]:
@@ -749,7 +799,12 @@ class ValidationResult:
         return dict(value) if isinstance(value, dict) else {}
 
     def record_scanner(self, name: str, version: str | None) -> None:
-        """Record that scanner *name* ran, so reports show which scanner versions produced the result."""
+        """Record that scanner *name* ran, so reports show which scanner versions produced the result.
+
+        Call this once a scanner has returned a readable report. This records
+        version provenance. Incomplete coverage is tracked per invocation by
+        ``mark_scan_incomplete``.
+        """
         self.metadata["scanners"] = {**self.scanners, name: version or "unknown"}
 
     def merge(self, other: ValidationResult) -> None:
@@ -764,7 +819,7 @@ class ValidationResult:
         self.messages.extend(other.messages)
         # dict.update would let one sub-result's incomplete_scans clobber
         # another's (e.g. bandit and semgrep both failing); concatenate.
-        incomplete = list(dict.fromkeys([*self.incomplete_scans, *other.incomplete_scans]))
+        incomplete, reported = self._merged_scan_coverage(other)
         gate_failures = [*self.gate_failures, *other.gate_failures]
         scanners = {**self.scanners, **other.scanners}
         completeness = merge_completeness(
@@ -775,6 +830,7 @@ class ValidationResult:
             self.metadata["skillspector_completeness"] = completeness
         if incomplete:
             self.metadata["incomplete_scans"] = incomplete
+        self._set_reported_incomplete_scans(reported)
         if scanners:
             self.metadata["scanners"] = scanners
         if gate_failures:
@@ -790,8 +846,8 @@ class ValidationResult:
         self.summary.medium_count += other.summary.medium_count
         self.summary.low_count += other.summary.low_count
 
-    def merge_with_prefix(self, other: ValidationResult, prefix: str) -> None:
-        """Merge another result, prefixing all errors/warnings with skill name."""
+    def merge_with_prefix(self, other: ValidationResult, prefix: str, *, skill_path: str = "") -> None:
+        """Merge another result with a display prefix and an optional catalog-relative skill path."""
         completeness = merge_completeness(
             self.metadata.get("skillspector_completeness"),
             other.metadata.get("skillspector_completeness"),
@@ -809,8 +865,9 @@ class ValidationResult:
             self.warnings.append(f"[{prefix}] {warning}")
 
         # Prefix findings with skill name in file_path
+        extra = {"collection_skill_path": skill_path} if skill_path else None
         for finding in other.findings:
-            self.findings.append(prefix_finding(finding, prefix))
+            self.findings.append(prefix_finding(finding, prefix, extra))
 
         # Carry over success_details (prefixed) so contributor info is preserved
         for detail in other.success_details:
@@ -821,9 +878,10 @@ class ValidationResult:
             )
             self.success_details.append(prefixed_detail)
 
-        incomplete = list(dict.fromkeys([*self.incomplete_scans, *other.incomplete_scans]))
+        incomplete, reported = self._merged_scan_coverage(other)
         if incomplete:
             self.metadata["incomplete_scans"] = incomplete
+        self._set_reported_incomplete_scans(reported)
         gate_failures = [*self.gate_failures, *(f"[{prefix}] {message}" for message in other.gate_failures)]
         if gate_failures:
             self.metadata["gate_failures"] = gate_failures

@@ -1230,6 +1230,15 @@ def _render_evaluation_result(
         from skillevaluator.tier3.baseline_store import baseline_description
 
         console.print(safe(baseline_description(dict(baseline))))
+    selection = result.get("case_selection")
+    if not isinstance(selection, Mapping):
+        recorded_config = result.get("run_config")
+        selection = recorded_config.get("case_selection") if isinstance(recorded_config, Mapping) else None
+    if selection is not None:
+        from skillevaluator.tier3.case_selection import partial_case_selection_line
+
+        if selection_line := partial_case_selection_line(selection):
+            console.print(Text(safe(selection_line), style="yellow"), soft_wrap=True)
     budget = result.get("budget")
     if isinstance(budget, Mapping) and (
         budget.get("status") == "exhausted"

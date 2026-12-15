@@ -92,6 +92,7 @@ from skillevaluator.tier3.evals_config import (
     encode_environment_kwarg,
     load_evals_config,
     validate_environment_kwargs,
+    workspace_include_path,
 )
 from skillevaluator.tier3.harbor import (
     CONTAINER_AGENT_IMPORT_PATHS,
@@ -3574,26 +3575,19 @@ def _is_skill_dir(path: Path) -> bool:
 
 def _workspace_skills(skill_path: Path, values: list[str | Path]) -> list[Path]:
     resolved: list[Path] = []
-    seen: set[Path] = set()
     for raw in values:
-        candidate = Path(raw).expanduser()
-        if not candidate.is_absolute():
-            candidate = skill_path.parent / candidate
-        candidate = candidate.resolve()
-        options = (
-            [candidate]
-            if _is_skill_dir(candidate)
-            else sorted(path for path in candidate.iterdir() if _is_skill_dir(path))
-            if candidate.is_dir()
-            else []
-        )
+        candidate = workspace_include_path(skill_path, raw).resolve()
+        if _is_skill_dir(candidate):
+            options = [candidate]
+        elif candidate.is_dir():
+            options = sorted(path for path in candidate.iterdir() if _is_skill_dir(path))
+        else:
+            options = []
         if not options:
             raise ValueError(f"Included skill path is not a skill or skill directory: {raw}")
-        for option in options:
-            if option != skill_path and option not in seen:
-                resolved.append(option)
-                seen.add(option)
-    return resolved
+        # The same folder, whatever its spelling: a volume that ignores case opens the skill as ../TARGET too.
+        resolved.extend(option for option in options if not option.samefile(skill_path))
+    return list(dict.fromkeys(resolved))
 
 
 def _workspace_skill_name(path: Path) -> str:

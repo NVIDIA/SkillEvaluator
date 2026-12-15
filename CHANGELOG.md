@@ -87,6 +87,9 @@ All notable changes to SkillEvaluator are documented in this file.
   feed could start a line of its own. Inside
   `validate` the panel names `--verbose` for details, because `validate` has
   no `-v`.
+- Group workspaces resolve `../name` to a sibling skill
+  when the documented parent-relative path is absent, and a warning names
+  the resolved folder. [Run policy](docs/eval-datasets.mdx)
 - The verdict panel under the compact view names a blocking Tier 3 run
   stored as passed. With `--block-on-agent-eval`, a run with verdict FAIL or
   NEUTRAL read `Changes required: validation failed`, and an inconclusive run

@@ -914,13 +914,12 @@ def _docker_build_summary(message: str) -> str | None:
     if "dockerfile parse error" in failure.lower():
         return "Docker image build failed. The Dockerfile has a syntax error, such as a misspelled instruction."
     metadata = "failed to resolve source metadata" in failure
-    if re.search(r"pull access denied|repository does not exist|manifest unknown", failure) or (
-        metadata and re.search(r": not found\b", failure)
-    ):
-        return "Docker image build failed. A base image could not be pulled. Check its name, tag and registry login."
-    if metadata:
+    if metadata and re.search(r"failed to do request|dial tcp|no such host|i/o timeout", failure):
         # The registry did not answer: DNS, a proxy, a timeout. The image name may be fine.
         return "Docker image build failed. The registry of a base image could not be reached. Check the network."
+    if metadata or re.search(r"pull access denied|repository does not exist|manifest unknown", failure):
+        # The registry answered and refused: a wrong name or tag, or a login it did not accept.
+        return "Docker image build failed. A base image could not be pulled. Check its name, tag and registry login."
     return "Docker image build failed. Check the Dockerfile, base image, and build dependencies."
 
 

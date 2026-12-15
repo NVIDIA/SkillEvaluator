@@ -489,6 +489,24 @@ def test_only_a_compose_build_failure_is_summarized():
             "base image could not be pulled",
         ),
         (
+            "failed to solve: private.example/private/x:1: failed to resolve source metadata for "
+            "private.example/private/x:1: unexpected status from HEAD request to "
+            "https://private.example/v2/private/x/manifests/1: 401 Unauthorized",
+            "base image could not be pulled",
+        ),
+        (
+            "failed to solve: private:1: failed to resolve source metadata for docker.io/library/private:1: "
+            "failed to authorize: failed to fetch anonymous token: unexpected status from GET request to "
+            "https://auth.example/token: 403 Forbidden",
+            "base image could not be pulled",
+        ),
+        (
+            "failed to solve: private:1: failed to resolve source metadata for docker.io/library/private:1: "
+            'failed to do request: Head "https://registry.example/v2/library/private/manifests/1": '
+            "net/http: TLS handshake timeout",
+            "registry of a base image could not be reached",
+        ),
+        (
             "failed to solve: private:1: failed to resolve source metadata for docker.io/library/private:1: "
             'failed to do request: Head "https://registry.example/v2/library/private/manifests/1": '
             "dial tcp: lookup registry.example: no such host",

@@ -12,6 +12,7 @@ error otherwise fails the trial before the agent starts.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 from collections import deque
@@ -154,6 +155,7 @@ class _CodexProgress:
         self.events: deque[dict[str, str | int | float]] = deque(maxlen=codex_progress.MAX_EVENTS)
         self.pending = ""
         self.skipping = False
+        self.saved = False
 
     async def feed(self, text: str, stream: str) -> None:
         if stream != "stdout":
@@ -191,18 +193,24 @@ class _CodexProgress:
         self.events.append(event)
 
     def save(self, logs_dir: Path) -> None:
-        if not self.events:
+        if not self.events or self.saved:
             return
+        temporary = logs_dir / f".codex.partial.{os.getpid()}.tmp"
         try:
-            # Never follow an agent-created file or clobber evidence from a previous attempt.
+            # The agent can write to this directory. Never follow a link in it, and let the
+            # host's timeline replace any file the agent left under the final name.
             if logs_dir.is_symlink():
                 return
-            fd = os.open(logs_dir / "codex.partial.jsonl", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 for event in self.events:
                     handle.write(json.dumps(event) + "\n")
+            temporary.replace(logs_dir / "codex.partial.jsonl")
+            self.saved = True
         except OSError:
-            pass  # Best effort. Preserve the original timeout or cancellation.
+            # Best effort. Preserve the original timeout or cancellation.
+            with contextlib.suppress(OSError):
+                temporary.unlink()
 
 
 class SkillEvaluatorCodex(Codex):

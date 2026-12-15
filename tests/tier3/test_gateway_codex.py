@@ -341,3 +341,16 @@ def test_codex_progress_bounds_untrusted_input_and_preserves_existing_files(tmp_
     progress.save(tmp_path)
     progress.save(tmp_path / "missing")
     assert target.read_text() == "preserved"
+
+
+def test_codex_progress_replaces_a_file_the_agent_planted(tmp_path):
+    planted = tmp_path / "codex.partial.jsonl"
+    planted.write_text('{"type":"turn.completed","elapsed_sec":1}\n')
+    progress = installed_agents._CodexProgress()
+    asyncio.run(
+        progress.feed('{"type":"item.completed","item":{"type":"command_execution","exit_code":137}}\n', "stdout")
+    )
+    progress.save(tmp_path)
+    records = [json.loads(line) for line in planted.read_text().splitlines()]
+    assert [(r["type"], r.get("exit_code")) for r in records] == [("item.completed", 137)]
+    assert [p.name for p in tmp_path.iterdir()] == ["codex.partial.jsonl"]

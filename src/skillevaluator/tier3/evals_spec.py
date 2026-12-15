@@ -14,9 +14,9 @@ Every file and directory that the SkillEvaluator toolchain recognises inside a s
 
 from __future__ import annotations
 
+import datetime
 import functools
 import logging
-import math
 import os
 import re
 import unicodedata
@@ -1084,23 +1084,40 @@ def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
     return errors
 
 
+def _as_authored(value: Any) -> tuple[type, Any]:
+    """Key a scalar by its type, and a float or datetime by its repr, where ``==`` would equate
+    ``-0.0`` with ``0.0`` or one instant written at two UTC offsets, and NaN with nothing."""
+    return type(value), repr(value) if isinstance(value, (float, datetime.datetime)) else value
+
+
 def _same_authored_value(left: Any, right: Any) -> bool:
     """Compare as authored: the same type at every level, so ``true`` and ``1`` differ.
 
-    Mapping keys are compared with their types too, and in any order, so this also
-    holds for YAML mappings that mix integer and string keys.
+    Mapping keys and ``!!set`` members are matched as typed values, not by position;
+    ``!!omap`` and ``!!pairs`` load as lists of tuples. The walk uses a stack, not
+    recursion, because a JSON dataset can nest deeper than Python's recursion limit.
     """
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return {(type(key), key) for key in left} == {(type(key), key) for key in right} and all(
-            _same_authored_value(value, right[key]) for key, value in left.items()
-        )
-    if isinstance(left, list):
-        return len(left) == len(right) and all(map(_same_authored_value, left, right))
-    if isinstance(left, float) and math.isnan(left):
-        return math.isnan(right)
-    return bool(left == right)
+    pending = [(left, right)]
+    while pending:
+        left, right = pending.pop()
+        if type(left) is not type(right):
+            return False
+        if isinstance(left, dict):
+            left_by_key = {_as_authored(key): value for key, value in left.items()}
+            right_by_key = {_as_authored(key): value for key, value in right.items()}
+            if left_by_key.keys() != right_by_key.keys():
+                return False
+            pending.extend((value, right_by_key[key]) for key, value in left_by_key.items())
+        elif isinstance(left, (list, tuple)):
+            if len(left) != len(right):
+                return False
+            pending.extend(zip(left, right, strict=True))
+        elif isinstance(left, set):
+            if set(map(_as_authored, left)) != set(map(_as_authored, right)):
+                return False
+        elif _as_authored(left) != _as_authored(right):
+            return False
+    return True
 
 
 def _dataset_alias_conflict_errors(entry: Mapping[str, Any]) -> list[str]:

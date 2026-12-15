@@ -144,6 +144,14 @@ def _conflict(authored: str, runtime: str) -> str:
     return f"conflicting {authored} and {runtime}; choose one authored value. The run uses {runtime}."
 
 
+def _nested(leaf: object) -> dict[str, Any]:
+    """Nest ``leaf`` deeper than Python's recursion limit, which ``json.loads`` allows."""
+    value: Any = leaf
+    for _ in range(1500):
+        value = {"a": value}
+    return value
+
+
 @SHAPES
 @pytest.mark.parametrize(
     ("authored", "runtime", "value", "other", "conflict"),
@@ -153,7 +161,11 @@ def _conflict(authored: str, runtime: str) -> str:
         ("expected_output", "ground_truth", _LEAKED, "A three line summary", True),
         ("expected_output", "ground_truth", True, 1, True),
         ("expected_output", "ground_truth", {"lines": True}, {"lines": 1}, True),
+        ("expected_output", "ground_truth", -0.0, 0.0, True),
+        ("expected_output", "ground_truth", {"score": -0.0}, {"score": 0.0}, True),
         ("expected_output", "ground_truth", "A three line summary", "A three line summary", False),
+        pytest.param("expected_output", "ground_truth", _nested("x"), _nested("x"), False, id="deep-same"),
+        pytest.param("expected_output", "ground_truth", _nested(True), _nested(1), True, id="deep-true-1"),
         ("assertions", "expected_behavior", ["Lists the key points"], ["Names the file"], True),
         ("assertions", "expected_behavior", ["Lists the key points"], ["Lists the key points", "n/a"], True),
         ("assertions", "expected_behavior", ["Lists the key points"], ["Lists the key points"], False),
@@ -188,6 +200,18 @@ def test_validate_reports_a_conflict_next_to_an_invalid_prompt(
         ("{1: one, lines: true}", "{lines: true, 1: one}", False),
         ("{1: one}", "{true: one}", True),
         ("{1: one, lines: .nan}", "{1: one, lines: .nan}", False),
+        (".nan", "1.5", True),
+        ("{a: 1}", "{b: 1}", True),
+        ("{-0.0: one}", "{0.0: one}", True),
+        ("2026-01-01T00:00:00Z", "2026-01-01T01:00:00+01:00", True),
+        ("!!omap [lines: true]", "!!omap [lines: 1]", True),
+        ("!!pairs [lines: true]", "!!pairs [lines: 1]", True),
+        ("!!set {true}", "!!set {1}", True),
+        ("!!set {notes}", "!!set {summary}", True),
+        ("!!set {-0.0}", "!!set {0.0}", True),
+        ("!!set {notes}", "{notes: null}", True),
+        ("{a: !!set {true}}", "{a: !!set {1}}", True),
+        ("!!set {notes, 1}", "!!set {1, notes}", False),
     ],
 )
 def test_validate_compares_yaml_mappings_with_mixed_key_types(

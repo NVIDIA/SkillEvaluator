@@ -1096,9 +1096,10 @@ def _dataset_alias_conflict_errors(entry: Mapping[str, Any]) -> list[str]:
     """Report a case that gives both names of a field different values.
 
     The agent and the built-in grader get the legacy name (``question``,
-    ``ground_truth``, ``expected_behavior``), while the report and a custom
-    grader read the agentskills.io one, so one of the two values is silently
-    lost. Values are compared as authored, as ``migrate-dataset`` compares them.
+    ``ground_truth``, ``expected_behavior``), while other readers, such as a
+    custom grader, may use the agentskills.io name. Values are compared as
+    authored, as ``migrate-dataset`` compares them, so two different blank
+    values are a conflict too.
     """
     return [
         f"conflicting {authored} and {runtime}; choose one authored value. The run uses {runtime}."

@@ -182,6 +182,12 @@ a whitespace-only name is scored as a positive case that never matches.
 whitespace-only or non-string value as an error, because the agent would
 receive no task.
 
+Give each field one name. A case that has both `prompt` and `question`,
+`expected_output` and `ground_truth`, or `assertions` and `expected_behavior`
+with different values is an error in the same checks, because the agent and the
+built-in grader get only the legacy name. `migrate-dataset` refuses such a case
+too.
+
 Use JSON `null` when no script is expected. Case-insensitive whole-value
 placeholders such as `"None"`, `"null"`, `"N/A"`, `"-"`, empty strings, and
 whitespace-only values are treated as `null`; exact matching keeps real script
@@ -278,12 +284,6 @@ including sample sizes and the lack of independent human labels.
     | `expected_behavior` (recommended) | `assertions` |
     | `expected_skill` (recommended) | `expected_skill` (unchanged) |
     | `acceptable_alternates` | `acceptable_skills` |
-
-    Use one name per field. When a case has both `prompt` and `question`,
-    `expected_output` and `ground_truth`, or `assertions` and
-    `expected_behavior`, the agent and the built-in grader get the legacy name,
-    so `tier3 validate` reports an error if the two values differ, as
-    `migrate-dataset` does.
 
     A legacy entry without `expected_skill` and `should_trigger` has no skill
     to discover or measure, so its Discoverability and Efficiency are N/A. If

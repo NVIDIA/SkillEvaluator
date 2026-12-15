@@ -341,18 +341,20 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 - `tier3 validate` reports an error for a case that gives both names of a
   field different values: `prompt` and `question`, `expected_output` and
   `ground_truth`, or `assertions` and `expected_behavior`. The agent and the
-  built-in grader get the legacy name, while the report and a custom grader
-  read the other, so such a case passed although one of its two values was
-  silently lost. Values are compared as authored, as `migrate-dataset`
-  compares them before it refuses such a case, so `true` and `1` differ.
-  `init-harbor-task`, `tier3 PATH` and `tier3 interact` already refused most
-  such cases in an agentskills.io dataset. The same check runs in the Tier 3
-  step of `validate PATH`, in CI's strict dataset preflight, in `tier3 PATH`
-  and `tier3 interact` for a legacy dataset, and in `tier3 accept-traces`, so
-  these now stop on such a case too: `validate PATH` no longer starts the
-  Tier 3 run, the CI Tier 3 row becomes `incomplete`, and `accept-traces`
-  exits 1 when it adds a case. A repository with such a case committed sees
-  this after upgrading.
+  built-in grader get the legacy name, while other readers, such as a custom
+  grader, may use the agentskills.io name, so such a case passed although the
+  two could disagree. Values are compared as written, as `migrate-dataset`
+  compares them before it refuses such a case: `true` and `1` differ, and so
+  do two different blank values, or assertion lists that differ only in an
+  `n/a` item, although the run reads those the same way. `init-harbor-task`,
+  `tier3 PATH` and `tier3 interact` already refused most such cases in an
+  agentskills.io dataset. The same check runs in the Tier 3 step of
+  `validate PATH`, in CI's strict dataset preflight, in `tier3 PATH`,
+  `tier3 interact` and `tier3 accept-traces`, so these now stop on such a
+  case: `validate PATH` no longer starts the Tier 3 run, the CI Tier 3 row
+  becomes `incomplete`, and `accept-traces` exits 1. A repository with such a
+  case committed sees this after upgrading. Keep one of the two keys; the run
+  has been using the legacy one, so keeping it leaves results as they were.
 - The plugin quality score no longer deducts `hooks_file_unwrapped` from a
   Claude Code mod. A mod's `hooks/hooks.json` names its hooks module under
   `"modules"` and needs no `"hooks"` key; the rule read that list as a hook

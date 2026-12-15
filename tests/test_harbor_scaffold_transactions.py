@@ -207,7 +207,7 @@ def test_docs_limit_the_empty_expected_output_rejection_to_the_object_shape(tmp_
             ("evals.json", json.dumps([entry]), True),
             ("evals.json", json.dumps({"cases": [{**entry, "expected_output": ""}]}), True),
             ("evals.yml", yaml.safe_dump({"cases": [entry]}), True),
-            ("evals.yaml", yaml.safe_dump([{**entry, "ground_truth": ""}]), True),
+            ("evals.yaml", yaml.safe_dump([{"id": "case-001", "prompt": "Q", "ground_truth": ""}]), True),
             ("evals.jsonl", json.dumps(entry) + "\n", True),
         )
     ):

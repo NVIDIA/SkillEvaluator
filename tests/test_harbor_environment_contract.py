@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import inspect
 import json
+import ntpath
+import os
+import posixpath
 import sys
 import types
 from pathlib import Path
@@ -593,3 +596,81 @@ def test_pinned_harbor_loads_env_local_from_its_working_directory() -> None:
     assert ".env.local" in inspect.getsource(jobs)
     major, minor = (int(part) for part in version("python-dotenv").split(".")[:2])
     assert (major, minor) >= (1, 2)
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, "public"), ("", "public"), ("local", "local")])
+def test_runtime_env_literal_defaults(monkeypatch: pytest.MonkeyPatch, value: str | None, expected: str) -> None:
+    monkeypatch.delenv("DATA_SOURCE", raising=False)
+    monkeypatch.delenv("DATA_MIRROR", raising=False)
+    if value is not None:
+        monkeypatch.setenv("DATA_SOURCE", value)
+    monkeypatch.setenv("DATA_PATH", "wheels")
+    resolved, errors = runner._resolve_runtime_env(
+        {
+            "SOURCE": "${DATA_SOURCE:-public}",
+            "MIRROR": "${DATA_MIRROR:-}",
+            "URL": "${DATA_MIRROR:-https://example.org}/$DATA_PATH/${DATA_SOURCE:-public}",
+        },
+        env_mode="docker",
+    )
+    assert not errors
+    assert resolved == {"SOURCE": expected, "MIRROR": "", "URL": f"https://example.org/wheels/{expected}"}
+
+
+@pytest.mark.parametrize(
+    ("expandvars", "template", "expected"),
+    [
+        (posixpath.expandvars, "$DATA_PATHé", "fixturesé"),
+        # Windows rules that a default form next to them must not change: punctuation in a name, a quoted
+        # span and a doubled percent sign.
+        (ntpath.expandvars, "%ProgramFiles(x86)%/${DATA_PATH:-x}/${MISSING:-y}", "C:/PF/fixtures/y"),
+        (ntpath.expandvars, "'%DATA_PATH%' ${MISSING:-}", "'%DATA_PATH%' "),
+        (ntpath.expandvars, "%%DATA_PATH%%", "%DATA_PATH%"),
+    ],
+)
+def test_runtime_env_plain_references_keep_the_platform_rules(
+    monkeypatch: pytest.MonkeyPatch, expandvars, template: str, expected: str
+) -> None:
+    monkeypatch.setattr(os.path, "expandvars", expandvars)
+    monkeypatch.setenv("DATA_PATH", "fixtures")
+    monkeypatch.setenv("ProgramFiles(x86)", "C:/PF")
+    monkeypatch.delenv("MISSING", raising=False)
+    resolved, errors = runner._resolve_runtime_env({"RESULT_PATH": template}, env_mode="docker")
+    assert not errors
+    assert resolved == {"RESULT_PATH": expected}
+
+
+@pytest.mark.parametrize(
+    ("name", "template", "reason"),
+    [
+        ("SOURCE", "${OPENAI_API_KEY:-x}", "operator-owned credential"),
+        ("SOURCE", "${MISSING:-%OPENAI_API_KEY%}", "operator-owned credential"),
+        ("SOURCE", "${MISSING:-$OPENAI_API_KEY}", "operator-owned credential"),
+        ("SOURCE", "$OPENAI_API_KEYé", "operator-owned credential"),
+        ("SOURCE", "%%X%OPENAI_API_KEY%", "operator-owned credential"),
+        ("SOURCE", "${MISSING:-}%a b%X%OPENAI_API_KEY%", "operator-owned credential"),
+        # A host value is used as it is. A reference inside it is not followed.
+        ("SOURCE", "${MISSING:-${DATA_PATH}}", "references an unset environment variable"),
+        ("SOURCE", "${DATA_PATH}", "references an unset environment variable"),
+        ("SOURCE", "${DATA_PATH:-x}", "references an unset environment variable"),
+        ("SOURCE", "$MISSING", "references an unset environment variable"),
+        # A credential entry comes from the environment only, so it takes no default, not even an empty one.
+        ("SERVICE_API_TOKEN", "${SERVICE_API_TOKEN:-literal-secret}", "takes no ${NAME:-default} fallback"),
+        ("SERVICE_API_TOKEN", "${SERVICE_API_TOKEN:-}", "takes no ${NAME:-default} fallback"),
+        ("SERVICE_API_TOKEN", "literal-secret${MISSING:-}", "takes no ${NAME:-default} fallback"),
+        ("SERVICE_API_TOKEN", "literal-secret", "rather than a literal secret"),
+        ("SERVICE_API_TOKEN", "${SERVICE_API_TOKEN}", "references an unset environment variable"),
+    ],
+)
+def test_runtime_env_refuses_indirect_references_and_credential_defaults(
+    monkeypatch: pytest.MonkeyPatch, name: str, template: str, reason: str
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "private-value")
+    monkeypatch.setenv("DATA_PATH", "$OPENAI_API_KEY")
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SERVICE_API_TOKEN")
+    monkeypatch.delenv("SERVICE_API_TOKEN", raising=False)
+    monkeypatch.delenv("MISSING", raising=False)
+    resolved, errors = runner._resolve_runtime_env({name: template}, env_mode="docker")
+    assert not resolved
+    assert len(errors) == 1 and reason in errors[0]
+    assert "private-value" not in errors[0] and "literal-secret" not in errors[0]

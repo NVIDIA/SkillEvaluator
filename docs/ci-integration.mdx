@@ -236,7 +236,7 @@ To require a complete scanner set before `validate`, without scraping the readin
 skillevaluator health-check --tier 1 --checks security,code-integrity,dependency --json > readiness.json
 ```
 
-`--checks` names the checks whose scanners are probed; `dependency` is opt-in in `validate`, so it is listed here to include pip-audit with SkillSpector, Bandit, Semgrep and Gitleaks. The command exits `1` when any scanner is missing, misconfigured, or older than the supported release. The JSON names each failing check. Guided installation is not part of this command.
+`--checks` names the checks whose scanners are probed; `dependency` is opt-in in `validate`, so it is listed here to include pip-audit with SkillSpector, Bandit, Semgrep and Gitleaks. SkillSpector and, on Linux and macOS, Gitleaks are downloaded for the probe when they are missing, as on the first Tier 1 run. The command exits `1` when a scanner is still unavailable, misconfigured, or older than the supported release. The JSON names each failing check. Download and save failures include a manual install command. A checksum or size rejection gives the reason for rejecting the download. The command never prompts.
 
 ## Validating collections
 
@@ -546,6 +546,7 @@ When the exit code is not enough — dashboards, custom thresholds, badge genera
 | `top_issues` | array | Top issues across every tier in the report, most severe first: `message` (a security finding is grouped under the text before its first `: `), highest `severity`, `total_count` of raw finding records (the unit of `skills[].issue_count`, so a PII finding that folds repeats of one value counts once although `finding_groups` lists each of its locations), `skills_affected`, `category` and `suggestion`. The HTML report data carries the same rows; the HTML summary panel lists the Tier 1 rows only |
 | `gating.tiers` | object | `validate`, `tier1` and `tier2` runs: one entry per tier that ran or was skipped (`"1"`, `"2"`, `"3"`); a skipped tier keeps its entry, so a key shows that a tier was requested, not that it ran. `blocking` is `true` when any of the tier's checks gates the exit code, `validators` lists the checks, and `validator_policies` gives each check's own `{ validator, blocking }` |
 | `quality_summary` | array | Quality details with `overall_score` (0–100) and `grade` (A–F); a folder target reports the collection average plus a `skill_count` |
+| `plugin_quality` | object | Plugin targets, when the `quality` check runs: the report-only score of the plugin's own parts, with `overall_score`, `grade`, `dimensions`, `error_rules`, `not_applicable`, `gating` (`report_only`), `min_score`, `meets_min_score` and `config`. It never changes `overall_passed` or the exit code, and the bundled skills' scores stay in `quality_summary`. See [plugin quality](/skills/skillevaluator/tier1-reference#the-checks). A score block larger than 256 KiB is left out of the JSON report; the other reports still show the score. |
 
 Every finding carries two stable IDs. `finding_id` (`SEF-` plus 20 hex
 characters) hashes the finding's category, check name, message, and suggestion,

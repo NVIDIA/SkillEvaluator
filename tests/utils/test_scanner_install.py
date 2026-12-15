@@ -4,6 +4,7 @@
 """Managed scanner provisioning: verified SkillSpector wheel, optional Semgrep, pinned Gitleaks."""
 
 import hashlib
+import http.client
 import io
 import os
 import tarfile
@@ -36,6 +37,49 @@ def _gitleaks_tarball(content: bytes = b"#!/bin/sh\necho gitleaks\n") -> bytes:
         info.size = len(content)
         archive.addfile(info, io.BytesIO(content))
     return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("payload", "length", "message", "rejected"),
+    [
+        (b"unverified", None, "Scanner 1.0 download failed checksum verification", True),
+        (b"x" * 17, None, "Scanner 1.0 download exceeded the size limit", True),
+        (b"partial", 16, "couldn't download Scanner 1.0 (the reply ended early)", False),
+    ],
+)
+def test_installer_distinguishes_rejected_and_truncated_responses(monkeypatch, payload, length, message, rejected):
+    response = io.BytesIO(payload)
+    response.length = length
+    monkeypatch.setattr(scanner_install, "_MAX_DOWNLOAD_BYTES", 16)
+    monkeypatch.setattr(scanner_install.urllib.request, "urlopen", lambda *_args, **_kwargs: response)
+
+    with pytest.raises(scanner_install._InstallError) as raised:
+        scanner_install._download_verified("https://example.com/scanner", "0" * 64, "Scanner 1.0")
+
+    assert str(raised.value) == message
+    assert scanner_install.is_rejected_scanner_download(str(raised.value)) == rejected
+
+
+@pytest.mark.parametrize(
+    ("failure", "detail"),
+    [
+        (http.client.IncompleteRead(b"half", 4), "the reply ended early"),
+        (http.client.RemoteDisconnected(), "the reply ended early"),
+        (http.client.BadStatusLine("not http"), "the reply was not valid HTTP"),
+        (ConnectionResetError("reset"), "reset"),
+    ],
+    ids=["cut-short", "closed-before-reply", "not-http", "reset"],
+)
+def test_a_download_that_breaks_off_is_a_download_failure(monkeypatch, failure, detail):
+    def broken(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(scanner_install.urllib.request, "urlopen", broken)
+
+    with pytest.raises(scanner_install._InstallError) as raised:
+        scanner_install._download_verified("https://example.com/scanner", "0" * 64, "Scanner 1.0")
+
+    assert str(raised.value) == f"couldn't download Scanner 1.0 ({detail})"
 
 
 class TestSkillSpectorWheel:
@@ -74,7 +118,10 @@ class TestSkillSpectorWheel:
         wheel = runtime_dir / "skillspector" / scanner_install.SKILLSPECTOR_VERSION / scanner_install.SKILLSPECTOR_WHEEL
         with (
             patch("urllib.request.urlopen", return_value=io.BytesIO(payload)) as urlopen,
-            patch("subprocess.run", return_value=CompletedProcess([], 0, "{}", "")) as run,
+            patch(
+                "skillevaluator.utils.tool_runner._run_subprocess",
+                return_value=CompletedProcess([], 0, "{}", ""),
+            ) as run,
         ):
             tool.run(["scan", "x"])
             tool.run(["scan", "y"])
@@ -100,7 +147,7 @@ class TestSkillSpectorWheel:
             tool = ExternalTool("skillspector", "skillspector", managed=True)
         with (
             patch("urllib.request.urlopen", return_value=io.BytesIO(b"tampered")),
-            patch("subprocess.run") as run,
+            patch("skillevaluator.utils.tool_runner._run_subprocess") as run,
         ):
             result = tool.run(["scan", "x"])
         assert result.error_message == "SkillSpector 2.13.7 download failed checksum verification"
@@ -116,7 +163,10 @@ class TestSkillSpectorWheel:
         found = {"uv": "/opt/uv", "skillspector": "/usr/bin/skillspector"}
         with patch.object(tool_runner, "resolve_tool_path", _resolver(found)):
             tool = ExternalTool("skillspector", "skillspector", managed=True)
-        with patch("subprocess.run", return_value=CompletedProcess([], 0, "SkillSpector v2.14.0", "")) as run:
+        with patch(
+            "skillevaluator.utils.tool_runner._run_subprocess",
+            return_value=CompletedProcess([], 0, "SkillSpector v2.14.0", ""),
+        ) as run:
             result = tool.run(["--version"])
         assert run.call_count == 1
         assert run.call_args.args[0] == ["/usr/bin/skillspector", "--version"]
@@ -128,7 +178,9 @@ class TestSkillSpectorWheel:
             tool = ExternalTool("skillspector", "skillspector", managed=True)
         with (
             patch.object(tool, "_path", "/usr/bin/skillspector"),
-            patch("subprocess.run", return_value=CompletedProcess([], 0, "", "")) as run,
+            patch(
+                "skillevaluator.utils.tool_runner._run_subprocess", return_value=CompletedProcess([], 0, "", "")
+            ) as run,
         ):
             tool.run(["--version"])
         assert run.call_args.args[0] == ["/usr/bin/skillspector", "--version"]
@@ -203,7 +255,7 @@ class TestManagedGitleaks:
             tool = ExternalTool("Gitleaks", "gitleaks", managed=True)
         with (
             patch("urllib.request.urlopen", side_effect=OSError("network unreachable")),
-            patch("subprocess.run") as run,
+            patch("skillevaluator.utils.tool_runner._run_subprocess") as run,
         ):
             result = tool.run(["version"])
         assert not result.success
@@ -240,7 +292,10 @@ def test_isolated_scan_env_keeps_python_range(monkeypatch):
     monkeypatch.setattr(tool_runner, "ensure_skillspector_wheel", lambda: None)
     with patch.object(tool_runner, "resolve_tool_path", _resolver({"uv": "/opt/uv"})):
         tool = ExternalTool("skillspector", "skillspector", managed=True)
-    with patch("subprocess.run", return_value=CompletedProcess([], 0, "{}", "")) as run:
+    with patch(
+        "skillevaluator.utils.tool_runner._run_subprocess",
+        return_value=CompletedProcess([], 0, "{}", ""),
+    ) as run:
         tool.run(["scan", "x"], env={"PATH": "/bin"}, replace_env=True)
     assert run.call_args.kwargs["env"] == {"PATH": "/bin", "UV_PYTHON": ">=3.12,<3.14"}
 

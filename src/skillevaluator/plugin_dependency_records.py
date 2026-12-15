@@ -21,6 +21,7 @@ from skillevaluator.plugin_dependencies import (
 from skillevaluator.plugin_format_schema import CLAUDE_DEPENDENCY_RE
 from skillevaluator.plugin_manifest import (
     CLAUDE_DEPENDENCY_MAX_ENTRIES,
+    ClaudeMarketplace,
     PluginManifestPathError,
     classify_claude_dependency,
     find_claude_marketplace,
@@ -81,10 +82,10 @@ def _annotate(
                     inventory.components.remove(member)
 
 
-def _claude_rows(inventory: PluginInventory, data: dict[str, Any], repo_root: Path | None) -> list[DependencyRow]:
-    entries = data.get("dependencies")
-    if not isinstance(entries, list):
-        return []
+def claude_marketplace_for(
+    inventory: PluginInventory, data: dict[str, Any], repo_root: Path | None
+) -> ClaudeMarketplace | None:
+    """The Claude Code marketplace that lists the plugin, searched no higher than its repository root."""
     stop = None
     for candidate in (repo_root, resolve_git_root(inventory.root)):
         if candidate is not None:
@@ -92,9 +93,16 @@ def _claude_rows(inventory: PluginInventory, data: dict[str, Any], repo_root: Pa
             if inventory.root.resolve().is_relative_to(candidate):
                 stop = candidate
                 break
-    marketplace = find_claude_marketplace(
+    return find_claude_marketplace(
         inventory.root, plugin_name=data.get("name") if isinstance(data.get("name"), str) else None, stop=stop
     )
+
+
+def _claude_rows(inventory: PluginInventory, data: dict[str, Any], repo_root: Path | None) -> list[DependencyRow]:
+    entries = data.get("dependencies")
+    if not isinstance(entries, list):
+        return []
+    marketplace = claude_marketplace_for(inventory, data, repo_root)
     rows = []
     for entry in entries[:CLAUDE_DEPENDENCY_MAX_ENTRIES]:
         if isinstance(entry, str) and len(entry) <= 1024 and (match := CLAUDE_DEPENDENCY_RE.fullmatch(entry)):

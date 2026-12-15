@@ -21,14 +21,18 @@
 SkillEvaluator checks AI agent skills and plugins, and measures a skill's effect
 on task results: start with quality checks, then compare runs with and without a skill.
 
-Catch skill issues before merge. Connect your repository to SkillEvaluator with a
-[CI template](https://docs.nvidia.com/skills/skillevaluator/repository-integration)
-for automated quality and security gates, without building or maintaining
-evaluation code.
+The [CI template](https://docs.nvidia.com/skills/skillevaluator/repository-integration)
+automates skill quality and security checks before merge without maintaining evaluation code.
 
 Agent skills are folders of instructions and supporting files defined by the
 [Agent Skills specification](https://agentskills.io/). SkillEvaluator is part of
 the [NVIDIA Verified Skills pipeline](https://github.com/NVIDIA/skills).
+
+## Skill Validator Demo
+
+[Watch on GitHub](https://github.com/NVIDIA/SkillEvaluator#skill-validator-demo).
+
+https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ## Get started
 
@@ -165,15 +169,14 @@ Eligible NVIDIA Developer Program members can use NVIDIA-hosted endpoints for
 3. Complete [scanner setup](docs/installation-options.mdx#system-tools), start Docker, and [prepare a reviewed dataset](docs/prepare-dataset.mdx). Install every tier, set the provider and key, then validate:
 
 ```bash
-python -m pip install "skillevaluator[all]"
+python -m pip install "skillevaluator[all]>=1.4.0"
 export SKILL_EVAL_LLM_PROVIDER=nv_build
 export NVIDIA_API_KEY='nvapi-...'
-export SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b
 skillevaluator validate ./my-skill
 ```
 
-`validate` runs all three tiers. The embedding override is needed on PyPI 1.2.1.
-Add `--llm` for Tier 1 model checks. For uv or GitHub, use the matching
+`validate` runs all three tiers. Add `--llm` for Tier 1 model checks.
+For uv or GitHub, use the matching
 [all-tier install](https://docs.nvidia.com/skills/skillevaluator/installation#all-tiers).
 Tier 3 uses Docker by default. Use `--tiers 1,2` to skip it. See
 [Run the combined pipeline](#run-the-combined-pipeline), the

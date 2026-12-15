@@ -12,17 +12,21 @@ from pathlib import Path
 import pytest
 
 from skillevaluator.skillspector_provenance import (
+    SKILLSPECTOR_CLI_PROVIDER_IDS,
     SKILLSPECTOR_LLM_ANALYZERS,
     SKILLSPECTOR_PROVIDER_IDS,
     sanitize_skillspector_llm_provenance,
     sanitize_skillspector_provenance_metadata,
     skillspector_provenance_records,
 )
-from skillevaluator.validators.security import _SKILLSPECTOR_PROVIDER_MAP
+from skillevaluator.validators.security import _SKILLSPECTOR_CLI_PROVIDERS, _SKILLSPECTOR_PROVIDER_MAP
 
 # ``metadata.llm_provenance`` as SkillSpector v2.12.0 reports it for an
 # ``openai`` scan that forwarded SKILLSPECTOR_REASONING_EFFORT=medium.
 _FIXTURE = Path(__file__).parent / "fixtures" / "skillspector-2.12.0-llm-provenance.json"
+# The same record as SkillSpector v2.13.7 reports it for a ``claude_cli`` scan
+# with SKILLSPECTOR_MODEL=sonnet, captured against a stub ``claude`` binary.
+_CLAUDE_CLI_FIXTURE = Path(__file__).parent / "fixtures" / "skillspector-2.13.7-claude-cli-llm-provenance.json"
 
 
 def _provenance() -> dict:
@@ -243,7 +247,21 @@ def test_metadata_projection_keeps_only_canonical_fields() -> None:
     ]
 
 
-@pytest.mark.parametrize("provider_id", ["private-gateway", "OPENAI", "", None, 1])
+@pytest.mark.parametrize(
+    "provider_id",
+    [
+        "private-gateway",
+        "OPENAI",
+        "",
+        None,
+        1,
+        "gemini_cli",
+        "codex_cli",
+        "antigravity_cli",
+        "claude-cli",
+        "CLAUDE_CLI",
+    ],
+)
 def test_unknown_provider_ids_are_omitted(provider_id: object) -> None:
     metadata = {"skillspector_provider_id": provider_id}
 
@@ -260,7 +278,32 @@ def test_provider_record_without_provenance_is_reported() -> None:
 
 
 def test_provider_ids_match_the_skillspector_bridge() -> None:
-    assert frozenset(_SKILLSPECTOR_PROVIDER_MAP) == SKILLSPECTOR_PROVIDER_IDS
+    assert frozenset(_SKILLSPECTOR_CLI_PROVIDERS) == SKILLSPECTOR_CLI_PROVIDER_IDS
+    assert frozenset(_SKILLSPECTOR_PROVIDER_MAP) | SKILLSPECTOR_CLI_PROVIDER_IDS == SKILLSPECTOR_PROVIDER_IDS
+    assert not frozenset(_SKILLSPECTOR_PROVIDER_MAP) & SKILLSPECTOR_CLI_PROVIDER_IDS
+
+
+def test_cli_provider_record_round_trips_and_is_marked_as_a_local_login() -> None:
+    record = json.loads(_CLAUDE_CLI_FIXTURE.read_text(encoding="utf-8"))
+    metadata = {"skillspector_provider_id": "claude_cli", "skillspector_llm_provenance": record}
+
+    assert sanitize_skillspector_llm_provenance(record) == record
+    assert record["provider"]["effective_adapters"] == ["claude_cli"]
+    # An agent CLI takes none of the optional sampling controls.
+    assert not any(control["adapter_support"] for control in record["sampling"].values())
+    assert sanitize_skillspector_provenance_metadata(metadata) == metadata
+    assert skillspector_provenance_records(metadata) == [
+        {"provider_id": "claude_cli", "provenance": record, "local_cli_provider": True}
+    ]
+
+
+@pytest.mark.parametrize("provider_id", sorted(SKILLSPECTOR_CLI_PROVIDER_IDS))
+def test_cli_provider_is_reported_without_a_valid_skillspector_record(provider_id: str) -> None:
+    metadata = {"skillspector_provider_id": provider_id}
+
+    assert skillspector_provenance_records(metadata) == [
+        {"provider_id": provider_id, "provenance": None, "local_cli_provider": True}
+    ]
 
 
 def test_fixture_covers_every_llm_analyzer() -> None:

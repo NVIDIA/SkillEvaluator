@@ -595,6 +595,13 @@ def test_reliability_deductions_match_the_default_quality_config() -> None:
         assert f"`{expected['heading']}`" in FLAT
 
 
+def test_opt_in_reliability_rule_matches_the_default_quality_config() -> None:
+    """The page says the unbounded-retry rule ships switched off; the packaged config must agree."""
+    documented = int(_one(r"`error_handling\.unbounded_retry` is packaged with `points: (\d+)`").group(1))
+
+    assert documented == load_quality_config()["error_handling"]["unbounded_retry"]["points"]
+
+
 # ---------------------------------------------------------------------------
 # Cross-references to shipped data
 # ---------------------------------------------------------------------------

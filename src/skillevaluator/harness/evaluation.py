@@ -263,12 +263,23 @@ def evaluate_target(
         for source, rows in _plugin_rows(root, profiles, config).items():
             block.setdefault(source, []).extend(rows)
     manifests = {target: skill_manifest} if skill_manifest is not None else None
-    for skill, facts in facts_for(targets.skills, profiles, manifests).items():
-        rows = [evaluate_profile(profile, facts, config).to_dict() for profile in profiles]
-        for row in rows:
-            manifest = skill_manifest or next(
-                (skill / n for n in SKILL_MANIFEST_VARIANTS if (skill / n).is_file()), skill / "SKILL.md"
-            )
-            row.update(artifact_type="skill", source_path=str(manifest), coverage="assessed")
+    unreadable: dict[Path, OSError] = {}
+    facts = facts_for(targets.skills, profiles, manifests, unreadable)
+    for skill in dict.fromkeys(targets.skills):
+        manifest = skill_manifest or next(
+            (skill / n for n in SKILL_MANIFEST_VARIANTS if (skill / n).is_file()), skill / "SKILL.md"
+        )
+        if (error := unreadable.get(skill)) is None:
+            rows = [evaluate_profile(profile, facts[skill], config).to_dict() for profile in profiles]
+            for row in rows:
+                row.update(artifact_type="skill", source_path=str(manifest), coverage="assessed")
+        else:
+            # The skills next to it keep their rows; this one is a coverage row, like any other refused read.
+            name = Path(error.filename).name if isinstance(error.filename, str) else manifest.name
+            # An error without a system reason is named by its type: its own text can spell a full path.
+            problem = f"Skill content was not assessed: {error.strerror or type(error).__name__}: {name}"
+            rows = [_coverage_row(profile, manifest, problem, artifact_type="skill") for profile in profiles]
+            for row in rows:
+                row["skill_content_status"] = "unassessed"
         block[str(skill)] = rows
     return block

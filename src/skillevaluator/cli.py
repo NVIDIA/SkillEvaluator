@@ -22,6 +22,7 @@ import click
 from skillevaluator import __version__
 from skillevaluator.cli_help import GroupedOption, RichGroup
 from skillevaluator.cli_plugin_evaluation import (
+    NEMO_GYM_AGENTS_HELP,
     BundleTier3,
     build_evaluate_plugin_command,
     bundle_rows,
@@ -53,6 +54,7 @@ from skillevaluator.doctor import (
 from skillevaluator.harness.report import harness_block, harness_note, harness_panel, write_json_block
 from skillevaluator.logging_config import route_logs_to, setup_logging
 from skillevaluator.models.result import ValidationResult
+from skillevaluator.plugin_quality_config import load_plugin_quality_config
 from skillevaluator.precommit import CHECKS
 from skillevaluator.quality_config import QualityConfigError, load_quality_config
 from skillevaluator.reporting.console_ui import (
@@ -112,6 +114,7 @@ from skillevaluator.validators.pii_waivers import (
     load_pii_waivers,
     today_utc,
 )
+from skillevaluator.watch import DEFAULT_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -164,21 +167,23 @@ CUSTOM_GRADING_MODE_CHOICE = _AliasChoice(
 
 
 class _QualityConfigPath(click.Path):
-    """A ``--quality-config`` file, validated while arguments are parsed."""
+    """A ``--quality-config`` or ``--plugin-quality-config`` file, validated while arguments are parsed."""
 
-    def __init__(self) -> None:
+    def __init__(self, load: Callable[[Path], object] = load_quality_config) -> None:
         super().__init__(exists=True, dir_okay=False, path_type=Path)
+        self._load = load
 
     def convert(self, value, param, ctx):
         path = super().convert(value, param, ctx)
         try:
-            load_quality_config(path)
+            self._load(path)
         except QualityConfigError as exc:
             self.fail(str(exc), param, ctx)
         return path
 
 
 QUALITY_CONFIG_PATH = _QualityConfigPath()
+PLUGIN_QUALITY_CONFIG_PATH = _QualityConfigPath(load_plugin_quality_config)
 # Resolved so parallel catalog children receive the same absolute file.
 SKILLSPECTOR_BASELINE_PATH = click.Path(exists=True, dir_okay=False, readable=True, resolve_path=True, path_type=Path)
 _SKILLSPECTOR_BASELINE_HELP = (
@@ -296,7 +301,16 @@ _TOP_LEVEL_COMMAND_HELP_GROUPS = (
     ("Repository CI", ("ci",)),
     (
         "Tier 1 · Static and security",
-        ("quality-check", "rubric-eval", "security-scan", "pii-scan", "lint-scripts", "harness-check"),
+        (
+            "quality-check",
+            "rubric-eval",
+            "security-scan",
+            "draft-hook-waivers",
+            "pii-scan",
+            "lint-scripts",
+            "harness-check",
+            "watch",
+        ),
     ),
     (
         "Tier 2 · Deduplication",
@@ -417,7 +431,7 @@ def tier3_accept_traces(skill_path: Path, review_dir: Path, dry_run: bool, allow
     for check in result["validation"]:
         click.echo(str(check))
     if any(check.status == "error" for check in result["validation"]):
-        raise click.ClickException("Dataset validation failed after writing")
+        raise click.ClickException("Dataset validation failed; no files were written")
 
 
 def _target_argument(func):
@@ -2313,6 +2327,7 @@ def _finish_pipeline_view(
     presentation_context: FinalRenderContext | None = None,
 ) -> None:
     """Render the quiet-mode verdict panel and report footer."""
+    from skillevaluator.reporting.base import passes_required_gate
     from skillevaluator.reporting.console_ui import MUTED, Verdict, _is_skipped, first_fix
     from skillevaluator.reporting.harbor_viewer import harbor_job_links
     from skillevaluator.reporting.presentation import build_final_render_context
@@ -2354,7 +2369,9 @@ def _finish_pipeline_view(
         view.finish(Verdict(passed=True, headline=context.command_label, details=details), links)
         return
 
-    failed = [result for result in tier_gate_results if not result.passed and not _is_skipped(result)]
+    # The same rule as the gate: a Tier 3 run stored as passed fails it on a FAIL or
+    # NEUTRAL verdict, or when its budget stopped it.
+    failed = [result for result in tier_gate_results if not passes_required_gate(result) and not _is_skipped(result)]
     if len(failed) == 1:
         only = failed[0]
         tier_no = (only.metadata.get("gating") or {}).get("tier")
@@ -2574,6 +2591,14 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     cls=GroupedOption,
     help_group=_TIER1_GROUP,
     help="Override the packaged quality-default.yaml with a custom YAML file.",
+)
+@click.option(
+    "--plugin-quality-config",
+    type=PLUGIN_QUALITY_CONFIG_PATH,
+    default=None,
+    cls=GroupedOption,
+    help_group=_TIER1_GROUP,
+    help="Override the packaged plugin-quality-default.yaml (a plugin's own report-only score); plugin targets only.",
 )
 @click.option(
     "--pii-waivers",
@@ -2942,6 +2967,7 @@ def validate(
     hook_waivers: Path | None,
     min_score: int,
     quality_config: Path | None,
+    plugin_quality_config: Path | None,
     pii_waivers: Path | None,
     profile: str | None,
     external: bool,
@@ -3063,6 +3089,12 @@ def validate(
     block_on_agent_eval_effective = False if block_on_agent_eval is None else block_on_agent_eval
 
     plugin_scan = resolved_type == CONTENT_TYPE_PLUGIN
+    if plugin_quality_config is not None and not plugin_scan:
+        # No skill run reads the plugin's rules, so a skill or a catalog is refused before any job starts.
+        raise click.UsageError(
+            "--plugin-quality-config requires a plugin target (--type plugin); "
+            "a skill, or each skill of a catalog, takes --quality-config."
+        )
     scoped_baselines = dict(skillspector_baseline_for)
     if scoped_baselines:
         if not plugin_scan:
@@ -3268,6 +3300,7 @@ def validate(
         hook_waivers=hook_waivers,
         min_score=min_score,
         quality_config=quality_config,
+        plugin_quality_config=plugin_quality_config,
         pii_waivers=pii_waivers,
         previous_version=previous_version,
         policy=policy,
@@ -3488,11 +3521,18 @@ def validate(
             tier3_result.metadata["skip_reason"] = report_skip_reason
             tier3_skip = sanitize_tier3_console_text(report_skip_reason)
         if tier3_ran:
+            from skillevaluator.reporting.run_status import Status, result_status
+
             bundle_detail_rows = (
                 [detail_row(label, text, fit="wrap") for label, text in bundle_rows(facts)] if plugin_scan else []
             )
+            # A completed run is stored as passed whatever its verdict, so the block follows its status.
+            tier3_status = result_status(tier3_result)
             view.tier_done(
-                tier3_index, failed=not tier3_ok, rows=[*tier3_config_rows[3:], *tier3_rows, *bundle_detail_rows]
+                tier3_index,
+                failed=not tier3_ok or tier3_status == Status.FAILED,
+                incomplete=tier3_ok and tier3_status == Status.INCOMPLETE,
+                rows=[*tier3_config_rows[3:], *tier3_rows, *bundle_detail_rows],
             )
         else:
             view.tier_skip(tier3_index, tier3_skip)
@@ -3829,6 +3869,26 @@ def security_scan(
         raise click.ClickException("security scan failed")
 
 
+@cli.command("draft-hook-waivers")
+@click.argument("report", type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path))
+@click.option("--output", required=True, type=click.Path(dir_okay=False, path_type=Path), help="Write a new YAML file.")
+def draft_hook_waiver_file(report: Path, output: Path) -> None:
+    """Draft hook review waivers from the JSON report of a packaged artifact."""
+    from skillevaluator.utils.atomic_publish import write_new_text_file
+    from skillevaluator.validators.hook_waivers import render_hook_waiver_draft
+
+    try:
+        draft = render_hook_waiver_draft(report)
+        write_new_text_file(output, draft)
+    except FileExistsError as exc:
+        raise click.ClickException(f"The output already exists: {strip_terminal_controls(str(output))}") from exc
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(strip_terminal_controls(str(exc))) from exc
+    click.echo(
+        f"Wrote {strip_terminal_controls(str(output))}. Review the packaged files and fill in owner, reason, and dates."
+    )
+
+
 @cli.command("pii-scan")
 @_target_argument
 @click.option("--llm-verify", is_flag=True, help="Use LLM verification to reduce false positives.")
@@ -3869,6 +3929,47 @@ def lint_scripts(target_path: Path, report_formats: tuple[str, ...], output_dir:
         **_report_roots(target_path),
     ):
         raise click.ClickException("script lint failed")
+
+
+@cli.command("watch", context_settings=CONTEXT_SETTINGS)
+@click.argument("paths", nargs=-1, type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--min-score",
+    type=click.IntRange(0, 100),
+    default=QUALITY_DEFAULT_MIN_SCORE,
+    show_default=True,
+    help="Minimum quality score (0-100).",
+)
+@click.option(
+    "--interval",
+    type=_FiniteFloatRange(min=0, max=MAX_INTERVAL_SECONDS, min_open=True),
+    default=DEFAULT_INTERVAL_SECONDS,
+    show_default=True,
+    help=f"Seconds between polls (up to {int(MAX_INTERVAL_SECONDS)}). Edits within one interval trigger one run.",
+)
+@click.option(
+    "--quality-config",
+    type=QUALITY_CONFIG_PATH,
+    default=None,
+    help="Override the packaged quality-default.yaml when the quality check runs.",
+)
+def watch(paths: tuple[Path, ...], min_score: int, interval: float, quality_config: Path | None) -> None:
+    """Rerun offline Tier 1 checks when skill files change.
+
+    Runs quality, schema, and script lint once, then polls file mtimes and
+    sizes and reruns those checks for each skill folder that changed.
+    Ctrl-C exits 0.
+    """
+    from skillevaluator.watch import resolve_watch_paths, watch_loop
+
+    # A file outside every skill is a bad PATHS argument like a missing path:
+    # report it on stderr with exit 2 before any check runs.
+    watch_paths, error = resolve_watch_paths(paths)
+    if error is not None:
+        raise click.BadParameter(error, param_hint="'[PATHS]...'")
+    raise SystemExit(
+        watch_loop(watch_paths, interval=interval, min_score=min_score, quality_config=quality_config, console=console)
+    )
 
 
 @cli.command("precommit-run", hidden=True)
@@ -4326,7 +4427,8 @@ def _tier2_workflow(
     "--agents",
     default=None,
     help=(
-        "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only; pi is experimental). "
+        "Comma-separated Tier 3 agents (claude aliases claude-code; hermes is experimental; pi is experimental). "
+        f"Harbor Hermes requires Docker and NVIDIA Build. {NEMO_GYM_AGENTS_HELP}"
         "Default follows the provider: NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
     ),
 )
@@ -4737,6 +4839,11 @@ def evaluate(
     help="Generate the full bucket set (up to four cases; template mode omits negative without eval guidance).",
 )
 @click.option("--no-llm", is_flag=True, help="Use local templates only.")
+@click.option(
+    "--require-llm",
+    is_flag=True,
+    help="Exit 1 without writing a dataset when LLM generation or refinement would fall back to templates.",
+)
 @click.option("--dry-run", is_flag=True, help="Preview without writing.")
 @click.option("--force", is_flag=True, help="Overwrite existing evals/evals.json.")
 @click.option(
@@ -4765,6 +4872,7 @@ def create_dataset(
     skill_path: Path,
     full: bool,
     no_llm: bool,
+    require_llm: bool,
     dry_run: bool,
     force: bool,
     prompt: Path | None,
@@ -4776,6 +4884,8 @@ def create_dataset(
     """Create eval datasets from author guidance, retained traces, or explicit skill grounding."""
     from skillevaluator.evaluation import DatasetGenerationError, DatasetOptions, EvaluationService
 
+    if require_llm and no_llm:
+        raise click.UsageError("--require-llm and --no-llm are mutually exclusive")
     try:
         EvaluationService().create_dataset(
             DatasetOptions(
@@ -4789,6 +4899,7 @@ def create_dataset(
                 refine=refine,
                 from_results=from_results,
                 results_dir=results_dir,
+                require_llm=require_llm,
             )
         )
     except DatasetGenerationError as exc:
@@ -4975,7 +5086,8 @@ def _tier3_doctor_options(func):
         "--agents",
         default=None,
         help=(
-            "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only; pi is experimental). "
+            "Comma-separated Tier 3 agents (claude aliases claude-code; hermes is experimental; pi is experimental). "
+            f"Harbor Hermes requires Docker and NVIDIA Build. {NEMO_GYM_AGENTS_HELP}"
             "Default follows the provider: NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
         ),
     )(func)

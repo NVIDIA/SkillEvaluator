@@ -92,6 +92,14 @@ All notable changes to SkillEvaluator are documented in this file.
   a baseline stored by an earlier release to compare its tokens like for like.
 - Docker runtime preflight reports missing agent output without assuming that
   Docker file sharing failed. Real agent checks still require usable output.
+- `harness-check` and the Tier 1 `harness` check no longer stop with a
+  `PermissionError` traceback when a `SKILL.md` cannot be opened, for example a
+  file without read permission. The other skills are still checked. The skill
+  that cannot be read is shown as `degraded` with coverage `unassessed` and the
+  finding `Skill content was not assessed`, and the check stays advisory. A
+  skill that cannot be opened is left out of the catalog size and the name
+  clashes of the skills installed next to it, and files in a folder that can be
+  listed but not searched are skipped.
 
 ## 1.5.0 - 2026-12-14
 

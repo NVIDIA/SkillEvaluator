@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for the advisory harness check, panel and harness-check command."""
 
+import errno
 import json
 import os
 import re
@@ -529,6 +530,126 @@ def test_unreadable_user_skill_does_not_abort_the_check(tmp_path: Path, monkeypa
     rows = _rows(skill)
 
     assert "CC-USER-COPY" in _ids(rows, "claude-code")
+
+
+def _mode_bits_ignored() -> bool:
+    return os.name == "nt" or os.geteuid() == 0
+
+
+def _unopenable(monkeypatch: pytest.MonkeyPatch, manifest: Path, how: str) -> str:
+    """Stop every read of one manifest and return the reason the system gives.
+
+    ``chmod`` removes the permission bits. An errno name raises that error from the read instead, which also
+    holds for root and on Windows, where the bits do not stop a read. Any other word raises an error that
+    carries no reason and spells the full path in its text.
+    """
+    if how == "chmod":
+        if _mode_bits_ignored():
+            pytest.skip("permission bits do not stop reads for this user")
+        manifest.chmod(0)
+        return os.strerror(errno.EACCES)
+    code = getattr(errno, how, None)
+    for method in ("read_bytes", "read_text"):
+        original = getattr(Path, method)
+
+        def read(path: Path, *args, _read=original, **kwargs):
+            if path.parts[-2:] == manifest.parts[-2:]:
+                raise OSError(code, os.strerror(code), str(path)) if code else OSError(f"cannot read {path}")
+            return _read(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, read)
+    return os.strerror(code) if code else "OSError"
+
+
+@pytest.mark.parametrize(
+    ("root", "how"),
+    [
+        ("skills", "chmod"),
+        ("skills", "EIO"),
+        ("skills", "ELOOP"),
+        ("skills", "ENAMETOOLONG"),
+        ("skills", "unexplained"),
+        ("pack", "EACCES"),
+        (".claude/skills", "EACCES"),
+        (".agents/skills", "EACCES"),
+        (".pi/skills", "chmod"),
+    ],
+)
+def test_skill_that_cannot_be_opened_is_reported_and_the_others_are_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root: str, how: str
+):
+    good, locked = _install(tmp_path / root, "good", name="locked"), _install(tmp_path / root, "locked")
+    reason = _unopenable(monkeypatch, locked / "SKILL.md", how)
+
+    result = HarnessValidator().validate(tmp_path / root)
+    block = result.metadata["harness_compatibility"]
+    shown = CliRunner().invoke(cli, ["harness-check", str(tmp_path / root)], env={"COLUMNS": "120"})
+
+    assert list(block) == [str(good), str(locked)]
+    # The skill that cannot be read is left out of the catalog: it adds no size and no name clash.
+    assert {(row["coverage"], row["catalog"]["size"]) for row in block[str(good)]} == {("assessed", 1)}
+    clashes = ("DUP-NAME", "PRECEDENCE", "NAME-COLLISION")
+    assert not any(f["id"].endswith(clashes) for row in block[str(good)] for f in row["findings"])
+    problem = {
+        "id": "HARNESS-COVERAGE",
+        "effect": "degraded",
+        "message": f"Skill content was not assessed: {reason}: SKILL.md",
+    }
+    # It stays a skill row that points at its manifest, and the reason names the file, never the full path.
+    assert [
+        (row["artifact_type"], row["source_path"], row["status"], row["coverage"], row["skill_content_status"])
+        for row in block[str(locked)]
+    ] == [("skill", str(locked / "SKILL.md"), "degraded", "unassessed", "unassessed")] * len(HARNESSES)
+    assert [row["findings"] for row in block[str(locked)]] == [[problem]] * len(HARNESSES)
+    # Chosen on its own, the same skill gets the same rows.
+    assert HarnessValidator().validate(locked).metadata["harness_compatibility"] == {str(locked): block[str(locked)]}
+    assert result.passed and result.success_details[0].metadata["skills_evaluated"] == 1
+    assert shown.exit_code == 0 and shown.exception is None, shown.output
+    assert "Harness compatibility · good" in shown.output and "Harness compatibility · locked" in shown.output
+    assert "Skill content was not assessed" in shown.output and "7 of 7 degraded" in shown.output
+
+
+@pytest.mark.parametrize("root", ["skills", ".claude/skills", ".agents/skills", ".pi/skills"])
+def test_installed_skill_that_cannot_be_opened_is_left_out_of_the_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root: str
+):
+    good, locked = _install(tmp_path / root, "good", name="locked"), _install(tmp_path / root, "locked")
+    _unopenable(monkeypatch, locked / "SKILL.md", "EACCES")
+
+    facts = facts_for([good])[good]
+    unreadable: dict[Path, OSError] = {}
+
+    assert (facts["catalog_size"], facts["census_size"]) == (1, 1)
+    assert not facts["duplicate_name"] and not facts["pi_duplicate_name"]
+    assert set(_status(good).values()) <= set(HARNESS_STATUSES)
+    # Facts for the skill itself still raise unless the caller collects the error.
+    with pytest.raises(PermissionError):
+        facts_for([locked])
+    assert list(facts_for([good, locked], unreadable=unreadable)) == [good]
+    assert isinstance(unreadable[locked], PermissionError)
+
+
+@pytest.mark.skipif(_mode_bits_ignored(), reason="permission bits do not stop reads for this user")
+@pytest.mark.parametrize("root", ["skills", ".claude/skills", ".pi/skills"])
+def test_folder_that_lists_but_cannot_be_searched_does_not_abort_the_check(tmp_path: Path, root: str):
+    good, locked = _install(tmp_path / root, "good", name="locked"), _install(tmp_path / root, "locked")
+    data = _install(good / "data", "inner").parent
+    (data / "notes.txt").write_text("notes\n", encoding="utf-8")
+    data.chmod(0o444)
+    locked.chmod(0o444)
+    try:
+        facts = facts_for([good])[good]
+        statuses = _status(good)
+    finally:
+        data.chmod(0o755)
+        locked.chmod(0o755)
+
+    # What sits in such a folder cannot be opened by a harness either, so it is not counted.
+    assert facts["hermes_unlisted_files"] == 0
+    # The same holds for a skill in such a folder: it adds no size and no name clash.
+    assert (facts["catalog_size"], facts["census_size"]) == (1, 1)
+    assert not facts["duplicate_name"] and not facts["pi_duplicate_name"]
+    assert set(statuses) == set(HARNESSES)
 
 
 def test_user_copy_in_a_folder_the_harness_does_not_scan_is_not_flagged(

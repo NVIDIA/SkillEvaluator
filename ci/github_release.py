@@ -422,13 +422,17 @@ def release_notes(version: str, source_sha: str, assets: Path) -> str:
             raise ValueError(f"Remove publication status and staging markers from {path}.")
         # Compare the actual Markdown link destinations, including the repository.
         links = set(re.findall(r"\]\((https://[^\s)]+)\)", notes))
+        links.update(re.findall(r"<(https://[^<>\s]+)>", notes))
+        links.update(line.strip() for line in notes.splitlines() if line.strip().startswith("https://"))
         downloads = {
             f"https://pypi.org/project/skillevaluator/{version}/",
             f"{GITHUB}/releases/download/{tag}/skillevaluator-ci-{version}.zip",
         }
         for name in ("skill-checks.yml", "gitlab-skill-checks.yml"):
             suffix = f"{tag}/{bundle}/{name}"
-            if not links.intersection({f"{GITHUB}/blob/{suffix}", f"{GITHUB_RAW}/{suffix}"}):
+            if not links.intersection(
+                {f"{GITHUB}/blob/{suffix}", f"{GITHUB_RAW}/{suffix}", f"{GITHUB_RAW}/refs/tags/{suffix}"}
+            ):
                 raise ValueError(f"{path} must link to the official tagged {name}.")
         if f"SkillEvaluator {tag}" not in notes or manifest["image"] not in notes or not downloads <= links:
             raise ValueError(f"{path} must reference this release, its package, CI bundle and verified image.")

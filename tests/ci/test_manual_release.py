@@ -281,7 +281,17 @@ def test_reviewed_notes_come_from_source_and_keep_publication_status_separate(re
     path.write_text(raw, encoding="utf-8")
     assert release.release_notes(VERSION, commit(), tmp_path).startswith(raw)
 
+    qualified = raw.replace(release.GITHUB_RAW, f"{release.GITHUB_RAW}/refs/tags")
+    pypi = f"https://pypi.org/project/skillevaluator/{VERSION}/"
+    standalone = notes.replace(f"[PyPI]({pypi})", pypi)
+    for valid in (qualified, standalone, notes.replace(f"[PyPI]({pypi})", f"<{pypi}>")):
+        path.write_text(valid, encoding="utf-8")
+        assert release.release_notes(VERSION, commit(), tmp_path).startswith(valid)
+
     for wrong in (
+        qualified.replace("refs/tags/", "refs/heads/"),
+        standalone.replace(pypi, f"{pypi}other/"),
+        notes.replace(f"[PyPI]({pypi})", f"[{pypi}](https://example.com/)"),
         notes + release.VERIFIED,
         notes + "<!-- skillevaluator-stage: 1-1 -->",
         notes.replace(image, "old"),

@@ -124,7 +124,10 @@ manual qualification and recovery.
    Qualify optional trusted publishing and provider-backed tiers when affected.
    Include reviewed GitHub notes in `docs/releases/vVERSION.md` in the bundle
    PR. Match the title, versioned PyPI and ZIP links, both tagged templates,
-   and the verified image digest. Put new contributors before the collapsible
+   and the verified image digest. Use inline Markdown links, angle-bracket
+   autolinks or one URL per line. For raw GitHub templates, both the short tag
+   and the full `refs/tags/vVERSION` form work.
+   Put new contributors before the collapsible
    list of changes. Check each merged PR and its author against the range from
    the last published tag, including the bundle PR itself. Leave the package
    publication status and draft markers to the workflow. Validation and

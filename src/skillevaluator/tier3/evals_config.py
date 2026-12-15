@@ -912,7 +912,8 @@ def workspace_include_path(source: Path, value: str | Path) -> Path:
 def _note_sibling_include(value: str, missing: Path, sibling: Path) -> None:
     """Say once which folder an include was read as, since a new folder at ``missing`` would change it."""
     logging.getLogger(__name__).warning(
-        "skill_workspace.include %s: %s does not exist, so the sibling skill %s is used. Write %s to name it directly.",
+        "skill_workspace.include %s: %s does not exist. The path resolves to skill %s. "
+        "Write %s to name it directly.",
         value,
         missing,
         sibling,

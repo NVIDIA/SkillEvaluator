@@ -395,6 +395,9 @@ def test_sibling_fallback_says_which_folder_it_used_and_leaves_out_the_target(tm
     notes = [record.getMessage() for record in caplog.records if "../shared" in record.getMessage()]
     assert len(notes) == 1
     assert str(tmp_path / "shared") in notes[0] and str(sibling) in notes[0]
+    target_notes = [record.getMessage() for record in caplog.records if "../target" in record.getMessage()]
+    assert len(target_notes) == 1
+    assert f"The path resolves to skill {target}." in target_notes[0]
     caplog.clear()
     _skill(tmp_path / "shared")
     with caplog.at_level("WARNING"):

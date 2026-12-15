@@ -50,7 +50,7 @@ All notable changes to SkillEvaluator are documented in this file.
   `SIGTERM` before `SIGKILL` on scan timeouts.
 - Group workspaces resolve `../name` to a sibling skill
   when the documented parent-relative path is absent, and a warning names
-  the folder that was used. [Run policy](docs/eval-datasets.mdx)
+  the resolved folder. [Run policy](docs/eval-datasets.mdx)
 - The verdict panel under the compact view names a blocking Tier 3 run
   stored as passed. With `--block-on-agent-eval`, a run with verdict FAIL or
   NEUTRAL read `Changes required: validation failed`, and an inconclusive run

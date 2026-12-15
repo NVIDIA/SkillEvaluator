@@ -411,6 +411,28 @@ def release_notes(version: str, source_sha: str, assets: Path) -> str:
     tag = f"v{version}"
     manifest = json.loads((assets / "artifact-manifest.json").read_text(encoding="utf-8"))
     bundle = f"ci/bundles/{version}"
+    path = f"docs/releases/{tag}.md"
+    entry = product_release.git("ls-tree", source_sha, "--", path)
+    if entry:
+        if not entry.startswith(b"100644 blob "):
+            raise ValueError(f"{path} must be a regular file.")
+        notes = product_release.source_file(source_sha, path).decode("utf-8").strip()
+        # The workflow owns the status line and the draft recovery marker.
+        if "**Package publication:**" in notes or "<!-- skillevaluator-stage:" in notes:
+            raise ValueError(f"Remove publication status and staging markers from {path}.")
+        required = (
+            f"SkillEvaluator {tag}",
+            f"https://pypi.org/project/skillevaluator/{version}/",
+            f"{GITHUB}/releases/download/{tag}/skillevaluator-ci-{version}.zip",
+            f"{tag}/{bundle}/skill-checks.yml",
+            f"{tag}/{bundle}/gitlab-skill-checks.yml",
+            manifest["image"],
+        )
+        if any(value not in notes for value in required):
+            raise ValueError(f"{path} must reference this release, its package, CI bundle, templates and verified image.")
+        return f"{notes}\n\n{PENDING}\n"
+
+    # Older releases and releases without a separate summary use the dated changelog.
     return (
         f"{PENDING}\n\n"
         f"[PyPI](https://pypi.org/project/skillevaluator/{version}/) · "
@@ -425,7 +447,7 @@ def verify_release_metadata(version: str, source_sha: str, assets: Path) -> None
     manifest, _ = product_release.checked_manifest(version, assets)
     if manifest.get("source_commit") != source_sha:
         raise ValueError("The artifact manifest does not match the reviewed source commit.")
-    changelog_entry(version, source_sha)
+    release_notes(version, source_sha, assets)
     verify_public_image(manifest)
 
 

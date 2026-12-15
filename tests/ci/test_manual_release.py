@@ -245,6 +245,44 @@ def release():
     return module
 
 
+def test_reviewed_notes_come_from_source_and_keep_publication_status_separate(release, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    git = release.product_release.git
+    git("init", "-q")
+
+    def commit():
+        git("add", "CHANGELOG.md", "docs")
+        git("-c", "user.name=Release tests", "-c", "user.email=test@example.com", "commit", "-qm", "Notes")
+        return git("rev-parse", "HEAD").decode().strip()
+
+    image = f"ghcr.io/nvidia/skillevaluator-tier1@sha256:{'a' * 64}"
+    (tmp_path / "artifact-manifest.json").write_text(json.dumps({"image": image}), encoding="utf-8")
+    (tmp_path / "CHANGELOG.md").write_text(f"## {VERSION} - 2026-12-15\n\nDetailed notes.\n", encoding="utf-8")
+    path = tmp_path / f"docs/releases/v{VERSION}.md"
+    path.parent.mkdir(parents=True)
+    original = commit()
+    assert "Detailed notes." in release.release_notes(VERSION, original, tmp_path)
+
+    tag = f"v{VERSION}"
+    bundle = f"{release.GITHUB}/blob/{tag}/ci/bundles/{VERSION}"
+    notes = (
+        f"**SkillEvaluator {tag}**\n\nhttps://pypi.org/project/skillevaluator/{VERSION}/\n"
+        f"{release.GITHUB}/releases/download/{tag}/skillevaluator-ci-{VERSION}.zip\n"
+        f"{bundle}/skill-checks.yml\n{bundle}/gitlab-skill-checks.yml\n{image}\n"
+        "## New Contributors\n\n- @contributor\n\n## What's Changed\n\n<details>Changes</details>"
+    )
+    path.write_text(notes, encoding="utf-8")
+    source = commit()
+    path.write_text("Uncommitted edit", encoding="utf-8")
+    assert release.release_notes(VERSION, source, tmp_path) == f"{notes}\n\n{release.PENDING}\n"
+    assert "Detailed notes." in release.release_notes(VERSION, original, tmp_path)
+
+    for wrong in (notes + release.VERIFIED, notes + "<!-- skillevaluator-stage: 1-1 -->", notes.replace(image, "old")):
+        path.write_text(wrong, encoding="utf-8")
+        with pytest.raises(ValueError, match="docs/releases"):
+            release.release_notes(VERSION, commit(), tmp_path)
+
+
 def test_conflicting_tag_blocks_all_release_writes(release, monkeypatch, tmp_path):
     monkeypatch.setattr(release, "tag_target", lambda _: "2" * 40)
     publish = Mock()

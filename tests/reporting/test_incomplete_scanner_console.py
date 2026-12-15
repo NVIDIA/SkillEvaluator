@@ -9,6 +9,7 @@ import io
 import pytest
 from rich.console import Console
 
+from skillevaluator.evaluation.tier3_report import advisory_skip_result
 from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.reporting.console_ui import ValidateView, summarize_tier1
 
@@ -273,6 +274,19 @@ def _agent_eval(verdict, *, run_budget=False):
     return result
 
 
+def _agent_eval_that_could_not_start():
+    result = advisory_skip_result("Tier 3 live evaluation skipped: No provider is configured.")
+    result.metadata["gating"] = {"tier": 3, "blocking": True}
+    return result
+
+
+def _agent_eval_denied_by_its_budget():
+    # The run budget denied every attempt, so the result is both skipped and incomplete.
+    result = _agent_eval("incomplete", run_budget=True)
+    result.metadata["agent_eval"]["execution_status"] = "skipped"
+    return result
+
+
 def _context_dedup():
     result = ValidationResult(validator_name="Context Deduplication", metadata={"gating": {"tier": 2}})
     result.mark_scan_incomplete("embedding-provider")
@@ -287,6 +301,8 @@ def _context_dedup():
         (lambda: _agent_eval("inconclusive"), 1, "AGENT_EVAL was incomplete in Tier 3"),
         (lambda: _agent_eval("inconclusive", run_budget=True), 1, "AGENT_EVAL was incomplete in Tier 3"),
         (lambda: _agent_eval("fail", run_budget=True), 1, "AGENT_EVAL failed in Tier 3"),
+        (_agent_eval_that_could_not_start, 1, "Changes required: AGENT_EVAL didn't run in Tier 3"),
+        (_agent_eval_denied_by_its_budget, 1, "Incomplete: AGENT_EVAL didn't run in Tier 3"),
         (_context_dedup, 1, "Context Deduplication was incomplete in Tier 2"),
         (_context_dedup, 2, "Tier 2: 2 incomplete"),
     ],
@@ -296,6 +312,8 @@ def _context_dedup():
         "inconclusive-agent-eval",
         "run-budget-inconclusive",
         "run-budget-fail",
+        "agent-eval-not-started",
+        "run-budget-denied",
         "tier2-provider-error",
         "two-tier2-provider-errors",
     ],
@@ -304,6 +322,7 @@ def test_final_verdict_keeps_setup_issues_apart_from_incomplete_and_failed_check
     text = _headline(tmp_path, [make() for _ in range(count)])
 
     assert headline in text
+    assert "see what to fix above, then rerun" in text
     for other in ("didn't run", "was incomplete", "failed in"):
         if other not in headline:
             assert other not in text

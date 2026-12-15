@@ -1810,7 +1810,14 @@ def summarize_tier3(
     payload = raw_payload if isinstance(raw_payload, dict) else {}
     raw_summary = payload.get("summary")
     has_summary = isinstance(raw_summary, dict) and bool(raw_summary)
+    budget = payload.get("budget")
     if _is_skipped(result) or (not result.passed and not has_summary):
+        if isinstance(budget, dict) and not payload.get("execution_errors"):
+            from skillevaluator.tier3.harbor.run_budget import budget_fully_denied, budget_line
+
+            # A run whose budget denied every attempt records no skip reason; its budget line names the limit.
+            if budget_fully_denied(budget):
+                return False, True, [], budget_line(budget)
         return False, True, [], _skip_reason(result)
     summary = raw_summary if has_summary else payload
     raw_agents = summary.get("agents_run")
@@ -1836,7 +1843,6 @@ def summarize_tier3(
 
         if selection_line := partial_case_selection_line(selection):
             rows.append(TierRow("cases", [(selection_line, AMBER)], fit="wrap"))
-    budget = payload.get("budget")
     if isinstance(budget, dict):
         from skillevaluator.tier3.harbor.run_budget import budget_incomplete_reason, budget_line
 

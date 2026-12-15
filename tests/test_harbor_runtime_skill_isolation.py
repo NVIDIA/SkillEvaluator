@@ -4332,6 +4332,7 @@ def test_shared_eval_base_image_keeps_verifier_dependency_smoke(
     # The shared image serves every grading mode, so it keeps the check.
     assert adapter_module.build_eval_base_image(target, references_dir)
     assert len(built) == 1
+    assert '"--timeout=120"' in built[0]
     argv = _verifier_smoke_command(built[0])
     assert argv is not None
     assert argv[4:7] == ["python3", "-I", "-c"]
@@ -4361,6 +4362,8 @@ def test_verifier_dependency_smoke_runs_like_the_verifier(tmp_path: Path, mode: 
     test_sh = (task / "tests" / "test.sh").read_text(encoding="utf-8")
     argv = _verifier_smoke_command(dockerfile)
     assert dockerfile.count('"pip", "install"') == 1
+    assert ('"--timeout=120"' in dockerfile) == (mode == "generated")
+    assert "PIP_DEFAULT_TIMEOUT" not in dockerfile
     if grading_mode == "custom_only":
         # test.sh never runs eval.py, so its imports are not a build requirement.
         assert "/eval.py" not in test_sh

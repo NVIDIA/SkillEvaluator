@@ -1539,21 +1539,22 @@ class _Rule:
             left = cls._eval(node.left, names, strict)
             for op, comparator in zip(node.ops, node.comparators, strict=True):
                 right = cls._eval(comparator, names, strict)
-                # No ordering or ``in`` holds when a side has no value. A lone ``x not in fact`` does: nothing is in it.
+                # No ordering or ``in`` holds when a side has no value. ``x not in fact`` does: nothing is in such a fact.
                 if (left is None or right is None) and not isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)):
-                    return isinstance(op, ast.NotIn) and left is not None and len(node.ops) == 1
-                ok = {
-                    ast.Eq: lambda a, b: a == b,
-                    ast.NotEq: lambda a, b: a != b,
-                    ast.Gt: lambda a, b: a > b,
-                    ast.GtE: lambda a, b: a >= b,
-                    ast.Lt: lambda a, b: a < b,
-                    ast.LtE: lambda a, b: a <= b,
-                    ast.In: lambda a, b: a in b,
-                    ast.NotIn: lambda a, b: a not in b,
-                    ast.Is: lambda a, b: a is b,
-                    ast.IsNot: lambda a, b: a is not b,
-                }[type(op)](left, right)
+                    ok = isinstance(op, ast.NotIn) and left is not None
+                else:
+                    ok = {
+                        ast.Eq: lambda a, b: a == b,
+                        ast.NotEq: lambda a, b: a != b,
+                        ast.Gt: lambda a, b: a > b,
+                        ast.GtE: lambda a, b: a >= b,
+                        ast.Lt: lambda a, b: a < b,
+                        ast.LtE: lambda a, b: a <= b,
+                        ast.In: lambda a, b: a in b,
+                        ast.NotIn: lambda a, b: a not in b,
+                        ast.Is: lambda a, b: a is b,
+                        ast.IsNot: lambda a, b: a is not b,
+                    }[type(op)](left, right)
                 if not (ok or strict):
                     return False
                 left = right

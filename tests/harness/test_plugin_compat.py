@@ -981,6 +981,8 @@ def test_a_profile_the_code_cannot_read_is_a_usage_error_before_anything_runs(
         ("when: not fmt_claude", 'when: "skill_namespace > 3"', "cannot evaluate rule FX-PLUGIN-FORMAT: '>' not"),
         # Every link of a chained comparison is checked, also after one that does not hold.
         ("when: description_missing", "when: \"skill_md_bytes > 9 > 'a'\"", "cannot evaluate rule FX-DESC: '>' not"),
+        # Also after a link with no value, where the test without a target used to stop.
+        ("when: description_missing", "when: \"'x' not in None is trigger_end > 'a'\"", "FX-DESC: '>' not supported"),
         ("listing: {cut: 1024}", "listing: {text_fact: no_such_fact}", "listing.text_fact is 'no_such_fact'"),
         ("listing: {cut: 1024}", "listing: {text_fact: }", "listing.text_fact is None"),
         ("listing: {cut: 1024}", "listing: {size_fact: census_sise}", "listing.size_fact is 'census_sise'"),
@@ -1106,7 +1108,8 @@ def test_a_profile_that_loads_can_be_evaluated(tmp_path: Path, monkeypatch: pyte
         return
     # Nothing is in a fact that has no value, so ``x not in fact`` holds there, as ``not x in fact`` does.
     names = {"fact": None}
-    assert _Rule.evaluate("'x' not in fact", names) and _Rule.evaluate("not 'x' in fact", names)
+    for when in ("'x' not in fact", "not 'x' in fact", "1 < 2 not in fact"):
+        assert _Rule.evaluate(when, names), when
     for when in ("'x' in fact", "fact not in ['a']", "fact < 3", "'x' not in fact not in ['a']"):
         assert not _Rule.evaluate(when, names), when
     monkeypatch.chdir(tmp_path)  # validate writes its reports to the working folder

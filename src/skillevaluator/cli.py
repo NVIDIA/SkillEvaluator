@@ -3735,7 +3735,7 @@ def harness_check(
     harness_versions: tuple[str, ...],
 ) -> None:
     """Show static skill and plugin compatibility with each harness (advisory; exits 0)."""
-    from skillevaluator.cli_validation_scope import standalone_harness_target
+    from skillevaluator.cli_validation_scope import harness_usage_error, standalone_harness_target
     from skillevaluator.harness.overlay import profile_names
     from skillevaluator.harness.report import run_harness_check, schema_hints
     from skillevaluator.reporting.console_ui import make_view_console
@@ -3766,7 +3766,7 @@ def harness_check(
             skill_manifest=skill_manifest,
         )
     except ValueError as exc:
-        raise click.BadParameter(str(exc), param_hint="--harness") from exc
+        raise harness_usage_error(exc, harness_profiles) from exc
     if not block:
         raise click.ClickException(f"No skills or plugins found in {target_path.resolve()}")
     for hint in schema_hints(block, target, skill_manifest):

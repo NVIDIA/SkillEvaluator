@@ -12,6 +12,7 @@ top-level server entries. The overlay is advisory by default; normal Tier 1 poli
 from __future__ import annotations
 
 import errno
+import functools
 import json
 import os
 import re
@@ -29,7 +30,15 @@ from yaml.events import (
 )
 
 from skillevaluator.constants import CONTENT_DEDUP_MAX_DISCOVERED_PATHS, PLUGIN_CONFIG_MAX_BYTES
-from skillevaluator.harness.overlay import _EFFECT_RANK, HarnessResult, _fill, _Rule, version_finding
+from skillevaluator.harness.overlay import (
+    _EFFECT_RANK,
+    _NO_TARGET,
+    HarnessResult,
+    ProfileError,
+    _check_rules,
+    _rule_findings,
+    version_finding,
+)
 from skillevaluator.harness.plugin_discovery import (
     plugin_facts as discovered_plugin_facts,
 )
@@ -756,23 +765,49 @@ def plugin_facts(root: Path, *, harness: str | None = None) -> dict[str, Any]:
     return discovered_plugin_facts(root, harness=harness, compatibility=compatibility)
 
 
+def _plugin_components(section: dict[str, Any], label: str) -> dict[str, str]:
+    """The component outcomes in a profile's plugin section; ``ProfileError`` for ones this version cannot use."""
+    components = section.get("components")
+    if components is None:
+        return {}
+    if not isinstance(components, dict):
+        raise ProfileError(f"{label}: plugin components must be a mapping")
+    for outcome in components.values():
+        if not isinstance(outcome, str) or outcome not in OUTCOME_EFFECT:
+            raise ProfileError(f"{label}: unknown plugin component outcome {outcome!r}")
+    return components
+
+
+@functools.cache
+def _no_target_plugin_facts(harness: str) -> dict[str, Any]:
+    """The facts one harness's plugin rules read for a plugin that is not there: every plugin has at least these."""
+    compatibility = _compatibility_facts(_NO_TARGET, inventory=False)
+    facts = discovered_plugin_facts(_NO_TARGET, harness=harness, compatibility=compatibility)
+    # A fact with no value there is text on a real plugin, so empty text stands in for it.
+    return {key: "" if value is None else value for key, value in facts.items()}
+
+
+def check_plugin_section(profile: dict[str, Any], label: str) -> None:
+    """Raise ``ProfileError`` for a ``plugin`` section this version cannot evaluate. ``load_profiles`` calls this."""
+    section = profile.get("plugin") or {}
+    if not isinstance(section, dict):
+        raise ProfileError(f"{label}: plugin must be a mapping")
+    _plugin_components(section, label)
+    if "rules" in section:
+        names = {**_no_target_plugin_facts(profile["harness"]), "always": True}
+        _check_rules(section["rules"], names, label, "plugin rules")
+
+
 def evaluate_plugin(
     profile: dict[str, Any], facts: dict[str, Any], config: dict[str, Any] | None = None
 ) -> HarnessResult:
     """Apply a profile's plugin rules, then add a finding for each component kind the harness does not
     deliver or was not tested with.
 
-    Raises ``ValueError`` for an unknown component outcome or a missing fact read during rule evaluation.
+    Raises ``ProfileError`` (a ``ValueError``) for an unknown component outcome or a rule that cannot be evaluated.
     """
     section = profile.get("plugin") or {}
-    components = section.get("components")
-    if components is None:
-        components = {}
-    elif not isinstance(components, dict):
-        raise ValueError(f"{profile['harness']} profile: plugin components must be a mapping")
-    for outcome in components.values():
-        if not isinstance(outcome, str) or outcome not in OUTCOME_EFFECT:
-            raise ValueError(f"{profile['harness']} profile: unknown plugin component outcome {outcome!r}")
+    components = _plugin_components(section, f"{profile['harness']} profile")
     findings: list[dict[str, str]] = [dict(finding) for finding in facts.get("discovery_findings", [])]
     if not section:
         findings.append(
@@ -785,7 +820,6 @@ def evaluate_plugin(
             }
         )
         facts = {**facts, "coverage": "unassessed", "discovery_complete": False}
-    worst = max((_EFFECT_RANK[f["effect"]] for f in findings), default=-1)
     evaluation_performed = bool(section) and not (
         facts.get("manifest_format") in {"bundle_yaml", "bundle_yml"}
         or facts.get("schema_unassessed")
@@ -793,23 +827,8 @@ def evaluate_plugin(
         or facts.get("manifest_unchecked")
     )
     rules = section.get("rules", []) if evaluation_performed else []
-    for rule in rules:
-        try:
-            fires = _Rule.evaluate(str(rule["when"]), {**facts, "always": True})
-        except KeyError as exc:
-            raise ValueError(
-                f"{profile['harness']} profile: rule {rule['id']} reads the fact {exc}, which this version does not provide"
-            ) from exc
-        except (AttributeError, TypeError) as exc:
-            raise ValueError(f"{profile['harness']} profile: cannot evaluate rule {rule['id']}: {exc}") from exc
-        if not fires:
-            continue
-        finding = {"id": rule["id"], "effect": rule["effect"], "message": _fill(rule["message"], facts)}
-        for key in ("fix", "versions", "outcome", "confidence"):
-            if rule.get(key):
-                finding[key] = _fill(rule[key], facts)
-        findings.append(finding)
-        worst = max(worst, _EFFECT_RANK[rule["effect"]])
+    findings += _rule_findings(f"{profile['harness']} profile", rules, {**facts, "always": True}, facts)
+    worst = max((_EFFECT_RANK[f["effect"]] for f in findings), default=-1)
     openclaw_bundle_unconfirmed = profile["harness"] == "openclaw" and (
         facts.get("openclaw_native_path") or facts.get("openclaw_manifest_unchecked")
     )

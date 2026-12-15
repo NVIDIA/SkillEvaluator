@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import errno
+import functools
 import json
 import os
 import re
@@ -34,8 +35,11 @@ from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN
 from skillevaluator.validators.schema import _duplicate_frontmatter_keys
 
 PROFILES_DIR = Path(__file__).parent / "profiles"
+# Stands for "no target": a path outside every skills folder that should not exist. Every path has the same fact names.
+_NO_TARGET = Path(os.sep).resolve() / "no-such-target"
 HARNESS_STATUSES = ("loads", "degraded", "not_loaded")
 _EFFECT_RANK = {"advisory": 0, "degraded": 1, "not_loaded": 2}
+_LISTING_FACTS = {"text_fact": str, "size_fact": int, "chars_fact": int, "dropped_when": object, "hidden_when": object}
 _TRIGGER_RE = re.compile(DESCRIPTION_TRIGGER_PATTERN, re.IGNORECASE)
 _CLAUDE_ONLY_FIELDS = (
     "argument-hint",
@@ -90,6 +94,10 @@ _KNOWN_ROOTS = (
 )
 
 
+class ProfileError(ValueError):
+    """A harness profile this version cannot read. The message names the file or the profile, and the problem."""
+
+
 @dataclass
 class HarnessResult:
     harness: str
@@ -123,8 +131,8 @@ def profile_names(profiles_dir: Path | None = None) -> list[str]:
     names = []
     for path in sorted((profiles_dir or PROFILES_DIR).glob("*.yaml")):
         try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            data = _read_profile(path)
+        except ProfileError:
             data = None
         harness = data.get("harness") if isinstance(data, dict) else None
         names.append(harness if isinstance(harness, str) and harness else path.stem)
@@ -132,9 +140,14 @@ def profile_names(profiles_dir: Path | None = None) -> list[str]:
 
 
 def load_profiles(names: str | list[str] = "all", profiles_dir: Path | None = None) -> list[dict[str, Any]]:
-    """Load profiles by name (comma list or ``all``); unknown names raise ``ValueError``."""
+    """Load profiles by name (comma list or ``all``); unknown names raise ``ValueError``.
+
+    A selected file this version cannot read, or a folder with no profile files, raises ``ProfileError``.
+    """
     directory = profiles_dir or PROFILES_DIR
     available = {p.stem: p for p in sorted(directory.glob("*.yaml"))}
+    if not available:
+        raise ProfileError(f"No harness profiles (*.yaml) found in {directory}")
     requested = names.split(",") if isinstance(names, str) else list(names)
     requested = [n.strip() for n in requested if n.strip()]
     if not requested or requested == ["all"]:
@@ -142,7 +155,83 @@ def load_profiles(names: str | list[str] = "all", profiles_dir: Path | None = No
     unknown = [n for n in requested if n not in available]
     if unknown:
         raise ValueError(f"Unknown harness: {', '.join(unknown)}. Supported: {', '.join(available)}")
-    return [yaml.safe_load(available[n].read_text(encoding="utf-8")) for n in requested]
+    return [_check_profile(_read_profile(available[name]), available[name].name) for name in requested]
+
+
+def _read_profile(path: Path) -> Any:
+    """The YAML document in one profile file; ``ProfileError`` when the file cannot be read or parsed."""
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
+        mark = getattr(exc, "problem_mark", None)
+        reason = f"line {mark.line + 1}: {exc.problem}" if mark else " ".join(str(exc).split())
+        raise ProfileError(f"{path.name}: cannot read the file ({reason})") from exc
+
+
+def _check_rules(rules: Any, names: dict[str, Any], label: str, where: str = "rules") -> None:
+    """Raise ``ProfileError`` unless ``rules`` is a list of rules this version can evaluate with ``names``."""
+    if not isinstance(rules, list):
+        raise ProfileError(f"{label}: {where} must be a list")
+    for index, rule in enumerate(rules, 1):
+        if not isinstance(rule, dict) or not isinstance(rule.get("id"), str) or not rule["id"]:
+            raise ProfileError(f"{label}: {where} entry {index} must be a mapping with a text id")
+        about = f"{label}: rule {rule['id']}"
+        for key in ("when", "message", "effect"):
+            # A list or a mapping is not text. Read as text, a list in ``when`` would be a rule that always fires.
+            if isinstance(rule.get(key), (list, dict, type(None))) or not str(rule[key]).strip():
+                raise ProfileError(f"{about} has no text for {key!r}")
+        if not isinstance(rule["effect"], str) or rule["effect"] not in _EFFECT_RANK:
+            raise ProfileError(f"{about} has the unknown effect {rule['effect']!r} (known: {', '.join(_EFFECT_RANK)})")
+        try:
+            _Rule.evaluate(str(rule["when"]), names, strict=True)
+        except (SyntaxError, ValueError, RecursionError) as exc:
+            raise ProfileError(f"{about} has a when expression this version cannot read: {rule['when']!r}") from exc
+        except (KeyError, AttributeError, TypeError) as exc:
+            raise _rule_error(label, rule, exc) from exc
+
+
+def _check_profile(profile: Any, label: str) -> dict[str, Any]:
+    """Return a profile document the code can evaluate, or raise ``ProfileError`` with ``label`` naming the profile.
+
+    Rules are checked without a target: each one is evaluated in full against the facts of a path that does not exist.
+    """
+    if not isinstance(profile, dict):
+        raise ProfileError(f"{label}: the profile {'is empty' if profile is None else 'must be a mapping'}")
+    if not isinstance(profile.get("harness"), str) or not profile["harness"].strip():
+        raise ProfileError(f"{label}: the profile has no harness name (harness:)")
+    # These sections are read as mappings, and the two root groups as lists of text. An empty listing is read as none.
+    for key in ("roots", "verified", "config_defaults", "listing"):
+        section = profile.get(key, {})
+        if not isinstance(section, dict) and (section or key != "listing"):
+            raise ProfileError(f"{label}: {key} must be a mapping")
+    for key in ("project", "user"):
+        roots = profile.get("roots", {}).get(key, [])
+        if not isinstance(roots, list) or not all(isinstance(root, str) for root in roots):
+            raise ProfileError(f"{label}: roots.{key} must be a list of text")
+    listing = profile.get("listing") or {}
+    numbers = {
+        "config_defaults": (profile.get("config_defaults", {}), ("custom_provider_context_tokens",)),
+        "listing": (listing, ("cut", "name_only_over", "drop_over_utf16")),
+        "listing.budget": (listing.get("budget") or {}, ("cut", "skills", "desc_chars", "chars_per_context_token")),
+    }
+    for where, (section, keys) in numbers.items():
+        if not isinstance(section, dict):
+            raise ProfileError(f"{label}: {where} must be a mapping")
+        for key in keys:
+            # A share of the context window may be a fraction. Every other limit is a whole number. All are finite.
+            kinds, what = ((int, float), "a number") if key == "chars_per_context_token" else ((int,), "a whole number")
+            if key in section and (type(section[key]) not in kinds or not abs(section[key]) < 1e15):
+                raise ProfileError(f"{label}: {where}.{key} must be {what}, not {section[key]!r}")
+    _setup, facts, names = _rule_context(profile, _no_target_facts(), None)
+    _check_rules(profile.get("rules", []), names, label)
+    for key, kind in _LISTING_FACTS.items():
+        name, what = listing.get(key), {str: "text ", int: "number "}.get(kind, "")
+        if key in listing and not (isinstance(name, str) and name in facts and isinstance(facts[name], kind)):
+            raise ProfileError(f"{label}: listing.{key} is {name!r}, not a {what}fact this version provides")
+    from skillevaluator.harness.plugin import check_plugin_section  # plugin.py imports this module
+
+    check_plugin_section(profile, label)
+    return profile
 
 
 def _link_location_parts(path: Path) -> tuple[str, ...]:
@@ -1373,7 +1462,7 @@ def _utf16_units(value: Any) -> int:
 def listing_fact(profile: dict[str, Any], facts: dict[str, Any], key: str, default: str) -> str:
     """Fact name for this profile's catalog row counts (e.g. pi counts its own census)."""
     name = (profile.get("listing") or {}).get(key, default)
-    return name if name in facts else default
+    return name if facts.get(name) is not None else default
 
 
 def listed_description(profile: dict[str, Any], facts: dict[str, Any]) -> dict[str, Any]:
@@ -1436,47 +1525,56 @@ class _Rule:
     )
 
     @classmethod
-    def evaluate(cls, expression: str, names: dict[str, Any]) -> bool:
+    def evaluate(cls, expression: str, names: dict[str, Any], strict: bool = False) -> bool:
+        """Whether the expression holds. ``strict`` is the check without a target: every name must be known, every
+        operand and every link of a chained comparison is evaluated, and an attribute needs a mapping."""
         tree = ast.parse(expression, mode="eval")
         for node in ast.walk(tree):
             if not isinstance(node, cls._ALLOWED):
                 raise ValueError(f"Unsupported rule expression: {expression}")
-        return bool(cls._eval(tree.body, names))
+            if strict and isinstance(node, ast.Name) and node.id not in names:
+                raise KeyError(node.id)
+        return bool(cls._eval(tree.body, names, strict))
 
     @classmethod
-    def _eval(cls, node: ast.AST, names: dict[str, Any]) -> Any:
+    def _eval(cls, node: ast.AST, names: dict[str, Any], strict: bool = False) -> Any:
         if isinstance(node, ast.Constant):
             return node.value
         if isinstance(node, ast.Name):
             return names[node.id]
         if isinstance(node, ast.Attribute):
-            return (cls._eval(node.value, names) or {}).get(node.attr, [])
+            value = cls._eval(node.value, names, strict)
+            if strict and value is not None and not hasattr(value, "get"):
+                raise AttributeError(f"a {type(value).__name__} value has no attribute {node.attr!r}")
+            return (value or {}).get(node.attr, [])
         if isinstance(node, (ast.List, ast.Tuple)):
-            return [cls._eval(e, names) for e in node.elts]
+            return [cls._eval(e, names, strict) for e in node.elts]
         if isinstance(node, ast.UnaryOp):
-            return not cls._eval(node.operand, names)
+            return not cls._eval(node.operand, names, strict)
         if isinstance(node, ast.BoolOp):
-            values = (cls._eval(v, names) for v in node.values)
+            values = (list if strict else iter)(cls._eval(v, names, strict) for v in node.values)
             return all(values) if isinstance(node.op, ast.And) else any(values)
         if isinstance(node, ast.Compare):
-            left = cls._eval(node.left, names)
+            left = cls._eval(node.left, names, strict)
             for op, comparator in zip(node.ops, node.comparators, strict=True):
-                right = cls._eval(comparator, names)
-                if left is None and not isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)):
-                    return False
-                ok = {
-                    ast.Eq: lambda a, b: a == b,
-                    ast.NotEq: lambda a, b: a != b,
-                    ast.Gt: lambda a, b: a > b,
-                    ast.GtE: lambda a, b: a >= b,
-                    ast.Lt: lambda a, b: a < b,
-                    ast.LtE: lambda a, b: a <= b,
-                    ast.In: lambda a, b: a in b,
-                    ast.NotIn: lambda a, b: a not in b,
-                    ast.Is: lambda a, b: a is b,
-                    ast.IsNot: lambda a, b: a is not b,
-                }[type(op)](left, right)
-                if not ok:
+                right = cls._eval(comparator, names, strict)
+                # No ordering or ``in`` holds when a side has no value. ``x not in fact`` does: nothing is in such a fact.
+                if (left is None or right is None) and not isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)):
+                    ok = isinstance(op, ast.NotIn) and left is not None
+                else:
+                    ok = {
+                        ast.Eq: lambda a, b: a == b,
+                        ast.NotEq: lambda a, b: a != b,
+                        ast.Gt: lambda a, b: a > b,
+                        ast.GtE: lambda a, b: a >= b,
+                        ast.Lt: lambda a, b: a < b,
+                        ast.LtE: lambda a, b: a <= b,
+                        ast.In: lambda a, b: a in b,
+                        ast.NotIn: lambda a, b: a not in b,
+                        ast.Is: lambda a, b: a is b,
+                        ast.IsNot: lambda a, b: a is not b,
+                    }[type(op)](left, right)
+                if not (ok or strict):
                     return False
                 left = right
             return True
@@ -1544,8 +1642,7 @@ def _rule_names(profile: dict[str, Any], facts: dict[str, Any], setup: dict[str,
     return {**facts, **setup, "always": True, "roots": _RootList(all_roots, roots)}
 
 
-def _rule_fires(rule: dict[str, Any], names: dict[str, Any]) -> bool:
-    expression = str(rule["when"])
+def _rule_fires(expression: str, names: dict[str, Any]) -> bool:
     if "install_root" in expression and (names["install_root"] is None or names["native_root"]):
         return False
     if "catalog_" in expression and not names["catalog_size"]:
@@ -1564,25 +1661,21 @@ def _finds_at_depth(profile: dict[str, Any], names: dict[str, Any], root: str, d
         if rule["effect"] != "not_loaded" or "grouping_depth" not in str(rule["when"]):
             continue
         try:
-            if _rule_fires(rule, copy):
+            if _rule_fires(str(rule["when"]), copy):
                 return False
         except (KeyError, SyntaxError, TypeError, ValueError):
             continue
     return True
 
 
-def evaluate_profile(
-    profile: dict[str, Any], facts: dict[str, Any], config: dict[str, Any] | None = None
-) -> HarnessResult:
-    """Evaluate one profile's rules against precomputed skill facts (stricter effect wins).
-
-    ``config`` describes the user's model setup (see :func:`model_config`); rules read it as
-    ``context_tokens``, ``custom_provider``, ``explicit_invocation`` and ``headless``. Without it, rules assume an
-    unknown context, a native provider, model-initiated activation and an interactive session.
-    """
+def _rule_context(
+    profile: dict[str, Any], facts: dict[str, Any], config: dict[str, Any] | None
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """The model setup, the facts and the names that one profile's rules read for one skill."""
     roots = profile.get("roots", {})
     setup = model_config(profile, config)
     facts = {
+        "user_copies": [],
         **facts,
         "list_budget_chars": listing_budget_chars(profile, setup["context_tokens"]),
         "user_copy": False,
@@ -1599,18 +1692,55 @@ def evaluate_profile(
         else []
     )
     facts = {**facts, "user_copy": bool(user_copies), "user_copy_paths": ", ".join(user_copies[:3])}
-    names = _rule_names(profile, facts, setup)
-    findings: list[dict[str, str]] = []
-    worst = -1
-    for rule in profile.get("rules", []):
-        if not _rule_fires(rule, names):
-            continue
+    return setup, facts, _rule_names(profile, facts, setup)
+
+
+@functools.cache
+def _no_target_facts() -> dict[str, Any]:
+    """The facts of a skill that is not there, which every skill has. The two with no value there get a stand-in."""
+    return {**skill_facts(_NO_TARGET), "install_root": "", "trigger_end": 0}
+
+
+def _rule_error(label: str, rule: dict[str, Any], error: Exception) -> ProfileError:
+    """The error for a rule that cannot be evaluated; ``label`` names the profile."""
+    if isinstance(error, KeyError):
+        return ProfileError(f"{label}: rule {rule['id']} reads the fact {error}, which this version does not provide")
+    return ProfileError(f"{label}: cannot evaluate rule {rule['id']}: {error}")
+
+
+def _rule_findings(
+    label: str, rules: list[dict[str, Any]], names: dict[str, Any], facts: dict[str, Any], fires=_Rule.evaluate
+) -> list[dict[str, str]]:
+    """A finding for each rule whose ``when`` fires. A rule that cannot be evaluated raises ``ProfileError``."""
+    findings = []
+    for rule in rules:
+        try:
+            if not fires(str(rule["when"]), names):
+                continue
+        except (KeyError, AttributeError, TypeError) as exc:
+            raise _rule_error(label, rule, exc) from exc
         finding = {"id": rule["id"], "effect": rule["effect"], "message": _fill(rule["message"], facts)}
         for key in ("fix", "versions", "outcome", "confidence"):
             if rule.get(key):
                 finding[key] = _fill(rule[key], facts)
         findings.append(finding)
-        worst = max(worst, _EFFECT_RANK[rule["effect"]])
+    return findings
+
+
+def evaluate_profile(
+    profile: dict[str, Any], facts: dict[str, Any], config: dict[str, Any] | None = None
+) -> HarnessResult:
+    """Evaluate one profile's rules against precomputed skill facts (stricter effect wins).
+
+    ``config`` describes the user's model setup (see :func:`model_config`); rules read it as
+    ``context_tokens``, ``custom_provider``, ``explicit_invocation`` and ``headless``. Without it, rules assume an
+    unknown context, a native provider, model-initiated activation and an interactive session.
+
+    A rule that cannot be evaluated raises ``ProfileError``. :func:`load_profiles` refuses most of them first.
+    """
+    setup, facts, names = _rule_context(profile, facts, config)
+    findings = _rule_findings(f"{profile['harness']} profile", profile.get("rules", []), names, facts, _rule_fires)
+    worst = max((_EFFECT_RANK[finding["effect"]] for finding in findings), default=-1)
     status = "not_loaded" if worst == 2 else "degraded" if worst == 1 else "loads"
     verified = profile.get("verified", {})
     if drift := version_finding(profile, setup["harness_version"]):

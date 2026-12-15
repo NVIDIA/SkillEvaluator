@@ -26,6 +26,12 @@ All notable changes to SkillEvaluator are documented in this file.
   `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
   in one error, as `skillevaluator tier3` already does, instead of only the
   first.
+- Tier 3 routing and activation no longer credit a shell read (`cat`, `sed`,
+  `head`) of another skill's SKILL.md because its text mentions the expected
+  skill, which scored routing 1.0 where the Read tool scored 0. When the path
+  names a skill folder, the output now counts only if its frontmatter `name`
+  is the expected skill. A read whose path the shell expands, such as a glob,
+  still counts by its output.
 
 ## 1.5.0 - 2026-12-15
 

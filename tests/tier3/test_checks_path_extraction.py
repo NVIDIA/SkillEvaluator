@@ -12,6 +12,8 @@ via ``Read({file_path: ...})``.
 
 from __future__ import annotations
 
+import pytest
+
 from skillevaluator.tier3.eval_core.checks import (
     _extract_path,
     check_activation,
@@ -613,18 +615,27 @@ def test_routing_codex_var_path_read():
     assert result["passed"] is True
 
 
-def test_routing_rejects_wrong_skill_sed():
+@pytest.mark.parametrize(
+    "observation",
+    (
+        "---\nname: other-skill\n---\n",
+        # A wrong skill that only mentions the expected one gets no credit.
+        "---\nname: other-skill\n---\nFor smoke tests use the sandbox-smoke skill instead.\n",
+    ),
+)
+def test_routing_rejects_wrong_skill_sed(observation: str):
     """Broadening read-verb detection must not weaken wrong-skill detection."""
     tool_calls = [
         {
             "action": "exec_command",
             "action_input": {"cmd": "sed -n '1,50p' /workspace/skills/other-skill/SKILL.md"},
-            "observation": "---\nname: other-skill\n---\n",
+            "observation": observation,
         }
     ]
     result = check_routing(tool_calls, "sandbox-smoke")
     assert result["passed"] is False
     assert "wrong skill" in result["reason"].lower()
+    assert check_activation(tool_calls, "sandbox-smoke")["score"] == 0.0
 
 
 def test_routing_rejects_dir_listing():

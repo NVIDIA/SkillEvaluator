@@ -5630,6 +5630,29 @@ def _skill_name_from_ref(ref: str) -> str:
     return ""
 
 
+# A top-level "name:" key, as a SKILL.md's frontmatter names its skill.
+_SKILL_NAME_KEY = re.compile(r"^name:[ \t]*([\"']?)([^\"'\r\n]+?)\1[ \t]*\r?$", re.MULTILINE)
+
+
+def _shell_read_output_match(
+    cmd: str, observation: str, expected_skill: str, acceptable_skills: Any = None
+) -> dict[str, Any] | None:
+    """Match a shell read of SKILL.md by its output when its path did not match.
+
+    A path that names a skill folder counts only when the output's frontmatter
+    names the expected skill, not when the text merely mentions it. A path the
+    shell expands (a glob, a variable) may have read any skill, so a mention counts.
+    """
+    name = _skill_name_from_ref(cmd)
+    if not name or any(ch in name for ch in "*?[{$`"):
+        return _classify_skill_match(observation, expected_skill, acceptable_skills, fuzzy=True)
+    for _, found in _SKILL_NAME_KEY.findall(observation):
+        match = _classify_skill_match(found, expected_skill, acceptable_skills)
+        if match:
+            return match
+    return None
+
+
 def _allowed_workspace_skills(
     expected_skill: str,
     workspace_skill_names: list[str] | None,
@@ -14436,11 +14459,8 @@ def check_activation(
         if _cmd_reads_skill_md(cmd):
             match = _classify_skill_match(cmd, expected_skill, acceptable_skills, fuzzy=True)
             if not match:
-                match = _classify_skill_match(
-                    str(call.get("observation", "")),
-                    expected_skill,
-                    acceptable_skills,
-                    fuzzy=True,
+                match = _shell_read_output_match(
+                    cmd, str(call.get("observation", "")), expected_skill, acceptable_skills
                 )
             if match:
                 score = min(0.75, float(match["score"]))
@@ -15226,9 +15246,7 @@ def check_routing(
         skill_name = _skill_name_from_ref(cmd)
         match = _classify_skill_match(skill_name, expected_skill, acceptable_skills, fuzzy=not skill_name)
         if not match:
-            match = _classify_skill_match(
-                str(call.get("observation", "")), expected_skill, acceptable_skills, fuzzy=True
-            )
+            match = _shell_read_output_match(cmd, str(call.get("observation", "")), expected_skill, acceptable_skills)
         if match and match["match_type"] == "expected":
             matched_expected = True
         elif match and match["match_type"] == "acceptable_alternate":

@@ -26,6 +26,14 @@ All notable changes to SkillEvaluator are documented in this file.
   `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
   in one error, as `skillevaluator tier3` already does, instead of only the
   first.
+- Context deduplication counts Markdown lines the way its Markdown parser does.
+  A form feed, vertical tab or Unicode line separator inside a line counted as
+  a line break, so every later section was reported one line late and a
+  heading just above a fenced code block could be folded into the section
+  before it. Only spaces and tabs separate heading markers from titles.
+  Preambles and paragraphs now count lone carriage returns, and oversized
+  Markdown sections, shell functions and shell comment blocks use the same
+  line breaks when reporting ranges.
 - Tier 3 routing credits a Read tool read of the expected skill's SKILL.md
   when the folder name differs only in case, such as `PDF-Tools` for
   `pdf-tools`, as it already did for shell reads and the Skill tool. It used

@@ -26,6 +26,12 @@ All notable changes to SkillEvaluator are documented in this file.
   `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
   in one error, as `skillevaluator tier3` already does, instead of only the
   first.
+- The Tier 3 dimension and insights judges accept a reply with a line of text
+  before its fenced JSON object, as the rubric judge and the duplicate check
+  already do for models without structured output. Such a reply used to be
+  rejected, so the report used the deterministic dimensions and lost every LLM
+  conclusion and recommendation. A reply with more than one JSON object is
+  still rejected.
 
 ## 1.5.0 - 2026-12-15
 

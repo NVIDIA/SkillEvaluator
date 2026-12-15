@@ -32,7 +32,7 @@ from skillevaluator.constants import (
     INSIGHTS_JUDGE_TEMPERATURE,
 )
 from skillevaluator.evaluation.dataset_case_removal import negated_before, removes_dataset_case
-from skillevaluator.inference.client import LLMClient
+from skillevaluator.inference.client import LLMClient, _embedded_json_objects
 from skillevaluator.inference.diagnostics import safe_llm_model
 from skillevaluator.logging_config import get_logger
 
@@ -587,7 +587,15 @@ class InsightsJudge(LLMClient):
         if content.startswith("```"):
             content = content.split("\n", 1)[1]
             content = content.rsplit("```", 1)[0].strip()
-        data = json.loads(content)
+        try:
+            data = json.loads(content)
+        except ValueError:
+            # Without structured output the object can follow a line of prose;
+            # accept exactly one embedded object, as LLMClient does.
+            objects = _embedded_json_objects(content)
+            if len(objects) != 1:
+                raise
+            data = objects[0]
         if not isinstance(data, dict):
             raise ValueError(f"Expected JSON object, got {type(data).__name__}")
         canonical = kwargs.get("canonical") if isinstance(kwargs.get("canonical"), dict) else {}

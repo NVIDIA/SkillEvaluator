@@ -17,6 +17,7 @@ import pytest
 
 from skillevaluator.constants import DIMENSION_MAPPING
 from skillevaluator.evaluation import (
+    DimensionJudge,
     InsightsJudge,
     build_insights,
     compute_dimensions,
@@ -87,6 +88,29 @@ class TestInsightsJudgeFallback:
         canonical = {"dimensions": compute_dimensions_deterministic(evaluators)}
         out = build_insights(canonical, deterministic, use_llm=False)
         assert out == {"conclusions": [], "recommendations": []}
+
+
+@pytest.mark.parametrize("judge", [DimensionJudge, InsightsJudge])
+@pytest.mark.parametrize("draft", ["", '\n{"draft": true}'])
+def test_judges_parse_one_json_object_after_prose(evaluators: dict, judge: type, draft: str) -> None:
+    # Models without structured output can put a line of prose before the fenced object.
+    if judge is DimensionJudge:
+        payload: dict = {"dimensions": compute_dimensions_deterministic(evaluators)}
+    else:
+        claim = {"claim_type": "general", "title": "Skill helped", "message": "Case pos-1 met its goal."}
+        payload = {"conclusions": [{**claim, "severity": "pass", "evidence_case_ids": ["pos-1"]}]}
+    reply = "Here is the assessment:\n```json\n" + json.dumps(payload) + "\n```" + draft
+    canonical = {"dataset": [{"id": "pos-1", "expected_skill": "calc"}], "trials": []}
+
+    if draft:
+        with pytest.raises(ValueError):
+            judge().parse_response(reply, canonical=canonical)
+        return
+    parsed = judge().parse_response(reply, canonical=canonical)
+    if judge is DimensionJudge:
+        assert [dim["id"] for dim in parsed] == list(DIMENSION_MAPPING)
+    else:
+        assert [item["title"] for item in parsed["conclusions"]] == ["Skill helped"]
 
 
 class TestInsightsJudgeNegativeControls:

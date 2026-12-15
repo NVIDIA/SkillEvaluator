@@ -20,20 +20,30 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - `tier3 evaluate PATH` now applies the dataset checks of `skillevaluator
   tier3 PATH` before it generates any task, and stops with the error instead
-  of running the dataset. It checks a private snapshot before any prompt, and
-  the Harbor runner checks its own snapshot again before it builds tasks, so
-  an edit made in between is caught. Either way the source checked is the one
-  the run selects: the dataset, including `evals/dataset.json` and
-  `evals/dataset.jsonl`, or a native `evals/harbor/` task, whose unused
-  dataset is left alone; a missing `evals/harbor/dataset.toml` is still
-  written for you. These cases ran before and now stop the command: a blank
-  `prompt`, different `prompt` and `question` text, `assertions` that are not
-  a list, an `expected_skill` that is not a skill name, no `expected_output`,
-  and an `expected_output` that differs from `ground_truth`. `tier3 validate`
-  passes some of these, so a passing `tier3 validate` no longer means the run
-  starts. An `expected_output` that is a string, a number, a boolean or `null`
-  still runs, as `tier3 validate` allows; a blank or `null` one leaves goal
-  accuracy unavailable.
+  of running the dataset. It checks a private snapshot before any prompt. On
+  the Harbor backend, the runner checks its own snapshot again before it
+  builds tasks, so an edit made in between is caught; `--backend nemo-gym`
+  gets only the first check. The source checked is the one the run selects:
+  the dataset, including `evals/dataset.json` and `evals/dataset.jsonl`, or a
+  native `evals/harbor/` task. The whole dataset is checked, also when
+  `--case`, `--max-cases` or `--rerun-failed` runs part of it.
+
+  These datasets ran before and now stop the command: a blank `prompt`,
+  different `prompt` and `question` text, `assertions` that are not a list, an
+  `expected_skill` that is only whitespace or an empty value such as `0` or
+  `[]`, no `expected_output`, and an `expected_output` that differs from
+  `ground_truth`. Other `expected_skill` values that are not text already
+  stopped the run, and now do so earlier with a clearer message. `tier3
+  validate` passes some of these, so a passing `tier3 validate` no longer
+  means the run starts. An `expected_output` that is a string, a number, a
+  boolean or `null` still runs, as `tier3 validate` allows; a blank or `null`
+  one leaves goal accuracy unavailable.
+
+  A native task now has to pass `tier3 validate --harbor-contract`, except
+  that a missing `evals/harbor/dataset.toml` is still written for you. So a
+  directory under `evals/harbor/` without a `task.toml`, a `dataset.toml` that
+  does not parse, and a `tests/grader.py` that does not compile now stop the
+  command. A dataset beside a native task is not checked.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
 
 ## 1.5.0 - 2026-12-15

@@ -9,6 +9,7 @@ import asyncio
 import inspect
 import json
 import shutil
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import get_type_hints
@@ -203,6 +204,10 @@ def test_cli_evaluate_uses_shared_service(monkeypatch: pytest.MonkeyPatch) -> No
         ({"prompt": "Count words in a b c", "assertions": "reports 3"}, "assertions must be a list"),
         ({"prompt": "Count words in a b c", "expected_skill": 5}, "expected_skill must be a skill name string"),
         ({"prompt": "Count words in a b c", "expected_output": ...}, "Missing required fields: expected_output"),
+        (
+            {"prompt": "Count a b c", "expected_output": ["3"]},
+            "expected_output must be a string, number, boolean or null",
+        ),
         ({"prompt": "What is 6*7?", "expected_output": 42}, None),  # the verifier scores numbers
         ({"prompt": "What is 6*7?", "expected_output": None}, None),  # like "": goal accuracy N/A
         ({"question": "What is 6*7?", "ground_truth": 42, "expected_output": ...}, None),
@@ -237,6 +242,7 @@ def test_cli_evaluate_runs_a_trace_case_whose_reference_awaits_review(
 ) -> None:
     from skillevaluator.tier3 import commands, generate_dataset
 
+    monkeypatch.setattr(sys, "path", sys.path.copy())  # the generator prepends src/skillevaluator
     skill = tmp_path / "sample-skill"
     (skill / "evals").mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: sample-skill\ndescription: Reconcile invoices\n---\n", encoding="utf-8")
@@ -276,6 +282,7 @@ def test_cli_evaluate_checks_the_source_the_runner_selects_and_snapshots(
     from skillevaluator import cli as cli_module
     from skillevaluator.tier3 import commands
     from skillevaluator.tier3.harbor import runner
+    from skillevaluator.tier3.workflow import checked_run_snapshot, evaluate_with_snapshot_check
 
     skill = tmp_path / "demo"
     skill.mkdir()
@@ -317,6 +324,15 @@ def test_cli_evaluate_checks_the_source_the_runner_selects_and_snapshots(
     monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     assert "prompt must be a non-empty string" in CliRunner().invoke(cli, command).output
+    other = shutil.copytree(skill, tmp_path / "other")
+
+    def open_both(_options: SimpleNamespace) -> None:  # only the skill being evaluated is checked
+        with checked_run_snapshot(other), pytest.raises(ValueError, match="prompt must"), checked_run_snapshot(skill):
+            pass
+
+    evaluate_with_snapshot_check(open_both, SimpleNamespace(skill_path=skill))
+    with checked_run_snapshot(skill):  # and only during the call
+        pass
 
 
 def test_cli_validate_forwards_environment_kwargs_to_tier3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

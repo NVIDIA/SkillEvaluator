@@ -410,7 +410,7 @@ _SNAPSHOT_CHECK: ContextVar[Path | None] = ContextVar("tier3_snapshot_check", de
 def require_valid_tier3_source(source_path: Path) -> None:
     """Apply the dataset checks of this workflow, before any prompt or task, to a private snapshot like the runner's.
 
-    The snapshot holds only the source the runner selects, so a native task leaves an unused dataset alone and an
+    The snapshot holds only the source the runner selects, so a dataset beside a native task is not checked and an
     unused ``evals/harbor/`` is never read. Messages name the user's files, not the snapshot's.
     """
     from skillevaluator.tier3.harbor.adapter import private_evaluator_skill_snapshot

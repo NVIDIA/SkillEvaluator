@@ -139,16 +139,16 @@ def _validate_existing_scaffold_state(private_root: Path, evals_dir: Path, *, bl
     if datasets:
         entries, dataset_format = load_dataset_entries_with_format(datasets[0])
         references = (str, int, float, bool, type(None)) if blank_ok else str  # any reference the verifier reads
+        rules = ("a non-empty string", "a string, number, boolean or null")  # indexed by whether any reference passes
         if not entries:
             raise ValueError(f"eval dataset is empty: {datasets[0]}")
         validate_case_ids(entry.get("id") for entry in entries)
         for index, entry in enumerate(entries):
             required_text = ("prompt", "expected_output") if dataset_format == "agentskills" else ("question",)
             for field_name in required_text:
-                value = entry.get(field_name)
-                reference_ok = blank_ok and field_name == "expected_output" and isinstance(value, references)
-                if not (isinstance(value, str) and value.strip()) and not (reference_ok and field_name in entry):
-                    raise ValueError(f"invalid eval dataset entry {index}: {field_name} must be a non-empty string")
+                value, any_reference = entry.get(field_name, ...), blank_ok and field_name == "expected_output"
+                if not (isinstance(value, references) if any_reference else isinstance(value, str) and value.strip()):
+                    raise ValueError(f"invalid eval dataset entry {index}: {field_name} must be {rules[any_reference]}")
             if dataset_format == "agentskills":
                 for authored_name, runtime_name in (
                     ("prompt", "question"),
@@ -170,7 +170,7 @@ def _validate_existing_scaffold_state(private_root: Path, evals_dir: Path, *, bl
                 raise ValueError(f"invalid eval dataset entry {index}: question must be a non-empty string")
             ground_truth = entry.get("ground_truth")
             if ground_truth is not None and not isinstance(ground_truth, references):
-                raise ValueError(f"invalid eval dataset entry {index}: ground_truth must be a non-empty string")
+                raise ValueError(f"invalid eval dataset entry {index}: ground_truth must be {rules[blank_ok]}")
             expected_behavior = entry.get("expected_behavior")
             if expected_behavior is not None and (
                 not isinstance(expected_behavior, list)

@@ -22,6 +22,7 @@ import click
 from skillevaluator import __version__
 from skillevaluator.cli_help import GroupedOption, RichGroup
 from skillevaluator.cli_plugin_evaluation import (
+    NEMO_GYM_AGENTS_HELP,
     BundleTier3,
     build_evaluate_plugin_command,
     bundle_rows,
@@ -48,11 +49,13 @@ from skillevaluator.doctor import (
     TIER3_EXTRA_MISSING,
     TIER3_EXTRA_MISSING_ROWS,
     failed_readiness,
+    print_readiness_table,
     readiness_payload,
 )
 from skillevaluator.harness.report import harness_block, harness_note, harness_panel, write_json_block
 from skillevaluator.logging_config import route_logs_to, setup_logging
 from skillevaluator.models.result import ValidationResult
+from skillevaluator.plugin_quality_config import load_plugin_quality_config
 from skillevaluator.precommit import CHECKS
 from skillevaluator.quality_config import QualityConfigError, load_quality_config
 from skillevaluator.reporting.console_ui import (
@@ -165,21 +168,23 @@ CUSTOM_GRADING_MODE_CHOICE = _AliasChoice(
 
 
 class _QualityConfigPath(click.Path):
-    """A ``--quality-config`` file, validated while arguments are parsed."""
+    """A ``--quality-config`` or ``--plugin-quality-config`` file, validated while arguments are parsed."""
 
-    def __init__(self) -> None:
+    def __init__(self, load: Callable[[Path], object] = load_quality_config) -> None:
         super().__init__(exists=True, dir_okay=False, path_type=Path)
+        self._load = load
 
     def convert(self, value, param, ctx):
         path = super().convert(value, param, ctx)
         try:
-            load_quality_config(path)
+            self._load(path)
         except QualityConfigError as exc:
             self.fail(str(exc), param, ctx)
         return path
 
 
 QUALITY_CONFIG_PATH = _QualityConfigPath()
+PLUGIN_QUALITY_CONFIG_PATH = _QualityConfigPath(load_plugin_quality_config)
 # Resolved so parallel catalog children receive the same absolute file.
 SKILLSPECTOR_BASELINE_PATH = click.Path(exists=True, dir_okay=False, readable=True, resolve_path=True, path_type=Path)
 _SKILLSPECTOR_BASELINE_HELP = (
@@ -427,7 +432,7 @@ def tier3_accept_traces(skill_path: Path, review_dir: Path, dry_run: bool, allow
     for check in result["validation"]:
         click.echo(str(check))
     if any(check.status == "error" for check in result["validation"]):
-        raise click.ClickException("Dataset validation failed after writing")
+        raise click.ClickException("Dataset validation failed; no files were written")
 
 
 def _target_argument(func):
@@ -2323,6 +2328,7 @@ def _finish_pipeline_view(
     presentation_context: FinalRenderContext | None = None,
 ) -> None:
     """Render the quiet-mode verdict panel and report footer."""
+    from skillevaluator.reporting.base import passes_required_gate
     from skillevaluator.reporting.console_ui import MUTED, Verdict, _is_skipped, first_fix
     from skillevaluator.reporting.harbor_viewer import harbor_job_links
     from skillevaluator.reporting.presentation import build_final_render_context
@@ -2364,14 +2370,19 @@ def _finish_pipeline_view(
         view.finish(Verdict(passed=True, headline=context.command_label, details=details), links)
         return
 
-    failed = [result for result in tier_gate_results if not result.passed and not _is_skipped(result)]
+    # The same rule as the gate: a Tier 3 run stored as passed fails it on a FAIL,
+    # NEUTRAL or inconclusive verdict, or when its budget stopped it, and so does one
+    # recorded as skipped.
+    failed = [result for result in tier_gate_results if not passes_required_gate(result)]
     if len(failed) == 1:
         only = failed[0]
         tier_no = (only.metadata.get("gating") or {}).get("tier")
         from skillevaluator.reporting.console_ui import _scanner_setup_issue
 
         state = "failed"
-        if context.result_statuses[id(only)] == "incomplete":
+        if _is_skipped(only):
+            state = "didn't run"
+        elif context.result_statuses[id(only)] == "incomplete":
             state = "didn't run" if _scanner_setup_issue(only) else "was incomplete"
         headline = f"{only.validator_name or 'validation'} {state}" + (
             f" in Tier {tier_no}" if tier_no is not None else ""
@@ -2584,6 +2595,14 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     cls=GroupedOption,
     help_group=_TIER1_GROUP,
     help="Override the packaged quality-default.yaml with a custom YAML file.",
+)
+@click.option(
+    "--plugin-quality-config",
+    type=PLUGIN_QUALITY_CONFIG_PATH,
+    default=None,
+    cls=GroupedOption,
+    help_group=_TIER1_GROUP,
+    help="Override the packaged plugin-quality-default.yaml (a plugin's own report-only score); plugin targets only.",
 )
 @click.option(
     "--pii-waivers",
@@ -2952,6 +2971,7 @@ def validate(
     hook_waivers: Path | None,
     min_score: int,
     quality_config: Path | None,
+    plugin_quality_config: Path | None,
     pii_waivers: Path | None,
     profile: str | None,
     external: bool,
@@ -3073,6 +3093,12 @@ def validate(
     block_on_agent_eval_effective = False if block_on_agent_eval is None else block_on_agent_eval
 
     plugin_scan = resolved_type == CONTENT_TYPE_PLUGIN
+    if plugin_quality_config is not None and not plugin_scan:
+        # No skill run reads the plugin's rules, so a skill or a catalog is refused before any job starts.
+        raise click.UsageError(
+            "--plugin-quality-config requires a plugin target (--type plugin); "
+            "a skill, or each skill of a catalog, takes --quality-config."
+        )
     scoped_baselines = dict(skillspector_baseline_for)
     if scoped_baselines:
         if not plugin_scan:
@@ -3278,6 +3304,7 @@ def validate(
         hook_waivers=hook_waivers,
         min_score=min_score,
         quality_config=quality_config,
+        plugin_quality_config=plugin_quality_config,
         pii_waivers=pii_waivers,
         previous_version=previous_version,
         policy=policy,
@@ -3498,11 +3525,18 @@ def validate(
             tier3_result.metadata["skip_reason"] = report_skip_reason
             tier3_skip = sanitize_tier3_console_text(report_skip_reason)
         if tier3_ran:
+            from skillevaluator.reporting.run_status import Status, result_status
+
             bundle_detail_rows = (
                 [detail_row(label, text, fit="wrap") for label, text in bundle_rows(facts)] if plugin_scan else []
             )
+            # A completed run is stored as passed whatever its verdict, so the block follows its status.
+            tier3_status = result_status(tier3_result)
             view.tier_done(
-                tier3_index, failed=not tier3_ok, rows=[*tier3_config_rows[3:], *tier3_rows, *bundle_detail_rows]
+                tier3_index,
+                failed=not tier3_ok or tier3_status == Status.FAILED,
+                incomplete=tier3_ok and tier3_status == Status.INCOMPLETE,
+                rows=[*tier3_config_rows[3:], *tier3_rows, *bundle_detail_rows],
             )
         else:
             view.tier_skip(tier3_index, tier3_skip)
@@ -3704,7 +3738,7 @@ def harness_check(
     harness_versions: tuple[str, ...],
 ) -> None:
     """Show static skill and plugin compatibility with each harness (advisory; exits 0)."""
-    from skillevaluator.cli_validation_scope import standalone_harness_target
+    from skillevaluator.cli_validation_scope import harness_usage_error, standalone_harness_target
     from skillevaluator.harness.overlay import profile_names
     from skillevaluator.harness.report import run_harness_check, schema_hints
     from skillevaluator.reporting.console_ui import make_view_console
@@ -3735,7 +3769,7 @@ def harness_check(
             skill_manifest=skill_manifest,
         )
     except ValueError as exc:
-        raise click.BadParameter(str(exc), param_hint="--harness") from exc
+        raise harness_usage_error(exc, harness_profiles) from exc
     if not block:
         raise click.ClickException(f"No skills or plugins found in {target_path.resolve()}")
     for hint in schema_hints(block, target, skill_manifest):
@@ -4397,7 +4431,8 @@ def _tier2_workflow(
     "--agents",
     default=None,
     help=(
-        "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only; pi is experimental). "
+        "Comma-separated Tier 3 agents (claude aliases claude-code; hermes is experimental; pi is experimental). "
+        f"Harbor Hermes requires Docker and NVIDIA Build. {NEMO_GYM_AGENTS_HELP}"
         "Default follows the provider: NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
     ),
 )
@@ -4808,6 +4843,11 @@ def evaluate(
     help="Generate the full bucket set (up to four cases; template mode omits negative without eval guidance).",
 )
 @click.option("--no-llm", is_flag=True, help="Use local templates only.")
+@click.option(
+    "--require-llm",
+    is_flag=True,
+    help="Exit 1 without writing a dataset when LLM generation or refinement would fall back to templates.",
+)
 @click.option("--dry-run", is_flag=True, help="Preview without writing.")
 @click.option("--force", is_flag=True, help="Overwrite existing evals/evals.json.")
 @click.option(
@@ -4836,6 +4876,7 @@ def create_dataset(
     skill_path: Path,
     full: bool,
     no_llm: bool,
+    require_llm: bool,
     dry_run: bool,
     force: bool,
     prompt: Path | None,
@@ -4847,6 +4888,8 @@ def create_dataset(
     """Create eval datasets from author guidance, retained traces, or explicit skill grounding."""
     from skillevaluator.evaluation import DatasetGenerationError, DatasetOptions, EvaluationService
 
+    if require_llm and no_llm:
+        raise click.UsageError("--require-llm and --no-llm are mutually exclusive")
     try:
         EvaluationService().create_dataset(
             DatasetOptions(
@@ -4860,6 +4903,7 @@ def create_dataset(
                 refine=refine,
                 from_results=from_results,
                 results_dir=results_dir,
+                require_llm=require_llm,
             )
         )
     except DatasetGenerationError as exc:
@@ -5027,6 +5071,16 @@ def _json_option(func):
 def _tier3_doctor_options(func):
     """Add the Tier 3 options shared by doctor and tier3 doctor."""
     func = click.option(
+        "--skill",
+        type=click.Path(exists=True, file_okay=False, resolve_path=True, path_type=Path),
+        help="Trusted skill directory for --verify-setup.",
+    )(func)
+    func = click.option(
+        "--verify-setup",
+        is_flag=True,
+        help="Run the first selected task's setup in Harbor Docker without a model or grading. Requires --skill.",
+    )(func)
+    func = click.option(
         "--backend",
         default="harbor",
         show_default=True,
@@ -5046,7 +5100,8 @@ def _tier3_doctor_options(func):
         "--agents",
         default=None,
         help=(
-            "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only; pi is experimental). "
+            "Comma-separated Tier 3 agents (claude aliases claude-code; hermes is experimental; pi is experimental). "
+            f"Harbor Hermes requires Docker and NVIDIA Build. {NEMO_GYM_AGENTS_HELP}"
             "Default follows the provider: NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
         ),
     )(func)
@@ -5064,6 +5119,8 @@ def _run_doctor(
     agent_model: tuple[str, ...] = (),
     verify_models: bool = False,
     backend: str = "harbor",
+    skill: Path | None = None,
+    verify_setup: bool = False,
     as_json: bool = False,
 ) -> int:
     """Validate every option before any probe, then check each selected tier in order."""
@@ -5071,6 +5128,15 @@ def _run_doctor(
 
     def explicit(name: str) -> bool:
         return ctx.get_parameter_source(name) not in (None, click.core.ParameterSource.DEFAULT)
+
+    if verify_setup != (skill is not None):
+        raise click.UsageError("Use --skill PATH and --verify-setup together.")
+    if verify_setup:
+        if tier != "3" or env_mode != "docker" or backend != "harbor":
+            raise click.UsageError("--verify-setup requires --tier 3, --backend harbor and --env-mode docker.")
+        for name in ("agents", "agent_model", "verify_models", "environment_kwarg"):
+            if explicit(name):
+                raise click.UsageError(f"--{name.replace('_', '-')} cannot be used with --verify-setup.")
 
     for name, tiers in _DOCTOR_OPTION_TIERS.items():
         if explicit(name) and tiers.isdisjoint(selected_tiers):
@@ -5099,7 +5165,9 @@ def _run_doctor(
         for selected in selected_tiers:
             if selected == "3":
                 try:
-                    if as_json:
+                    if verify_setup:
+                        from skillevaluator.tier3.harbor.setup_check import setup_readiness_rows
+                    elif as_json:
                         from skillevaluator.tier3.commands import readiness_rows as collect_tier3
                     else:
                         from skillevaluator.tier3.commands import doctor as collect_tier3
@@ -5113,6 +5181,15 @@ def _run_doctor(
                     else:
                         click.echo(TIER3_EXTRA_MISSING, err=True)
                     exit_codes.append(1)
+                    continue
+
+                if verify_setup and skill is not None:
+                    rows = setup_readiness_rows(skill)
+                    if as_json:
+                        collected.append(("3", rows))
+                    else:
+                        print_readiness_table(rows, title="SkillEvaluator Doctor (skill setup)")
+                    exit_codes.append(1 if failed_readiness(rows) else 0)
                     continue
 
                 tier3_options = {

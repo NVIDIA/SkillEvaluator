@@ -52,6 +52,7 @@ from skillevaluator.reporting.base import (
     source_validation_errors,
     source_validation_preview,
 )
+from skillevaluator.reporting.plugin_static import plugin_quality_score
 from skillevaluator.reporting.presentation import FixItem, result_execution_status, traversal_stop_fixes
 from skillevaluator.reporting.run_status import Status, result_status
 from skillevaluator.reporting.terminal_styles import (
@@ -643,8 +644,10 @@ class ValidateView:
         block.status = SKIP
         self._complete_progress(index, "skipped", reason)
         # Multi-line reasons (setup instructions) continue on unlabeled rows.
-        lines = reason.split("\n") or [""]
-        block.rows = [TierRow("skipped" if index == 0 else "", [(line, MUTED)]) for index, line in enumerate(lines)]
+        lines = strip_terminal_controls(reason).split("\n")
+        block.rows = [
+            TierRow("skipped" if index == 0 else "", [(line, MUTED)], fit="wrap") for index, line in enumerate(lines)
+        ]
         self._flush_static()
         self._refresh()
 
@@ -1330,6 +1333,10 @@ def summarize_tier1(
         rows.append(
             TierRow("quality", [(grade, f"bold {grade_style(grade, status=status)}"), (f"  {score:.1f} / 100", TEXT)])
         )
+    if plugin_quality := plugin_quality_score(results):
+        grade, score = str(plugin_quality.get("grade"))[:1], f"  {plugin_quality['overall_score']:.1f} / 100"
+        note = ("  plugin's own parts, report-only", MUTED)
+        rows.append(TierRow("plugin", [(grade, f"bold {grade_style(grade)}"), (score, TEXT), note]))
     items = [item for r in broken for item in _tier1_fixes(r)]
     items += [item for r in failed for item in _unresolved_reference_fixes(r)]
     items += [item for r in broken for item in _later_gate_fixes(r)]
@@ -1805,7 +1812,14 @@ def summarize_tier3(
     payload = raw_payload if isinstance(raw_payload, dict) else {}
     raw_summary = payload.get("summary")
     has_summary = isinstance(raw_summary, dict) and bool(raw_summary)
+    budget = payload.get("budget")
     if _is_skipped(result) or (not result.passed and not has_summary):
+        if isinstance(budget, dict) and not payload.get("execution_errors"):
+            from skillevaluator.tier3.harbor.run_budget import budget_fully_denied, budget_line
+
+            # A run whose budget denied every attempt records no skip reason; its budget line names the limit.
+            if budget_fully_denied(budget):
+                return False, True, [], budget_line(budget)
         return False, True, [], _skip_reason(result)
     summary = raw_summary if has_summary else payload
     raw_agents = summary.get("agents_run")
@@ -1831,7 +1845,6 @@ def summarize_tier3(
 
         if selection_line := partial_case_selection_line(selection):
             rows.append(TierRow("cases", [(selection_line, AMBER)], fit="wrap"))
-    budget = payload.get("budget")
     if isinstance(budget, dict):
         from skillevaluator.tier3.harbor.run_budget import budget_incomplete_reason, budget_line
 

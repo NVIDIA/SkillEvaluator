@@ -59,6 +59,7 @@ from skillevaluator.provider_config import (
     _is_vertex_openapi_endpoint,
     _normalize_anthropic_base_url,
     _normalize_expiry_epoch,
+    codex_reasoning_effort,
     compute_adc_job_timeout,
     effective_reasoning_effort,
     get_adc_token_expiry,
@@ -90,6 +91,7 @@ from skillevaluator.tier3.evals_config import (
     encode_environment_kwarg,
     load_evals_config,
     validate_environment_kwargs,
+    workspace_include_path,
 )
 from skillevaluator.tier3.harbor import (
     CONTAINER_AGENT_IMPORT_PATHS,
@@ -216,6 +218,10 @@ from skillevaluator.tier3_environments import (
 from skillevaluator.utils.path_security import matches_filesystem_name
 from skillevaluator.utils.redaction import is_sensitive_key, redact_sensitive_text
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
+from skillevaluator.utils.tool_runner import (
+    _verified_windows_taskkill_path as _resolve_verified_windows_taskkill_path,
+)
+from skillevaluator.utils.tool_runner import _windows_system_directory
 
 logger = logging.getLogger(__name__)
 _MAX_REPO_CONTEXT_METADATA_BYTES = 16 * 1024 * 1024
@@ -1458,12 +1464,9 @@ _CODEX_VERSION = PINNED_RUNTIME_VERSIONS["codex"]
 _CLAUDE_CODE_VERSION = PINNED_RUNTIME_VERSIONS["claude-code"]
 OPENCODE_VERSION = PINNED_RUNTIME_VERSIONS["opencode"]
 PI_VERSION = PINNED_RUNTIME_VERSIONS["pi"]
-# Harbor 0.22's Codex agent ran with ``model_reasoning_effort=high``; later
-# releases defer to Codex's own default. Pin the effort SkillEvaluator was
-# validated with so scores and cost stay comparable across Harbor upgrades.
 _HARBOR_AGENT_KWARGS: Mapping[str, Mapping[str, str]] = MappingProxyType(
     {
-        "codex": MappingProxyType({"reasoning_effort": "high", "version": _CODEX_VERSION}),
+        "codex": MappingProxyType({"version": _CODEX_VERSION}),
         "claude-code": MappingProxyType({"version": _CLAUDE_CODE_VERSION}),
         "opencode": MappingProxyType({"version": OPENCODE_VERSION}),
         "hermes": MappingProxyType({"version": HERMES_VERSION}),
@@ -1899,6 +1902,8 @@ def _harbor_agent_kwargs(agent: str, model: str | None, env_mode: str) -> dict[s
         kwargs.pop("version", None)
     if agent == "claude-code" and model and is_claude_5_5_or_later(model):
         kwargs["reasoning_effort"] = _CLAUDE_CODE_REASONING_EFFORT
+    if agent == "codex" and (effort := codex_reasoning_effort(model)):
+        kwargs["reasoning_effort"] = effort
     return kwargs
 
 
@@ -2957,6 +2962,28 @@ def _is_operator_owned_runtime_name(name: str, *, env_mode: str = DEFAULT_ENV_MO
     return name.strip() not in McpSecurityPolicy.from_environ().allowed_secrets
 
 
+# The references a template names. A literal fallback may be empty.
+# Match expandvars' ASCII word boundary for a legacy unbraced reference.
+_RUNTIME_REFERENCE = re.compile(
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^${}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)\b|%([A-Za-z_][A-Za-z0-9_]*)%",
+    re.ASCII,
+)
+
+
+def _expand_runtime_template(template: str) -> str:
+    """Replace each ``${NAME:-default}`` once and expand the text around it as ``os.path.expandvars`` does.
+
+    What a default form gives is not expanded again. The rest keeps the platform's rules, which on Windows
+    cover a name with punctuation such as ``%ProgramFiles(x86)%``, a quoted span and a doubled percent sign.
+    """
+    parts, end = [], 0
+    for match in _RUNTIME_REFERENCE.finditer(template):
+        if match[2] is not None:
+            parts += [os.path.expandvars(template[end : match.start()]), os.environ.get(match[1]) or match[2]]
+            end = match.end()
+    return "".join(parts) + os.path.expandvars(template[end:])
+
+
 def _resolve_runtime_env(
     templates: dict[str, str] | None,
     *,
@@ -2964,34 +2991,31 @@ def _resolve_runtime_env(
 ) -> tuple[dict[str, str], list[str]]:
     resolved: dict[str, str] = {}
     errors: list[str] = []
-    for name, template in (templates or {}).items():
+    for name, raw in (templates or {}).items():
+        template = str(raw)
         if _is_operator_owned_runtime_name(name, env_mode=env_mode):
             errors.append(f"harbor.runtime_env.{name} controls the host process and is not allowed")
             continue
-        template_value = str(template)
-        dollar_references = {
-            braced or plain
-            for braced, plain in re.findall(
-                r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)\b",
-                template_value,
-            )
-        }
-        percent_references = set(re.findall(r"%([A-Za-z_][A-Za-z0-9_]*)%", template_value))
-        references = dollar_references | percent_references
-        if is_sensitive_key(name) and not references:
-            errors.append(
-                f"harbor.runtime_env.{name} must reference an environment variable rather than a literal secret"
-            )
+        tokens = list(_RUNTIME_REFERENCE.finditer(template))
+        references = {m[1] or m[3] or m[4] for m in tokens}
+        # Every name between two percent signs, also one that shares a sign with its neighbour: Windows
+        # reads ``%%X%NAME%`` as a literal percent, ``X`` and then ``%NAME%``.
+        references.update(re.findall(r"(?<=%)([A-Za-z_][A-Za-z0-9_]*)(?=%)", template))
+        # A credential comes from the environment only. A default, even an empty one, would let
+        # literal text stand in for it, or pass an empty credential where the variable is unset.
+        if is_sensitive_key(name) and (not references or any(m[2] is not None for m in tokens)):
+            reason = "must reference an environment variable rather than a literal secret"
+            if references:
+                reason = "is a credential, so it takes no ${NAME:-default} fallback"
+            errors.append(f"harbor.runtime_env.{name} {reason}")
             continue
-        owned_references = sorted(
-            reference for reference in references if _is_operator_owned_runtime_name(reference, env_mode=env_mode)
-        )
+        owned_references = sorted(ref for ref in references if _is_operator_owned_runtime_name(ref, env_mode=env_mode))
         if owned_references:
             errors.append(
                 f"harbor.runtime_env.{name} references operator-owned credential(s): " + ", ".join(owned_references)
             )
             continue
-        value = os.path.expandvars(template_value)
+        value = _expand_runtime_template(template)
         if "$" in value:
             errors.append(f"harbor.runtime_env.{name} references an unset environment variable")
         else:
@@ -3034,6 +3058,16 @@ def _selected_host_environment(names: set[str] | frozenset[str], source: Mapping
     return {name: source[name] for name in names if source.get(name)}
 
 
+def _harbor_host_environment(env_mode: str) -> dict[str, str]:
+    """Collect the allowed host settings before any provider or runtime credentials."""
+    host_env = os.environ
+    environment = _selected_host_environment(_HARBOR_BASE_ENV_VARS, host_env)
+    environment.update(_selected_host_environment(_env_mode_host_env_vars(env_mode), host_env))
+    for name in _env_mode_host_path_env_vars(env_mode) & environment.keys():
+        environment[name] = _absolute_host_path(environment[name])
+    return environment
+
+
 def _harbor_subprocess_environment(
     *,
     env_mode: str,
@@ -3046,10 +3080,7 @@ def _harbor_subprocess_environment(
 ) -> dict[str, str]:
     """Build Harbor's minimal host environment without ambient secrets."""
     host_env = os.environ
-    environment = _selected_host_environment(_HARBOR_BASE_ENV_VARS, host_env)
-    environment.update(_selected_host_environment(_env_mode_host_env_vars(env_mode), host_env))
-    for name in _env_mode_host_path_env_vars(env_mode) & environment.keys():
-        environment[name] = _absolute_host_path(environment[name])
+    environment = _harbor_host_environment(env_mode)
     if provider.provider == "bedrock":
         environment.update(_selected_host_environment(_BEDROCK_HOST_ENV_VARS, host_env))
     is_adc = (
@@ -3536,26 +3567,19 @@ def _is_skill_dir(path: Path) -> bool:
 
 def _workspace_skills(skill_path: Path, values: list[str | Path]) -> list[Path]:
     resolved: list[Path] = []
-    seen: set[Path] = set()
     for raw in values:
-        candidate = Path(raw).expanduser()
-        if not candidate.is_absolute():
-            candidate = skill_path.parent / candidate
-        candidate = candidate.resolve()
-        options = (
-            [candidate]
-            if _is_skill_dir(candidate)
-            else sorted(path for path in candidate.iterdir() if _is_skill_dir(path))
-            if candidate.is_dir()
-            else []
-        )
+        candidate = workspace_include_path(skill_path, raw).resolve()
+        if _is_skill_dir(candidate):
+            options = [candidate]
+        elif candidate.is_dir():
+            options = sorted(path for path in candidate.iterdir() if _is_skill_dir(path))
+        else:
+            options = []
         if not options:
             raise ValueError(f"Included skill path is not a skill or skill directory: {raw}")
-        for option in options:
-            if option != skill_path and option not in seen:
-                resolved.append(option)
-                seen.add(option)
-    return resolved
+        # The same folder, whatever its spelling: a volume that ignores case opens the skill as ../TARGET too.
+        resolved.extend(option for option in options if not option.samefile(skill_path))
+    return list(dict.fromkeys(resolved))
 
 
 def _workspace_skill_name(path: Path) -> str:
@@ -3965,61 +3989,9 @@ def _signal_harbor_process_group(process: subprocess.Popen[bytes], value: signal
         raise
 
 
-def _windows_system_directory() -> Path:
-    """Return the Windows system directory without consulting ambient environment."""
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    get_system_directory = kernel32.GetSystemDirectoryW
-    get_system_directory.argtypes = [wintypes.LPWSTR, wintypes.UINT]
-    get_system_directory.restype = wintypes.UINT
-    buffer = ctypes.create_unicode_buffer(32768)
-    length = get_system_directory(buffer, len(buffer))
-    if length == 0:
-        raise ctypes.WinError(ctypes.get_last_error())
-    if length >= len(buffer):
-        raise OSError("Windows system directory path exceeded the supported length")
-    system_directory = Path(buffer.value)
-    if not system_directory.is_absolute():
-        raise OSError("Windows system directory was not absolute")
-    return system_directory
-
-
 def _verified_windows_taskkill_path() -> Path:
     """Resolve a regular, non-reparse taskkill executable inside System32."""
-    system_directory = _windows_system_directory()
-    if not system_directory.is_absolute():
-        raise OSError("Windows system directory was not absolute")
-    candidate = system_directory / "taskkill.exe"
-    try:
-        system_metadata = system_directory.lstat()
-        candidate_metadata = candidate.lstat()
-        resolved_system_directory = system_directory.resolve(strict=True)
-        resolved_candidate = candidate.resolve(strict=True)
-    except (OSError, RuntimeError) as exc:
-        raise OSError("Windows taskkill executable could not be verified") from exc
-
-    reparse_attribute = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-
-    def is_reparse_point(metadata: os.stat_result) -> bool:
-        return bool(getattr(metadata, "st_file_attributes", 0) & reparse_attribute)
-
-    if (
-        not stat.S_ISDIR(system_metadata.st_mode)
-        or stat.S_ISLNK(system_metadata.st_mode)
-        or is_reparse_point(system_metadata)
-    ):
-        raise OSError("Windows system directory could not be verified")
-    if (
-        not stat.S_ISREG(candidate_metadata.st_mode)
-        or stat.S_ISLNK(candidate_metadata.st_mode)
-        or is_reparse_point(candidate_metadata)
-    ):
-        raise OSError("Windows taskkill executable could not be verified")
-    if resolved_candidate.parent != resolved_system_directory:
-        raise OSError("Windows taskkill executable escaped the system directory")
-    return resolved_candidate
+    return _resolve_verified_windows_taskkill_path(system_directory=_windows_system_directory())
 
 
 def _wait_for_harbor_leader(
@@ -4122,9 +4094,11 @@ def _terminate_harbor_process_tree(
     """Terminate the POSIX process group or Windows task tree and reap Harbor.
 
     On POSIX the group receives SIGTERM, then SIGKILL once the leader exits or
-    ``grace_seconds`` pass, whichever is first; a set ``end_grace`` skips the
-    rest of the grace period. Windows has no SIGTERM that Harbor handles, so
-    its task tree is always stopped with ``taskkill /T /F`` and ``grace_seconds``
+    ``grace_seconds`` pass, whichever is first. A set ``end_grace`` skips the
+    rest of the grace period. So does an interrupt of the wait, such as another
+    Ctrl+C: the group is killed and the interrupt is raised again, without
+    waiting to reap Harbor. Windows has no SIGTERM that Harbor handles, so its
+    task tree is always stopped with ``taskkill /T /F`` and ``grace_seconds``
     does not apply. ``taskkill`` gets up to ``_HARBOR_WINDOWS_TREE_KILL_SECONDS``;
     a set ``end_grace`` stops that wait early, kills ``taskkill`` and fails
     closed, because the tree was then not confirmed stopped. The error says how
@@ -4137,7 +4111,15 @@ def _terminate_harbor_process_tree(
         # trusted boundary; untrusted task execution belongs in an isolated
         # backend rather than SkillEvaluator's experimental local mode.
         _signal_harbor_process_group(process, signal.SIGTERM)
-        _wait_for_harbor_leader(process, grace_seconds, end_grace=end_grace)
+        try:
+            _wait_for_harbor_leader(process, grace_seconds, end_grace=end_grace)
+        except BaseException:
+            # An interrupt of the wait, such as another Ctrl+C, ends the grace
+            # period, so Harbor does not outlive the caller. The interrupt is
+            # what the caller must see, not a failure to signal a dying group.
+            with suppress(OSError):
+                _signal_harbor_process_group(process, signal.SIGKILL)
+            raise
         # Always signal the original group after the grace period. The leader
         # may already have exited while a descendant retained the output pipe.
         _signal_harbor_process_group(process, signal.SIGKILL)
@@ -4199,6 +4181,7 @@ def _run_bounded_harbor_process(
     diagnostic_tail_chars: int,
     secret_values: set[str],
     cancellation: _HarborRunCancellation | None = None,
+    cleanup_grace_seconds: float = _HARBOR_RUN_TERMINATE_SECONDS,
 ) -> _BoundedHarborProcessResult:
     """Run Harbor with bounded merged output and optional cleanup deadline.
 
@@ -4206,6 +4189,11 @@ def _run_bounded_harbor_process(
     process tree, and then raises :class:`_HarborRunCancelledError`. A running
     job gets SIGTERM and up to ``_HARBOR_RUN_CANCEL_GRACE_SECONDS`` to stop its
     environments before the group is killed, unless the cancellation is forced.
+
+    Any other stop (a timeout, an output overrun, an interrupt of the calling
+    thread) sends SIGTERM and kills the group after ``cleanup_grace_seconds``.
+    The default leaves Harbor no time to remove its containers, so a caller
+    with no cancellation of its own passes a longer grace.
     """
     if timeout_seconds is not None and timeout_seconds <= 0:
         raise ValueError("Harbor run timeout must be positive")
@@ -4328,7 +4316,7 @@ def _run_bounded_harbor_process(
             reader_done.wait(min(_HARBOR_RUN_POLL_SECONDS, remaining))
 
         if timed_out or output_exceeded.is_set() or reader_error or stdin_error:
-            _terminate_harbor_process_tree(process)
+            _terminate_harbor_process_tree(process, grace_seconds=cleanup_grace_seconds)
         else:
             process.wait()
         reader.join(timeout=_HARBOR_RUN_REAP_SECONDS)
@@ -4366,7 +4354,7 @@ def _run_bounded_harbor_process(
                         end_grace=cancellation.forced,
                     )
                 else:
-                    _terminate_harbor_process_tree(process)
+                    _terminate_harbor_process_tree(process, grace_seconds=cleanup_grace_seconds)
             except BaseException as exc:
                 cleanup_error = exc
         if not reader_started:
@@ -6140,7 +6128,7 @@ def _run_harbor_eval_impl(
 
     agent_models_config = harbor_config.get("agents", {})
     agent_models = agent_models or {}
-    model_resolution: dict[str, dict[str, str]] = {}
+    model_resolution: dict[str, dict[str, str | None]] = {}
     for agent in agents:
         override = agent_models.get(agent)
         if isinstance(override, list):
@@ -6151,7 +6139,18 @@ def _run_harbor_eval_impl(
             config_agents=agent_models_config,
             provider=provider,
         )
-        model_resolution[agent] = {"agent": agent, "model": selected, "source": source}
+        try:
+            agent_kwargs = _harbor_agent_kwargs(agent, selected, env_mode)
+        except ValueError as exc:
+            reporter.emit(ProgressEvent(stage="model-resolution", state="failed", detail=str(exc)))
+            return {"error": [str(exc)]}
+        model_resolution[agent] = {
+            "agent": agent,
+            "model": selected,
+            "source": source,
+            # None records an agent that runs at its CLI's default effort.
+            "reasoning_effort": agent_kwargs.get("reasoning_effort"),
+        }
 
     provider_env = _provider_environment(provider)
     configured_runtime_env, runtime_errors = _resolve_runtime_env(

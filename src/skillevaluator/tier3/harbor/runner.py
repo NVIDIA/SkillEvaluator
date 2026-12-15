@@ -59,12 +59,11 @@ from skillevaluator.provider_config import (
     _is_vertex_openapi_endpoint,
     _normalize_anthropic_base_url,
     _normalize_expiry_epoch,
+    codex_reasoning_effort,
     compute_adc_job_timeout,
     effective_reasoning_effort,
     get_adc_token_expiry,
     is_claude_5_5_or_later,
-    is_openai_reasoning_model,
-    reasoning_model_override,
     refresh_host_vertex_adc_environment,
     resolve_llm_provider,
 )
@@ -1465,12 +1464,9 @@ _CODEX_VERSION = PINNED_RUNTIME_VERSIONS["codex"]
 _CLAUDE_CODE_VERSION = PINNED_RUNTIME_VERSIONS["claude-code"]
 OPENCODE_VERSION = PINNED_RUNTIME_VERSIONS["opencode"]
 PI_VERSION = PINNED_RUNTIME_VERSIONS["pi"]
-# Harbor 0.22's Codex ran at ``model_reasoning_effort=high``. Only GPT-5 and GPT-6 keep it, chosen by model
-# name or, for the ``SKILL_EVAL_LLM_MODEL`` deployment, by ``SKILL_EVAL_LLM_REASONING_MODEL``; other models
-# run at Codex's default, so their results differ from earlier releases.
 _HARBOR_AGENT_KWARGS: Mapping[str, Mapping[str, str]] = MappingProxyType(
     {
-        "codex": MappingProxyType({"reasoning_effort": "high", "version": _CODEX_VERSION}),
+        "codex": MappingProxyType({"version": _CODEX_VERSION}),
         "claude-code": MappingProxyType({"version": _CLAUDE_CODE_VERSION}),
         "opencode": MappingProxyType({"version": OPENCODE_VERSION}),
         "hermes": MappingProxyType({"version": HERMES_VERSION}),
@@ -1906,12 +1902,8 @@ def _harbor_agent_kwargs(agent: str, model: str | None, env_mode: str) -> dict[s
         kwargs.pop("version", None)
     if agent == "claude-code" and model and is_claude_5_5_or_later(model):
         kwargs["reasoning_effort"] = _CLAUDE_CODE_REASONING_EFFORT
-    if agent == "codex" and model:
-        identity = model
-        if os.environ.get("SKILL_EVAL_LLM_PROVIDER", "").strip().lower() == "openai-compatible":
-            identity = reasoning_model_override(model) or model
-        if not is_openai_reasoning_model(identity):
-            kwargs.pop("reasoning_effort", None)
+    if agent == "codex" and (effort := codex_reasoning_effort(model)):
+        kwargs["reasoning_effort"] = effort
     return kwargs
 
 
@@ -6147,12 +6139,17 @@ def _run_harbor_eval_impl(
             config_agents=agent_models_config,
             provider=provider,
         )
+        try:
+            agent_kwargs = _harbor_agent_kwargs(agent, selected, env_mode)
+        except ValueError as exc:
+            reporter.emit(ProgressEvent(stage="model-resolution", state="failed", detail=str(exc)))
+            return {"error": [str(exc)]}
         model_resolution[agent] = {
             "agent": agent,
             "model": selected,
             "source": source,
             # None records an agent that runs at its CLI's default effort.
-            "reasoning_effort": _harbor_agent_kwargs(agent, selected, env_mode).get("reasoning_effort"),
+            "reasoning_effort": agent_kwargs.get("reasoning_effort"),
         }
 
     provider_env = _provider_environment(provider)

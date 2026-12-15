@@ -239,8 +239,11 @@ def comparison_mismatches(current: dict[str, Any], source: dict[str, Any]) -> li
             isinstance(old, dict)
             and isinstance(model, dict)
             and ("reasoning_effort" in old) != ("reasoning_effort" in model)
+            # Older Codex runs without this field could not opt into low or medium effort.
+            and not (
+                agent == "codex" and (old.get("reasoning_effort") or model.get("reasoning_effort")) in ("low", "medium")
+            )
         ):
-            # A run recorded before the pinned effort was stored still matches on the rest of the entry.
             old, model = (
                 {key: value for key, value in entry.items() if key != "reasoning_effort"} for entry in (old, model)
             )

@@ -4,7 +4,38 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- With `--block-on-agent-eval`, the verdict panel under the compact view names
+  a Tier 3 run that could not start, as without an LLM provider, one that
+  failed before anything was scored or whose results could not be read, and one
+  whose budget denied every attempt: `Changes required: AGENT_EVAL didn't run in
+  Tier 3`, or `Incomplete: AGENT_EVAL didn't run in Tier 3` for the budget,
+  with the `fix` row. They used to read `validation failed` with no `fix` row.
+  When another tier fails too, the headline counts both, such as
+  `Tier 1: 1 failed · Tier 3: 1 failed`. The Tier 3 block now gives the budget
+  limit that stopped the run instead of `Prerequisite unavailable`, also where
+  Tier 3 is advisory, and a long skip reason wraps under its own column. Exit
+  codes and report files do not change.
+
+- Tier 3 accepts a custom Dockerfile that declares `ARG` instructions before
+  its first `FROM`, as Docker allows. `tier3 validate` reported that the
+  Dockerfile must start with a FROM instruction, generated tasks dropped it for
+  the default image, and native Harbor tasks failed to stage.
+
+## 1.5.0 - 2026-12-15
+
+### Skill Validator Demo
+
+Watch the 90-second walkthrough to see how to fix a missing heading in Anthropic's
+`internal-comms` skill and compare OpenCode's results with and without the skill.
+
+https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
+
 ### Added
+
+- Set `SKILL_EVAL_CODEX_REASONING_EFFORT` to `low`, `medium` or `high` for
+  Harbor Codex runs on GPT-5 and GPT-6. The default remains `high`.
 
 - Add opt-in [task MCP servers](docs/nemo-gym.mdx#task-mcp-servers) for
   generated and native tasks on compatible NeMo Gym workers. Set
@@ -48,121 +79,6 @@ All notable changes to SkillEvaluator are documented in this file.
 - `doctor --skill PATH --verify-setup` and `tier3 doctor` can check the first
   selected task's setup in Harbor Docker without a model or grading.
   [Docker setup check](docs/agents-and-sandboxes.mdx#verify-skill-setup)
-
-### Fixed
-
-- Tier 3 accepts a custom Dockerfile that declares `ARG` instructions before
-  its first `FROM`, as Docker allows. `tier3 validate` reported that the
-  Dockerfile must start with a FROM instruction, generated tasks dropped it for
-  the default image, and native Harbor tasks failed to stage.
-- `harness-check` and `validate` report a custom harness profile they cannot
-  read (`--harness-profiles`) as a usage error (exit 2) before anything runs,
-  naming the file and the problem, and `validate` leaves no report folder
-  behind. That covers invalid YAML, a missing `harness` name, a rule without a
-  text `id`, `when` or `message` or a known `effect`, a rule that reads an
-  unknown fact or compares unlike values, a `listing` or `config_defaults`
-  limit that is not a plain number (a quoted, empty or decimal value such as
-  `8000.0` is refused where a whole number is expected), a `listing` fact name
-  such as `size_fact` that is unknown or of the wrong kind, `roots` that are
-  not lists of text, an unknown plugin component outcome and a folder with no
-  profile files. Most of these ended in a traceback. A rule without an
-  `effect`, a `when` written as a list and an unknown `size_fact` or
-  `chars_fact` passed silently. Rules are checked without a target, so
-  `validate` refuses the profile even when the harness check is not run
-  (`--skip harness`, or `--checks` without it). A rule such as
-  `3 < trigger_end` no longer fails on a skill where the fact has no value: it
-  does not fire. Its negation, `not 3 < trigger_end`, does fire there, and so
-  does a plugin rule such as `'x' not in skill_namespace` on a plugin where
-  that fact has no value.
-- Terminate the entire scanner process group or Windows process tree when
-  `ExternalTool.run` times out or is interrupted (`KeyboardInterrupt`,
-  `SIGTERM`, or `SIGHUP`), preventing descendant processes from remaining
-  running or hanging Windows pipe cleanup past the drain timeout; custom and
-  ignored (`SIG_IGN`) `SIGTERM`/`SIGHUP` dispositions are preserved across
-  `ExternalTool.run` and Tier 3 NeMo Gym, and the CI Tier 1 runner sends
-  `SIGTERM` before `SIGKILL` on scan timeouts.
-- `harness-check -v` and `validate --verbose` no longer stop with a Rich
-  `MarkupError` when a skill description holds bracket text such as `[/bold]`.
-  The harness panels print names, descriptions, paths and profile messages as
-  plain text. Bracket text is no longer read as styling or as a terminal
-  hyperlink, and terminal escape sequences and control characters are removed,
-  also from the `Tier 1 schema also fails` lines of `harness-check`, where a
-  carriage return in a name could overwrite the start of the line and a line
-  feed could start a line of its own. Inside
-  `validate` the panel names `--verbose` for details, because `validate` has
-  no `-v`.
-- Group workspaces resolve `../name` to a sibling skill
-  when the documented parent-relative path is absent, and a warning names
-  the resolved folder. [Run policy](docs/eval-datasets.mdx)
-- The verdict panel under the compact view names a blocking Tier 3 run
-  stored as passed. With `--block-on-agent-eval`, a run with verdict FAIL or
-  NEUTRAL read `Changes required: validation failed`, and an inconclusive run
-  or one its budget stopped after it scored some attempts read
-  `Incomplete: validation failed`, both without the `fix` row. They now read
-  `Changes required: AGENT_EVAL failed in Tier 3` and
-  `Incomplete: AGENT_EVAL was incomplete in Tier 3`, with the `fix` row, as a
-  run whose execution failed does. With a failure in another tier as well,
-  the headline counts both, for example `Tier 1: 1 failed · Tier 3: 1 failed`
-  in place of `SCHEMA failed in Tier 1`.
-- Docker setup adds a pip launcher to a newly selected Python virtual
-  environment under the user's home when it would otherwise use system pip.
-  It installs pip from bundled wheels if the environment needs the module.
-  A repair that cannot run leaves the setup passing, and bare `pip` then
-  still installs outside the environment.
-  [Docker setup](docs/agents-and-sandboxes.mdx)
-- The JUnit report lists an advisory Tier 3 run that did not complete (its
-  budget left planned attempts not run, or the skill never activated) as a
-  skipped test case with the reason, as it does an advisory scanner that did
-  not complete, instead of as a passing test case. `skipped` on the
-  `AGENT_EVAL` suite and on `testsuites` goes from 0 to 1 for such a run, and
-  `tests` stays the same. Where Tier 3 blocks, the run still fails the gate
-  as before. Exit codes do not change.
-- The JUnit report notes an advisory Tier 3 run with verdict FAIL as it does
-  the other advisory failures: the summary case's `system-out` starts with
-  `Advisory, does not gate: Tier 3 verdict FAIL`. It read only
-  `Tier 3 evaluation complete: verdict FAIL`, the same line a passing run
-  gets apart from the verdict. The case still passes, and the counts, blocking
-  runs and exit codes do not change.
-- A multi-step OpenCode trial keeps its cached tokens when one step read
-  nothing from cache. Harbor's OpenCode leaves the cache count out for such a
-  step, and the merged trial lost its cached total, so token usage counted
-  every cached token as uncached and overstated the efficiency tokens of the
-  trial. A left-out count reads as 0 only for OpenCode, when another step of
-  the trial counts cached tokens and the calls of the step show no cache
-  reads; otherwise, and for a resumed step or a step whose count was invalid,
-  the total stays unknown. The fix applies when a run is collected, so re-run
-  a baseline stored by an earlier release to compare its tokens like for like.
-- Docker runtime preflight reports missing agent output without assuming that
-  Docker file sharing failed. Real agent checks still require usable output.
-- A Docker image build failure in the runtime preflight is reported as a short
-  cause: a failed Dockerfile step with its exit code, a pip or APT download
-  failure, a Dockerfile syntax error, a base image that could not be pulled,
-  a registry that could not be reached, or a lost engine connection. It showed
-  the start of the Compose log, which ended before the failing step.
-- Generated default Docker images allow 120 seconds for a pip socket read
-  during dependency installation. This helps on slow networks and leaves
-  pip settings in custom Dockerfiles and running containers unchanged. The
-  new option changes the generated Dockerfile, so these images and the shared
-  base image rebuild their dependency layer once after the upgrade.
-- `harness-check` and the Tier 1 `harness` check no longer stop with a
-  `PermissionError` traceback when a `SKILL.md` cannot be opened, for example a
-  file without read permission. The other skills are still checked. The skill
-  that cannot be read is shown as `degraded` with coverage `unassessed` and the
-  finding `Skill content was not assessed`, and the check stays advisory. A
-  skill that cannot be opened is left out of the catalog size and the name
-  clashes of the skills installed next to it, and files in a folder that can be
-  listed but not searched are skipped.
-
-## 1.5.0 - 2026-12-14
-
-### Skill Validator Demo
-
-Watch the 90-second walkthrough to see how to fix a missing heading in Anthropic's
-`internal-comms` skill and compare OpenCode's results with and without the skill.
-
-https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
-
-### Added
 
 - `skillevaluator watch [PATHS...]` reruns the offline quality, schema, and
   script-lint checks when skill files change. It polls mtimes and sizes (no
@@ -488,6 +404,104 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   result that holds a failed rubric execution.
 
 ### Fixed
+
+- `harness-check` and `validate` report a custom harness profile they cannot
+  read (`--harness-profiles`) as a usage error (exit 2) before anything runs,
+  naming the file and the problem, and `validate` leaves no report folder
+  behind. That covers invalid YAML, a missing `harness` name, a rule without a
+  text `id`, `when` or `message` or a known `effect`, a rule that reads an
+  unknown fact or compares unlike values, a `listing` or `config_defaults`
+  limit that is not a plain number (a quoted, empty or decimal value such as
+  `8000.0` is refused where a whole number is expected), a `listing` fact name
+  such as `size_fact` that is unknown or of the wrong kind, `roots` that are
+  not lists of text, an unknown plugin component outcome and a folder with no
+  profile files. Most of these ended in a traceback. A rule without an
+  `effect`, a `when` written as a list and an unknown `size_fact` or
+  `chars_fact` passed silently. Rules are checked without a target, so
+  `validate` refuses the profile even when the harness check is not run
+  (`--skip harness`, or `--checks` without it). A rule such as
+  `3 < trigger_end` no longer fails on a skill where the fact has no value: it
+  does not fire. Its negation, `not 3 < trigger_end`, does fire there, and so
+  does a plugin rule such as `'x' not in skill_namespace` on a plugin where
+  that fact has no value.
+- Terminate the entire scanner process group or Windows process tree when
+  `ExternalTool.run` times out or is interrupted (`KeyboardInterrupt`,
+  `SIGTERM`, or `SIGHUP`), preventing descendant processes from remaining
+  running or hanging Windows pipe cleanup past the drain timeout; custom and
+  ignored (`SIG_IGN`) `SIGTERM`/`SIGHUP` dispositions are preserved across
+  `ExternalTool.run` and Tier 3 NeMo Gym, and the CI Tier 1 runner sends
+  `SIGTERM` before `SIGKILL` on scan timeouts.
+- `harness-check -v` and `validate --verbose` no longer stop with a Rich
+  `MarkupError` when a skill description holds bracket text such as `[/bold]`.
+  The harness panels print names, descriptions, paths and profile messages as
+  plain text. Bracket text is no longer read as styling or as a terminal
+  hyperlink, and terminal escape sequences and control characters are removed,
+  also from the `Tier 1 schema also fails` lines of `harness-check`, where a
+  carriage return in a name could overwrite the start of the line and a line
+  feed could start a line of its own. Inside
+  `validate` the panel names `--verbose` for details, because `validate` has
+  no `-v`.
+- Group workspaces resolve `../name` to a sibling skill
+  when the documented parent-relative path is absent, and a warning names
+  the resolved folder. [Run policy](docs/eval-datasets.mdx)
+- The verdict panel under the compact view names a blocking Tier 3 run
+  stored as passed. With `--block-on-agent-eval`, a run with verdict FAIL or
+  NEUTRAL read `Changes required: validation failed`, and an inconclusive run
+  or one its budget stopped after it scored some attempts read
+  `Incomplete: validation failed`, both without the `fix` row. They now read
+  `Changes required: AGENT_EVAL failed in Tier 3` and
+  `Incomplete: AGENT_EVAL was incomplete in Tier 3`, with the `fix` row, as a
+  run whose execution failed does. With a failure in another tier as well,
+  the headline counts both, for example `Tier 1: 1 failed · Tier 3: 1 failed`
+  in place of `SCHEMA failed in Tier 1`.
+- Docker setup adds a pip launcher to a newly selected Python virtual
+  environment under the user's home when it would otherwise use system pip.
+  It installs pip from bundled wheels if the environment needs the module.
+  A repair that cannot run leaves the setup passing, and bare `pip` then
+  still installs outside the environment.
+  [Docker setup](docs/agents-and-sandboxes.mdx)
+- The JUnit report lists an advisory Tier 3 run that did not complete (its
+  budget left planned attempts not run, or the skill never activated) as a
+  skipped test case with the reason, as it does an advisory scanner that did
+  not complete, instead of as a passing test case. `skipped` on the
+  `AGENT_EVAL` suite and on `testsuites` goes from 0 to 1 for such a run, and
+  `tests` stays the same. Where Tier 3 blocks, the run still fails the gate
+  as before. Exit codes do not change.
+- The JUnit report notes an advisory Tier 3 run with verdict FAIL as it does
+  the other advisory failures: the summary case's `system-out` starts with
+  `Advisory, does not gate: Tier 3 verdict FAIL`. It read only
+  `Tier 3 evaluation complete: verdict FAIL`, the same line a passing run
+  gets apart from the verdict. The case still passes, and the counts, blocking
+  runs and exit codes do not change.
+- A multi-step OpenCode trial keeps its cached tokens when one step read
+  nothing from cache. Harbor's OpenCode leaves the cache count out for such a
+  step, and the merged trial lost its cached total, so token usage counted
+  every cached token as uncached and overstated the efficiency tokens of the
+  trial. A left-out count reads as 0 only for OpenCode, when another step of
+  the trial counts cached tokens and the calls of the step show no cache
+  reads; otherwise, and for a resumed step or a step whose count was invalid,
+  the total stays unknown. The fix applies when a run is collected, so re-run
+  a baseline stored by an earlier release to compare its tokens like for like.
+- Docker runtime preflight reports missing agent output without assuming that
+  Docker file sharing failed. Real agent checks still require usable output.
+- A Docker image build failure in the runtime preflight is reported as a short
+  cause: a failed Dockerfile step with its exit code, a pip or APT download
+  failure, a Dockerfile syntax error, a base image that could not be pulled,
+  a registry that could not be reached, or a lost engine connection. It showed
+  the start of the Compose log, which ended before the failing step.
+- Generated default Docker images allow 120 seconds for a pip socket read
+  during dependency installation. This helps on slow networks and leaves
+  pip settings in custom Dockerfiles and running containers unchanged. The
+  new option changes the generated Dockerfile, so these images and the shared
+  base image rebuild their dependency layer once after the upgrade.
+- `harness-check` and the Tier 1 `harness` check no longer stop with a
+  `PermissionError` traceback when a `SKILL.md` cannot be opened, for example a
+  file without read permission. The other skills are still checked. The skill
+  that cannot be read is shown as `degraded` with coverage `unassessed` and the
+  finding `Skill content was not assessed`, and the check stays advisory. A
+  skill that cannot be opened is left out of the catalog size and the name
+  clashes of the skills installed next to it, and files in a folder that can be
+  listed but not searched are skipped.
 
 - The plugin quality score no longer deducts `hooks_file_unwrapped` from a
   Claude Code mod. A mod's `hooks/hooks.json` names its hooks module under

@@ -420,16 +420,18 @@ def release_notes(version: str, source_sha: str, assets: Path) -> str:
         # The workflow owns the status line and the draft recovery marker.
         if "**Package publication:**" in notes or "<!-- skillevaluator-stage:" in notes:
             raise ValueError(f"Remove publication status and staging markers from {path}.")
-        required = (
-            f"SkillEvaluator {tag}",
+        # Compare the actual Markdown link destinations, including the repository.
+        links = set(re.findall(r"\]\((https://[^\s)]+)\)", notes))
+        downloads = {
             f"https://pypi.org/project/skillevaluator/{version}/",
             f"{GITHUB}/releases/download/{tag}/skillevaluator-ci-{version}.zip",
-            f"{tag}/{bundle}/skill-checks.yml",
-            f"{tag}/{bundle}/gitlab-skill-checks.yml",
-            manifest["image"],
-        )
-        if any(value not in notes for value in required):
-            raise ValueError(f"{path} must reference this release, its package, CI bundle, templates and verified image.")
+        }
+        for name in ("skill-checks.yml", "gitlab-skill-checks.yml"):
+            suffix = f"{tag}/{bundle}/{name}"
+            if not links.intersection({f"{GITHUB}/blob/{suffix}", f"{GITHUB_RAW}/{suffix}"}):
+                raise ValueError(f"{path} must link to the official tagged {name}.")
+        if f"SkillEvaluator {tag}" not in notes or manifest["image"] not in notes or not downloads <= links:
+            raise ValueError(f"{path} must reference this release, its package, CI bundle and verified image.")
         return f"{notes}\n\n{PENDING}\n"
 
     # Older releases and releases without a separate summary use the dated changelog.

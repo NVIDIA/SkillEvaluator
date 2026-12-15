@@ -34,6 +34,12 @@ All notable changes to SkillEvaluator are documented in this file.
   evaluator version. With the `nv_build` provider, the NVIDIA Build bridge
   that runs Codex and Claude Code does not forward the effort to the model.
   [Tier 3 runtime](docs/tier3-runtime.mdx)
+- Harbor runtime environment mappings accept `${NAME:-default}` for missing
+  or empty values, including an empty default. An entry with a credential
+  name takes no default. A reference followed directly by a non-ASCII letter,
+  such as `$OPENAI_API_KEYé`, is checked as a reference to that variable and
+  no longer resolves an operator-owned credential.
+  [Run policy](docs/eval-datasets.mdx)
 
 - Set `SKILL_EVAL_NEMO_GYM_REWARD_KEY=overall` on compatible NeMo Gym workers
   to use the verifier's overall score as the rollout reward for generated Tier 3

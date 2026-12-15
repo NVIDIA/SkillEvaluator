@@ -2969,6 +2969,28 @@ def _is_operator_owned_runtime_name(name: str, *, env_mode: str = DEFAULT_ENV_MO
     return name.strip() not in McpSecurityPolicy.from_environ().allowed_secrets
 
 
+# The references a template names. A literal fallback may be empty.
+# Match expandvars' ASCII word boundary for a legacy unbraced reference.
+_RUNTIME_REFERENCE = re.compile(
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^${}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)\b|%([A-Za-z_][A-Za-z0-9_]*)%",
+    re.ASCII,
+)
+
+
+def _expand_runtime_template(template: str) -> str:
+    """Replace each ``${NAME:-default}`` once and expand the text around it as ``os.path.expandvars`` does.
+
+    What a default form gives is not expanded again. The rest keeps the platform's rules, which on Windows
+    cover a name with punctuation such as ``%ProgramFiles(x86)%``, a quoted span and a doubled percent sign.
+    """
+    parts, end = [], 0
+    for match in _RUNTIME_REFERENCE.finditer(template):
+        if match[2] is not None:
+            parts += [os.path.expandvars(template[end : match.start()]), os.environ.get(match[1]) or match[2]]
+            end = match.end()
+    return "".join(parts) + os.path.expandvars(template[end:])
+
+
 def _resolve_runtime_env(
     templates: dict[str, str] | None,
     *,
@@ -2976,34 +2998,31 @@ def _resolve_runtime_env(
 ) -> tuple[dict[str, str], list[str]]:
     resolved: dict[str, str] = {}
     errors: list[str] = []
-    for name, template in (templates or {}).items():
+    for name, raw in (templates or {}).items():
+        template = str(raw)
         if _is_operator_owned_runtime_name(name, env_mode=env_mode):
             errors.append(f"harbor.runtime_env.{name} controls the host process and is not allowed")
             continue
-        template_value = str(template)
-        dollar_references = {
-            braced or plain
-            for braced, plain in re.findall(
-                r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)\b",
-                template_value,
-            )
-        }
-        percent_references = set(re.findall(r"%([A-Za-z_][A-Za-z0-9_]*)%", template_value))
-        references = dollar_references | percent_references
-        if is_sensitive_key(name) and not references:
-            errors.append(
-                f"harbor.runtime_env.{name} must reference an environment variable rather than a literal secret"
-            )
+        tokens = list(_RUNTIME_REFERENCE.finditer(template))
+        references = {m[1] or m[3] or m[4] for m in tokens}
+        # Every name between two percent signs, also one that shares a sign with its neighbour: Windows
+        # reads ``%%X%NAME%`` as a literal percent, ``X`` and then ``%NAME%``.
+        references.update(re.findall(r"(?<=%)([A-Za-z_][A-Za-z0-9_]*)(?=%)", template))
+        # A credential comes from the environment only. A default, even an empty one, would let
+        # literal text stand in for it, or pass an empty credential where the variable is unset.
+        if is_sensitive_key(name) and (not references or any(m[2] is not None for m in tokens)):
+            reason = "must reference an environment variable rather than a literal secret"
+            if references:
+                reason = "is a credential, so it takes no ${NAME:-default} fallback"
+            errors.append(f"harbor.runtime_env.{name} {reason}")
             continue
-        owned_references = sorted(
-            reference for reference in references if _is_operator_owned_runtime_name(reference, env_mode=env_mode)
-        )
+        owned_references = sorted(ref for ref in references if _is_operator_owned_runtime_name(ref, env_mode=env_mode))
         if owned_references:
             errors.append(
                 f"harbor.runtime_env.{name} references operator-owned credential(s): " + ", ".join(owned_references)
             )
             continue
-        value = os.path.expandvars(template_value)
+        value = _expand_runtime_template(template)
         if "$" in value:
             errors.append(f"harbor.runtime_env.{name} references an unset environment variable")
         else:

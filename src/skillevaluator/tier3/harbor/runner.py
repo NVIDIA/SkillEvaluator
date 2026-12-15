@@ -3047,6 +3047,16 @@ def _selected_host_environment(names: set[str] | frozenset[str], source: Mapping
     return {name: source[name] for name in names if source.get(name)}
 
 
+def _harbor_host_environment(env_mode: str) -> dict[str, str]:
+    """Collect the allowed host settings before any provider or runtime credentials."""
+    host_env = os.environ
+    environment = _selected_host_environment(_HARBOR_BASE_ENV_VARS, host_env)
+    environment.update(_selected_host_environment(_env_mode_host_env_vars(env_mode), host_env))
+    for name in _env_mode_host_path_env_vars(env_mode) & environment.keys():
+        environment[name] = _absolute_host_path(environment[name])
+    return environment
+
+
 def _harbor_subprocess_environment(
     *,
     env_mode: str,
@@ -3059,10 +3069,7 @@ def _harbor_subprocess_environment(
 ) -> dict[str, str]:
     """Build Harbor's minimal host environment without ambient secrets."""
     host_env = os.environ
-    environment = _selected_host_environment(_HARBOR_BASE_ENV_VARS, host_env)
-    environment.update(_selected_host_environment(_env_mode_host_env_vars(env_mode), host_env))
-    for name in _env_mode_host_path_env_vars(env_mode) & environment.keys():
-        environment[name] = _absolute_host_path(environment[name])
+    environment = _harbor_host_environment(env_mode)
     if provider.provider == "bedrock":
         environment.update(_selected_host_environment(_BEDROCK_HOST_ENV_VARS, host_env))
     is_adc = (
@@ -4076,9 +4083,11 @@ def _terminate_harbor_process_tree(
     """Terminate the POSIX process group or Windows task tree and reap Harbor.
 
     On POSIX the group receives SIGTERM, then SIGKILL once the leader exits or
-    ``grace_seconds`` pass, whichever is first; a set ``end_grace`` skips the
-    rest of the grace period. Windows has no SIGTERM that Harbor handles, so
-    its task tree is always stopped with ``taskkill /T /F`` and ``grace_seconds``
+    ``grace_seconds`` pass, whichever is first. A set ``end_grace`` skips the
+    rest of the grace period. So does an interrupt of the wait, such as another
+    Ctrl+C: the group is killed and the interrupt is raised again, without
+    waiting to reap Harbor. Windows has no SIGTERM that Harbor handles, so its
+    task tree is always stopped with ``taskkill /T /F`` and ``grace_seconds``
     does not apply. ``taskkill`` gets up to ``_HARBOR_WINDOWS_TREE_KILL_SECONDS``;
     a set ``end_grace`` stops that wait early, kills ``taskkill`` and fails
     closed, because the tree was then not confirmed stopped. The error says how
@@ -4091,7 +4100,15 @@ def _terminate_harbor_process_tree(
         # trusted boundary; untrusted task execution belongs in an isolated
         # backend rather than SkillEvaluator's experimental local mode.
         _signal_harbor_process_group(process, signal.SIGTERM)
-        _wait_for_harbor_leader(process, grace_seconds, end_grace=end_grace)
+        try:
+            _wait_for_harbor_leader(process, grace_seconds, end_grace=end_grace)
+        except BaseException:
+            # An interrupt of the wait, such as another Ctrl+C, ends the grace
+            # period, so Harbor does not outlive the caller. The interrupt is
+            # what the caller must see, not a failure to signal a dying group.
+            with suppress(OSError):
+                _signal_harbor_process_group(process, signal.SIGKILL)
+            raise
         # Always signal the original group after the grace period. The leader
         # may already have exited while a descendant retained the output pipe.
         _signal_harbor_process_group(process, signal.SIGKILL)
@@ -4153,6 +4170,7 @@ def _run_bounded_harbor_process(
     diagnostic_tail_chars: int,
     secret_values: set[str],
     cancellation: _HarborRunCancellation | None = None,
+    cleanup_grace_seconds: float = _HARBOR_RUN_TERMINATE_SECONDS,
 ) -> _BoundedHarborProcessResult:
     """Run Harbor with bounded merged output and optional cleanup deadline.
 
@@ -4160,6 +4178,11 @@ def _run_bounded_harbor_process(
     process tree, and then raises :class:`_HarborRunCancelledError`. A running
     job gets SIGTERM and up to ``_HARBOR_RUN_CANCEL_GRACE_SECONDS`` to stop its
     environments before the group is killed, unless the cancellation is forced.
+
+    Any other stop (a timeout, an output overrun, an interrupt of the calling
+    thread) sends SIGTERM and kills the group after ``cleanup_grace_seconds``.
+    The default leaves Harbor no time to remove its containers, so a caller
+    with no cancellation of its own passes a longer grace.
     """
     if timeout_seconds is not None and timeout_seconds <= 0:
         raise ValueError("Harbor run timeout must be positive")
@@ -4282,7 +4305,7 @@ def _run_bounded_harbor_process(
             reader_done.wait(min(_HARBOR_RUN_POLL_SECONDS, remaining))
 
         if timed_out or output_exceeded.is_set() or reader_error or stdin_error:
-            _terminate_harbor_process_tree(process)
+            _terminate_harbor_process_tree(process, grace_seconds=cleanup_grace_seconds)
         else:
             process.wait()
         reader.join(timeout=_HARBOR_RUN_REAP_SECONDS)
@@ -4320,7 +4343,7 @@ def _run_bounded_harbor_process(
                         end_grace=cancellation.forced,
                     )
                 else:
-                    _terminate_harbor_process_tree(process)
+                    _terminate_harbor_process_tree(process, grace_seconds=cleanup_grace_seconds)
             except BaseException as exc:
                 cleanup_error = exc
         if not reader_started:

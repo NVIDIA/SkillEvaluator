@@ -48,6 +48,16 @@ All notable changes to SkillEvaluator are documented in this file.
   ignored (`SIG_IGN`) `SIGTERM`/`SIGHUP` dispositions are preserved across
   `ExternalTool.run` and Tier 3 NeMo Gym, and the CI Tier 1 runner sends
   `SIGTERM` before `SIGKILL` on scan timeouts.
+- `harness-check -v` and `validate --verbose` no longer stop with a Rich
+  `MarkupError` when a skill description holds bracket text such as `[/bold]`.
+  The harness panels print names, descriptions, paths and profile messages as
+  plain text. Bracket text is no longer read as styling or as a terminal
+  hyperlink, and terminal escape sequences and control characters are removed,
+  also from the `Tier 1 schema also fails` lines of `harness-check`, where a
+  carriage return in a name could overwrite the start of the line and a line
+  feed could start a line of its own. Inside
+  `validate` the panel names `--verbose` for details, because `validate` has
+  no `-v`.
 - Group workspaces resolve `../name` to a sibling skill
   when the documented parent-relative path is absent, and a warning names
   the resolved folder. [Run policy](docs/eval-datasets.mdx)
@@ -83,6 +93,16 @@ All notable changes to SkillEvaluator are documented in this file.
   reads; otherwise, and for a resumed step or a step whose count was invalid,
   the total stays unknown. The fix applies when a run is collected, so re-run
   a baseline stored by an earlier release to compare its tokens like for like.
+- Docker runtime preflight reports missing agent output without assuming that
+  Docker file sharing failed. Real agent checks still require usable output.
+- `harness-check` and the Tier 1 `harness` check no longer stop with a
+  `PermissionError` traceback when a `SKILL.md` cannot be opened, for example a
+  file without read permission. The other skills are still checked. The skill
+  that cannot be read is shown as `degraded` with coverage `unassessed` and the
+  finding `Skill content was not assessed`, and the check stays advisory. A
+  skill that cannot be opened is left out of the catalog size and the name
+  clashes of the skills installed next to it, and files in a folder that can be
+  listed but not searched are skipped.
 
 ## 1.5.0 - 2026-12-14
 

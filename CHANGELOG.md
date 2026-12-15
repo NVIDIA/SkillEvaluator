@@ -26,6 +26,11 @@ All notable changes to SkillEvaluator are documented in this file.
   `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
   in one error, as `skillevaluator tier3` already does, instead of only the
   first.
+- Tier 3 routing credits a Read tool read of the expected skill's SKILL.md
+  when the folder name differs only in case, such as `PDF-Tools` for
+  `pdf-tools`, as it already did for shell reads and the Skill tool. It used
+  to report `Agent read wrong skill(s)` with routing 0.0 while activation
+  scored 1.0.
 
 ## 1.5.0 - 2026-12-15
 

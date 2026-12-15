@@ -328,6 +328,35 @@ def test_final_verdict_keeps_setup_issues_apart_from_incomplete_and_failed_check
             assert other not in text
 
 
+@pytest.mark.parametrize(
+    ("make_agent_eval", "headline"),
+    [
+        (_agent_eval_that_could_not_start, "Tier 1: 1 failed · Tier 3: 1 failed"),
+        (_agent_eval_denied_by_its_budget, "Tier 1: 1 failed · Tier 3: 1 incomplete"),
+    ],
+    ids=["agent-eval-not-started", "run-budget-denied"],
+)
+def test_final_verdict_counts_a_skipped_agent_eval_next_to_a_failed_tier1(tmp_path, make_agent_eval, headline):
+    schema = ValidationResult(validator_name="Schema", metadata={"gating": {"tier": 1, "blocking": True}})
+    schema.add_finding(Finding("SCHEMA", Severity.HIGH, "author", "Author not specified", "SKILL.md"))
+
+    assert headline in _headline(tmp_path, [schema, make_agent_eval()])
+
+
+def test_long_skip_reason_wraps_under_its_own_column():
+    stream = io.StringIO()
+    console = Console(file=stream, width=100, color_system=None)
+    view = ValidateView("demo", [(3, "Live Agent Eval", "live agent eval")], console=console)
+
+    view.start()
+    view.tier_skip(0, "Budget exhausted (attempts 0 of 0): 2 of 2 attempts not run; results are partial")
+    view.stop()
+
+    lines = stream.getvalue().splitlines()
+    [first] = [index for index, line in enumerate(lines) if "Budget exhausted" in line]
+    assert lines[first + 1].index("partial") == lines[first].index("Budget exhausted")
+
+
 def test_incomplete_fix_quotes_only_the_first_bounded_diagnostics():
     # The dependency audit reports one warning per loosely pinned requirement, so there can be thousands.
     result = ValidationResult(validator_name="Dependency Vulnerability Audit")

@@ -7,14 +7,16 @@ All notable changes to SkillEvaluator are documented in this file.
 ### Fixed
 
 - With `--block-on-agent-eval`, the verdict panel under the compact view names
-  a Tier 3 run that could not start, as without an LLM provider, and one whose
-  budget denied every attempt: `Changes required: AGENT_EVAL didn't run in
+  a Tier 3 run that could not start, as without an LLM provider, one that
+  failed before anything was scored or whose results could not be read, and one
+  whose budget denied every attempt: `Changes required: AGENT_EVAL didn't run in
   Tier 3`, or `Incomplete: AGENT_EVAL didn't run in Tier 3` for the budget,
-  with the `fix` row. Both read `validation failed` with no `fix` row. When
-  another tier fails too, the headline counts both, such as
+  with the `fix` row. They used to read `validation failed` with no `fix` row.
+  When another tier fails too, the headline counts both, such as
   `Tier 1: 1 failed · Tier 3: 1 failed`. The Tier 3 block now gives the budget
   limit that stopped the run instead of `Prerequisite unavailable`, also where
-  Tier 3 is advisory. Exit codes and report files do not change.
+  Tier 3 is advisory, and a long skip reason wraps under its own column. Exit
+  codes and report files do not change.
 
 ## 1.5.0 - 2026-12-15
 

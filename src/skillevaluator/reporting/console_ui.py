@@ -644,8 +644,10 @@ class ValidateView:
         block.status = SKIP
         self._complete_progress(index, "skipped", reason)
         # Multi-line reasons (setup instructions) continue on unlabeled rows.
-        lines = reason.split("\n") or [""]
-        block.rows = [TierRow("skipped" if index == 0 else "", [(line, MUTED)]) for index, line in enumerate(lines)]
+        lines = strip_terminal_controls(reason).split("\n")
+        block.rows = [
+            TierRow("skipped" if index == 0 else "", [(line, MUTED)], fit="wrap") for index, line in enumerate(lines)
+        ]
         self._flush_static()
         self._refresh()
 

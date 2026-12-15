@@ -44,6 +44,48 @@ The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
 """
 
+# The parts of the Creative Commons texts that identify the license
+CC_4_LEGAL_CODE_TEXT = """{title} 4.0 International
+
+  g. Licensed Rights means the rights granted to You subject to the
+     terms and conditions of this Public License.
+
+The text of the Creative Commons public licenses is dedicated to the
+public domain under the CC0 Public Domain Dedication.
+"""
+
+CC_4_SUMMARY_TEXT = """Creative Commons {title} 4.0 International
+
+You are free to:
+  Share - copy and redistribute the material in any medium or format
+
+You do not have to comply with the license for elements of the material in the
+public domain.
+
+Except where otherwise noted, content on this site is licensed under a Creative Commons Attribution 4.0 International license.
+"""
+
+CC0_LEGAL_CODE_TEXT = """Creative Commons Legal Code
+
+CC0 1.0 Universal
+
+    CREATIVE COMMONS CORPORATION IS NOT A LAW FIRM AND DOES NOT PROVIDE
+    LEGAL SERVICES.
+
+4. Limitations and Disclaimers.
+
+ a. No trademark or patent rights held by Affirmer are waived, abandoned,
+    surrendered, licensed or otherwise affected by this document.
+"""
+
+CC0_SUMMARY_TEXT = """CC0 1.0 Universal
+
+The person who associated a work with this deed has dedicated the work to the
+public domain.
+
+Except where otherwise noted, content on this site is licensed under a Creative Commons Attribution 4.0 International license.
+"""
+
 # =============================================================================
 # FIXTURES
 # =============================================================================
@@ -844,6 +886,78 @@ this software without specific prior written permission.
 
         assert result.passed
         assert "BSD-3-Clause" in result.metadata.get("license", "")
+
+    @pytest.mark.parametrize("text", [CC_4_LEGAL_CODE_TEXT, CC_4_SUMMARY_TEXT], ids=["legal-code", "summary"])
+    @pytest.mark.parametrize(
+        ("title", "license_id", "status"),
+        [
+            ("Attribution", "CC-BY-4.0", "allowed"),
+            ("Attribution-ShareAlike", "CC-BY-SA-4.0", "unknown"),
+            ("Attribution-NonCommercial", "CC-BY-NC-4.0", "blocked"),
+            ("Attribution-NonCommercial-ShareAlike", "CC-BY-NC-SA-4.0", "blocked"),
+            ("Attribution-NoDerivatives", "CC-BY-ND-4.0", "blocked"),
+            ("Attribution-NonCommercial-NoDerivatives", "CC-BY-NC-ND-4.0", "blocked"),
+        ],
+    )
+    def test_detects_creative_commons_4_license_file(
+        self, tmp_path: Path, text: str, title: str, license_id: str, status: str
+    ):
+        """A Creative Commons license is not read as CC0 for mentioning the public domain."""
+        (tmp_path / "SKILL.md").write_text("---\nname: cc-skill\ndescription: A skill\n---\n")
+        (tmp_path / "LICENSE.txt").write_text(text.format(title=title))
+
+        result = LicenseValidator().validate(tmp_path)
+
+        assert result.metadata["license"] == license_id
+        assert result.metadata["license_status"] == status
+        assert result.passed is (status != "blocked")
+
+    @pytest.mark.parametrize(
+        ("declared", "text"),
+        [
+            ("CC0-1.0", CC0_LEGAL_CODE_TEXT),
+            ("CC0-1.0", CC0_SUMMARY_TEXT),
+            (
+                "Apache-2.0 AND CC-BY-4.0",
+                APACHE_2_LICENSE_TEXT + CC_4_LEGAL_CODE_TEXT.format(title="Attribution"),
+            ),
+            (
+                "Apache-2.0",
+                APACHE_2_LICENSE_TEXT + "Images: Creative Commons Attribution 4.0 International License.\n",
+            ),
+            ("MIT", MIT_LICENSE_TEXT + "Icons: CC0 1.0 Universal.\n"),
+            (
+                "MIT",
+                MIT_LICENSE_TEXT
+                + "Docs: Creative Commons Attribution-NonCommercial 4.0 International. You are free to open issues.\n",
+            ),
+            (
+                "CC-BY-4.0",
+                "Licensed under Creative Commons Attribution 4.0 International.\nYou are free to share and adapt it.\n",
+            ),
+        ],
+        ids=[
+            "cc0-legal-code",
+            "cc0-summary",
+            "dual-license",
+            "cc-by-mention",
+            "cc0-mention",
+            "cc-by-nc-mention",
+            "cc-by-sentence",
+        ],
+    )
+    def test_license_file_with_creative_commons_text_matches_frontmatter(
+        self, tmp_path: Path, declared: str, text: str
+    ):
+        """The license file agrees with the license the skill declares."""
+        (tmp_path / "SKILL.md").write_text(f"---\nname: cc-skill\ndescription: A skill\nlicense: {declared}\n---\n")
+        (tmp_path / "LICENSE").write_text(text)
+
+        result = LicenseValidator().validate(tmp_path)
+
+        assert result.passed
+        assert result.metadata["license"] == declared
+        assert result.metadata["license_status"] == "allowed"
 
 
 # =============================================================================

@@ -158,11 +158,55 @@ license_patterns:
     confidence: high
 
   # Creative Commons CC0
+  # The legal code says "Affirmer" but never "public domain", which the
+  # Attribution licenses do mention
   CC0-1.0:
     required:
       - "CC0|Creative Commons"
-      - "public domain|Public Domain"
+      - "public domain|Affirmer"
+    exclude:
+      - "Attribution 4.0 International"
+      - "Attribution-"
     confidence: medium
+
+  # Creative Commons Attribution 4.0 family: the title, plus a phrase from the
+  # legal code or from the summary, so that a mention of the title is not enough
+  CC-BY-4.0:
+    required:
+      - "Attribution 4.0 International"
+      - "Licensed Rights|You are free to(:|\\W+share)"
+    confidence: high
+
+  CC-BY-SA-4.0:
+    required:
+      - "Attribution-ShareAlike 4.0 International"
+      - "Licensed Rights|You are free to(:|\\W+share)"
+    confidence: high
+
+  # NonCommercial and NoDerivatives (BLOCKED)
+  CC-BY-NC-4.0:
+    required:
+      - "Attribution-NonCommercial 4.0 International"
+      - "Licensed Rights|You are free to(:|\\W+share)"
+    confidence: high
+
+  CC-BY-NC-SA-4.0:
+    required:
+      - "Attribution-NonCommercial-ShareAlike 4.0 International"
+      - "Licensed Rights|You are free to(:|\\W+share)"
+    confidence: high
+
+  CC-BY-ND-4.0:
+    required:
+      - "Attribution-NoDerivatives 4.0 International"
+      - "Licensed Rights|You are free to(:|\\W+share)"
+    confidence: high
+
+  CC-BY-NC-ND-4.0:
+    required:
+      - "Attribution-NonCommercial-NoDerivatives 4.0 International"
+      - "Licensed Rights|You are free to(:|\\W+share)"
+    confidence: high
 
   # GPL v3 (BLOCKED)
   GPL-3.0:

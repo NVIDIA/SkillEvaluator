@@ -49,6 +49,16 @@ All notable changes to SkillEvaluator are documented in this file.
   becomes `incomplete`, and `accept-traces` exits 1. A repository with such a
   case committed sees this after upgrading. Keep one of the two keys; the run
   has been using the legacy one, so keeping it leaves results as they were.
+- The Tier 1 license check identifies the Creative Commons Attribution 4.0
+  licenses from a license file, by their legal code or their summary. Before, it
+  usually read their legal code as `CC0-1.0`, so a skill with a blocked
+  license such as CC BY-NC 4.0 passed, and a skill that declared `CC-BY-4.0`
+  and shipped its text failed. Skills that ship a NonCommercial or NoDerivatives
+  text now fail, and CC BY-SA 4.0 is reported for manual review. The CC0 legal
+  code is now recognized too. Only the 4.0 texts are identified: an older
+  NonCommercial, NoDerivatives or ShareAlike text that mentions the public
+  domain could pass as `CC0-1.0`, and is now reported as a license file that
+  could not be identified.
 
 ## 1.5.0 - 2026-12-15
 

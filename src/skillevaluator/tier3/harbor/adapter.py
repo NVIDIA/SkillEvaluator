@@ -2373,6 +2373,7 @@ def _pre_agent_setup_command(pre_agent_setup: list[str] | None) -> str:
     script = "\n".join(commands)
     # Keep setup failures intact, including a final failed conditional or exit.
     # The no-op keeps a setup of comments only valid inside the subshell.
+    # The repair is best effort: a setup that passed stays passed when its shell cannot start.
     wrapped = f"""set -euo pipefail
 before=$(type -P python || :)
 (
@@ -2380,7 +2381,7 @@ before=$(type -P python || :)
 {script}
 )
 if [[ -f /.dockerenv ]]; then
-    bash -lc {shlex.quote(check)} setup-venv "$before"
+    bash -lc {shlex.quote(check)} setup-venv "$before" || :
 fi"""
     return shlex.join(["bash", "-lc", wrapped])
 

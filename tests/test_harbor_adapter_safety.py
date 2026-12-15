@@ -692,12 +692,17 @@ def test_setup_repairs_only_new_venv_with_external_pip(
             assert module_version == installed_version
 
 
-def test_pre_agent_setup_preserves_healthcheck_failure() -> None:
+def test_pre_agent_setup_preserves_healthcheck_failure(tmp_path: Path) -> None:
     assert not _pre_agent_setup_command([])
     _, _, script = shlex.split(_pre_agent_setup_command(["exit 23"]))
     assert "ensurepip" in script
-    if shutil.which("bash"):
+    if bash := shutil.which("bash"):
         assert subprocess.run(["bash", "--noprofile", "-c", script], env={"PATH": os.defpath}).returncode == 23
+        # A setup that passed stays passed when the repair shell cannot start, here with Bash gone from PATH.
+        marker = tmp_path / "dockerenv"
+        marker.touch()
+        passed = shlex.split(_pre_agent_setup_command([":"]))[2].replace("/.dockerenv", str(marker))
+        assert subprocess.run([bash, "--noprofile", "-c", passed], env={"PATH": str(tmp_path)}).returncode == 0
 
 
 def _external_pip(directory: Path) -> Path:

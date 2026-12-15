@@ -29,6 +29,7 @@ from harbor.agents.installed.opencode import OpenCode
 
 from skillevaluator.tier3.eval_core.log_converters import OPENCODE_FILE_TOOLS
 from skillevaluator.tier3.harbor import codex_progress
+from skillevaluator.tier3.output_provenance import write_output_file_atomically
 from skillevaluator.utils.redaction import redact_sensitive_text
 
 if TYPE_CHECKING:
@@ -195,6 +196,7 @@ class _CodexProgress:
     def save(self, logs_dir: Path) -> None:
         if not self.events or self.saved:
             return
+        text = "".join(json.dumps(event) + "\n" for event in self.events)
         temporary: Path | None = None
         try:
             # The agent can write to this directory. Never follow a link in it, and let the
@@ -204,11 +206,12 @@ class _CodexProgress:
             fd, name = tempfile.mkstemp(prefix=".codex.partial.", suffix=".tmp", dir=logs_dir)
             temporary = Path(name)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                for event in self.events:
-                    handle.write(json.dumps(event) + "\n")
-            temporary.replace(logs_dir / "codex.partial.jsonl")
+                handle.write(text)
+            # Harbor mounts the agent logs, but their trial-directory parent stays on the host.
+            write_output_file_atomically(logs_dir.parent / codex_progress.receipt_name(text), b"")
+            temporary.replace(logs_dir / codex_progress.FILENAME)
             self.saved = True
-        except OSError:
+        except (OSError, ValueError):
             # Best effort. Preserve the original timeout or cancellation.
             if temporary is not None:
                 with contextlib.suppress(OSError):
@@ -226,7 +229,7 @@ class SkillEvaluatorCodex(Codex):
         self._run_progress = progress
         try:
             await super().run(instruction=instruction, environment=environment, context=context)
-        except (asyncio.CancelledError, TimeoutError):
+        except (asyncio.CancelledError, KeyboardInterrupt, TimeoutError):
             progress.save(self.logs_dir)
             raise
         finally:
@@ -258,7 +261,7 @@ class SkillEvaluatorCodex(Codex):
         try:
             with environment.scoped_output_callback(progress.feed):
                 return await execute()
-        except (asyncio.CancelledError, TimeoutError):
+        except (asyncio.CancelledError, KeyboardInterrupt, TimeoutError):
             progress.save(self.logs_dir)
             raise
 

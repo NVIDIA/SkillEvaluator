@@ -273,7 +273,8 @@ def test_codex_interrupt_keeps_only_progress_in_trial_and_step_logs(tmp_path, mo
     assert collector._copy_step_artifacts(trial, out) == [f"steps/one/{partial.name}"]
 
 
-def test_codex_export_timeout_keeps_progress(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", [asyncio.CancelledError, KeyboardInterrupt])
+def test_codex_export_timeout_keeps_progress(tmp_path, monkeypatch, failure):
     logs = tmp_path / "agent"
     logs.mkdir()
     environment_dir = tmp_path / "environment"
@@ -297,11 +298,11 @@ def test_codex_export_timeout_keeps_progress(tmp_path, monkeypatch):
     async def upstream_run(self, *, instruction, environment, context):
         await self.exec_as_agent(environment, "codex exec --json -- sample")
         assert not (logs / "codex.partial.jsonl").exists()
-        raise asyncio.CancelledError("export cancelled")
+        raise failure("export cancelled")
 
     monkeypatch.setattr(environment, "exec", execute)
     monkeypatch.setattr(installed_agents.Codex, "run", upstream_run)
-    with pytest.raises(asyncio.CancelledError, match="export cancelled"):
+    with pytest.raises(failure, match="export cancelled"):
         asyncio.run(agent.run(instruction="sample", environment=environment, context=AgentContext()))
 
     assert collector._copy_trial_artifacts(tmp_path, tmp_path / "published") == ["codex.partial.jsonl"]
@@ -310,17 +311,18 @@ def test_codex_export_timeout_keeps_progress(tmp_path, monkeypatch):
     assert event == {"type": "thread.started"}
 
 
-def test_collector_skips_invalid_codex_progress_metadata(tmp_path):
+@pytest.mark.parametrize("elapsed, reason", [(-1, "invalid_progress_log"), (1, "unverified_progress_log")])
+def test_collector_skips_invalid_codex_progress_metadata(tmp_path, elapsed, reason):
     logs = tmp_path / "agent"
     logs.mkdir()
-    (logs / "codex.partial.jsonl").write_text('{"type":"thread.started","elapsed_sec":-1}\n')
+    (logs / "codex.partial.jsonl").write_text(json.dumps({"type": "thread.started", "elapsed_sec": elapsed}) + "\n")
 
     published = tmp_path / "published"
     published.mkdir()
     assert collector._copy_trial_artifacts(tmp_path, published) == []
     assert not (published / "codex.partial.jsonl").exists()
     manifest = json.loads((published / "artifact_manifest.json").read_text())
-    assert manifest["skipped"][0]["reason"] == "invalid_progress_log"
+    assert manifest["skipped"][0]["reason"] == reason
 
 
 def test_codex_progress_bounds_untrusted_input_and_preserves_existing_files(tmp_path):

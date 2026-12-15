@@ -445,7 +445,9 @@ See [retained CI evidence](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci
     trial. SkillEvaluator keeps the last 256 recognized progress events it
     received before interruption. Each record contains elapsed seconds since
     launch, the event type and, when available, the item type and command exit
-    code. The file omits commands, prompts, responses and tool output.
+    code. The file omits commands, prompts, responses and tool output. After
+    Ctrl+C, look under the run's `interrupted-diagnostics/` directory for the
+    available timelines. The interrupted run may end before result collection.
     An incomplete or oversized line can be missing. If no complete events
     arrived, the file is absent. The timeline does not supply a score or
     replace a completed trajectory. The trial still reports its timeout.

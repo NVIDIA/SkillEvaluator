@@ -3,10 +3,12 @@
 
 """The metadata retained for interrupted Codex trials."""
 
+import hashlib
 import json
 import math
 
 MAX_EVENTS = 256
+FILENAME = "codex.partial.jsonl"
 EVENT_TYPES = (
     "thread.started",
     "turn.started",
@@ -26,6 +28,11 @@ ITEM_TYPES = (
     "web_search",
 )
 _FIELDS = {"type", "elapsed_sec", "item_type", "exit_code"}
+
+
+def receipt_name(text: str) -> str:
+    """Name the host's receipt for these canonical timeline bytes."""
+    return ".codex-progress-" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def is_exit_code(value: object) -> bool:

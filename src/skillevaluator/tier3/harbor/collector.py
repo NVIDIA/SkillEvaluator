@@ -132,13 +132,13 @@ _COLLECTOR_IDENTITY_KEYS = (
     "_trusted_case_identity_unresolved",
 )
 TRIAL_DIAGNOSTIC_ARTIFACTS = ("result.json", "config.json", "exception.txt", "trial.log")
-STEP_LOG_ARTIFACTS = (("verifier", "test-stdout.txt"), ("agent", "codex.partial.jsonl"))
+STEP_LOG_ARTIFACTS = (("verifier", "test-stdout.txt"), ("agent", codex_progress.FILENAME))
 AGENT_LOG_ARTIFACTS = (
     "trajectory.json",
     "cursor-cli.txt",
     "claude-code.txt",
     "codex.txt",
-    "codex.partial.jsonl",
+    codex_progress.FILENAME,
     "aider.txt",
     "goose.txt",
     "mini-swe-agent.txt",
@@ -1615,10 +1615,17 @@ def _write_redacted_text_copy(
     except UnicodeDecodeError as e:
         logger.debug("Failed to read Harbor artifact %s: %s", src, e)
         return False, {"name": src.name, "reason": "read_failed", "size_bytes": size_bytes}
-    if src.name == "codex.partial.jsonl":
+    if src.name == codex_progress.FILENAME:
         normalized = codex_progress.normalize_progress_log(text)
         if normalized is None:
             return False, {"name": src.name, "reason": "invalid_progress_log", "size_bytes": size_bytes}
+        try:
+            with SecureRoot(read_root) as secure_root:
+                receipt, _ = secure_root.read_bytes(Path(codex_progress.receipt_name(normalized)), 1)
+            if receipt:
+                raise ValueError("Unexpected Codex progress receipt contents")
+        except (OSError, ValueError):
+            return False, {"name": src.name, "reason": "unverified_progress_log", "size_bytes": size_bytes}
         text = normalized
     redacted = _redacted_artifact_text(src, text, secret_values)
     if redacted is None:
@@ -1735,6 +1742,31 @@ def _copy_step_artifacts(trial_dir: Path, trial_out: Path, *, secret_values: set
                 if ok:
                     copied.append(f"steps/{name}/{artifact_name}")
     return copied
+
+
+def preserve_interrupted_codex_progress(jobs_dir: Path, destination: Path) -> None:
+    """Publish recorded timelines from interrupted jobs before discarding transient artifacts."""
+    if _inspect_trial_directory(jobs_dir)[0] != "directory":
+        return
+    for job in jobs_dir.iterdir():
+        if not _safe_trial_path_component(job.name) or _inspect_trial_directory(job)[0] != "directory":
+            continue
+        for trial in job.iterdir():
+            if not _safe_trial_path_component(trial.name) or _inspect_trial_directory(trial)[0] != "directory":
+                continue
+            paths = [Path("agent") / codex_progress.FILENAME]
+            steps = trial / "steps"
+            if _inspect_trial_directory(steps)[0] == "directory":
+                paths.extend(
+                    Path("steps") / step.name / "agent" / codex_progress.FILENAME
+                    for step in steps.iterdir()
+                    if _safe_trial_path_component(step.name) and _inspect_trial_directory(step)[0] == "directory"
+                )
+            for path in paths:
+                if (trial / path).exists():
+                    _write_redacted_text_copy(
+                        trial / path, destination / job.name / trial.name / path, source_root=trial
+                    )
 
 
 def _record_skipped_trajectory(trial_out: Path, reason: str) -> None:

@@ -29,6 +29,9 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ### Added
 
+- Set `SKILL_EVAL_CODEX_REASONING_EFFORT` to `low`, `medium` or `high` for
+  Harbor Codex runs on GPT-5 and GPT-6. The default remains `high`.
+
 - Add opt-in [task MCP servers](docs/nemo-gym.mdx#task-mcp-servers) for
   generated and native tasks on compatible NeMo Gym workers. Set
   `SKILL_EVAL_NEMO_GYM_TASK_MCP=1` to give both arms the same servers.

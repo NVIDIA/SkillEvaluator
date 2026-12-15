@@ -80,6 +80,8 @@ All notable changes to SkillEvaluator are documented in this file.
   reads; otherwise, and for a resumed step or a step whose count was invalid,
   the total stays unknown. The fix applies when a run is collected, so re-run
   a baseline stored by an earlier release to compare its tokens like for like.
+- Docker runtime preflight reports missing agent output without assuming that
+  Docker file sharing failed. Real agent checks still require usable output.
 
 ## 1.5.0 - 2026-12-14
 

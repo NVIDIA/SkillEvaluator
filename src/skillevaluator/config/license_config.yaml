@@ -158,11 +158,12 @@ license_patterns:
     confidence: high
 
   # Creative Commons CC0
-  # The Attribution licenses mention the public domain too
+  # The legal code says "Affirmer" but never "public domain", which the
+  # Attribution licenses do mention
   CC0-1.0:
     required:
       - "CC0|Creative Commons"
-      - "public domain|CC0 1.0 Universal"
+      - "public domain|Affirmer"
     exclude:
       - "Attribution 4.0 International"
       - "Attribution-"

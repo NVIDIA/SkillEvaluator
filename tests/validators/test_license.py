@@ -69,6 +69,11 @@ CC0 1.0 Universal
 
     CREATIVE COMMONS CORPORATION IS NOT A LAW FIRM AND DOES NOT PROVIDE
     LEGAL SERVICES.
+
+4. Limitations and Disclaimers.
+
+ a. No trademark or patent rights held by Affirmer are waived, abandoned,
+    surrendered, licensed or otherwise affected by this document.
 """
 
 # =============================================================================
@@ -909,8 +914,9 @@ this software without specific prior written permission.
                 "Apache-2.0",
                 APACHE_2_LICENSE_TEXT + "Images: Creative Commons Attribution 4.0 International License.\n",
             ),
+            ("MIT", MIT_LICENSE_TEXT + "Icons: CC0 1.0 Universal.\n"),
         ],
-        ids=["cc0", "dual-license", "mention-only"],
+        ids=["cc0", "dual-license", "cc-by-mention", "cc0-mention"],
     )
     def test_license_file_with_creative_commons_text_matches_frontmatter(
         self, tmp_path: Path, declared: str, text: str

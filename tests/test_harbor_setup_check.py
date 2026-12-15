@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from skillevaluator.tier3.evals_config import load_evals_config
-from skillevaluator.tier3.harbor import runner, setup_check
+from skillevaluator.tier3.harbor import runner, runtime_preflight, setup_check
 
 
 @pytest.fixture
@@ -66,6 +66,8 @@ def test_verifies_one_selected_setup_without_provider(skill, monkeypatch):
 
     def launch(command, *, env, **kwargs):
         assert "--disable-verification" in command and "--model" not in command
+        assert command[command.index("--environment-build-timeout-multiplier") + 1] == "3"
+        assert "--timeout-multiplier" not in command and kwargs["timeout_seconds"] == 2100
         assert command[command.index("--agent") + 1] == "nop"
         assert "OPENAI_API_KEY" not in env
         assert env["EXAMPLE_SETTING"] == "sample-value"
@@ -90,6 +92,30 @@ def test_verifies_one_selected_setup_without_provider(skill, monkeypatch):
     assert "second" in rows[-1][2]
 
 
+@pytest.mark.parametrize("setting", ["custom", "explicit"])
+def test_generated_build_timeout_respects_authored_settings(skill, monkeypatch, setting):
+    if setting == "custom":
+        environment = skill / "evals/environment"
+        environment.mkdir()
+        (environment / "Dockerfile").write_text("FROM python:3.12-slim\n")
+    else:
+        with (skill / "evals/config.yml").open("a") as stream:
+            stream.write("  timeout_multiplier: 2.5\n")
+
+    def launch(command, *, timeout_seconds, **kwargs):
+        assert "--environment-build-timeout-multiplier" not in command
+        if setting == "explicit":
+            assert command[command.index("--timeout-multiplier") + 1] == "2.5"
+        else:
+            assert "--timeout-multiplier" not in command
+        raise runner._HarborRunTimeoutError("private")
+
+    monkeypatch.setattr(runner, "_run_bounded_harbor_process", launch)
+    _, status, detail = setup_check.setup_readiness_rows(skill)[-1]
+    limit = 2100 if setting == "explicit" else 900
+    assert status == "fail" and detail == f"Harbor setup timed out after {limit}s."
+
+
 def test_missing_setup_is_not_success(skill):
     (skill / "evals/config.yml").unlink()
     row = setup_check.setup_readiness_rows(skill)[-1]
@@ -100,6 +126,53 @@ def test_missing_setup_is_not_success(skill):
 def test_docker_unavailable_does_not_stage(skill, monkeypatch):
     monkeypatch.setattr(runner, "_check_prerequisites", lambda **_kwargs: ["Docker unavailable"])
     assert setup_check.setup_readiness_rows(skill) == [("Docker prerequisite", "fail", "Docker unavailable")]
+
+
+@pytest.mark.parametrize(
+    ("end", "expected", "returncode"),
+    [
+        ('failed to solve: process "private" did not complete successfully: exit code: 23', "exit code 23", 0),
+        (
+            "pip._vendor.urllib3.exceptions.ReadTimeoutError: read timed out\n"
+            'failed to solve: process "private" did not complete successfully: exit code: 2',
+            "pip timed out",
+            0,
+        ),
+        (
+            "W: Failed to fetch private\n"
+            'failed to solve: process "apt-get update" did not complete successfully: exit code: 100',
+            "APT could not fetch",
+            0,
+        ),
+        ("rpc error: code = Unavailable desc = error reading from server: EOF", "docker info", 1),
+        ("Cannot connect to the Docker daemon at unix://private", "docker info", 0),
+        ("failed to solve: private", "Check the Dockerfile, base image, and build dependencies", 0),
+    ],
+)
+def test_build_failure_uses_terminal_error_without_printing_commands(skill, monkeypatch, end, expected, returncode):
+    def launch(command, **kwargs):
+        job = Path(command[command.index("--jobs-dir") + 1]) / "doctor-setup"
+        trial = job / "trial"
+        trial.mkdir(parents=True)
+        stats = dict.fromkeys(
+            ["n_completed_trials", "n_running_trials", "n_cancelled_trials", "n_pending_trials", "n_retries"], 0
+        )
+        stats["n_errored_trials"] = 1
+        (job / "result.json").write_text(json.dumps({"n_total_trials": 1, "stats": stats}))
+        message = (
+            "Docker compose command failed for environment example. Command: docker compose -f private build. "
+            "Return code: 1. Stdout: " + "progress\n" * 2000 + end + "\n. Stderr: None."
+        )
+        error = {"exception_type": "RuntimeError", "exception_message": message}
+        (trial / "result.json").write_text(json.dumps({"exception_info": error}))
+        return runner._BoundedHarborProcessResult(returncode, "", False)
+
+    monkeypatch.setattr(runner, "_run_bounded_harbor_process", launch)
+    _, status, detail = setup_check.setup_readiness_rows(skill)[-1]
+    assert status == "fail" and "Docker image build failed" in detail
+    assert expected in detail
+    assert "private" not in detail and "progress" not in detail
+    assert ("docker info" in detail) == (expected == "docker info")
 
 
 @pytest.mark.parametrize("failure", ["exception", "output_limit", "no_result", "timeout", "nonzero"])
@@ -375,3 +448,77 @@ def test_interrupt_is_not_replaced_by_a_failed_kill(monkeypatch):
     monkeypatch.setattr(runner, "_wait_for_harbor_leader", lambda *_a, **_kw: (_ for _ in ()).throw(KeyboardInterrupt))
     with pytest.raises(KeyboardInterrupt):
         runner._terminate_harbor_process_tree(object(), grace_seconds=30.0)
+
+
+def test_native_task_keeps_harbor_build_limit(skill, monkeypatch):
+    (skill / "evals/evals.json").unlink()
+    _native_task(skill, '[environment]\n[environment.healthcheck]\ncommand = "true"\n')
+    (skill / "evals/config.yml").write_text(
+        "schema_version: 1\nharbor:\n  custom_dockerfile_mode: preserve\ngrading:\n  mode: custom_only\n"
+    )
+
+    def launch(command, **_kwargs):
+        assert "--environment-build-timeout-multiplier" not in command
+        raise runner._HarborRunTimeoutError("private")
+
+    monkeypatch.setattr(runner, "_run_bounded_harbor_process", launch)
+    assert setup_check.setup_readiness_rows(skill)[-1][2] == "Harbor setup timed out after 900s."
+
+
+def test_only_a_compose_build_failure_is_summarized():
+    prefix = "Docker compose command failed for environment example. Command: docker compose -f private "
+    output = '. Return code: 1. Stdout: failed to solve: process "private" did not complete successfully: exit code: 23'
+    assert runtime_preflight._docker_build_summary(prefix + "build" + output) is not None
+    assert runtime_preflight._docker_build_summary(prefix + "up -d" + output) is None
+    assert runtime_preflight._docker_build_summary("Unrelated failure. Return code: 1. Stdout: failed to solve") is None
+
+
+@pytest.mark.parametrize(
+    ("end", "expected"),
+    [
+        ("failed to solve: dockerfile parse error on line 2: unknown instruction: PRIVATE", "syntax error"),
+        (
+            "failed to solve: private:1: failed to resolve source metadata for docker.io/library/private:1: "
+            "pull access denied, repository does not exist or may require authorization",
+            "base image could not be pulled",
+        ),
+        ("failed to solve: docker.io/library/private:9: manifest unknown", "base image could not be pulled"),
+        (
+            "failed to solve: private:9: failed to resolve source metadata for docker.io/library/private:9: "
+            "docker.io/library/private:9: not found",
+            "base image could not be pulled",
+        ),
+        (
+            "failed to solve: private.example/private/x:1: failed to resolve source metadata for "
+            "private.example/private/x:1: unexpected status from HEAD request to "
+            "https://private.example/v2/private/x/manifests/1: 401 Unauthorized",
+            "base image could not be pulled",
+        ),
+        (
+            "failed to solve: private:1: failed to resolve source metadata for docker.io/library/private:1: "
+            "failed to authorize: failed to fetch anonymous token: unexpected status from GET request to "
+            "https://auth.example/token: 403 Forbidden",
+            "base image could not be pulled",
+        ),
+        (
+            "failed to solve: private:1: failed to resolve source metadata for docker.io/library/private:1: "
+            'failed to do request: Head "https://registry.example/v2/library/private/manifests/1": '
+            "net/http: TLS handshake timeout",
+            "registry of a base image could not be reached",
+        ),
+        (
+            "failed to solve: private:1: failed to resolve source metadata for docker.io/library/private:1: "
+            'failed to do request: Head "https://registry.example/v2/library/private/manifests/1": '
+            "dial tcp: lookup registry.example: no such host",
+            "registry of a base image could not be reached",
+        ),
+    ],
+)
+def test_build_summary_names_a_bad_dockerfile_or_base_image(end, expected):
+    message = (
+        "Docker compose command failed for environment example. Command: docker compose -f private build. "
+        "Return code: 1. Stdout: " + "progress\n" * 50 + "target main: " + end + "\n. Stderr: None."
+    )
+    summary = runtime_preflight._docker_build_summary(message)
+    assert summary is not None and expected in summary
+    assert "private" not in summary.lower() and "progress" not in summary

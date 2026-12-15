@@ -113,3 +113,22 @@ def test_native_default_environment_installs_declared_apt_packages(
     _write_default_environment_dockerfile(env_dir, base_image="", agent_config_lines=[], include_input=False)
 
     assert _apt_install_packages((env_dir / "Dockerfile").read_text(encoding="utf-8")) == expected
+
+
+@pytest.mark.parametrize("include_verifier_deps", [True, False])
+def test_native_default_environment_allows_slow_pip_downloads(tmp_path: Path, include_verifier_deps: bool) -> None:
+    env_dir = tmp_path / "environment"
+    skill = _write_skill(env_dir / "skills", None)
+    (skill / "scripts" / "requirements.txt").write_text("requests\n", encoding="utf-8")
+
+    _write_default_environment_dockerfile(
+        env_dir,
+        base_image="",
+        agent_config_lines=[],
+        include_input=False,
+        include_verifier_deps=include_verifier_deps,
+    )
+
+    dockerfile = (env_dir / "Dockerfile").read_text(encoding="utf-8")
+    assert dockerfile.count('"pip", "install"') == 1
+    assert '"--timeout=120", ' in dockerfile and '"requests"' in dockerfile

@@ -1609,7 +1609,7 @@ def build_eval_base_image(
         lines.append("    " + " ".join(extra_apt) + " \\")
     lines.append("    && rm -rf /var/lib/apt/lists/*")
 
-    lines.extend(["", *_verifier_install_lines(extra_pip)])
+    lines.extend(["", *_verifier_install_lines(extra_pip, default_image=True)])
 
     lines.extend(
         [
@@ -3615,6 +3615,9 @@ def _custom_compose_path(environment_dir: Path) -> Path | None:
 
 
 _VERIFIER_DEPS = "ragas~=0.4.0 langchain-community<0.4.2 openai>=1.0 anthropic>=0.40 boto3>=1.34 idna>=3.10,<4"
+# Allow slow package downloads on cold builds without changing pip settings
+# for custom images or commands run by the skill.
+_DEFAULT_IMAGE_PIP_TIMEOUT = "--timeout=120"
 # Run this check with the interpreter and flags test.sh uses for eval.py (see
 # _write_test_sh). `python3 -I` ignores PYTHONPATH and the user site, so
 # packages installed only there fail the image build instead of every trial's
@@ -3635,14 +3638,17 @@ def _managed_run(command: str, *args: str) -> str:
     return "RUN " + json.dumps(["/bin/sh", "-c", _MANAGED_PATH_SHELL, "skillevaluator", command, *args])
 
 
-def _verifier_install_lines(extra_requirements: Sequence[str] = (), *, import_check: bool = True) -> list[str]:
+def _verifier_install_lines(
+    extra_requirements: Sequence[str] = (), *, import_check: bool = True, default_image: bool = False
+) -> list[str]:
     """Install verifier and skill requirements in one resolver transaction.
 
     ``import_check=False`` skips the eval.py import check for custom_only
     grading, whose test.sh never runs eval.py.
     """
     requirements = [*_VERIFIER_DEPS.split(), *extra_requirements]
-    lines = [_managed_run("python", "-m", "pip", "install", "--no-cache-dir", *requirements)]
+    options = [_DEFAULT_IMAGE_PIP_TIMEOUT] if default_image else []
+    lines = [_managed_run("python", "-m", "pip", "install", "--no-cache-dir", *options, *requirements)]
     if import_check:
         lines.append(_managed_run("python3", "-I", "-c", _VERIFIER_IMPORT_SMOKE))
     return lines
@@ -4475,7 +4481,9 @@ def _write_dockerfile(
         dockerfile_lines.append("    " + " ".join(apt_pkgs) + " \\")
     dockerfile_lines.append("    && rm -rf /var/lib/apt/lists/*")
 
-    dockerfile_lines.extend(["", *_verifier_install_lines(pip_reqs, import_check=verifier_import_check)])
+    dockerfile_lines.extend(
+        ["", *_verifier_install_lines(pip_reqs, import_check=verifier_import_check, default_image=True)]
+    )
 
     dockerfile_lines.extend(
         [
@@ -4612,9 +4620,11 @@ def _write_default_environment_dockerfile(
         dockerfile_lines.append("    " + " ".join(apt_pkgs) + " \\")
     dockerfile_lines.append("    && rm -rf /var/lib/apt/lists/*")
     if include_verifier_deps:
-        dockerfile_lines.extend(["", *_verifier_install_lines(pip_reqs)])
+        dockerfile_lines.extend(["", *_verifier_install_lines(pip_reqs, default_image=True)])
     elif pip_reqs:
-        dockerfile_lines.append(_managed_run("python", "-m", "pip", "install", "--no-cache-dir", *pip_reqs))
+        dockerfile_lines.append(
+            _managed_run("python", "-m", "pip", "install", "--no-cache-dir", _DEFAULT_IMAGE_PIP_TIMEOUT, *pip_reqs)
+        )
     dockerfile_lines.extend(
         [
             "",

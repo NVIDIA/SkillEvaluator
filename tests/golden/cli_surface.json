@@ -176,6 +176,8 @@
         {"multiple": true, "name": "environment_kwarg", "opts": ["--ek", "--environment-kwarg"], "param_type": "option", "type": "text"},
         {"multiple": true, "name": "agent_model", "opts": ["--agent-model"], "param_type": "option", "type": "text"},
         {"choices": ["harbor", "nemo-gym"], "default": "harbor", "name": "backend", "opts": ["--backend"], "param_type": "option"},
+        {"default": "False", "is_flag": true, "name": "verify_setup", "opts": ["--verify-setup"], "param_type": "option", "type": "boolean"},
+        {"name": "skill", "opts": ["--skill"], "param_type": "option", "type": "directory"},
         {"default": "False", "is_flag": true, "name": "verify_models", "opts": ["--verify-models"], "param_type": "option", "type": "boolean"},
         {"default": "False", "is_flag": true, "name": "as_json", "opts": ["--json"], "param_type": "option", "type": "boolean"}
       ]
@@ -792,6 +794,8 @@
             {"multiple": true, "name": "environment_kwarg", "opts": ["--ek", "--environment-kwarg"], "param_type": "option", "type": "text"},
             {"multiple": true, "name": "agent_model", "opts": ["--agent-model"], "param_type": "option", "type": "text"},
             {"choices": ["harbor", "nemo-gym"], "default": "harbor", "name": "backend", "opts": ["--backend"], "param_type": "option"},
+            {"default": "False", "is_flag": true, "name": "verify_setup", "opts": ["--verify-setup"], "param_type": "option", "type": "boolean"},
+            {"name": "skill", "opts": ["--skill"], "param_type": "option", "type": "directory"},
             {"default": "False", "is_flag": true, "name": "verify_models", "opts": ["--verify-models"], "param_type": "option", "type": "boolean"},
             {"default": "False", "is_flag": true, "name": "as_json", "opts": ["--json"], "param_type": "option", "type": "boolean"}
           ]

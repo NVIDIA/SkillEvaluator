@@ -3559,7 +3559,8 @@ def _workspace_skills(skill_path: Path, values: list[str | Path]) -> list[Path]:
             options = []
         if not options:
             raise ValueError(f"Included skill path is not a skill or skill directory: {raw}")
-        resolved.extend(option for option in options if option != skill_path)
+        # The same folder, whatever its spelling: a volume that ignores case opens the skill as ../TARGET too.
+        resolved.extend(option for option in options if not option.samefile(skill_path))
     return list(dict.fromkeys(resolved))
 
 

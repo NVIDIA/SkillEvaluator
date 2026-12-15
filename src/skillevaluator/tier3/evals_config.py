@@ -15,6 +15,7 @@ import logging
 import math
 import os
 import re
+import stat
 import sys
 from itertools import pairwise
 from pathlib import Path
@@ -25,7 +26,7 @@ import yaml
 from skillevaluator.quality_config import _yaml_error_detail
 from skillevaluator.tier3.case_selection import normalize_case_patterns
 from skillevaluator.tier3.harbor import canonical_agent_name
-from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
+from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot, stat_is_link_or_reparse
 from skillevaluator.utils.structured_data import (
     ScalarConstructionError,
     StructuredDataLimitError,
@@ -901,8 +902,13 @@ def workspace_include_path(source: Path, value: str | Path) -> Path:
         return candidate
 
     sibling = source.parent / path.name
-    manifest = sibling / "SKILL.md"
-    if sibling.is_symlink() or manifest.is_symlink() or not manifest.is_file():
+    try:
+        folder, manifest = sibling.lstat(), (sibling / "SKILL.md").lstat()
+    except OSError:
+        return candidate
+    # The fallback is for a real sibling skill. A link is not followed, and neither is a Windows junction,
+    # which is_symlink() does not report.
+    if stat_is_link_or_reparse(folder) or stat_is_link_or_reparse(manifest) or not stat.S_ISREG(manifest.st_mode):
         return candidate
     _note_sibling_include(str(value), Path(os.path.normpath(candidate)), sibling)
     return sibling
@@ -912,8 +918,7 @@ def workspace_include_path(source: Path, value: str | Path) -> Path:
 def _note_sibling_include(value: str, missing: Path, sibling: Path) -> None:
     """Say once which folder an include was read as, since a new folder at ``missing`` would change it."""
     logging.getLogger(__name__).warning(
-        "skill_workspace.include %s: %s does not exist. The path resolves to skill %s. "
-        "Write %s to name it directly.",
+        "skill_workspace.include %s: %s does not exist. The path resolves to skill %s. Write %s to name it directly.",
         value,
         missing,
         sibling,

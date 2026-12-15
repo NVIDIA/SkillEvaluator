@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from skillevaluator.provider_config import ProviderConfig
+from skillevaluator.tier3 import evals_config
 from skillevaluator.tier3.decoy_identity import decoy_source_digest
 from skillevaluator.tier3.evals_config import EvalsConfigError, load_evals_config
 from skillevaluator.tier3.harbor import runner
@@ -373,7 +374,7 @@ def test_group_include_accepts_explicit_sibling_and_preserves_parent_lookup(tmp_
     assert runner._workspace_skills(target, includes) == [original, sibling]
 
 
-def test_sibling_fallback_does_not_expand_collections_or_links(tmp_path: Path) -> None:
+def test_sibling_fallback_does_not_expand_collections_or_links(tmp_path: Path, monkeypatch) -> None:
     target = _skill(tmp_path / "skills" / "target")
     other = _skill(target.parent / "group" / "other")
     (target.parent / "alias").symlink_to(other, target_is_directory=True)
@@ -382,7 +383,27 @@ def test_sibling_fallback_does_not_expand_collections_or_links(tmp_path: Path) -
     linked = target.parent / "linked"
     linked.mkdir()
     (linked / "SKILL.md").symlink_to(other / "SKILL.md")
-    for name in ("../group", "../alias", "../group/other", "../linked", "../missing"):
+    # A folder of skills whose SKILL.md is itself a folder is still a collection, not a skill.
+    _skill(target.parent / "odd" / "inner")
+    (target.parent / "odd" / "SKILL.md").mkdir()
+    # A Windows junction is a reparse point that is_symlink() does not report, and a manifest can be one too.
+    # Stand in for both here.
+    flagged = {
+        _skill(target.parent / "junction").lstat().st_ino,
+        (_skill(target.parent / "placeholder") / "SKILL.md").lstat().st_ino,
+    }
+    is_link = evals_config.stat_is_link_or_reparse
+    monkeypatch.setattr(evals_config, "stat_is_link_or_reparse", lambda info: is_link(info) or info.st_ino in flagged)
+    for name in (
+        "../group",
+        "../alias",
+        "../group/other",
+        "../linked",
+        "../missing",
+        "../junction",
+        "../placeholder",
+        "../odd",
+    ):
         with pytest.raises(ValueError, match="Included skill path"):
             runner._workspace_skills(target, [name])
 
@@ -404,3 +425,6 @@ def test_sibling_fallback_says_which_folder_it_used_and_leaves_out_the_target(tm
     with caplog.at_level("WARNING"):
         runner._workspace_skills(target, ["../shared"])
     assert not caplog.records
+    # On a volume that ignores case, another spelling of the skill's own folder is still the skill itself.
+    if (target.parent / "TARGET").exists():
+        assert runner._workspace_skills(target, ["shared", "../TARGET", "TARGET"]) == [sibling]

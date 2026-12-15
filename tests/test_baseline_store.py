@@ -112,6 +112,8 @@ def test_config_identity_reasons(field: str, value: object, reason: str) -> None
     [
         ("absent", "high", True),  # Recorded before the effort was stored.
         ("absent", None, True),
+        ("absent", "medium", False),
+        ("low", "absent", False),
         ("high", "absent", True),  # The same runs compared in the other direction.
         (None, "absent", True),
         ("high", "high", True),

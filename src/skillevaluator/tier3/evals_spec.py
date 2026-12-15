@@ -14,6 +14,7 @@ Every file and directory that the SkillEvaluator toolchain recognises inside a s
 
 from __future__ import annotations
 
+import datetime
 import functools
 import logging
 import os
@@ -1087,6 +1088,62 @@ def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
     return errors
 
 
+def _as_authored(value: Any) -> tuple[type, Any]:
+    """Key a scalar by its type, and a float or datetime by its repr, where ``==`` would equate
+    ``-0.0`` with ``0.0`` or one instant written at two UTC offsets, and NaN with nothing."""
+    return type(value), repr(value) if isinstance(value, (float, datetime.datetime)) else value
+
+
+def _same_authored_value(left: Any, right: Any) -> bool:
+    """Compare as authored: the same type at every level, so ``true`` and ``1`` differ.
+
+    Mapping keys and ``!!set`` members are matched as typed values, not by position;
+    ``!!omap`` and ``!!pairs`` load as lists of tuples. The walk uses a stack, not
+    recursion, because a JSON dataset can nest deeper than Python's recursion limit.
+    """
+    pending = [(left, right)]
+    while pending:
+        left, right = pending.pop()
+        if type(left) is not type(right):
+            return False
+        if isinstance(left, dict):
+            left_by_key = {_as_authored(key): value for key, value in left.items()}
+            right_by_key = {_as_authored(key): value for key, value in right.items()}
+            if left_by_key.keys() != right_by_key.keys():
+                return False
+            pending.extend((value, right_by_key[key]) for key, value in left_by_key.items())
+        elif isinstance(left, (list, tuple)):
+            if len(left) != len(right):
+                return False
+            pending.extend(zip(left, right, strict=True))
+        elif isinstance(left, set):
+            if set(map(_as_authored, left)) != set(map(_as_authored, right)):
+                return False
+        elif _as_authored(left) != _as_authored(right):
+            return False
+    return True
+
+
+def _dataset_alias_conflict_errors(entry: Mapping[str, Any]) -> list[str]:
+    """Report a case that gives both names of a field different values.
+
+    The agent and the built-in grader get the legacy name (``question``,
+    ``ground_truth``, ``expected_behavior``), while other readers, such as a
+    custom grader, may use the agentskills.io name. Values are compared as
+    authored, as ``migrate-dataset`` compares them, so two different blank
+    values are a conflict too.
+    """
+    return [
+        f"conflicting {authored} and {runtime}; choose one authored value. The run uses {runtime}."
+        for authored, runtime in (
+            ("prompt", "question"),
+            ("expected_output", "ground_truth"),
+            ("assertions", "expected_behavior"),
+        )
+        if authored in entry and runtime in entry and not _same_authored_value(entry[authored], entry[runtime])
+    ]
+
+
 def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_path: Path | None = None) -> None:
     """Validate the contents of a dataset file."""
     from .dataset_utils import load_dataset_entries_with_format
@@ -1095,7 +1152,7 @@ def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_
     authored_type_errors: list[list[str]] = []
 
     def inspect_authored_entry(entry: dict[str, Any]) -> None:
-        authored_type_errors.append(_dataset_field_type_errors(entry))
+        authored_type_errors.append(_dataset_field_type_errors(entry) + _dataset_alias_conflict_errors(entry))
 
     try:
         entries, dataset_format = load_dataset_entries_with_format(path, inspect_authored_entry=inspect_authored_entry)

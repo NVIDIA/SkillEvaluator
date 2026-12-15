@@ -766,6 +766,15 @@ UNSCORED, not a skill defect; the report names the missing dependency and fix.
 When an import or executable name differs from its package name, the report
 asks you to install the package that provides it or ship it with the skill.
 
+If `harbor.pre_agent_setup` changes the login shell’s `python` to a virtual
+environment under `$HOME` and `pip` still points outside that environment,
+Docker setup creates a launcher for the selected interpreter’s existing pip
+module or installs pip offline with its bundled `ensurepip`. Environments
+already selected before setup and the system interpreter are left alone.
+The repair is best effort. If it cannot run, for example in an environment
+without bundled pip wheels or one the setup user cannot write, setup still
+passes and bare `pip` keeps installing outside the environment.
+
 When a skill ships its own `evals/environment/Dockerfile`,
 `--custom-dockerfile-mode` decides how it combines with the eval image:
 

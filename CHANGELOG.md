@@ -100,6 +100,12 @@ All notable changes to SkillEvaluator are documented in this file.
   run whose execution failed does. With a failure in another tier as well,
   the headline counts both, for example `Tier 1: 1 failed · Tier 3: 1 failed`
   in place of `SCHEMA failed in Tier 1`.
+- Docker setup adds a pip launcher to a newly selected Python virtual
+  environment under the user's home when it would otherwise use system pip.
+  It installs pip from bundled wheels if the environment needs the module.
+  A repair that cannot run leaves the setup passing, and bare `pip` then
+  still installs outside the environment.
+  [Docker setup](docs/agents-and-sandboxes.mdx)
 - The JUnit report lists an advisory Tier 3 run that did not complete (its
   budget left planned attempts not run, or the skill never activated) as a
   skipped test case with the reason, as it does an advisory scanner that did

@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
     from harbor.agents.installed.base import BaseInstalledAgent
     from harbor.environments.base import BaseEnvironment
+    from harbor.models.agent.context import AgentContext
     from harbor.models.trajectories import Trajectory
 
 # Harbor's installers download over HTTPS but never request a CA bundle; apt
@@ -222,6 +223,20 @@ class _CodexProgress:
 class SkillEvaluatorCodex(Codex):
     """Avoid a redundant distribution Node/npm install before Harbor's NVM."""
 
+    _run_progress: _CodexProgress | None = None
+
+    async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext) -> None:
+        # Harbor's agent timeout also covers session export after the CLI exits.
+        progress = _CodexProgress()
+        self._run_progress = progress
+        try:
+            await super().run(instruction, environment, context)
+        except (asyncio.CancelledError, TimeoutError):
+            progress.save(self.logs_dir)
+            raise
+        finally:
+            self._run_progress = None
+
     async def exec_as_agent(
         self,
         environment: BaseEnvironment,
@@ -243,7 +258,8 @@ class SkillEvaluatorCodex(Codex):
             or "--json " not in command
         ):
             return await execute()
-        progress = _CodexProgress()
+        progress = self._run_progress or _CodexProgress()
+        progress.started = monotonic()
         try:
             with environment.scoped_output_callback(progress.feed):
                 return await execute()

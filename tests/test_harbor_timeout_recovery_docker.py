@@ -133,7 +133,8 @@ CHECK
 
 
 @pytest.mark.integration
-def test_codex_progress_survives_docker_timeout_and_unscored_collection(tmp_path, monkeypatch):
+@pytest.mark.parametrize("interrupted_phase", ["codex", "session-export"])
+def test_codex_progress_survives_docker_timeout_and_unscored_collection(tmp_path, monkeypatch, interrupted_phase):
     # Exercise Harbor's actual Codex launcher and timeout handling with a deterministic CLI stand-in.
     monkeypatch.setenv("OPENAI_API_KEY", "unused-test-only")
     monkeypatch.delenv("CODEX_AUTH_JSON_PATH", raising=False)
@@ -148,16 +149,21 @@ def test_codex_progress_survives_docker_timeout_and_unscored_collection(tmp_path
     )
     (task / "tests/test.sh").write_text("exit 1\n")
     (task / "environment/Dockerfile").write_text(
-        "FROM python:3.12-slim\nCOPY codex /usr/local/bin/codex\nRUN chmod 755 /usr/local/bin/codex\n"
+        "FROM python:3.12-slim\nCOPY codex cp /usr/local/bin/\nRUN chmod 755 /usr/local/bin/codex /usr/local/bin/cp\n"
     )
-    (task / "environment/codex").write_text("""#!/bin/sh
+    (task / "environment/cp").write_text("""#!/bin/sh
+if [ "$1" = "-R" ] && [ "$2" = "$CODEX_HOME/sessions" ]; then sleep 90; fi
+exec /bin/cp "$@"
+""")
+    finish = 'mkdir -p "$CODEX_HOME/sessions"' if interrupted_phase == "session-export" else "sleep 90"
+    (task / "environment/codex").write_text(f"""#!/bin/sh
 case "$1" in
 --version) echo "codex-cli 0.161.0" ;;
 exec)
-echo '{"type":"thread.started","thread_id":"private"}'
-echo '{"type":"item.completed","item":{"type":"command_execution","command":"private","exit_code":42}}'
-echo '{"type":"item.started","item":{"type":"command_execution","command":"private"}}'
-sleep 90 ;;
+echo '{{"type":"thread.started","thread_id":"private"}}'
+echo '{{"type":"item.completed","item":{{"type":"command_execution","command":"private","exit_code":42}}}}'
+echo '{{"type":"item.started","item":{{"type":"command_execution","command":"private"}}}}'
+{finish} ;;
 *) exit 2 ;;
 esac
 """)

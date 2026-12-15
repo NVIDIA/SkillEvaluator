@@ -841,6 +841,24 @@ class TestInsightsJudgeNegativeControls:
         assert parsed[0]["claim_type"] == "general"
         assert parsed[0]["evidence_case_ids"] == ["positive-002", "positive-001"]
 
+    @pytest.mark.parametrize(
+        ("case_ids", "evidence", "message"),
+        [
+            ([1, 2], "1", "Case 1 accuracy fell to 0.2 versus a baseline of 0.8."),
+            ([1, 2], "2", "Accuracy fell to 0.5 in case 2."),
+            (["v1.2", "2"], "v1.2", "Accuracy fell in case v1.2."),
+        ],
+    )
+    def test_parse_does_not_read_a_decimal_as_a_case_id(self, case_ids: list, evidence: str, message: str) -> None:
+        claim = {"claim_type": "general", "title": "Accuracy", "message": message, "evidence_case_ids": [evidence]}
+        response = json.dumps({"conclusions": [claim], "recommendations": [claim]})
+        canonical = {"dataset": [{"id": case_id, "expected_skill": "calculator"} for case_id in case_ids]}
+
+        parsed = InsightsJudge().parse_response(response, canonical=canonical)
+
+        assert [item["evidence_case_ids"] for item in parsed["conclusions"]] == [[evidence]]
+        assert [item["evidence_case_ids"] for item in parsed["recommendations"]] == [[evidence]]
+
 
 def test_regressed_dimension_reasoning_names_the_weakest_signal() -> None:
     from skillevaluator.evaluation.dimension_judge import _human_reasoning_bullets

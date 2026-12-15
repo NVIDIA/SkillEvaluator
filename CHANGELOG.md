@@ -26,6 +26,11 @@ All notable changes to SkillEvaluator are documented in this file.
   `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
   in one error, as `skillevaluator tier3` already does, instead of only the
   first.
+- LLM insights no longer drop a conclusion or recommendation that quotes a
+  decimal score when case ids are integers. A score such as `0.2` used to count
+  as naming case `2`, so a claim citing only case `1` was discarded as
+  ungrounded. Part of a dotted case id such as `v1.2` no longer counts as a
+  separate case either.
 
 ## 1.5.0 - 2026-12-15
 

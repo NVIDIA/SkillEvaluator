@@ -62,7 +62,8 @@ and the body uses `$ARGUMENTS`.
 │  ✗ pi           dropped  Skill dropped: duplicate frontmatter           +1 more  │
 │                 keys make the YAML unparseable.                                  │
 │                                                                                  │
-│  Doesn't change pass/fail.  Details and fixes: -v                                │
+│  Advisory by default; policy can change finding severities.  Details and fixes:  │
+│  -v                                                                              │
 ╰──────────────────────────────────────────────────────────── ✗ 5 of 7 not loaded ─╯
 Tier 1 schema also fails for my-skill: [SCHEMA-HIGH] Duplicate frontmatter key 'license': YAML parsers disagree on it (Codex, OpenCode, Copilot CLI, OpenClaw and pi drop the skill; others keep the last value). Run `skillevaluator validate --tiers 1` for details.
 ```
@@ -126,7 +127,7 @@ skillevaluator harness-check ./my-skill --harness codex,hermes -v
 │  hermes  cut to 60 chars  “Write release notes from merged pull requests. Use    │
 │                           when t…”                                               │
 │                                                                                  │
-│  Doesn't change pass/fail.                                                       │
+│  Advisory by default; policy can change finding severities.                      │
 ╰──────────────────────────────────────────────────────────── ✗ 1 of 2 not loaded ─╯
 ```
 
@@ -149,7 +150,8 @@ Remove the duplicate key, replace `$ARGUMENTS` with words, and run it again:
 │  ✓ hermes       loads                                                    1 note  │
 │  ✓ opencode     loads                                                    1 note  │
 │                                                                                  │
-│  Doesn't change pass/fail.  Details and fixes: -v                                │
+│  Advisory by default; policy can change finding severities.  Details and fixes:  │
+│  -v                                                                              │
 ╰────────────────────────────────────────────────────────────────── ✓ 7 of 7 load ─╯
 ```
 
@@ -270,7 +272,8 @@ These are the findings you are most likely to meet:
     │  ✗ pi           dropped  Skill dropped: duplicate frontmatter           +1 more  │
     │                 keys make the YAML unparseable.                                  │
     │                                                                                  │
-    │  Doesn't change pass/fail.  Details and fixes: -v                                │
+    │  Advisory by default; policy can change finding severities.  Details and fixes:  │
+    │  --verbose                                                                       │
     ╰──────────────────────────────────────────────────────────── ✗ 5 of 7 not loaded ─╯
     ╭──────────────────────────────────────────────────────────────────────────────────╮
     │   ✓ PASS   Passed required checks  ·  exit 0                                     │
@@ -286,7 +289,7 @@ These are the findings you are most likely to meet:
 
     The run still passes. The harness check shows up in four places: `! harness`
     in the checks line, a `harness` line in the Tier 1 summary, the same panel
-    as above, and a note in the result box. `--harness` and `-v` work here too.
+    as above, and a note in the result box. `--harness` and `--verbose` work here too.
   </Tab>
 </Tabs>
 
@@ -453,7 +456,7 @@ Harnesses change between releases, so every profile records the release and date
 it was verified against, and `-v` shows them.
 
 - `--harness-version codex=0.170.0` adds a note when you run a release other than the verified one.
-- `--harness-profiles DIR` uses your own profile YAML files, so you can try changed profiles without waiting for a release. In the repository checkout, the check names any unsupported plugin component outcome or missing top-level fact read while evaluating a plugin rule.
+- `--harness-profiles DIR` uses your own profile YAML files, so you can try changed profiles without waiting for a release. In the repository checkout, `harness-check` and `validate` check the selected profiles before they start, and `validate` does so even when the harness check is not run (`--skip harness`, or `--checks` without it). A profile they cannot read is a usage error (exit `2`) that names the file and the problem. That covers a file that is not valid YAML, a profile without a `harness` name, a rule without an `id`, `when`, `message` or known `effect`, a rule that reads a fact this version does not provide or compares unlike values, a limit under `listing` or `config_defaults` that is not a plain number (a quoted, empty or decimal value such as `8000.0` is refused where a whole number is expected), a `listing` fact name this version cannot use, an unsupported plugin component outcome, and a folder with no profile files. Rules are checked without a target, so most rules that would fail only on some targets are refused up front.
 
 ## Match your setup
 

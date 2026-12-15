@@ -4,6 +4,28 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- `tier3 validate` reports an error for a case that gives both names of a
+  field different values: `prompt` and `question`, `expected_output` and
+  `ground_truth`, or `assertions` and `expected_behavior`. The agent and the
+  built-in grader get the legacy name, while other readers, such as a custom
+  grader, may use the agentskills.io name, so such a case passed although the
+  two could disagree. Values are compared as written, as `migrate-dataset`
+  compares them before it refuses such a case: `true` and `1` differ, and so
+  do two different blank values, or assertion lists that differ only in an
+  `n/a` item, although the run reads those the same way. `init-harbor-task`,
+  `tier3 PATH` and `tier3 interact` already refused most such cases in an
+  agentskills.io dataset. The same check runs in the Tier 3 step of
+  `validate PATH`, in CI's strict dataset preflight, in `tier3 PATH`,
+  `tier3 interact` and `tier3 accept-traces`, so these now stop on such a
+  case: `validate PATH` no longer starts the Tier 3 run, the CI Tier 3 row
+  becomes `incomplete`, and `accept-traces` exits 1. A repository with such a
+  case committed sees this after upgrading. Keep one of the two keys; the run
+  has been using the legacy one, so keeping it leaves results as they were.
+
+## 1.5.0 - 2026-12-15
+
 ### Skill Validator Demo
 
 Watch the 90-second walkthrough to see how to fix a missing heading in Anthropic's
@@ -12,6 +34,49 @@ Watch the 90-second walkthrough to see how to fix a missing heading in Anthropic
 https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ### Added
+
+- Add opt-in [task MCP servers](docs/nemo-gym.mdx#task-mcp-servers) for
+  generated and native tasks on compatible NeMo Gym workers. Set
+  `SKILL_EVAL_NEMO_GYM_TASK_MCP=1` to give both arms the same servers.
+  SkillEvaluator checks for conflicting server names before launch.
+  The default remains off for the pinned worker.
+
+- Tier 3 can delegate skill discovery to NeMo Gym with
+  `SKILL_EVAL_NEMO_GYM_TASK_SKILLS=1` on workers that support `skills_dir`.
+  The pinned worker keeps its existing staging behavior by default.
+
+- Tier 3 accepts `--agents hermes` and `--agents pi` with `--backend nemo-gym`
+  on Gym workers that support native task skills for these agents.
+  `tier3 doctor` and evaluation preflight reject incompatible workers
+  before any selected agent starts.
+  [Worker requirements](docs/nemo-gym.mdx#supported-configurations)
+
+- Record each agent's reasoning effort in `run_config.json`. An `agents` entry
+  now holds `reasoning_effort` next to the model: the effort SkillEvaluator
+  pins, such as `high` for Codex and `medium` for Claude Code on Claude 5.5
+  and later, or `null` for an agent that runs at its CLI's default effort, so
+  two runs can be compared by hand. Baseline reuse, `--compare-to`,
+  `tier3 compare-versions` and `tier3 history` now compare the effort with the
+  model, so runs with different efforts, or a pinned and an unpinned run, no
+  longer match. A run recorded before this change has no `reasoning_effort`
+  key and still matches on its model when both runs come from the same
+  evaluator version. With the `nv_build` provider, the NVIDIA Build bridge
+  that runs Codex and Claude Code does not forward the effort to the model.
+  [Tier 3 runtime](docs/tier3-runtime.mdx)
+- Harbor runtime environment mappings accept `${NAME:-default}` for missing
+  or empty values, including an empty default. An entry with a credential
+  name takes no default. A reference followed directly by a non-ASCII letter,
+  such as `$OPENAI_API_KEYé`, is checked as a reference to that variable and
+  no longer resolves an operator-owned credential.
+  [Run policy](docs/eval-datasets.mdx)
+
+- Set `SKILL_EVAL_NEMO_GYM_REWARD_KEY=overall` on compatible NeMo Gym workers
+  to use the verifier's overall score as the rollout reward for generated Tier 3
+  tasks. The pinned worker keeps the existing dataset format by default.
+
+- `doctor --skill PATH --verify-setup` and `tier3 doctor` can check the first
+  selected task's setup in Harbor Docker without a model or grading.
+  [Docker setup check](docs/agents-and-sandboxes.mdx#verify-skill-setup)
 
 - `skillevaluator watch [PATHS...]` reruns the offline quality, schema, and
   script-lint checks when skill files change. It polls mtimes and sizes (no
@@ -338,23 +403,104 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ### Fixed
 
-- `tier3 validate` reports an error for a case that gives both names of a
-  field different values: `prompt` and `question`, `expected_output` and
-  `ground_truth`, or `assertions` and `expected_behavior`. The agent and the
-  built-in grader get the legacy name, while other readers, such as a custom
-  grader, may use the agentskills.io name, so such a case passed although the
-  two could disagree. Values are compared as written, as `migrate-dataset`
-  compares them before it refuses such a case: `true` and `1` differ, and so
-  do two different blank values, or assertion lists that differ only in an
-  `n/a` item, although the run reads those the same way. `init-harbor-task`,
-  `tier3 PATH` and `tier3 interact` already refused most such cases in an
-  agentskills.io dataset. The same check runs in the Tier 3 step of
-  `validate PATH`, in CI's strict dataset preflight, in `tier3 PATH`,
-  `tier3 interact` and `tier3 accept-traces`, so these now stop on such a
-  case: `validate PATH` no longer starts the Tier 3 run, the CI Tier 3 row
-  becomes `incomplete`, and `accept-traces` exits 1. A repository with such a
-  case committed sees this after upgrading. Keep one of the two keys; the run
-  has been using the legacy one, so keeping it leaves results as they were.
+- `harness-check` and `validate` report a custom harness profile they cannot
+  read (`--harness-profiles`) as a usage error (exit 2) before anything runs,
+  naming the file and the problem, and `validate` leaves no report folder
+  behind. That covers invalid YAML, a missing `harness` name, a rule without a
+  text `id`, `when` or `message` or a known `effect`, a rule that reads an
+  unknown fact or compares unlike values, a `listing` or `config_defaults`
+  limit that is not a plain number (a quoted, empty or decimal value such as
+  `8000.0` is refused where a whole number is expected), a `listing` fact name
+  such as `size_fact` that is unknown or of the wrong kind, `roots` that are
+  not lists of text, an unknown plugin component outcome and a folder with no
+  profile files. Most of these ended in a traceback. A rule without an
+  `effect`, a `when` written as a list and an unknown `size_fact` or
+  `chars_fact` passed silently. Rules are checked without a target, so
+  `validate` refuses the profile even when the harness check is not run
+  (`--skip harness`, or `--checks` without it). A rule such as
+  `3 < trigger_end` no longer fails on a skill where the fact has no value: it
+  does not fire. Its negation, `not 3 < trigger_end`, does fire there, and so
+  does a plugin rule such as `'x' not in skill_namespace` on a plugin where
+  that fact has no value.
+- Terminate the entire scanner process group or Windows process tree when
+  `ExternalTool.run` times out or is interrupted (`KeyboardInterrupt`,
+  `SIGTERM`, or `SIGHUP`), preventing descendant processes from remaining
+  running or hanging Windows pipe cleanup past the drain timeout; custom and
+  ignored (`SIG_IGN`) `SIGTERM`/`SIGHUP` dispositions are preserved across
+  `ExternalTool.run` and Tier 3 NeMo Gym, and the CI Tier 1 runner sends
+  `SIGTERM` before `SIGKILL` on scan timeouts.
+- `harness-check -v` and `validate --verbose` no longer stop with a Rich
+  `MarkupError` when a skill description holds bracket text such as `[/bold]`.
+  The harness panels print names, descriptions, paths and profile messages as
+  plain text. Bracket text is no longer read as styling or as a terminal
+  hyperlink, and terminal escape sequences and control characters are removed,
+  also from the `Tier 1 schema also fails` lines of `harness-check`, where a
+  carriage return in a name could overwrite the start of the line and a line
+  feed could start a line of its own. Inside
+  `validate` the panel names `--verbose` for details, because `validate` has
+  no `-v`.
+- Group workspaces resolve `../name` to a sibling skill
+  when the documented parent-relative path is absent, and a warning names
+  the resolved folder. [Run policy](docs/eval-datasets.mdx)
+- The verdict panel under the compact view names a blocking Tier 3 run
+  stored as passed. With `--block-on-agent-eval`, a run with verdict FAIL or
+  NEUTRAL read `Changes required: validation failed`, and an inconclusive run
+  or one its budget stopped after it scored some attempts read
+  `Incomplete: validation failed`, both without the `fix` row. They now read
+  `Changes required: AGENT_EVAL failed in Tier 3` and
+  `Incomplete: AGENT_EVAL was incomplete in Tier 3`, with the `fix` row, as a
+  run whose execution failed does. With a failure in another tier as well,
+  the headline counts both, for example `Tier 1: 1 failed · Tier 3: 1 failed`
+  in place of `SCHEMA failed in Tier 1`.
+- Docker setup adds a pip launcher to a newly selected Python virtual
+  environment under the user's home when it would otherwise use system pip.
+  It installs pip from bundled wheels if the environment needs the module.
+  A repair that cannot run leaves the setup passing, and bare `pip` then
+  still installs outside the environment.
+  [Docker setup](docs/agents-and-sandboxes.mdx)
+- The JUnit report lists an advisory Tier 3 run that did not complete (its
+  budget left planned attempts not run, or the skill never activated) as a
+  skipped test case with the reason, as it does an advisory scanner that did
+  not complete, instead of as a passing test case. `skipped` on the
+  `AGENT_EVAL` suite and on `testsuites` goes from 0 to 1 for such a run, and
+  `tests` stays the same. Where Tier 3 blocks, the run still fails the gate
+  as before. Exit codes do not change.
+- The JUnit report notes an advisory Tier 3 run with verdict FAIL as it does
+  the other advisory failures: the summary case's `system-out` starts with
+  `Advisory, does not gate: Tier 3 verdict FAIL`. It read only
+  `Tier 3 evaluation complete: verdict FAIL`, the same line a passing run
+  gets apart from the verdict. The case still passes, and the counts, blocking
+  runs and exit codes do not change.
+- A multi-step OpenCode trial keeps its cached tokens when one step read
+  nothing from cache. Harbor's OpenCode leaves the cache count out for such a
+  step, and the merged trial lost its cached total, so token usage counted
+  every cached token as uncached and overstated the efficiency tokens of the
+  trial. A left-out count reads as 0 only for OpenCode, when another step of
+  the trial counts cached tokens and the calls of the step show no cache
+  reads; otherwise, and for a resumed step or a step whose count was invalid,
+  the total stays unknown. The fix applies when a run is collected, so re-run
+  a baseline stored by an earlier release to compare its tokens like for like.
+- Docker runtime preflight reports missing agent output without assuming that
+  Docker file sharing failed. Real agent checks still require usable output.
+- A Docker image build failure in the runtime preflight is reported as a short
+  cause: a failed Dockerfile step with its exit code, a pip or APT download
+  failure, a Dockerfile syntax error, a base image that could not be pulled,
+  a registry that could not be reached, or a lost engine connection. It showed
+  the start of the Compose log, which ended before the failing step.
+- Generated default Docker images allow 120 seconds for a pip socket read
+  during dependency installation. This helps on slow networks and leaves
+  pip settings in custom Dockerfiles and running containers unchanged. The
+  new option changes the generated Dockerfile, so these images and the shared
+  base image rebuild their dependency layer once after the upgrade.
+- `harness-check` and the Tier 1 `harness` check no longer stop with a
+  `PermissionError` traceback when a `SKILL.md` cannot be opened, for example a
+  file without read permission. The other skills are still checked. The skill
+  that cannot be read is shown as `degraded` with coverage `unassessed` and the
+  finding `Skill content was not assessed`, and the check stays advisory. A
+  skill that cannot be opened is left out of the catalog size and the name
+  clashes of the skills installed next to it, and files in a folder that can be
+  listed but not searched are skipped.
+
 - The plugin quality score no longer deducts `hooks_file_unwrapped` from a
   Claude Code mod. A mod's `hooks/hooks.json` names its hooks module under
   `"modules"` and needs no `"hooks"` key; the rule read that list as a hook
@@ -638,6 +784,10 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   `--url` query before its `#fragment`. They were appended after the
   fragment, so `--url "https://api.example.com/items#top"` with
   `--params '{"limit": 5}'` requested `/items` without `limit=5`.
+- The api-caller reference skill's `call_api.py` reports an unknown
+  `--operation` with its usual JSON error and exit code 1 when the spec's
+  `paths` is `null` or not an object. It stopped with an `AttributeError`
+  traceback. `parse_openapi.py` already lists such a spec with no operations.
 - The api-caller reference skill's `call_api.py` sends `--params` booleans as
   `true`/`false`, a list as one `key=value` pair per item (`tags=a&tags=b`),
   and leaves out `null` values, both for `--url` and for an OpenAPI
@@ -649,6 +799,13 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   non-ASCII character was reported as a failure with a decode error and no
   body, and a non-UTF-8 error body was dropped. A valid UTF-8 body is still
   decoded as UTF-8 whatever charset it declares.
+- The api-caller reference skill reads a JSON response or OpenAPI spec that
+  starts with a UTF-8 byte order mark. `json.loads` rejects the mark, so
+  `call_api.py` returned such a JSON body as a string and reported
+  `Failed to fetch OpenAPI spec` for such a spec, and `parse_openapi.py`
+  failed with `Unexpected UTF-8 BOM`. The caller also removes a leading
+  UTF-8 byte order mark from plain text and other non-JSON response bodies,
+  including error responses.
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.
@@ -720,6 +877,11 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 - The text-analyzer reference skill rejects `--file ""` with a usage error
   and exit code 2. An empty path fell through to the inline-text branch and
   stopped with an `AttributeError` traceback.
+- The text-analyzer reference skill ignores a UTF-8 byte order mark at the
+  start of a `--file`, as Windows editors and PowerShell 5 write it. The mark
+  previously split `hello hello world` into two separate entries for `hello`
+  with one occurrence each. It also inflated the character count and average
+  word length.
 - Concurrent Tier 2 verdict requests initialize one shared provider SDK
   client and connection pool. Initialization failures remain retryable, and
   completion requests continue to run concurrently.
@@ -884,6 +1046,11 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   versions reject a report written by this one, so update a separately pinned
   evaluator image and CI tools together.
 
+- The repository link for a report target keeps the port of an HTTPS `origin`
+  that carries credentials, such as
+  `https://user:token@gitlab.example.com:8443/group/repo.git`. It read the URL
+  as an SSH `user@host:path` remote and linked to
+  `https://gitlab.example.com/8443/group/repo`.
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.
 - JUnit reports preserve leading and trailing whitespace in filenames. JUnit

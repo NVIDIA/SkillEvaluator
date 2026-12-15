@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import os
@@ -98,7 +99,7 @@ def test_gym_command_keeps_api_key_out_of_argv(tmp_path: Path, monkeypatch: pyte
     assert "+default_host=172.17.0.1" in command
 
 
-@pytest.mark.parametrize("agent", ["claude-code", "codex", "opencode"])
+@pytest.mark.parametrize("agent", ["claude-code", "codex", "opencode", "hermes", "pi"])
 def test_gym_claude_command_configures_model_server_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: str
 ) -> None:
@@ -639,6 +640,11 @@ def _fake_gym_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str
     from skillevaluator.provider_config import ProviderConfig
     from skillevaluator.tier3.eval_core import llm_judge
 
+    # These modules bind the provider resolver by name. Import them before it is patched below,
+    # or a first import during the test keeps the fake provider for every later test.
+    for module in ("skillevaluator.tier3.commands", "skillevaluator.tier3.harbor.runner"):
+        importlib.import_module(module)
+    monkeypatch.delenv("SKILL_EVAL_NEMO_GYM_TASK_MCP", raising=False)
     # Keep report parsing/rendering real while replacing unrelated remote advice requests.
     monkeypatch.setattr(llm_judge, "call_public_llm", lambda *_args, **_kwargs: ("[]", None))
     monkeypatch.setattr(
@@ -1493,6 +1499,52 @@ def test_version_probe_ignores_the_callers_directory_and_environment(
     assert calls[0]["args"][1] == "-P"
     assert calls[0]["cwd"] == python.parent
     assert "GITHUB_TOKEN" not in calls[0]["env"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires a POSIX worker shebang and home directory")
+def test_native_skill_probe_can_import_gym_from_the_workers_user_site(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from skillevaluator.tier3.nemo_gym.backend import _native_skill_error
+    from skillevaluator.tier3.nemo_gym.runner import gym_launch_environment
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    worker_dir = tmp_path / "bin"
+    worker_dir.mkdir()
+    python = worker_dir / "python"
+    python.symlink_to(sys._base_executable)
+    worker = worker_dir / "gym"
+    worker.write_text(f"#!{python}\n", encoding="utf-8")
+    (worker_dir / "nemo_gym.py").write_text("PARENT_DIR = None\n", encoding="utf-8")
+
+    user_site = Path(
+        subprocess.check_output(
+            [str(python), "-E", "-P", "-m", "site", "--user-site"],
+            env=gym_launch_environment({}),
+            text=True,
+        ).strip()
+    )
+    assert user_site.is_relative_to(home)
+    package = user_site / "nemo_gym"
+    helper = package / "agents" / "utils" / "task_skills.py"
+    helper.parent.mkdir(parents=True)
+    helper.touch()
+    (package / "__init__.py").write_text(
+        "from pathlib import Path\nPARENT_DIR = Path(__file__).parent.parent\n", encoding="utf-8"
+    )
+    for agent in ("hermes", "pi"):
+        app = user_site / "responses_api_agents" / f"{agent}_agent" / "app.py"
+        app.parent.mkdir(parents=True)
+        app.write_text(
+            f"class {agent.title()}Agent:\n    def supports_task_skills(self):\n        return True\n",
+            encoding="utf-8",
+        )
+
+    assert _native_skill_error(str(worker), ["hermes", "pi"]) is None
 
 
 def test_stage_for_gym_adds_job_level_judge_env(tmp_path: Path) -> None:
@@ -2552,9 +2604,12 @@ def test_published_turn_diagnostics_mask_configured_credentials(
     assert stdout.splitlines()[::2] == ["start", "end"]
 
 
-def test_malformed_mcp_servers_toml_is_handled_as_on_harbor(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    from skillevaluator.tier3.nemo_gym.backend import MCP_SERVERS_ERROR, nemo_gym_config_errors
+def test_malformed_mcp_servers_toml_is_handled_as_on_harbor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from skillevaluator.tier3.nemo_gym.backend import MCP_SERVERS_ERROR, TASK_MCP_ENV, nemo_gym_config_errors
 
+    monkeypatch.delenv(TASK_MCP_ENV, raising=False)
     skill = tmp_path / "calc"
     (skill / "evals" / "environment").mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: calc\ndescription: Adds numbers.\n---\n# Calc\n")
@@ -2880,6 +2935,72 @@ def test_second_interrupt_during_stop_still_kills_the_gym_group(tmp_path: Path) 
         time.sleep(0.1)
     else:
         pytest.fail("Gym leader survived a second interrupt")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX SIGINT handling")
+def test_two_real_sigints_still_kill_the_gym_group_without_waiting(tmp_path: Path) -> None:
+    """Two real Ctrl-C (SIGINT) signals skip the Gym shutdown grace and force-kill the group."""
+    import signal
+    import subprocess
+    import sys
+    import time
+    from contextlib import suppress
+
+    pid_file = tmp_path / "leader.pid"
+    child_script = (
+        "import os, pathlib, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"tmp = pathlib.Path({str(pid_file) + '.tmp'!r})\n"
+        "tmp.write_text(str(os.getpid()), encoding='utf-8')\n"
+        f"tmp.replace({str(pid_file)!r})\n"
+        "time.sleep(60)\n"
+    )
+    parent_script = (
+        "import os, pathlib, sys\n"
+        "from skillevaluator.tier3.nemo_gym import runner as gym_runner\n"
+        "gym_runner._GYM_SHUTDOWN_GRACE_SECONDS = 15.0\n"
+        f"log_path = pathlib.Path({str(tmp_path / 'gym.log')!r})\n"
+        "try:\n"
+        "    with log_path.open('w') as log:\n"
+        f"        gym_runner._run_gym([sys.executable, '-c', {child_script!r}], cwd=pathlib.Path({str(tmp_path)!r}), env=dict(os.environ), log=log, timeout_s=60)\n"
+        "except KeyboardInterrupt:\n"
+        "    sys.exit(42)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    parent = subprocess.Popen([sys.executable, "-c", parent_script], env=env)
+    try:
+        deadline = time.monotonic() + 10.0
+        while not pid_file.exists() and time.monotonic() < deadline:
+            assert parent.poll() is None, f"parent exited early with {parent.returncode}"
+            time.sleep(0.02)
+        assert pid_file.exists(), "Gym leader did not start"
+        leader = int(pid_file.read_text(encoding="utf-8").strip())
+
+        started = time.monotonic()
+        os.kill(parent.pid, signal.SIGINT)
+        time.sleep(0.5)
+        os.kill(parent.pid, signal.SIGINT)
+        parent.wait(timeout=8)
+        elapsed = time.monotonic() - started
+        assert parent.returncode == 42
+        assert elapsed < 10.0, f"Second SIGINT waited through grace period ({elapsed:.2f}s)"
+
+        for _ in range(50):
+            try:
+                os.kill(leader, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail("Gym leader survived two real SIGINTs")
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            with suppress(subprocess.TimeoutExpired):
+                parent.wait(timeout=2)
+        if pid_file.exists():
+            with suppress(ValueError, ProcessLookupError):
+                os.kill(int(pid_file.read_text(encoding="utf-8").strip()), signal.SIGKILL)
 
 
 def test_eperm_race_while_stopping_is_treated_as_exited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

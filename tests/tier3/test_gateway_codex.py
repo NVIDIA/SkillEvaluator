@@ -354,3 +354,22 @@ def test_codex_progress_replaces_a_file_the_agent_planted(tmp_path):
     records = [json.loads(line) for line in planted.read_text().splitlines()]
     assert [(r["type"], r.get("exit_code")) for r in records] == [("item.completed", 137)]
     assert [p.name for p in tmp_path.iterdir()] == ["codex.partial.jsonl"]
+
+
+def test_codex_progress_uses_a_fresh_temporary_file_for_each_save(tmp_path, monkeypatch):
+    staged = []
+    replace = Path.replace
+
+    def observe_replace(source, destination):
+        staged.append(source)
+        return replace(source, destination)
+
+    monkeypatch.setattr(Path, "replace", observe_replace)
+    for kind in ("turn.started", "turn.completed"):
+        progress = installed_agents._CodexProgress()
+        asyncio.run(progress.feed(json.dumps({"type": kind}) + "\n", "stdout"))
+        progress.save(tmp_path)
+
+    assert len(set(staged)) == 2
+    assert all(path.parent == tmp_path and not path.exists() for path in staged)
+    assert json.loads((tmp_path / "codex.partial.jsonl").read_text())["type"] == "turn.completed"

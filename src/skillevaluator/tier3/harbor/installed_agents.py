@@ -15,8 +15,10 @@ import asyncio
 import contextlib
 import json
 import os
+import tempfile
 from collections import deque
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -30,8 +32,6 @@ from skillevaluator.tier3.harbor import codex_progress
 from skillevaluator.utils.redaction import redact_sensitive_text
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from harbor.agents.installed.base import BaseInstalledAgent
     from harbor.environments.base import BaseEnvironment
     from harbor.models.agent.context import AgentContext
@@ -195,13 +195,14 @@ class _CodexProgress:
     def save(self, logs_dir: Path) -> None:
         if not self.events or self.saved:
             return
-        temporary = logs_dir / f".codex.partial.{os.getpid()}.tmp"
+        temporary: Path | None = None
         try:
             # The agent can write to this directory. Never follow a link in it, and let the
             # host's timeline replace any file the agent left under the final name.
             if logs_dir.is_symlink():
                 return
-            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            fd, name = tempfile.mkstemp(prefix=".codex.partial.", suffix=".tmp", dir=logs_dir)
+            temporary = Path(name)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 for event in self.events:
                     handle.write(json.dumps(event) + "\n")
@@ -209,8 +210,9 @@ class _CodexProgress:
             self.saved = True
         except OSError:
             # Best effort. Preserve the original timeout or cancellation.
-            with contextlib.suppress(OSError):
-                temporary.unlink()
+            if temporary is not None:
+                with contextlib.suppress(OSError):
+                    temporary.unlink()
 
 
 class SkillEvaluatorCodex(Codex):

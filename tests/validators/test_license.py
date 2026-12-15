@@ -61,6 +61,8 @@ You are free to:
 
 You do not have to comply with the license for elements of the material in the
 public domain.
+
+Except where otherwise noted, content on this site is licensed under a Creative Commons Attribution 4.0 International license.
 """
 
 CC0_LEGAL_CODE_TEXT = """Creative Commons Legal Code
@@ -74,6 +76,14 @@ CC0 1.0 Universal
 
  a. No trademark or patent rights held by Affirmer are waived, abandoned,
     surrendered, licensed or otherwise affected by this document.
+"""
+
+CC0_SUMMARY_TEXT = """CC0 1.0 Universal
+
+The person who associated a work with this deed has dedicated the work to the
+public domain.
+
+Except where otherwise noted, content on this site is licensed under a Creative Commons Attribution 4.0 International license.
 """
 
 # =============================================================================
@@ -906,6 +916,7 @@ this software without specific prior written permission.
         ("declared", "text"),
         [
             ("CC0-1.0", CC0_LEGAL_CODE_TEXT),
+            ("CC0-1.0", CC0_SUMMARY_TEXT),
             (
                 "Apache-2.0 AND CC-BY-4.0",
                 APACHE_2_LICENSE_TEXT + CC_4_LEGAL_CODE_TEXT.format(title="Attribution"),
@@ -925,7 +936,15 @@ this software without specific prior written permission.
                 "Licensed under Creative Commons Attribution 4.0 International.\nYou are free to share and adapt it.\n",
             ),
         ],
-        ids=["cc0", "dual-license", "cc-by-mention", "cc0-mention", "cc-by-nc-mention", "cc-by-sentence"],
+        ids=[
+            "cc0-legal-code",
+            "cc0-summary",
+            "dual-license",
+            "cc-by-mention",
+            "cc0-mention",
+            "cc-by-nc-mention",
+            "cc-by-sentence",
+        ],
     )
     def test_license_file_with_creative_commons_text_matches_frontmatter(
         self, tmp_path: Path, declared: str, text: str

@@ -43,6 +43,11 @@ _THE_PREFIX_PATTERN = re.compile(r"^(the-)?")
 _SPDX_EXPRESSION_TOKEN = re.compile(r"[()]|[^\s()]+")
 _SPDX_OPERATORS = frozenset({"AND", "OR", "WITH"})
 _SPDX_VERSION_VARIANT_SUFFIX = re.compile(r"-(?:only|or-later)$")
+# Every page of creativecommons.org ends with this license of the site itself
+_CC_SITE_FOOTER_PATTERN = re.compile(
+    r"content\s+on\s+this\s+site\s+is\s+licensed\s+under\s+a\W+Creative\s+Commons\W+Attribution\s+4\.0\s+International",
+    re.IGNORECASE,
+)
 # Parser states where a license name or "(" comes next, and states where the
 # expression may end or continue with AND, OR or ")".
 _EXPRESSION_OPERAND_STATES = frozenset({"start", "(", "AND", "OR"})
@@ -400,6 +405,7 @@ class LicenseValidator(ValidatorBase):
 
     def _identify_all_licenses_from_content(self, content: str) -> list[dict]:
         """Return every configured license pattern that matches the file text."""
+        content = _CC_SITE_FOOTER_PATTERN.sub("", content)
         content_upper = content.upper()
         matches: list[dict] = []
         for license_id, pattern_config in self.config.get("license_patterns", {}).items():

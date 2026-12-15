@@ -499,9 +499,9 @@ def test_advisory_tier3_verdict_is_not_a_failure(verdict: str, note: str, summar
         result.success_details.clear()
     root = ET.fromstring(JUnitReporter().render_all([result]))
     [case] = _cases(root)
-    # The run completed, so it is not skipped either.
-    assert case.find("failure") is None and case.find("skipped") is None
-    assert (int(root.attrib["failures"]), int(root.attrib["skipped"])) == (0, 0)
+    # The run completed, so it is not an error or skipped either.
+    assert all(case.find(tag) is None for tag in ("failure", "error", "skipped"))
+    assert [int(root.attrib[count]) for count in ("failures", "errors", "skipped")] == [0, 0, 0]
     summary = f"Tier 3 evaluation complete: verdict {verdict.upper()}; best agent demo" if summary_case else ""
     out = case.find("system-out")
     assert out is not None
@@ -557,6 +557,7 @@ def test_advisory_tier3_run_that_did_not_complete_is_skipped(
     [
         # The run scored, as its summary says: the package's own case carries the skip.
         ("pass", None),
+        ("fail", None),
         # The run did not complete either: both skips stay.
         ("incomplete", "run budget left 1 of 4 planned attempts not run"),
         ("inconclusive", "Evaluation completed. Skill never activated"),
@@ -577,7 +578,9 @@ def test_advisory_bundle_run_with_an_incomplete_package(verdict: str, run_reason
     else:
         assert summary is not None
         assert summary.attrib["message"] == run_reason
-    assert f"verdict {verdict.upper()}" in (cases["agent_eval"].findtext("system-out") or "")
+    out = cases["agent_eval"].findtext("system-out") or ""
+    assert f"verdict {verdict.upper()}" in out
+    assert out.startswith("Advisory, does not gate: Tier 3 verdict FAIL\n") is (verdict == "fail")
     assert cases["incomplete/plugin-components"].find("skipped") is not None
     skipped = 1 if run_reason is None else 2
     assert (int(root.attrib["skipped"]), int(root.attrib["failures"]), int(root.attrib["errors"])) == (skipped, 0, 0)

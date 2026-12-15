@@ -833,9 +833,11 @@ def test_result_artifact_reference_rejects_oversize_or_invalid_json(tmp_path: Pa
 @pytest.mark.parametrize(
     ("claude_model", "claude_effort"), [("anthropic/claude-opus-5-5", "medium"), ("anthropic/claude-opus-4-8", None)]
 )
+@pytest.mark.parametrize("codex_effort", ["", "medium"])
 def test_run_config_records_each_agents_pinned_reasoning_effort(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, claude_model: str, claude_effort: str | None
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, claude_model: str, claude_effort: str | None, codex_effort: str
 ) -> None:
+    monkeypatch.setenv("SKILL_EVAL_CODEX_REASONING_EFFORT", codex_effort)
     result, _ = _run_engine(
         monkeypatch,
         tmp_path,
@@ -847,8 +849,14 @@ def test_run_config_records_each_agents_pinned_reasoning_effort(
 
     assert saved["run_config"]["agents"] == run_config["agents"]
     assert {agent: entry.get("reasoning_effort") for agent, entry in run_config["agents"].items()} == {
-        "codex": "high",
+        "codex": codex_effort or "high",
         "claude-code": claude_effort,
         "opencode": None,
     }
     assert all("reasoning_effort" in entry for entry in run_config["agents"].values())
+
+
+def test_invalid_codex_effort_fails_before_launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SKILL_EVAL_CODEX_REASONING_EFFORT", "invalid-private-value")
+    result, _ = _run_engine(monkeypatch, tmp_path, agents=["codex"], agent_models={"codex": "gpt-5.4-mini"})
+    assert result == {"error": ["SKILL_EVAL_CODEX_REASONING_EFFORT must be low, medium, or high"]}

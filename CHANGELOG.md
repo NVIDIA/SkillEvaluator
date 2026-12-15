@@ -6,6 +6,18 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- With `--block-on-agent-eval`, the verdict panel under the compact view names
+  a Tier 3 run that could not start, as without an LLM provider, one that
+  failed before anything was scored or whose results could not be read, and one
+  whose budget denied every attempt: `Changes required: AGENT_EVAL didn't run in
+  Tier 3`, or `Incomplete: AGENT_EVAL didn't run in Tier 3` for the budget,
+  with the `fix` row. They used to read `validation failed` with no `fix` row.
+  When another tier fails too, the headline counts both, such as
+  `Tier 1: 1 failed · Tier 3: 1 failed`. The Tier 3 block now gives the budget
+  limit that stopped the run instead of `Prerequisite unavailable`, also where
+  Tier 3 is advisory, and a long skip reason wraps under its own column. Exit
+  codes and report files do not change.
+
 - `tier3 validate` reports an error for a case that gives both names of a
   field different values: `prompt` and `question`, `expected_output` and
   `ground_truth`, or `assertions` and `expected_behavior`. The agent and the
@@ -34,6 +46,9 @@ Watch the 90-second walkthrough to see how to fix a missing heading in Anthropic
 https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ### Added
+
+- Set `SKILL_EVAL_CODEX_REASONING_EFFORT` to `low`, `medium` or `high` for
+  Harbor Codex runs on GPT-5 and GPT-6. The default remains `high`.
 
 - Add opt-in [task MCP servers](docs/nemo-gym.mdx#task-mcp-servers) for
   generated and native tasks on compatible NeMo Gym workers. Set

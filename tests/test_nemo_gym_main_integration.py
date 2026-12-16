@@ -4,6 +4,7 @@
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from click.testing import CliRunner
@@ -443,6 +444,8 @@ def test_cli_refuses_a_dataset_edited_after_the_early_check(tmp_path: Path, monk
     dataset.unlink()
     (skill / "evals").rmdir()  # no source to copy: the run still says how to add a dataset
     assert "No evals/evals.json found" in _run_fake_gym(skill, tmp_path)["error"][0]
+    (skill / "evals").write_text("not a folder")
+    assert "Evaluator source path must be a directory" in _run_fake_gym(skill, tmp_path)["error"][0]
 
 
 def test_every_arm_runs_the_dataset_the_run_started_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -458,7 +461,10 @@ def test_every_arm_runs_the_dataset_the_run_started_with(tmp_path: Path, monkeyp
         dataset.write_text(dataset.read_text().replace("Add 1+1", "Add 5+5"))
 
     monkeypatch.setattr(gym_runner, "stage_for_gym", stage_then_edit)
+    entry = Mock(wraps=gym_runner.run_nemo_gym_eval)
+    monkeypatch.setattr(gym_runner, "run_nemo_gym_eval", entry)
     result = _run_fake_gym(skill, tmp_path)
+    entry.assert_called_once()  # a wrapper around the entry point sees one evaluation
     assert len(prompts) == 2 and prompts[0] == prompts[1] and "Add 1+1" in prompts[0][0]
     # The identity is taken before the snapshot, so a source that changed since is reported, not published.
     assert result["publication_target"] is None and result["publication_target_conflict"]["run_start"]

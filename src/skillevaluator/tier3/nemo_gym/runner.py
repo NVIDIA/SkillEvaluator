@@ -831,14 +831,65 @@ def run_nemo_gym_eval(
     custom_dockerfile_mode: str | None = None,
     copy_repo: bool = False,
     tolerate_baseline_timeouts: bool | None = None,
-    _evaluator_skill_path: Path | None = None,
-    _publication_target: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run the selected arms on NeMo Gym and return the shared results mapping.
 
     As on Harbor, the run reads ``evals/`` only from its own private snapshot, which ``tier3 evaluate`` checks first.
     """
-    forwarded = dict(locals())
+    options = dict(locals())
+    from skillevaluator.publication_identity import publication_target_from_path
+    from skillevaluator.tier3.harbor.runner import _MISSING_EVALS_DATASET_ERROR
+    from skillevaluator.tier3.workflow import checked_run_snapshot
+
+    # Taken before the snapshot, so an edit made while it is copied shows up as a conflict at the end of the run.
+    publication_target = publication_target_from_path(skill_path)
+    with contextlib.ExitStack() as snapshot_stack:
+        try:
+            if not os.path.lexists(skill_path / "evals"):
+                raise FileNotFoundError(_MISSING_EVALS_DATASET_ERROR)
+            evaluator_skill_path = snapshot_stack.enter_context(checked_run_snapshot(skill_path))
+        except (OSError, ValueError) as exc:
+            reporter = progress_reporter or NullProgressReporter()
+            reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=str(exc)))
+            return {"error": [str(exc)]}
+        return _run_on_snapshot(
+            **options, evaluator_skill_path=evaluator_skill_path, publication_target=publication_target
+        )
+
+
+def _run_on_snapshot(
+    *,
+    skill_path: Path,
+    agents: list[str],
+    skip_baseline: bool,
+    n_attempts: int | None,
+    pass_threshold: float | None,
+    n_concurrent: int | None,
+    model: str | None,
+    agent_models: dict[str, str] | None,
+    skill_workspace_mode: str | None,
+    include_skills: list[Path] | None,
+    grading_mode: str | None,
+    output_dir: Path,
+    env_mode: str,
+    timeout_multiplier: float | None,
+    evaluated_source: dict[str, str] | None,
+    override_cpus: int | None,
+    override_memory_mb: int | None,
+    repo_context_exclude_paths: tuple[Path, ...],
+    progress_reporter: ProgressReporter | None,
+    skip_with_skill: bool,
+    max_cases: int | None,
+    max_agents: int | None,
+    stop_on_pass: bool | None,
+    agent_runtime_preflight: bool | None,
+    custom_dockerfile_mode: str | None,
+    copy_repo: bool,
+    tolerate_baseline_timeouts: bool | None,
+    evaluator_skill_path: Path,
+    publication_target: dict[str, str] | None,
+) -> dict[str, Any]:
+    """Run the arms with ``evals/`` read from ``evaluator_skill_path`` and the rest from ``skill_path``."""
     from skillevaluator.evaluation.tier3_report import render_agent_eval_html_report
     from skillevaluator.provider_config import ProviderConfigurationError, resolve_llm_provider
     from skillevaluator.publication_identity import publication_target_from_path
@@ -884,7 +935,6 @@ def run_nemo_gym_eval(
     )
     from skillevaluator.tier3.results_location import publish_latest_results
     from skillevaluator.tier3.runtime_projection import workspace_only_task_skills
-    from skillevaluator.tier3.workflow import checked_run_snapshot
 
     started_at = time.monotonic()
     reporter = progress_reporter or NullProgressReporter()
@@ -892,19 +942,6 @@ def run_nemo_gym_eval(
     def _config_failure(detail: str) -> dict[str, Any]:
         reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=detail))
         return {"error": [detail]}
-
-    if _evaluator_skill_path is None:
-        if not (skill_path / "evals").is_dir():
-            return _config_failure(_MISSING_EVALS_DATASET_ERROR)
-        # Taken before the snapshot, so an edit made while it is copied shows up as a conflict at the end of the run.
-        forwarded["_publication_target"] = publication_target_from_path(skill_path)
-        with contextlib.ExitStack() as snapshot_stack:
-            try:
-                forwarded["_evaluator_skill_path"] = snapshot_stack.enter_context(checked_run_snapshot(skill_path))
-            except (OSError, ValueError) as exc:
-                return _config_failure(str(exc))
-            return run_nemo_gym_eval(**forwarded)
-    evaluator_skill_path, publication_target = _evaluator_skill_path, _publication_target
 
     gym = nemo_gym_bin()
     if gym is None:

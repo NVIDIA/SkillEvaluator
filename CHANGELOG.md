@@ -14,6 +14,13 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `tier3 validate` warns when nested routing metadata disagrees with the
+  skill or trigger setting used to score a case.
+- Interrupted Docker and Kata Codex trials retain a bounded timeline of
+  progress events in `codex.partial.jsonl` when available. It excludes
+  prompts, commands, model text and tool output.
+- The Tier 3 goal judge distinguishes cases that only require avoiding a
+  skill from cases that also require a task result.
 - With `--block-on-agent-eval`, the verdict panel under the compact view names
   a Tier 3 run that could not start, as without an LLM provider, one that
   failed before anything was scored or whose results could not be read, and one
@@ -25,6 +32,97 @@ All notable changes to SkillEvaluator are documented in this file.
   limit that stopped the run instead of `Prerequisite unavailable`, also where
   Tier 3 is advisory, and a long skip reason wraps under its own column. Exit
   codes and report files do not change.
+- When the NeMo Gym worker check for native task skills fails with `hermes` or
+  `pi`, the error names only the agents it could not verify and why: the
+  worker's Python was not found or cannot import `nemo_gym`, the worker has no
+  task skill staging helper, or the worker does not declare support for that
+  agent. It used to name every selected agent with no cause.
+- `skillevaluator tier3 evaluate --backend nemo-gym` reports both a bad
+  `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
+  in one error, as `skillevaluator tier3` already does, instead of only the
+  first.
+- Context deduplication counts Markdown lines the way its Markdown parser does.
+  A form feed, vertical tab or Unicode line separator inside a line counted as
+  a line break, so every later section was reported one line late and a
+  heading just above a fenced code block could be folded into the section
+  before it. Only spaces and tabs separate heading markers from titles.
+  Preambles and paragraphs now count lone carriage returns, and oversized
+  Markdown sections, shell functions and shell comment blocks use the same
+  line breaks when reporting ranges.
+- Tier 3 routing credits a Read tool read of the expected skill's SKILL.md
+  when the folder name differs only in case, such as `PDF-Tools` for
+  `pdf-tools`, as it already did for shell reads and the Skill tool. It used
+  to report `Agent read wrong skill(s)` with routing 0.0 while activation
+  scored 1.0.
+
+- `tier3 validate` reports an error for a case that gives both names of a
+  field different values: `prompt` and `question`, `expected_output` and
+  `ground_truth`, or `assertions` and `expected_behavior`. The agent and the
+  built-in grader get the legacy name, while other readers, such as a custom
+  grader, may use the agentskills.io name, so such a case passed although the
+  two could disagree. Values are compared as written, as `migrate-dataset`
+  compares them before it refuses such a case: `true` and `1` differ, and so
+  do two different blank values, or assertion lists that differ only in an
+  `n/a` item, although the run reads those the same way. `init-harbor-task`,
+  `tier3 PATH` and `tier3 interact` already refused most such cases in an
+  agentskills.io dataset. The same check runs in the Tier 3 step of
+  `validate PATH`, in CI's strict dataset preflight, in `tier3 PATH`,
+  `tier3 interact` and `tier3 accept-traces`, so these now stop on such a
+  case: `validate PATH` no longer starts the Tier 3 run, the CI Tier 3 row
+  becomes `incomplete`, and `accept-traces` exits 1. A repository with such a
+  case committed sees this after upgrading. Keep one of the two keys; the run
+  has been using the legacy one, so keeping it leaves results as they were.
+- The Tier 1 license check identifies the Creative Commons Attribution 4.0
+  licenses from a license file, by their legal code or their summary. Before, it
+  usually read their legal code as `CC0-1.0`, so a skill with a blocked
+  license such as CC BY-NC 4.0 passed, and a skill that declared `CC-BY-4.0`
+  and shipped its text failed. Skills that ship a NonCommercial or NoDerivatives
+  text now fail, and CC BY-SA 4.0 is reported for manual review. The CC0 legal
+  code is now recognized too. Only the 4.0 texts are identified: an older
+  NonCommercial, NoDerivatives or ShareAlike text that mentions the public
+  domain could pass as `CC0-1.0`, and is now reported as a license file that
+  could not be identified.
+
+- A license file that has the text of another license and only mentions CC0,
+  such as an MIT file with `Icons: CC0 1.0 Universal (public domain).`, is no
+  longer read as `CC0-1.0` too. It used to fail the Tier 1 license check with
+  `License 'MIT' conflicts with LICENSE license 'CC0-1.0'`. A short CC0 notice
+  on its own is still identified, and so is the CC0 legal code or summary next
+  to another license.
+
+- `create-eval-dataset` keeps a wrapped `EVAL.md` list item whole in template
+  generation: a line indented deeper than the line that began a hint continues
+  it, so a long question is no longer cut off as the test prompt, and its second
+  half no longer becomes a prompt of its own in `--full` mode. HTML comments in
+  `EVAL.md` are skipped instead of read as questions or behaviors.
+
+- `tier3 evaluate PATH` now applies the dataset checks of `skillevaluator
+  tier3 PATH` before it generates any task, and stops with the error instead
+  of running the dataset. It checks a private snapshot before any prompt. On
+  the Harbor backend, the runner checks its own snapshot again before it
+  builds tasks, so an edit made in between is caught; `--backend nemo-gym`
+  gets only the first check. The source checked is the one the run selects:
+  the dataset, including `evals/dataset.json` and `evals/dataset.jsonl`, or a
+  native `evals/harbor/` task. The whole dataset is checked, also when
+  `--case`, `--max-cases` or `--rerun-failed` runs part of it.
+
+  These datasets ran before and now stop the command: a blank `prompt`,
+  different `prompt` and `question` text, `assertions` that are not a list, an
+  `expected_skill` that is only whitespace or an empty value such as `0` or
+  `[]`, no `expected_output`, and an `expected_output` that differs from
+  `ground_truth`. Other `expected_skill` values that are not text already
+  stopped the run, and now do so earlier with a clearer message. `tier3
+  validate` passes some of these, so a passing `tier3 validate` no longer
+  means the run starts. An `expected_output` that is a string, a number, a
+  boolean or `null` still runs, as `tier3 validate` allows; a blank or `null`
+  one leaves goal accuracy unavailable.
+
+  A native task now has to pass `tier3 validate --harbor-contract`, except
+  that a missing `evals/harbor/dataset.toml` is still written for you. So a
+  directory under `evals/harbor/` without a `task.toml`, a `dataset.toml` that
+  does not parse, and a `tests/grader.py` that does not compile now stop the
+  command. A dataset beside a native task is not checked.
+  [Command reference](docs/cli-reference.mdx#tier3-evaluate)
 
 ## 1.5.0 - 2026-12-15
 
@@ -467,7 +565,7 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   budget left planned attempts not run, or the skill never activated) as a
   skipped test case with the reason, as it does an advisory scanner that did
   not complete, instead of as a passing test case. `skipped` on the
-  `AGENT_EVAL` suite and on `testsuites` goes from 0 to 1 for such a run, and
+  `AGENT_EVAL` suite and on `testsuites` goes up by one for such a run, and
   `tests` stays the same. Where Tier 3 blocks, the run still fails the gate
   as before. Exit codes do not change.
 - The JUnit report notes an advisory Tier 3 run with verdict FAIL as it does

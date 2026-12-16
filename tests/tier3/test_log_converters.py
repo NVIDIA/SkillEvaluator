@@ -18,6 +18,7 @@ from skillevaluator.tier3.eval_core.atif_helpers import (
 from skillevaluator.tier3.eval_core.checks import check_activation, check_error_recovery, check_security
 from skillevaluator.tier3.eval_core.log_converters import (
     load_trajectory_with_fallback,
+    load_unfinished_opencode_turn,
     synthetic_trajectory_from_antigravity_jsonl,
     synthetic_trajectory_from_claude_stream_jsonl,
     synthetic_trajectory_from_codex_txt,
@@ -342,6 +343,64 @@ def test_codex_command_execution_preserves_failed_terminal_evidence():
     obs = tcs[0]["observation"]
     assert "status=failed" in obs
     assert "exit_code=1" in obs
+
+
+def test_codex_command_execution_records_exit_code_as_tool_error_flag():
+    log = (
+        '{"type":"item.completed","item":{"type":"command_execution","id":"cmd-1",'
+        '"command":"cat SKILL.md","exit_code":1,"status":"failed","aggregated_output":"no such file"}}\n'
+        '{"type":"item.completed","item":{"type":"command_execution","id":"cmd-2",'
+        '"command":"cat SKILL.md","exit_code":0,"status":"completed","aggregated_output":"ok"}}\n'
+    )
+    traj = synthetic_trajectory_from_codex_txt(log)
+    assert traj is not None
+    tcs = extract_tool_calls_as_dicts(traj)
+    assert [tc.get("is_error") for tc in tcs] == [True, False]
+
+
+def test_unfinished_opencode_turn_preserves_only_its_completed_results(tmp_path):
+    log = tmp_path / "opencode.txt"
+    closed = (
+        '{"type":"step_start"}\n'
+        '{"type":"tool_use","part":{"tool":"bash","callID":"earlier",'
+        '"state":{"status":"completed","input":{"command":"pwd"},"metadata":{"exit":0}}}}\n'
+        '{"type":"step_finish"}\n'
+    )
+    tail = (
+        '{"type":"step_start"}\n'
+        '{"type":"tool_use","part":{"tool":"bash","callID":"read",'
+        '"state":{"status":"completed","input":{"command":"cat SKILL.md"},"metadata":{"exit":0}}}}\n'
+    )
+    log.write_text(closed + tail, encoding="utf-8")
+
+    recovered, complete = load_unfinished_opencode_turn(tmp_path)
+
+    assert recovered is not None
+    assert not complete
+    calls = extract_tool_calls_as_dicts(recovered)
+    assert [call["action_input"]["command"] for call in calls] == ["cat SKILL.md"]
+    assert calls[0]["is_error"] is False
+    log.write_text(closed + tail + '{"type":"step_finish"}\n', encoding="utf-8")
+    assert load_unfinished_opencode_turn(tmp_path) == (None, True)
+
+
+def test_closed_opencode_turn_ignores_only_permission_notices(tmp_path):
+    log = tmp_path / "opencode.txt"
+    start = '{"type":"step_start"}\n'
+    finish = '{"type":"step_finish"}\n'
+    notice = "\x1b[1;33m! \x1b[0mpermission requested: bash (git status); auto-rejecting\n"
+
+    log.write_text(start + notice + finish, encoding="utf-8")
+    assert load_unfinished_opencode_turn(tmp_path) == (None, True)
+
+    log.write_text(start + notice + finish + '{"type":"step_start"\n', encoding="utf-8")
+    assert load_unfinished_opencode_turn(tmp_path) == (None, False)
+
+    log.write_text(start + notice + finish + '{"type":"error","error":{"name":"APIError"}}\n', encoding="utf-8")
+    assert load_unfinished_opencode_turn(tmp_path) == (None, False)
+
+    log.write_text(start + notice, encoding="utf-8")
+    assert load_unfinished_opencode_turn(tmp_path) == (None, False)
 
 
 def test_codex_file_change_preserves_status_and_error():

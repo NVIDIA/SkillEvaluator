@@ -146,6 +146,18 @@ def test_gym_task_skills_require_an_explicit_opt_in(monkeypatch: pytest.MonkeyPa
     assert any("SKILL_EVAL_NEMO_GYM_TIMEOUT_S" in error for error in errors)
 
 
+def test_direct_gym_run_reports_each_bad_setting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # `tier3 evaluate` reaches the runner without the preflight that `tier3` runs first.
+    skill, env_log = _fake_gym_skill(tmp_path, monkeypatch)
+    monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_TIMEOUT_S", "abc")
+    monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", "yes")
+    result = _run_fake_gym(skill, tmp_path)
+    (error,) = result["error"]
+    assert "SKILL_EVAL_NEMO_GYM_TIMEOUT_S" in error
+    assert "SKILL_EVAL_NEMO_GYM_TASK_SKILLS must be 0 or 1" in error
+    assert not env_log.exists()
+
+
 @pytest.mark.usefixtures("keep_staged_tasks")
 def test_gym_default_run_keeps_agent_skill_copies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import tomllib
@@ -341,6 +353,44 @@ def test_gym_rejects_incompatible_worker_before_any_agent_starts(tmp_path, monke
     result = _run_fake_gym(skill, tmp_path, agents=agents)
     assert "SKILL_EVAL_NEMO_GYM_BIN" in result["error"][0] and "#6351" in result["error"][0]
     assert not log.exists() and not (tmp_path / "results").exists()
+
+
+@pytest.mark.parametrize(
+    ("broken", "named", "cause"),
+    [
+        ("pi", "pi", "does not declare support for that agent"),
+        ("hermes", "hermes", "does not declare support for that agent"),
+        ("both", "hermes, pi", "does not declare support for those agents"),
+        ("pi-app", "pi", "does not declare support for that agent"),
+        ("helper", "hermes, pi", "has no task skill staging helper"),
+        ("gym", "hermes, pi", "cannot import nemo_gym"),
+        ("interpreter", "hermes, pi", "no Python interpreter was found"),
+    ],
+)
+def test_native_skill_error_names_the_unsupported_agents_and_the_cause(
+    monkeypatch, gym_worker, broken: str, named: str, cause: str
+) -> None:
+    from skillevaluator.tier3.nemo_gym import backend
+
+    if broken == "helper":
+        (gym_worker / "nemo_gym/agents/utils/task_skills.py").unlink()
+    elif broken == "gym":
+        (gym_worker / "nemo_gym/__init__.py").write_text("raise ImportError('broken install')\n", encoding="utf-8")
+    elif broken == "interpreter":
+        monkeypatch.setattr(backend, "_gym_interpreters", lambda _: [])
+    elif broken == "pi-app":
+        (gym_worker / "responses_api_agents/pi_agent/app.py").unlink()
+    else:
+        for agent in ("hermes", "pi") if broken == "both" else (broken,):
+            (gym_worker / "responses_api_agents" / f"{agent}_agent" / "app.py").write_text(
+                f"class {agent.title()}Agent:\n    def supports_task_skills(self):\n        return False\n",
+                encoding="utf-8",
+            )
+    error = backend._native_skill_error("gym", ["codex", "hermes", "pi"])
+    assert error is not None
+    assert error.startswith(f"Cannot verify native task skills for {named}: ")
+    assert cause in error
+    assert "SKILL_EVAL_NEMO_GYM_BIN" in error and "#6351" in error
 
 
 @pytest.mark.usefixtures("keep_staged_tasks", "gym_worker")

@@ -415,7 +415,7 @@ def synthetic_trajectory_from_cline_cli(text: str) -> dict[str, Any] | None:
     }
 
 
-OPENCODE_FILE_TOOLS = frozenset({"read", "read_file", "edit", "write", "multiedit", "apply_patch"})
+OPENCODE_STATUS_TOOLS = frozenset({"read", "read_file", "edit", "write", "multiedit", "apply_patch", "skill"})
 
 
 def _normalize_opencode_tool(tool_name: str, raw_input: Any) -> tuple[str, dict[str, Any]]:
@@ -581,11 +581,15 @@ def synthetic_trajectory_from_opencode_json(text: str) -> dict[str, Any] | None:
             "observation": {"results": []},
         }
         observation_text = _opencode_tool_observation(state)
-        file_outcome = status in {"completed", "error"} and tool_name.lower() in OPENCODE_FILE_TOOLS
-        if observation_text or file_outcome:
+        tool_outcome = status in {"completed", "error"} and tool_name.lower() in OPENCODE_STATUS_TOOLS
+        metadata = state.get("metadata")
+        exit_code = metadata.get("exit") if isinstance(metadata, dict) else None
+        if observation_text or tool_outcome:
             result = {"source_call_id": call_id, "content": observation_text}
-            if file_outcome:
+            if tool_outcome:
                 result["extra"] = {"tool_result_is_error": status == "error"}
+            elif function_name == "bash" and type(exit_code) is int:
+                result["extra"] = {"tool_result_is_error": exit_code != 0}
             step["observation"]["results"].append(result)
         steps.append(step)
 
@@ -903,12 +907,11 @@ def synthetic_trajectory_from_codex_json(text: str) -> dict[str, Any] | None:
                 "observation": {"results": []},
             }
             if evidence:
-                step["observation"]["results"].append(
-                    {
-                        "source_call_id": call_id,
-                        "content": evidence,
-                    }
-                )
+                result = {"source_call_id": call_id, "content": evidence}
+                exit_code = item.get("exit_code")
+                if type(exit_code) is int:
+                    result["extra"] = {"tool_result_is_error": exit_code != 0}
+                step["observation"]["results"].append(result)
             steps.append(step)
             continue
 
@@ -1726,6 +1729,47 @@ def synthetic_trajectory_from_antigravity_jsonl(text: str) -> dict[str, Any] | N
         "schema_version": "ATIF-v1.2-synthetic-antigravity-log",
         "final_metrics": {},
     }
+
+
+def load_unfinished_opencode_turn(logs_dir: Path) -> tuple[dict[str, Any] | None, bool]:
+    """Recover tool results outside native ATIF and establish whether the log ends in a closed turn."""
+    events: list[str] | None = None
+    closed_turn = False
+    valid_log = True
+    try:
+        path = logs_dir / "opencode.txt"
+        if path.is_symlink():
+            return None, False
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                try:
+                    event = json.loads(line)
+                except (json.JSONDecodeError, RecursionError):
+                    # The OpenCode launcher captures stderr alongside JSON events.
+                    notice = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+                    if not (notice.startswith("! permission requested: ") and notice.endswith("); auto-rejecting")):
+                        valid_log = False
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                kind = event.get("type")
+                if kind == "error":
+                    valid_log = False
+                elif kind == "step_start":
+                    events = []
+                elif kind == "step_finish":
+                    closed_turn = events is not None
+                    events = None
+                elif kind == "tool_use" and events is not None:
+                    events.append(line)
+    except OSError:
+        return None, False
+
+    if events is not None:
+        return synthetic_trajectory_from_opencode_json("".join(events)), False
+    return None, valid_log and closed_turn
 
 
 def load_trajectory_with_fallback(

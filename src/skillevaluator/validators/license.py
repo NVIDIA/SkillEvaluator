@@ -43,6 +43,14 @@ _THE_PREFIX_PATTERN = re.compile(r"^(the-)?")
 _SPDX_EXPRESSION_TOKEN = re.compile(r"[()]|[^\s()]+")
 _SPDX_OPERATORS = frozenset({"AND", "OR", "WITH"})
 _SPDX_VERSION_VARIANT_SUFFIX = re.compile(r"-(?:only|or-later)$")
+# Every page of creativecommons.org ends with this license of the site itself.
+# Markdown links and emphasis (* or _) may sit between the words.
+_CC_SITE_FOOTER_PATTERN = re.compile(
+    r"(?<![a-z])content on this site is licensed under a Creative Commons Attribution 4\.0 International(?![a-z])".replace(
+        " ", r"[\W_]+"
+    ),
+    re.IGNORECASE,
+)
 # Parser states where a license name or "(" comes next, and states where the
 # expression may end or continue with AND, OR or ")".
 _EXPRESSION_OPERAND_STATES = frozenset({"start", "(", "AND", "OR"})
@@ -399,7 +407,12 @@ class LicenseValidator(ValidatorBase):
         return _LicenseFileScan(detections, unrecognized)
 
     def _identify_all_licenses_from_content(self, content: str) -> list[dict]:
-        """Return every configured license pattern that matches the file text."""
+        """Return every configured license pattern that matches the file text.
+
+        ``required_beside_others`` patterns apply only when another license matches
+        too, where a short notice names the license of some of the files.
+        """
+        content = _CC_SITE_FOOTER_PATTERN.sub("", content)
         content_upper = content.upper()
         matches: list[dict] = []
         for license_id, pattern_config in self.config.get("license_patterns", {}).items():
@@ -415,6 +428,15 @@ class LicenseValidator(ValidatorBase):
                     "confidence": pattern_config.get("confidence", "medium"),
                 }
             )
+        if len(matches) > 1:
+            patterns = self.config["license_patterns"]
+            matches = [
+                match
+                for match in matches
+                if self._all_patterns_match(
+                    patterns[match["license_id"]].get("required_beside_others", []), content, content_upper
+                )
+            ]
         return matches
 
     def _identify_license_from_content(self, content: str) -> dict | None:

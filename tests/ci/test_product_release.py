@@ -817,15 +817,46 @@ def test_publication_rechecks_both_images_and_rejects_a_stale_manifest(release, 
     monkeypatch.setattr(github_release.release_image, "resolve_digest", lambda *_: IMAGE)
     checked = []
     monkeypatch.setattr(stable_channel.release_image, "verify_public_digest", lambda *pair: checked.append(pair))
-    github_release.verify_public_image(manifest)
+    manifest_sha = digest((assets / "artifact-manifest.json").read_bytes())
+    github_release.verify_public_image(manifest, manifest_sha)
     assert checked == [(manifest[f"tier{tier}_image"], candidate) for tier in (2, 3)]
     for key in ("tier2_image", "tier3_image", "image_source_commit"):
         with pytest.raises(ValueError, match="Rebuild all three"):
-            github_release.verify_public_image({**manifest, key: "f" * 40})
+            github_release.verify_public_image({**manifest, key: "f" * 40}, manifest_sha)
+    inherited = {key: value for key, value in manifest.items() if not key.startswith("tier")}
     with pytest.raises(ValueError, match="Rebuild all three"):
-        github_release.verify_public_image(
-            {key: value for key, value in manifest.items() if not key.startswith("tier")}
-        )
+        github_release.verify_public_image(inherited, manifest_sha)
+
+
+@pytest.mark.parametrize("release", [True], indirect=True)
+def test_only_the_exact_historical_manifest_can_use_inherited_pins(release, monkeypatch):
+    repo, source, dist, assets, candidate = release
+    result = release_command(repo, source, "assemble", "--dist", dist, "--output", assets)
+    assert result.returncode == 0, result.stderr
+    path = assets / "artifact-manifest.json"
+    manifest = json.loads(path.read_bytes())
+    images = [manifest.pop(f"tier{tier}_image") for tier in (2, 3)]
+    checksums = assets / "SHA256SUMS.txt"
+
+    def rewrite_manifest(contents):
+        previous = digest(path.read_bytes())
+        path.write_bytes(contents)
+        updated = digest(contents)
+        checksums.write_text(checksums.read_text().replace(previous, updated))
+        return updated
+
+    original = rewrite_manifest(json.dumps(manifest).encode())
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(github_release, "INHERITED_PINS_MANIFEST_SHA256", original)
+    monkeypatch.setattr(github_release, "release_notes", lambda *_: None)
+    monkeypatch.setattr(github_release.release_image, "resolve_digest", lambda *_: IMAGE)
+    checked = []
+    monkeypatch.setattr(stable_channel.release_image, "verify_public_digest", lambda *pair: checked.append(pair))
+    github_release.verify_release_metadata(VERSION, source, assets)
+    assert checked == [(image, candidate) for image in images]
+    rewrite_manifest(path.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="Rebuild all three"):
+        github_release.verify_release_metadata(VERSION, source, assets)
 
 
 @pytest.mark.parametrize("release", [True], indirect=True)

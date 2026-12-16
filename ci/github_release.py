@@ -32,6 +32,9 @@ API_ROOT = f"repos/{REPOSITORY}"
 GITHUB = f"https://github.com/{REPOSITORY}"
 GITHUB_RAW = f"https://raw.githubusercontent.com/{REPOSITORY}"
 RUN_ATTEMPT = r"([1-9][0-9]*)-([1-9][0-9]*)"
+# v1.5.0 is the only immutable release with Stable pins that predate three-image manifests.
+# Match the published file exactly. Missing image fields alone must never enable this path.
+INHERITED_PINS_MANIFEST_SHA256 = "a335947d585f40453a756c65d25d4e95c201da1c7aa4eae9fd241be604f3aa84"
 SAME_RUN_PHASES = {"Validate and publish", "Full release"}
 STAGING_MARKER = re.compile(rf"<!-- skillevaluator-stage: {RUN_ATTEMPT} -->")
 PENDING = "**Package publication:** Pending PyPI and NVIDIA DevZone verification."
@@ -386,7 +389,7 @@ def acquire_publication(
     return True
 
 
-def verify_public_image(manifest: dict) -> None:
+def verify_public_image(manifest: dict, manifest_sha256: str) -> None:
     image = manifest["image"]
     published = release_image.resolve_digest(image.partition("@")[0], manifest["image_source_commit"])
     if published != image:
@@ -395,14 +398,15 @@ def verify_public_image(manifest: dict) -> None:
     if product_release.has_all_tier_pins(source):
         # Split validation and publication runs must enforce the same contract as a full release.
         pins = stable_channel.parse_all_tier_pins(product_release.source_file(source, stable_channel.ALL_TIER_PINS))
-        stable_channel.check_release_images(manifest, pins)
+        if manifest_sha256 != INHERITED_PINS_MANIFEST_SHA256:
+            stable_channel.check_release_images(manifest, pins)
         stable_channel.verify_all_tier_images(pins)
 
 
 def verify_local(version: str, source_sha: str, assets: Path) -> dict:
-    product_release.verify_assets(version, source_sha, assets)
+    manifest_sha256 = product_release.verify_assets(version, source_sha, assets)
     manifest = json.loads((assets / product_release.MANIFEST).read_text(encoding="utf-8"))
-    verify_public_image(manifest)
+    verify_public_image(manifest, manifest_sha256)
     return {asset["filename"]: asset for asset in manifest["artifacts"]}
 
 
@@ -481,11 +485,11 @@ def release_notes(version: str, source_sha: str, assets: Path) -> str:
 
 
 def verify_release_metadata(version: str, source_sha: str, assets: Path) -> None:
-    manifest, _ = product_release.checked_manifest(version, assets)
+    manifest, manifest_sha256 = product_release.checked_manifest(version, assets)
     if manifest.get("source_commit") != source_sha:
         raise ValueError("The artifact manifest does not match the reviewed source commit.")
     release_notes(version, source_sha, assets)
-    verify_public_image(manifest)
+    verify_public_image(manifest, manifest_sha256)
 
 
 def empty_upload(asset: dict) -> bool:

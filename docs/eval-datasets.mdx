@@ -172,9 +172,9 @@ Put `expected_skill` and `should_trigger` directly on each case. In the
 agentskills.io format, omitting `expected_skill` defaults it to `skill_name`.
 A nested setting such as `"metadata": {"expected_skill": null}` leaves that
 default in place. An explicit `should_trigger` overrides `expected_skill`.
-`tier3 validate` warns when a field one level inside a metadata object
-disagrees with the effective route. Use `--strict` to fail validation on
-warnings.
+`tier3 validate` warns when moving routing fields from one level inside a
+metadata object onto the case would change the effective route. Use
+`--strict` to fail validation on warnings.
 
 `expected_skill` must be a skill name or `null` (use `null` for a negative case,
 not `false`), and `assertions` (legacy `expected_behavior`) must be a list of

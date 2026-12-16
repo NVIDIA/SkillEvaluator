@@ -1154,7 +1154,13 @@ def _nested_routing_conflict(entry: dict[str, Any]) -> bool:
             continue
         if "expected_skill" not in value and "should_trigger" not in value:
             continue
-        nested_trigger = resolve_should_trigger(value)
+        # Compare the effective route after moving the nested fields onto the case.
+        nested_routing = {
+            name: value[name] if name in value else entry[name]
+            for name in ("expected_skill", "should_trigger")
+            if name in value or name in entry
+        }
+        nested_trigger = resolve_should_trigger(nested_routing)
         if nested_trigger != trigger:
             return True
         if trigger and "expected_skill" in value:

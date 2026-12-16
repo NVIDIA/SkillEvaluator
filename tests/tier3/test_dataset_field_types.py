@@ -248,3 +248,56 @@ def test_tier3_validate_cli_exits_nonzero_for_a_malformed_case(tmp_path: Path) -
     assert [(item["path"], item["status"]) for item in payload if item["status"] == "error"] == [
         ("entry case-1", "error")
     ]
+
+
+@SHAPES
+@pytest.mark.parametrize(
+    ("fields", "warns"),
+    [
+        ({"extra": {"expected_skill": None}}, True),
+        ({"expected_skill": None, "extra": {"expected_skill": _LEAKED}}, True),
+        ({"expected_skill": "summarizer", "extra": {"expected_skill": "other"}}, True),
+        ({"should_trigger": True, "extra": {"should_trigger": False}}, True),
+        ({"expected_skill": "summarizer", "extra": {"expected_skill": "summarizer"}}, False),
+        ({"expected_skill": "summarizer", "extra": {"expected_skill": "  SUMMARIZER  "}}, False),
+        (
+            {"should_trigger": True, "expected_skill": None, "extra": {"should_trigger": True, "expected_skill": ""}},
+            False,
+        ),
+        ({"expected_skill": None, "extra": {"should_trigger": False}}, False),
+        ({"expected_skill": "summarizer", "should_trigger": False, "extra": {"expected_skill": "summarizer"}}, False),
+        ({"expected_skill": "summarizer", "should_trigger": False, "extra": {"should_trigger": True}}, True),
+        ({"extra": {"details": {"expected_skill": None}}}, False),
+        ({"expected_output": {"expected_skill": None}, "ground_truth": {"expected_skill": None}}, False),
+    ],
+)
+def test_nested_routing_warning_compares_the_effective_route(tmp_path, shape, fields, warns):
+    skill = _write_skill(tmp_path, shape, **fields)
+    warnings = [r for r in validate_skillevaluators(skill) if "Nested routing" in r.message]
+    assert [(r.status, r.path) for r in warnings] == ([("warning", "entry case-1")] if warns else [])
+    assert all(_LEAKED not in r.message for r in warnings)
+
+
+def test_nested_routing_is_advisory_and_preserves_the_default(tmp_path):
+    skill = _write_skill(
+        tmp_path, "agentskills", should_trigger=True, extra={"expected_skill": None, "should_trigger": False}
+    )
+    for flags, exit_code in [([], 0), (["--strict"], 1)]:
+        result = CliRunner().invoke(cli, ["tier3", "validate", str(skill), "--json", *flags])
+        assert result.exit_code == exit_code, result.output
+        assert result.output.count("Nested routing") == 1
+        assert "An explicit should_trigger overrides expected_skill" in result.output
+        assert "Use should_trigger: false, or omit should_trigger and set expected_skill: null" in result.output
+
+
+def test_strict_validation_accepts_redundant_skill_on_negative_case(tmp_path):
+    skill = _write_skill(
+        tmp_path,
+        "agentskills",
+        expected_skill="summarizer",
+        should_trigger=False,
+        extra={"expected_skill": "summarizer"},
+    )
+    result = CliRunner().invoke(cli, ["tier3", "validate", str(skill), "--json", "--strict"])
+    assert result.exit_code == 0, result.output
+    assert "Nested routing" not in result.output

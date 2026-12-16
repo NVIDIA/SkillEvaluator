@@ -450,7 +450,9 @@ class TestPiiGroupingByValue:
             ("a.csv", "name,phone\nJane,+14155550123\n", {"+14155550123": 2}),
             ("a.csv", "name,phone\nJane,+44.2079460958\n", {"+44.2079460958": 2}),
             ("a.txt", "downloads +49.53% (+10-32%), U+2014, +1700 tokens, -mmin +1440, +0530\n", {}),
-            ("a.txt", "+33 6 12 34 56 78\n", {"+33 6 12 34": 1}),
+            # Only the digits of the match count, not those of a value after it.
+            ("a.txt", "Release delta +1700 (100% increase), U+2014 (8212 decimal)\n", {}),
+            ("a.txt", "Fax +683 4002 (100% free)\n+33 6 12 34 56 78\n", {"+683 4002": 1, "+33 6 12 34": 2}),
             ("a.txt", "up +1700 tokens, call +1 (415) 555-2671\n", {"+1 (415) 555-2671": 1}),
             # A row is judged only when its columns are certain: width, header position and spanning records.
             ("a.csv", f"id,timestamp\n1,{_TS},x\n", {_TS: 2}),

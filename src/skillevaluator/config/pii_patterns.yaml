@@ -12,6 +12,7 @@
 # - description (optional): human-readable description
 # - suggestion (optional): how to fix the issue
 # - exceptions (optional): per-pattern exception list
+# - min_digits (optional): drop a match with fewer digits than this
 
 # Personal file paths. Proton's fixed per-game profile pfx/drive_c/users/steamuser/
 # names no person and is skipped in code (SecurityValidator._is_proton_virtual_profile).
@@ -101,7 +102,8 @@ phone_numbers:
   # (+49.53%), signed numbers (+3477), time offsets or code points (U+2014).
   # A candidate that starts inside a scientific-notation value, such as the
   # "+10" exponent of "1.000000e+10", is discarded in security.py.
-  - pattern: '\+(?=(?:\)?[\s.-]?\(?\d){7})[1-9]\d{0,2}[\s.-]?\(?\d{1,4}\)?[\s.-]?\d{1,4}[\s.-]?\d{1,9}'
+  - pattern: '\+[1-9]\d{0,2}[\s.-]?\(?\d{1,4}\)?[\s.-]?\d{1,4}[\s.-]?\d{1,9}'
+    min_digits: 7
     severity: medium
     description: International phone number
     suggestion: "Remove phone number or use placeholder like +1-555-555-5555"

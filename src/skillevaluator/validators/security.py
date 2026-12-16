@@ -7680,6 +7680,7 @@ class SecurityValidator(ValidatorBase):
         ownership_spans = ownership_spans or {}
         comment_lines = comment_lines if comment_lines is not None else _comment_line_numbers(file_path, lines)
         line_exceptions = exceptions
+        min_digits = pattern_def.get("min_digits", 0)
         excepted_card_digits: frozenset[str] = frozenset()
         if category == "credit_cards":
             # Known test card numbers are compared with each candidate, in any
@@ -7703,6 +7704,8 @@ class SecurityValidator(ValidatorBase):
             matches = list(regex.finditer(scan_line))
             if matches and columns is not None and category in ("credit_cards", "phone_numbers"):
                 matches = columns.cell_matches(regex, line_num, line, matches)
+            if min_digits:
+                matches = [match for match in matches if sum(map(str.isdecimal, match.group())) >= min_digits]
             if excepted_card_digits:
                 matches = [
                     match for match in matches if re.sub(r"[\s-]", "", match.group()) not in excepted_card_digits

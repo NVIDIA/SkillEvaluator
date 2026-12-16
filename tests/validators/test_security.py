@@ -6310,6 +6310,128 @@ print(json.dumps({
             ("Enrichment finding", "llm"),
         ]
 
+    @staticmethod
+    def _static_pe3_issue() -> dict:
+        return {
+            "id": "PE3",
+            "category": "Privilege Escalation",
+            "pattern": "Credential Access",
+            "severity": "HIGH",
+            "confidence": 0.85,
+            "finding": "cat ~/.ssh/id_rsa",
+            "location": {"file": "SKILL.md", "start_line": 4},
+        }
+
+    @pytest.mark.parametrize(
+        ("outcome", "review_confidence"),
+        [("confirmed", 0.94), ("disagreed", 0.96), ("low-confidence", 0.42)],
+    )
+    def test_llm_stage_preserves_llm_review_verdict_on_static_finding(
+        self, sample_skill_dir: Path, monkeypatch, outcome: str, review_confidence: float
+    ) -> None:
+        """Deduplication copies SkillSpector's LLM review verdict onto the static finding."""
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "openai")
+        monkeypatch.setenv("OPENAI_API_KEY", "provider-test-key")
+        static_issue = self._static_pe3_issue()
+        enriched_issue = {
+            **static_issue,
+            "confidence": max(0.85, review_confidence) if outcome == "confirmed" else 0.85,
+            "evidence": {"llm_review_outcome": outcome, "llm_review_confidence": review_confidence},
+        }
+        static = _skillspector_json_report([static_issue])
+        static["risk_assessment"] = {"score": 80, "severity": "HIGH", "recommendation": "DO_NOT_INSTALL"}
+        enriched = _skillspector_json_report([enriched_issue], llm_requested=True, llm_available=True)
+        enriched["risk_assessment"] = static["risk_assessment"]
+
+        result = self._scan_with_skillspector_reports(sample_skill_dir, [static, enriched], use_llm=True)
+
+        assert not result.is_incomplete and not result.passed and len(result.findings) == 1
+        meta = result.findings[0].metadata
+        assert (result.findings[0].severity, meta["skillspector_stage"], meta["skillspector_confidence"]) == (
+            Severity.HIGH, "static", 0.85,
+        )
+        assert (meta["llm_review_outcome"], meta["llm_review_confidence"]) == (outcome, review_confidence)
+        row = json.loads(JSONReporter(include_timestamp=False).render_all([result]))["results"][0]
+        assert len(row["findings"]) == 1
+        assert row["findings"][0]["metadata"]["llm_review_outcome"] == outcome
+        assert row["findings"][0]["metadata"]["llm_review_confidence"] == review_confidence
+
+    @pytest.mark.parametrize(
+        ("llm_issue_patch", "expected_outcome", "expected_confidence"),
+        [
+            ({}, None, None),
+            ({"evidence": {}}, None, None),
+            ({"evidence": {"llm_review_outcome": "missing"}}, "missing", None),
+            ({"evidence": {"llm_review_confidence": 0.0}}, None, 0.0),
+            ({"llm_review_outcome": "disagreed", "llm_review_confidence": 0.91}, "disagreed", 0.91),
+            ({"evidence": {"llm_review_outcome": "bad\noutcome", "llm_review_confidence": True}}, None, None),
+            ({"evidence": {"llm_review_outcome": "", "llm_review_confidence": 1.5}}, None, None),
+        ],
+    )
+    def test_llm_stage_handles_missing_or_partial_llm_review_fields(
+        self,
+        sample_skill_dir: Path,
+        monkeypatch,
+        llm_issue_patch: dict,
+        expected_outcome: str | None,
+        expected_confidence: float | None,
+    ) -> None:
+        """Missing, partial, or invalid LLM review fields never pollute static finding metadata."""
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "openai")
+        monkeypatch.setenv("OPENAI_API_KEY", "provider-test-key")
+        static_issue = self._static_pe3_issue()
+        static = _skillspector_json_report([static_issue])
+        static["risk_assessment"] = {"score": 80, "severity": "HIGH", "recommendation": "DO_NOT_INSTALL"}
+        enriched = _skillspector_json_report([{**static_issue, **llm_issue_patch}], llm_requested=True, llm_available=True)
+        enriched["risk_assessment"] = static["risk_assessment"]
+
+        result = self._scan_with_skillspector_reports(sample_skill_dir, [static, enriched], use_llm=True)
+
+        assert not result.is_incomplete and len(result.findings) == 1
+        metadata = result.findings[0].metadata
+        assert metadata["skillspector_stage"] == "static" and metadata["skillspector_confidence"] == 0.85
+        assert metadata.get("llm_review_outcome") == expected_outcome
+        assert metadata.get("llm_review_confidence") == expected_confidence
+        if expected_outcome is None:
+            assert "llm_review_outcome" not in metadata
+        if expected_confidence is None:
+            assert "llm_review_confidence" not in metadata
+
+    def test_deduplicate_skillspector_findings_annotates_kept_finding_without_overwriting(self) -> None:
+        """Direct dedup copies missing LLM review annotations without overwriting existing ones."""
+        result = ValidationResult()
+        base = {
+            "category": "SECURITY",
+            "severity": Severity.HIGH,
+            "check_name": "Credential Access (PE3)",
+            "message": "Privilege Escalation: cat ~/.ssh/id_rsa",
+            "file_path": "SKILL.md",
+            "line_number": 4,
+        }
+        result.add_structured_finding(
+            Finding(**base, metadata={"skillspector_stage": "static", "skillspector_confidence": 0.85}), is_error=True
+        )
+        result.add_structured_finding(
+            Finding(
+                **base,
+                metadata={
+                    "skillspector_stage": "llm",
+                    "skillspector_confidence": 0.95,
+                    "llm_review_outcome": "disagreed",
+                    "llm_review_confidence": 0.95,
+                },
+            ),
+            is_error=True,
+        )
+        SecurityValidator._deduplicate_skillspector_findings(result)
+        assert len(result.findings) == 1
+        assert result.findings[0].metadata == {
+            "skillspector_stage": "static",
+            "skillspector_confidence": 0.85,
+            "llm_review_outcome": "disagreed",
+            "llm_review_confidence": 0.95,
+        }
+
     def test_partial_llm_verdicts_are_reported_as_partial(self, tmp_path: Path) -> None:
         """A verifier response covering only some findings must not claim full confirmation."""
         result = ValidationResult()

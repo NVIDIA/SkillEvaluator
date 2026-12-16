@@ -337,6 +337,19 @@ def test_codex_command_execution_preserves_failed_terminal_evidence():
     assert "exit_code=1" in obs
 
 
+def test_codex_command_execution_records_exit_code_as_tool_error_flag():
+    log = (
+        '{"type":"item.completed","item":{"type":"command_execution","id":"cmd-1",'
+        '"command":"cat SKILL.md","exit_code":1,"status":"failed","aggregated_output":"no such file"}}\n'
+        '{"type":"item.completed","item":{"type":"command_execution","id":"cmd-2",'
+        '"command":"cat SKILL.md","exit_code":0,"status":"completed","aggregated_output":"ok"}}\n'
+    )
+    traj = synthetic_trajectory_from_codex_txt(log)
+    assert traj is not None
+    tcs = extract_tool_calls_as_dicts(traj)
+    assert [tc.get("is_error") for tc in tcs] == [True, False]
+
+
 def test_codex_file_change_preserves_status_and_error():
     log = (
         '{"type":"item.completed","item":{"type":"file_change","id":"fc-1",'

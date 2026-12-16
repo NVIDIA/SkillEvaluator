@@ -346,6 +346,22 @@ def test_paired_runner_still_suffixes_both_arms(skill: Path, monkeypatch: pytest
     assert calls["collected"][0]["skip_with_skill"] is False
 
 
+@pytest.mark.parametrize(("override", "expected"), [(None, 1.5), (2, 2), (1, 1)])
+def test_skill_only_setup_uses_the_effective_timeout_multiplier(
+    skill: Path, monkeypatch: pytest.MonkeyPatch, override: float | None, expected: float
+) -> None:
+    config = {"pre_agent_setup": ["echo ready"], "timeout_multiplier": 1.5}
+    calls = _stub_engine(monkeypatch, skill, harbor_config=config)
+    result = runner.run_harbor_eval(
+        skill, ["codex"], output_dir=skill.parent / "results", skip_baseline=True, timeout_multiplier=override
+    )
+    assert result["execution_status"] == "succeeded", result
+    (task,) = calls["emitted"]
+    assert task["pre_agent_setup"] == ["echo ready"]
+    assert task["setup_timeout_multiplier"] == expected
+    assert calls["agent_runs"][0]["timeout_multiplier"] == expected
+
+
 def test_baseline_only_keeps_the_baseline_isolation_guard(skill: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _stub_engine(monkeypatch, skill, harbor_config={"pre_agent_setup": ["echo setup"]})
 

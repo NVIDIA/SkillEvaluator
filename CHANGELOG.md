@@ -6,6 +6,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `--timeout-multiplier` and `harbor.timeout_multiplier` now scale the
+  120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.
+  A multiplier of 2 gives setup 240 seconds before the agent starts.
+
 - `tier3 validate` warns when nested routing metadata disagrees with the
   skill or trigger setting used to score a case.
 - Interrupted Docker and Kata Codex trials retain a bounded timeline of

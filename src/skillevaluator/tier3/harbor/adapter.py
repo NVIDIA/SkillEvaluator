@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import posixpath
 import re
@@ -64,7 +65,8 @@ from skillevaluator.tier3.output_provenance import (
     write_generated_output_marker,
 )
 from skillevaluator.tier3.runtime_projection import runtime_cache_entry_is_excluded, task_skill_copy_lines
-from skillevaluator.tier3.toml_utils import extract_toml_metadata_entry_id, toml_quote
+from skillevaluator.tier3.toml_utils import extract_toml_metadata_entry_id
+from skillevaluator.tier3.toml_utils import toml_quote as _toml_quote
 from skillevaluator.utils.path_security import (
     find_git_repo_root,
     resolve_repo_context_root,
@@ -2267,6 +2269,7 @@ def _write_task_toml(
     agent_workdir: str | None = None,
     arm_suffix: str = "",
     canary_env: dict[str, str] | None = None,
+    setup_timeout_multiplier: float = 1.0,
 ) -> None:
     entry_id = entry.get("id", "unknown")
     expected_skill = entry.get("expected_skill") or "none"
@@ -2317,7 +2320,10 @@ skills_dir = "/workspace/skills"
     # The planted canary variable reaches the agent's environment only: MCP validation below and the verifier
     # environment keep the operator's own variables.
     content += _runtime_env_toml_block({**(runtime_env or {}), **(canary_env or {})})
-    content += _pre_agent_setup_healthcheck_toml_block(pre_agent_setup)
+    if check := _setup_healthcheck(pre_agent_setup, setup_timeout_multiplier):
+        content += "\n[environment.healthcheck]\n"
+        for key, value in check.items():
+            content += f"{key} = {_toml_quote(value) if isinstance(value, str) else value}\n"
 
     if mcp_servers:
         validate_mcp_server_declarations(
@@ -2337,11 +2343,6 @@ skills_dir = "/workspace/skills"
 
     tomllib.loads(content)
     (task_dir / "task.toml").write_text(content, encoding="utf-8")
-
-
-def _toml_quote(value: str) -> str:
-    """Return a TOML-compatible quoted string."""
-    return toml_quote(value)
 
 
 def _toml_value(value: Any) -> str:
@@ -2366,11 +2367,10 @@ def _runtime_env_toml_block(runtime_env: dict[str, str] | None) -> str:
 
 
 def _pre_agent_setup_command(pre_agent_setup: list[str] | None) -> str:
-    commands = [cmd.strip() for cmd in (pre_agent_setup or []) if cmd and cmd.strip()]
-    if not commands:
+    script = "\n".join(cmd.strip() for cmd in (pre_agent_setup or []) if cmd and cmd.strip())
+    if not script:
         return ""
     check = (TEMPLATES_DIR / "setup_venv_pip.sh").read_text(encoding="utf-8")
-    script = "\n".join(commands)
     # Keep setup failures intact, including a final failed conditional or exit.
     # The no-op keeps a setup of comments only valid inside the subshell.
     # The repair is best effort: a setup that passed stays passed when its shell cannot start.
@@ -2388,25 +2388,19 @@ fi"""
 
 def _reject_baseline_pre_agent_setup(*, with_skill: bool, pre_agent_setup: list[str] | None) -> None:
     """Keep skill-owned setup code out of the observational baseline arm."""
-    if with_skill or not _pre_agent_setup_command(pre_agent_setup):
-        return
-    raise ValueError(
-        "harbor.pre_agent_setup/setup_commands cannot be used while staging a baseline; "
-        "use with_skill=True (the --skip-baseline path)"
-    )
+    if not with_skill and _pre_agent_setup_command(pre_agent_setup):
+        raise ValueError(
+            "harbor.pre_agent_setup/setup_commands cannot be used while staging a baseline; "
+            "use with_skill=True (the --skip-baseline path)"
+        )
 
 
-def _pre_agent_setup_healthcheck_toml_block(pre_agent_setup: list[str] | None) -> str:
-    command = _pre_agent_setup_command(pre_agent_setup)
-    if not command:
-        return ""
-    return f"""
-[environment.healthcheck]
-command = {_toml_quote(command)}
-interval_sec = 5.0
-timeout_sec = 120.0
-retries = 1
-"""
+def _setup_healthcheck(commands: list[str] | None, multiplier: float) -> dict[str, Any] | None:
+    if not (command := _pre_agent_setup_command(commands)):
+        return None
+    # Harbor runs health checks outside its timeout scaling and casts their limit to whole seconds.
+    timeout = float(math.ceil(120.0 * multiplier))
+    return {"command": command, "interval_sec": 5.0, "timeout_sec": timeout, "retries": 1}
 
 
 def _write_entry_json(
@@ -5774,7 +5768,7 @@ def _ensure_environment_env(task_dir: Path, runtime_env: dict[str, str]) -> None
     _mutate_native_task_toml(task_dir / "task.toml", update)
 
 
-def _ensure_pre_agent_setup_healthcheck(task_dir: Path, *, command: str) -> None:
+def _ensure_pre_agent_setup_healthcheck(task_dir: Path, *, check: dict[str, Any]) -> None:
     task_toml = task_dir / "task.toml"
 
     def update(data: dict[str, Any]) -> None:
@@ -5783,12 +5777,7 @@ def _ensure_pre_agent_setup_healthcheck(task_dir: Path, *, command: str) -> None
             raise TypeError("environment is not a table")
         if environment.get("healthcheck") is not None:
             raise ValueError("native task already defines an environment healthcheck")
-        environment["healthcheck"] = {
-            "command": command,
-            "interval_sec": 5.0,
-            "timeout_sec": 120.0,
-            "retries": 1,
-        }
+        environment["healthcheck"] = check
 
     try:
         _mutate_native_task_toml(task_toml, update)
@@ -5804,13 +5793,14 @@ def _native_task_toml_updates(
     grading_mode: str,
     verifier_names: tuple[str, ...],
     pre_agent_setup: list[str] | None,
+    setup_timeout_multiplier: float = 1.0,
     runtime_env: dict[str, str] | None = None,
 ) -> Iterator[Callable[[Path], None]]:
     """Each staged update re-renders task.toml once. Gym preflight follows this same sequence."""
     yield _ensure_native_skills_dir
     yield partial(_ensure_environment_env, runtime_env=runtime_env or {})
-    if command := _pre_agent_setup_command(pre_agent_setup):
-        yield partial(_ensure_pre_agent_setup_healthcheck, command=command)
+    if check := _setup_healthcheck(pre_agent_setup, setup_timeout_multiplier):
+        yield partial(_ensure_pre_agent_setup_healthcheck, check=check)
     if grading_mode in ("default", "default_plus_custom") and verifier_names:
         yield partial(_ensure_skill_evaluator_verifier_env, env_names=verifier_names)
 
@@ -5939,6 +5929,7 @@ def _stage_native_harbor_tasks_into(
     runtime_env: dict[str, str] | None = None,
     verifier_env: dict[str, str] | None = None,
     pre_agent_setup: list[str] | None = None,
+    setup_timeout_multiplier: float = 1.0,
     task_resources: dict[str, int] | None = None,
     agent_workdir: str | None = None,
     baseline_aliases_prevalidated: bool = False,
@@ -6027,6 +6018,7 @@ def _stage_native_harbor_tasks_into(
             runtime_env=runtime_env,
             verifier_names=_verifier_env_vars(verifier_env if verifier_env is not None else runtime_env),
             pre_agent_setup=pre_agent_setup,
+            setup_timeout_multiplier=setup_timeout_multiplier,
         ):
             update(task_dir)
 
@@ -6163,6 +6155,7 @@ def stage_native_harbor_tasks(
     runtime_env: dict[str, str] | None = None,
     verifier_env: dict[str, str] | None = None,
     pre_agent_setup: list[str] | None = None,
+    setup_timeout_multiplier: float = 1.0,
     task_resources: dict[str, int] | None = None,
     agent_workdir: str | None = None,
     evaluator_skill_path: Path | None = None,
@@ -6192,6 +6185,7 @@ def stage_native_harbor_tasks(
                 runtime_env=runtime_env,
                 verifier_env=verifier_env,
                 pre_agent_setup=pre_agent_setup,
+                setup_timeout_multiplier=setup_timeout_multiplier,
                 task_resources=task_resources,
                 agent_workdir=agent_workdir,
                 evaluator_skill_path=private_skill_path,
@@ -6260,6 +6254,7 @@ def stage_native_harbor_tasks(
             runtime_env=runtime_env,
             verifier_env=verifier_env,
             pre_agent_setup=pre_agent_setup,
+            setup_timeout_multiplier=setup_timeout_multiplier,
             task_resources=task_resources,
             agent_workdir=agent_workdir,
             baseline_aliases_prevalidated=baseline_aliases_prevalidated,
@@ -6319,6 +6314,7 @@ def _generate_harbor_tasks_into(
     runtime_env: dict[str, str] | None = None,
     verifier_env: dict[str, str] | None = None,
     pre_agent_setup: list[str] | None = None,
+    setup_timeout_multiplier: float = 1.0,
     task_resources: dict[str, int] | None = None,
     agent_workdir: str | None = None,
     baseline_aliases_prevalidated: bool = False,
@@ -6346,8 +6342,8 @@ def _generate_harbor_tasks_into(
             appends verifier/runtime dependencies.
         runtime_env: Runtime environment variables to expose inside Harbor task
             environments using Harbor's native ``[environment.env]`` template.
-        pre_agent_setup: Commands to run as a Harbor environment healthcheck
-            before the agent starts.
+        pre_agent_setup: Commands to run as a health check before the agent starts.
+        setup_timeout_multiplier: Scale only the health check injected for these commands.
         task_resources: Optional Harbor task ``[environment]`` resource values
             (``cpus``, ``memory_mb``, ``storage_mb``). Missing keys use SkillEvaluator
             defaults.
@@ -6436,6 +6432,7 @@ def _generate_harbor_tasks_into(
             runtime_env=runtime_env,
             verifier_env=verifier_env,
             pre_agent_setup=pre_agent_setup,
+            setup_timeout_multiplier=setup_timeout_multiplier,
             task_resources=task_resources,
             agent_workdir=agent_workdir,
             arm_suffix=arm_suffix,
@@ -6862,6 +6859,7 @@ def generate_harbor_tasks(
     runtime_env: dict[str, str] | None = None,
     verifier_env: dict[str, str] | None = None,
     pre_agent_setup: list[str] | None = None,
+    setup_timeout_multiplier: float = 1.0,
     task_resources: dict[str, int] | None = None,
     agent_workdir: str | None = None,
     evaluator_skill_path: Path | None = None,
@@ -6898,6 +6896,7 @@ def generate_harbor_tasks(
                 runtime_env=runtime_env,
                 verifier_env=verifier_env,
                 pre_agent_setup=pre_agent_setup,
+                setup_timeout_multiplier=setup_timeout_multiplier,
                 task_resources=task_resources,
                 agent_workdir=agent_workdir,
                 evaluator_skill_path=private_skill_path,
@@ -6970,6 +6969,7 @@ def generate_harbor_tasks(
             runtime_env=runtime_env,
             verifier_env=verifier_env,
             pre_agent_setup=pre_agent_setup,
+            setup_timeout_multiplier=setup_timeout_multiplier,
             task_resources=task_resources,
             agent_workdir=agent_workdir,
             baseline_aliases_prevalidated=baseline_aliases_prevalidated,

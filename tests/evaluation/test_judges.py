@@ -847,6 +847,7 @@ class TestInsightsJudgeNegativeControls:
             ([1, 2], "1", "Case 1 accuracy fell to 0.2 versus a baseline of 0.8."),
             ([1, 2], "2", "Accuracy fell to 0.5 in case 2."),
             (["v1.2", "2"], "v1.2", "Accuracy fell in case v1.2."),
+            ([1, 2], "2", "Case No.2 accuracy fell."),
         ],
     )
     def test_parse_does_not_read_a_decimal_as_a_case_id(self, case_ids: list, evidence: str, message: str) -> None:

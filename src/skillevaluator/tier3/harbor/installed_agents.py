@@ -12,7 +12,13 @@ error otherwise fails the trial before the agent starts.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
+import os
+import tempfile
+from collections import deque
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -22,11 +28,14 @@ from harbor.agents.installed.codex import Codex
 from harbor.agents.installed.opencode import OpenCode
 
 from skillevaluator.tier3.eval_core.log_converters import OPENCODE_FILE_TOOLS
+from skillevaluator.tier3.harbor import codex_progress
+from skillevaluator.tier3.output_provenance import write_output_file_atomically
 from skillevaluator.utils.redaction import redact_sensitive_text
 
 if TYPE_CHECKING:
     from harbor.agents.installed.base import BaseInstalledAgent
     from harbor.environments.base import BaseEnvironment
+    from harbor.models.agent.context import AgentContext
     from harbor.models.trajectories import Trajectory
 
 # Harbor's installers download over HTTPS but never request a CA bundle; apt
@@ -139,8 +148,122 @@ async def _installer_dependencies(
     return bundled
 
 
+class _CodexProgress:
+    """Keep only event metadata on the host. Cancellation can remove the container before log export."""
+
+    def __init__(self) -> None:
+        self.started = monotonic()
+        self.events: deque[dict[str, str | int | float]] = deque(maxlen=codex_progress.MAX_EVENTS)
+        self.pending = ""
+        self.skipping = False
+        self.saved = False
+
+    async def feed(self, text: str, stream: str) -> None:
+        if stream != "stdout":
+            return
+        # Skip an oversized record through its newline, even if a suffix looks like valid JSON.
+        pieces = text.split("\n")
+        for index, piece in enumerate(pieces):
+            complete = index < len(pieces) - 1
+            if self.skipping or len(self.pending) + len(piece) > 65536:
+                self.pending = ""
+                self.skipping = not complete
+            elif complete:
+                self._record(self.pending + piece)
+                self.pending = ""
+            else:
+                self.pending += piece
+
+    def _record(self, line: str) -> None:
+        try:
+            obj = json.loads(line)
+        except (ValueError, RecursionError):
+            return
+        kind = obj.get("type") if isinstance(obj, dict) else None
+        if kind not in codex_progress.EVENT_TYPES:
+            return
+        event: dict[str, str | int | float] = {"type": kind, "elapsed_sec": round(monotonic() - self.started, 3)}
+        item = obj.get("item")
+        if isinstance(item, dict):
+            item_type = item.get("type")
+            if item_type in codex_progress.ITEM_TYPES:
+                event["item_type"] = item_type
+            code = item.get("exit_code")
+            if item_type == "command_execution" and codex_progress.is_exit_code(code):
+                event["exit_code"] = code
+        self.events.append(event)
+
+    def save(self, logs_dir: Path) -> None:
+        if not self.events or self.saved:
+            return
+        text = "".join(json.dumps(event) + "\n" for event in self.events)
+        temporary: Path | None = None
+        try:
+            # The agent can write to this directory. Never follow a link in it, and let the
+            # host's timeline replace any file the agent left under the final name.
+            if logs_dir.is_symlink():
+                return
+            fd, name = tempfile.mkstemp(prefix=".codex.partial.", suffix=".tmp", dir=logs_dir)
+            temporary = Path(name)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            # Harbor mounts the agent logs, but their trial-directory parent stays on the host.
+            write_output_file_atomically(logs_dir.parent / codex_progress.receipt_name(text), b"")
+            temporary.replace(logs_dir / codex_progress.FILENAME)
+            self.saved = True
+        except (OSError, ValueError):
+            # Best effort. Preserve the original timeout or cancellation.
+            if temporary is not None:
+                with contextlib.suppress(OSError):
+                    temporary.unlink()
+
+
 class SkillEvaluatorCodex(Codex):
     """Avoid a redundant distribution Node/npm install before Harbor's NVM."""
+
+    _run_progress: _CodexProgress | None = None
+
+    async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext) -> None:
+        # Harbor's agent timeout also covers session export after the CLI exits.
+        progress = _CodexProgress()
+        self._run_progress = progress
+        try:
+            await super().run(instruction=instruction, environment=environment, context=context)
+        except (asyncio.CancelledError, KeyboardInterrupt, TimeoutError):
+            progress.save(self.logs_dir)
+            raise
+        finally:
+            self._run_progress = None
+
+    async def exec_as_agent(
+        self,
+        environment: BaseEnvironment,
+        command: str,
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+        timeout_sec: int | None = None,
+    ) -> Any:
+        from skillevaluator.tier3.harbor.secure_docker_environment import SkillEvaluatorDockerEnvironment
+
+        async def execute() -> Any:
+            return await super(SkillEvaluatorCodex, self).exec_as_agent(
+                environment, command=command, env=env, cwd=cwd, timeout_sec=timeout_sec
+            )
+
+        if (
+            not isinstance(environment, SkillEvaluatorDockerEnvironment)
+            or "codex exec " not in command
+            or "--json " not in command
+        ):
+            return await execute()
+        progress = self._run_progress or _CodexProgress()
+        progress.started = monotonic()
+        try:
+            with environment.scoped_output_callback(progress.feed):
+                return await execute()
+        except (asyncio.CancelledError, KeyboardInterrupt, TimeoutError):
+            progress.save(self.logs_dir)
+            raise
 
     async def install(self, environment: BaseEnvironment) -> None:
         await _install_with_retries(self, super().install, environment)

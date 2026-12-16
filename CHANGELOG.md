@@ -11,6 +11,8 @@ All notable changes to SkillEvaluator are documented in this file.
 - Interrupted Docker and Kata Codex trials retain a bounded timeline of
   progress events in `codex.partial.jsonl` when available. It excludes
   prompts, commands, model text and tool output.
+- The Tier 3 goal judge distinguishes cases that only require avoiding a
+  skill from cases that also require a task result.
 - With `--block-on-agent-eval`, the verdict panel under the compact view names
   a Tier 3 run that could not start, as without an LLM provider, one that
   failed before anything was scored or whose results could not be read, and one
@@ -76,6 +78,13 @@ All notable changes to SkillEvaluator are documented in this file.
   NonCommercial, NoDerivatives or ShareAlike text that mentions the public
   domain could pass as `CC0-1.0`, and is now reported as a license file that
   could not be identified.
+
+- A license file that has the text of another license and only mentions CC0,
+  such as an MIT file with `Icons: CC0 1.0 Universal (public domain).`, is no
+  longer read as `CC0-1.0` too. It used to fail the Tier 1 license check with
+  `License 'MIT' conflicts with LICENSE license 'CC0-1.0'`. A short CC0 notice
+  on its own is still identified, and so is the CC0 legal code or summary next
+  to another license.
 
 - `create-eval-dataset` keeps a wrapped `EVAL.md` list item whole in template
   generation: a line indented deeper than the line that began a hint continues

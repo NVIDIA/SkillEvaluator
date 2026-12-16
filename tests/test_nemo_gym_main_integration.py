@@ -421,3 +421,44 @@ def test_gym_hermes_and_pi_always_use_native_skills_in_mixed_runs(
     for agent in agents:
         assert result["agents"][agent]["num_trials_with"] == 1
         assert result["agents"][agent]["num_trials_without"] == 1
+
+
+def test_gym_evaluate_checks_private_snapshot_when_edited_after_first_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skillevaluator.cli import cli
+    from skillevaluator.tier3.nemo_gym import runner as gym_runner
+
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch)
+    dataset = skill / "evals" / "evals.json"
+    real_run = gym_runner.run_nemo_gym_eval
+    seen_instructions: list[str] = []
+
+    def edit_then_run(**kwargs):
+        dataset.write_text(dataset.read_text().replace("Add 1+1", "   "))
+        return real_run(**kwargs)
+
+    def record_stage(arm_dir, *args, **kwargs):
+        seen_instructions.extend(p.read_text() for p in sorted(arm_dir.rglob("instruction.md")))
+        return gym_runner.stage_for_gym(arm_dir, *args, **kwargs)
+
+    monkeypatch.setattr(gym_runner, "run_nemo_gym_eval", edit_then_run)
+    monkeypatch.setattr(gym_runner, "stage_for_gym", record_stage)
+    result = CliRunner().invoke(
+        cli,
+        [
+            "tier3",
+            "evaluate",
+            str(skill),
+            "--backend",
+            "nemo-gym",
+            "--agents",
+            "codex",
+            "--model",
+            "m",
+            "--results-dir",
+            str(tmp_path / "results"),
+        ],
+    )
+    assert result.exit_code != 0
+    assert seen_instructions == []

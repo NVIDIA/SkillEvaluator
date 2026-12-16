@@ -6,6 +6,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `tier3 evaluate --backend nemo-gym` now opens and checks a private evaluator
+  snapshot (`checked_run_snapshot`) and stages tasks and evaluator config from it,
+  matching Harbor so dataset edits made after the initial check are caught
+  instead of reaching staged task instructions.
 - `tier3 validate` warns when nested routing metadata disagrees with the
   skill or trigger setting used to score a case.
 - Interrupted Docker and Kata Codex trials retain a bounded timeline of

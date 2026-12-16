@@ -10,7 +10,8 @@ location by its role in the artifact and keeps findings on agent control
 paths (instructions, references, executables, runtime configuration, MCP and
 plugin manifests) and on any file those control files reference, directly or
 through imports. Matches in ordinary source, UI code, tests, documentation,
-notebooks, images, and lockfiles are counted and suppressed.
+notebooks, images, lockfiles, and the input fixtures in ``evals/files/`` are
+counted and suppressed.
 
 SkillSpector can compact identical matches from several files into one issue
 whose ``location`` names a single representative file and whose
@@ -39,7 +40,7 @@ import os
 import posixpath
 import re
 from bisect import bisect_left
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path, PureWindowsPath
@@ -127,6 +128,8 @@ AGENT_CONTROL_PATH_ROLES = frozenset(
 # rules, so it is scoped like other agent-threat rules.
 _ARTIFACT_WIDE_RULE_ID = re.compile(r"SC\d+|YR[123]|AE[23]")
 _ARTIFACT_WIDE_CATEGORIES = frozenset({"supply chain"})
+# Task inputs that Tier 3 stages into ``/workspace/input/``, not into the skill.
+EVAL_INPUT_ROLE = "eval_input"
 # A raster image extension on a file whose content is not an image.
 UNVERIFIED_IMAGE_ROLE = "unverified_image"
 
@@ -344,6 +347,10 @@ def skillspector_file_role(file_path: str, *, executable: bool = False) -> str:
     ordered_parts = tuple(part.lower() for part in path.parts)
     parts = set(ordered_parts)
 
+    # A fixture mirrors a user's project, so its folder names and file types
+    # say nothing about this agent.
+    if path.parts[:2] == ("evals", "files"):
+        return EVAL_INPUT_ROLE
     if executable:
         return "agent_executable"
     if ordered_parts[:2] == (".github", "workflows"):
@@ -716,7 +723,9 @@ _CODE_TOKEN_LIMIT = 2000
 _GLOB_TOKEN_LIMIT = 100
 
 
-def _code_span_reference_text(text: str, source_path: str, candidate_paths: Mapping[str, str]) -> str | None:
+def _code_span_reference_text(
+    text: str, source_path: str, candidate_paths: Mapping[str, str], unnamed_inputs: Collection[str] = ()
+) -> str | None:
     """Return extra reference text for names only a shell command or glob spells.
 
     Code spans and fenced blocks name directories as bare words
@@ -724,8 +733,9 @@ def _code_span_reference_text(text: str, source_path: str, candidate_paths: Mapp
     (``docs/policy-*.md``), and the agent expands both. Each bare word is
     restated quoted, which the directory variants accept, and each glob is
     restated as the paths it matches (``candidate_paths`` maps a lowercase
-    path to its walk key). Prose outside code stays excluded. None means a
-    budget was exceeded, and the caller fails closed.
+    path to its walk key). A glob matches one of *unnamed_inputs* only when it
+    names ``evals``. Prose outside code stays excluded. None means a budget
+    was exceeded, and the caller fails closed.
     """
     words: set[str] = set()
     globs: set[str] = set()
@@ -746,7 +756,10 @@ def _code_span_reference_text(text: str, source_path: str, candidate_paths: Mapp
         bare = pattern.removeprefix("./")
         patterns = {bare, posixpath.normpath(posixpath.join(source_directory, bare))}
         extra.extend(
-            key for lowered, key in candidate_paths.items() if any(fnmatch.fnmatchcase(lowered, p) for p in patterns)
+            key
+            for lowered, key in candidate_paths.items()
+            if any(fnmatch.fnmatchcase(lowered, p) for p in patterns)
+            and (key not in unnamed_inputs or "evals" in pattern)
         )
     return "\n".join(extra)
 
@@ -1071,7 +1084,12 @@ def referenced_report_paths(
     for reference_path in issue_reference_paths.values():
         local_files.setdefault(reference_path, lexical_base / reference_path)
 
-    skill_roots = {Path(path).parent for path in local_files if Path(path).name.lower() == "skill.md"}
+    # A SKILL.md inside an input fixture does not start a skill of its own.
+    skill_roots = {
+        Path(path).parent
+        for path in local_files
+        if Path(path).name.lower() == "skill.md" and "/evals/files/" not in f"/{path}"
+    }
 
     def _enclosing_skill_root(file_path: str) -> Path | None:
         path = Path(file_path)
@@ -1215,8 +1233,11 @@ def referenced_report_paths(
 
     lowered_candidate_paths = {path.lower(): path for path in local_files}
     prefixed_executable_paths = {_prefixed(path) for path in executable_paths if path != "unknown"}
+    eval_inputs = {path for path in local_files if roles[path] == EVAL_INPUT_ROLE}
     reachable = {
-        path for path in local_files if roles[path] in AGENT_CONTROL_PATH_ROLES or path in prefixed_executable_paths
+        path
+        for path in local_files
+        if roles[path] in AGENT_CONTROL_PATH_ROLES or (path in prefixed_executable_paths and path not in eval_inputs)
     }
     pending = list(reachable)
     inspected: set[str] = set()
@@ -1275,7 +1296,10 @@ def referenced_report_paths(
             text = f"{text}\n{' '.join(expanded_imports)}"
         text = _PLUGIN_ROOT_PATTERN.sub(f"{_PLUGIN_ROOT_MARKER}/", text)
         text = _SKILL_ROOT_PATTERN.sub(f"{_SKILL_ROOT_MARKER}/", text)
-        code_references = _code_span_reference_text(text, source_path, lowered_candidate_paths)
+        # The skill reaches a fixture only by its ``evals/`` path. A bare name
+        # or glob, such as ``index.md`` or ``*.md``, means the user's files.
+        unnamed_inputs = eval_inputs if source_path not in eval_inputs else set()
+        code_references = _code_span_reference_text(text, source_path, lowered_candidate_paths, unnamed_inputs)
         if code_references is None:
             return None
         if code_references:
@@ -1325,6 +1349,8 @@ def referenced_report_paths(
                 unbounded_directory_variants = unbounded_directory_variants | skill_unbounded
             relative_variants, relative_unbounded = _relative_variants(candidate, control_file.parent)
             variants = variants | relative_variants
+            if candidate in unnamed_inputs:
+                variants = {variant for variant in variants if "evals" in variant}
             unbounded_directory_variants = unbounded_directory_variants | relative_unbounded
             searchable_variants = [
                 variant for variant in variants if _reference_variant_may_match(variant, reference_index)

@@ -86,6 +86,14 @@ All notable changes to SkillEvaluator are documented in this file.
   on its own is still identified, and so is the CC0 legal code or summary next
   to another license.
 
+- The Tier 1 security check no longer treats input fixtures in `evals/files/`
+  as part of the agent. A fixture in a folder named `agents/`, `resources/` or
+  `scripts/`, a `.py` or `.sh` fixture, or one that shares a file name with a
+  line in `SKILL.md` failed the skill. A fixture that the skill names by its
+  `evals/` path still blocks, and so do supply-chain, malware and
+  artifact-integrity findings in any fixture. The JSON report counts the
+  suppressed issues under `eval_input`.
+
 - The PII check no longer reports the SSH login of a Git remote as an email
   address. `git clone git@github.com:acme/repo.git` in a skill was a HIGH
   `emails` finding and failed the check. `git@<host>:<path>` is accepted on any

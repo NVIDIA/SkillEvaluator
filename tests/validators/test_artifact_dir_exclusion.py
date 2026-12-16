@@ -23,6 +23,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from tests.validators.test_skillspector_scope import _issue, _process, _write
 
 from skillevaluator.constants import SCAN_EXCLUDED_DIRS
 from skillevaluator.utils.tool_runner import GITLEAKS_FINDINGS_EXIT_CODE, ToolResult, Tools
@@ -601,3 +602,64 @@ class TestSkillspectorArtifactIssueFilter:
         issue = {"location": {"file": reported_path, "start_line": 1}}
 
         assert SecurityValidator._is_generated_artifact_issue(issue, source_root=skill) is False
+
+
+class TestEvalInputApplicability:
+    """Input fixtures in evals/files/ are a user's project, not part of the agent."""
+
+    @pytest.mark.parametrize(
+        "fixture",
+        [
+            "evals/files/case-1/docs/agents/billing/guide.md",
+            "evals/files/case-1/resources/guide.md",
+            "evals/files/case-1/scripts/deploy.sh",
+            "evals/files/case-1/skills/demo/SKILL.md",
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("guidance", "kept"),
+        [
+            ("Find the guide in `resources/` or `docs/agents/*/`, such as guide.md, SKILL.md or deploy.sh.", False),
+            ("Search with `find docs -name '*.md'` and `ls *.sh`.", False),
+            ("Read {fixture} first.", True),
+            ("Sample projects are in `evals/files/`.", True),
+            ("Run `cat evals/files/case-1/*/*`.", True),
+        ],
+    )
+    def test_fixture_is_kept_only_when_named_by_its_evals_path(
+        self, tmp_path: Path, fixture: str, guidance: str, kept: bool
+    ) -> None:
+        _write(tmp_path, "SKILL.md", guidance.format(fixture=fixture))
+        _write(tmp_path, fixture)
+        components = [{"path": fixture, "executable": fixture.endswith(".sh")}]
+
+        result = _process(tmp_path, [_issue(fixture)], components=components)
+
+        assert result.passed is not kept
+        applicability = result.metadata["skillspector_applicability"]
+        assert applicability["suppressed_by_file_role"] == ({} if kept else {"eval_input": 1})
+
+    @pytest.mark.parametrize(
+        ("guidance", "kept"),
+        [
+            ("Read evals/files/a.md.", {"evals/files/a.md", "evals/files/b.md"}),  # a.md names b.md
+            ("Read a.md.", set()),
+            ("Run evals/files/helper.py.", {"web/notes.txt"}),  # named by the script
+        ],
+    )
+    def test_named_fixture_is_followed_and_other_paths_stay_kept(
+        self, tmp_path: Path, guidance: str, kept: set[str]
+    ) -> None:
+        always = {"references/c.md", "evals/other/agents/c.md", "lib/evals/files/agents/c.md", "evals/files/lock.txt"}
+        fixtures = {"evals/files/a.md", "evals/files/b.md", "web/notes.txt"}
+        for path in always | fixtures:
+            _write(tmp_path, path)
+        _write(tmp_path, "SKILL.md", guidance)
+        _write(tmp_path, "evals/files/a.md", "Then follow b.md.")
+        _write(tmp_path, "evals/files/helper.py", "open('../../web/notes.txt')\n")
+        issues = [_issue(path) for path in sorted(always | fixtures) if path != "evals/files/lock.txt"]
+        issues.append(_issue("evals/files/lock.txt", rule_id="SC2", category="Supply Chain"))
+
+        result = _process(tmp_path, issues, components=[{"path": "evals/files/helper.py", "executable": True}])
+
+        assert {finding.file_path for finding in result.findings} == always | kept

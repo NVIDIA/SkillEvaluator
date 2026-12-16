@@ -13,7 +13,7 @@ same steps appear when no LLM is configured.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -278,6 +278,31 @@ def next_steps(
             )
 
     return steps[:MAX_NEXT_STEPS]
+
+
+_JUDGE_BUDGET_STEPS = (
+    "A judge ran out of its time budget. Set SKILL_EVAL_LLM_JUDGE_BUDGET_SEC (seconds per judge, default 180) "
+    "higher in the environment that runs skillevaluator, and raise --timeout-multiplier with it.",
+    "Up to three judges run in turn inside the verifier timeout (600 seconds times --timeout-multiplier for "
+    "generated tasks), so three budgets plus 60 seconds must fit: a budget of 300 needs --timeout-multiplier 1.6. "
+    "Then run the evaluation again.",
+)
+
+
+def judge_budget_steps(messages: Iterable[str]) -> tuple[str, ...]:
+    """What to do when one of these failures is a judge that ran out of its time budget, else nothing."""
+    if any("judge time budget exhausted" in message for message in messages):
+        return _JUDGE_BUDGET_STEPS
+    return ()
+
+
+def render_judge_budget_steps(messages: Iterable[str], *, console: Console) -> None:
+    """Print those steps under a failed status; the case summary above has its own "Next steps" list."""
+    steps = judge_budget_steps(messages)
+    if steps:
+        console.print(Text("  Judge time budget", style="bold"))
+        for step in steps:
+            console.print(Text(f"    - {step}"))
 
 
 def render_next_steps(

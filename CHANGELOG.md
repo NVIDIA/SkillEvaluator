@@ -6,6 +6,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `tier3 validate` warns when nested routing metadata disagrees with the
+  skill or trigger setting used to score a case.
 - Interrupted Docker and Kata Codex trials retain a bounded timeline of
   progress events in `codex.partial.jsonl` when available. It excludes
   prompts, commands, model text and tool output.

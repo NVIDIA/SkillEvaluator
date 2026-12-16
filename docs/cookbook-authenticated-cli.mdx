@@ -66,13 +66,15 @@ harbor:
   the run starts. It is never written to the dataset or the config.
 - `pre_agent_setup` runs in the container before the agent starts. It runs as one
   `bash -lc` script with `set -euo pipefail`, as the environment's healthcheck,
-  so a failing command fails the environment before the agent starts. It has 120
-  seconds. The final `whoami` is a cheap read-only check that the login worked.
+  so a failing command ends the trial before the agent starts. The commands share
+  120 seconds by default. Use `--timeout-multiplier 2` to allow 240 seconds for
+  setup and double the other [trial budgets](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency).
+  The final `whoami` checks that the login worked.
 
 <Warning>
 Use a login that works without a person: a token or an API key passed on the
 command line. A browser or device-flow login waits for someone to approve it, so
-the 120-second setup limit ends the trial. Also treat the token as visible to the
+the setup limit can end the trial. Also treat the token as visible to the
 agent, because the agent's commands run in the same container. Use a dedicated,
 read-only token that expires soon, and revoke it when the run ends.
 </Warning>
@@ -186,5 +188,5 @@ credentials as described in
 | `harbor.runtime_env.SERVICE_API_TOKEN controls the host process and is not allowed` | The name looks like a credential and the host has not approved it | Set `SKILLEVALUATOR_ALLOWED_MCP_SECRETS=SERVICE_API_TOKEN` |
 | `harbor.runtime_env.SERVICE_API_TOKEN references an unset environment variable` | The token is not exported in the shell that runs the command | Export `SERVICE_API_TOKEN` there |
 | `harbor.pre_agent_setup/setup_commands cannot run in a paired evaluation; use --skip-baseline for a with-skill-only run` | The command line leaves the baseline on | Add `--skip-baseline` |
-| The environment healthcheck fails before the agent starts | A setup command failed or took over 120 seconds: a bad or expired token, or an interactive login | Run the two setup commands by hand in the image with a valid token |
+| The environment healthcheck fails before the agent starts | A command failed or setup exceeded its time limit (120 seconds by default) | Run the two setup commands by hand in the image with a valid token |
 | `service-cli: command not found` in a trajectory | The tool is not in the image, or the Dockerfile is not the one that runs | Check the install line, and that `custom_dockerfile_mode` is `preserve` |

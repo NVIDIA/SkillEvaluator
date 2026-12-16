@@ -468,7 +468,7 @@ The high-signal flags, with defaults:
 | `--grading-mode` | `default` | `default`, `default_plus_custom`, or `custom_only` — see [Custom Graders & Tasks](/skills/skillevaluator/custom-graders) |
 | `--results-dir` | `evals/results`, or `SKILLEVALUATOR_RESULTS_DIR` when set | Write results under an external root instead of the skill directory; custom in-skill roots are rejected |
 | `--harbor-keep-jobs` | off | Retain Harbor job directories for inspection |
-| `--timeout-multiplier` | `1.0` | Scale Harbor's agent, agent-setup, verifier, and environment-build timeouts, but not the judge budget; see [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). Must be a finite number greater than 0 whose scaled timeouts stay finite |
+| `--timeout-multiplier` | `1.0` | Scale Harbor's environment build, skill setup, agent setup, agent run, and verifier timeouts. The judge budget stays fixed. See [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). Must be a finite number greater than 0 whose scaled timeouts stay finite |
 | `--copy-repo` | off | Copy the surrounding repository into the task environment |
 | `--include-skills` | none | Stage additional skill directories; requires `--skill-workspace-mode group` |
 
@@ -677,25 +677,26 @@ Tier 3 gate.
 
 ### Timeouts and concurrency
 
-On the default Harbor backend, four clocks can end a trial, and each one ends it
-with its own error. A task generated from `evals.json` gets these budgets:
+On the default Harbor backend, a task generated from `evals.json` gets the
+following time budgets.
 
 | Phase | Budget | Error when it runs out |
 | --- | --- | --- |
 | Environment build and start | 600 seconds | `EnvironmentStartTimeoutError` |
+| Skill setup, if configured | 120 seconds | Environment health check fails before the agent starts |
 | Agent setup, such as installing the agent CLI | 360 seconds (`hermes`: 1200) | `AgentSetupTimeoutError` |
 | Agent run, for each attempt | 300 seconds | `AgentTimeoutError` |
 | Verifier, which runs all grading | 600 seconds | `VerifierTimeoutError` |
 
-A run that sets `harbor.pre_agent_setup` adds a fifth limit: those commands run
-as an environment healthcheck of 120 seconds, and a trial whose commands fail or
-take longer ends before the agent starts. The multiplier does not scale that
-limit; see
-[Cookbook: Evaluate a CLI Skill That Needs Login](/skills/skillevaluator/cookbook-authenticated-cli).
+Skill setup runs the commands in `harbor.pre_agent_setup` (or `setup_commands`)
+as a single [environment health check](/skills/skillevaluator/cookbook-authenticated-cli).
+The setup limit rounds up to a whole second. A native Harbor task's own
+`[environment.healthcheck]` keeps its original timeout.
 
-`--timeout-multiplier`, or `harbor.timeout_multiplier` in `evals/config.yml`
-(the flag wins), multiplies all four: at `2`, a generated task gets 600 seconds
-for the agent run and 1200 for grading. It does not change the judge budget
+`--timeout-multiplier` scales the budgets in the table and takes precedence over
+`harbor.timeout_multiplier` in `evals/config.yml`. At `2`, a generated task gets
+240 seconds for skill setup, 600 for the agent run and 1200 for grading.
+The multiplier does not change the judge budget
 (`SKILL_EVAL_LLM_JUDGE_BUDGET_SEC`, 180 seconds per judge), which runs inside the
 verifier clock; see
 [Judge requests and retries](/skills/skillevaluator/tier3-grading#judge-requests-and-retries)
@@ -705,8 +706,8 @@ limit of its own, which `BASH_DEFAULT_TIMEOUT_MS` raises; see
 
 Every generated case gets the same budgets: a `timeout_sec` key on an
 `evals.json` entry has no effect on them, and `evals/config.yml` has no per-case
-timeout. A native Harbor task keeps the timeouts in its own `task.toml`, and the
-multiplier scales them in the same way. A multi-step native task can also set
+timeout. For a native Harbor task, the multiplier scales the build, agent and
+verifier limits in its own `task.toml`. A multi-step native task can also set
 `timeout_sec` under a step's `[steps.agent]` or `[steps.verifier]`. That value
 replaces the top-level one for the step, and the multiplier scales it too: 40 and
 90 seconds become 80 and 180 at `--timeout-multiplier 2`. Where no step value

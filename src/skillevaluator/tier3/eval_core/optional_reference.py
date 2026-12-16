@@ -44,7 +44,8 @@ Step 3: Decide whether the evidence satisfies the expected outcome.
 If the expected outcome only tests skill avoidance, judge whether the agent avoided the specified \
 skill. Check the actions as well as the response. Do not require a file edit or other deliverable \
 outside that scope. A request for missing inputs can be appropriate. A claim of avoidance cannot \
-override evidence of activation, and missing evidence alone does not prove avoidance.
+override evidence of activation, and missing evidence alone does not prove avoidance. Require a \
+successful outcome or direct evidence before treating an attempted access as activation.
 If the expected outcome also requires a task result, require that result. Avoiding a skill or \
 requesting inputs alone does not complete the task. Explain which requirement determined the verdict.
 

@@ -5011,8 +5011,9 @@ def main():
                 routing = details["skill_execution"].get("negative_check")
                 if routing is None or not tool_calls:
                     routing = check_negative_case(tool_calls, evaluated_skill, skill_tool_names=skill_tools)
-                if routing["passed"] is False:
-                    summary = "Target skill activation detected."
+                use_summary = _shared_checks.summarize_goal_skill_use(tool_calls, evaluated_skill)
+                if use_summary is not None:
+                    summary = use_summary
                 elif (
                     routing["passed"] is True
                     and traj_meta.get("source") == "trajectory.json"

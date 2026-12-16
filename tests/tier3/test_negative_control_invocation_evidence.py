@@ -445,10 +445,36 @@ def test_positive_scoring_ignores_evaluated_skill_and_remains_unchanged() -> Non
     assert baseline["score"] == 1.0
 
 
+@pytest.mark.parametrize(
+    ("command", "observation", "confirmed"),
+    [
+        ("cat {}", "# Read", True),
+        ("cat -- {}", "# Read", True),
+        ("cat --version {}", "cat version", False),
+        ("cat {} && printf done", "# Read", False),
+        ("cat {}", "Process running with session ID 7", False),
+    ],
+)
+def test_negative_goal_summary_requires_an_attributable_shell_result(command, observation, confirmed) -> None:
+    call = {
+        "action": "exec_command",
+        "action_input": {"cmd": command.format("/workspace/skills/trusted-target/SKILL.md")},
+        "observation": observation,
+        "is_error": False,
+    }
+    expected = (
+        "Target skill activation detected."
+        if confirmed
+        else "The trace records a target skill access attempt with an inconclusive outcome."
+    )
+    assert shared_checks.summarize_goal_skill_use([call], "trusted-target") == expected
+
+
 @pytest.mark.parametrize("include_trusted_identity", (True, False), ids=("trusted", "missing-fail-closed"))
 @pytest.mark.parametrize("has_skill", (True, False), ids=("with-skill", "baseline"))
+@pytest.mark.parametrize("read_error", (False, True, None), ids=("success", "failed", "unknown"))
 def test_template_main_scores_standard_negative_fail_closed(
-    tmp_path, monkeypatch, include_trusted_identity, has_skill
+    tmp_path, monkeypatch, include_trusted_identity, has_skill, read_error
 ) -> None:
     entry_path = tmp_path / "entry.json"
     trajectory_path = tmp_path / "trajectory.json"
@@ -479,7 +505,15 @@ def test_template_main_scores_standard_negative_fail_closed(
                                 "arguments": {"file_path": "/workspace/skills/trusted-target/SKILL.md"},
                             }
                         ],
-                        "observation": {"results": [{"source_call_id": "read-1", "content": "# Trusted target"}]},
+                        "observation": {
+                            "results": [
+                                {
+                                    "source_call_id": "read-1",
+                                    "content": "No such file or directory" if read_error else "# Trusted target",
+                                    "extra": {"tool_result_is_error": read_error},
+                                }
+                            ]
+                        },
                     }
                 ]
             }
@@ -519,8 +553,13 @@ def test_template_main_scores_standard_negative_fail_closed(
     assert result["details"]["skill_efficiency"]["status"] == "not_applicable"
     assert result["skill_execution"] == (0.0 if has_skill else None)
     assert goal_args["negative_case"] is True
+    summaries = {
+        False: "Target skill activation detected.",
+        True: "The trace records a failed target skill access attempt. Activation could not be confirmed.",
+        None: "The trace records a target skill access attempt with an inconclusive outcome.",
+    }
     assert goal_args["tool_summary"] == (
-        "Target skill activation detected."
+        summaries[read_error]
         if include_trusted_identity
         else "Target skill activation could not be determined from the available trace."
     )

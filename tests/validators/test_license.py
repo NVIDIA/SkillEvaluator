@@ -928,6 +928,11 @@ this software without specific prior written permission.
             ("CC0-1.0", CC0_LEGAL_CODE_TEXT),
             ("CC0-1.0", CC0_SUMMARY_TEXT),
             ("CC0-1.0", CC0_MARKDOWN_SUMMARY_TEXT),
+            ("CC0-1.0", CC0_MARKDOWN_SUMMARY_TEXT.replace("Creative Commons", "**Creative Commons**")),
+            (
+                "CC0-1.0",
+                CC0_MARKDOWN_SUMMARY_TEXT.replace("[Creative", "[_Creative").replace("International", "International_"),
+            ),
             ("CC0-1.0", "These icons are dedicated to the public domain under CC0 1.0 Universal.\n"),
             (
                 "Apache-2.0 AND CC-BY-4.0",
@@ -953,6 +958,8 @@ this software without specific prior written permission.
             "cc0-legal-code",
             "cc0-summary",
             "cc0-markdown-summary",
+            "cc0-markdown-bold-footer",
+            "cc0-markdown-italic-footer",
             "cc0-notice",
             "dual-license",
             "cc-by-mention",

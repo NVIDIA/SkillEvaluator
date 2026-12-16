@@ -43,9 +43,12 @@ _THE_PREFIX_PATTERN = re.compile(r"^(the-)?")
 _SPDX_EXPRESSION_TOKEN = re.compile(r"[()]|[^\s()]+")
 _SPDX_OPERATORS = frozenset({"AND", "OR", "WITH"})
 _SPDX_VERSION_VARIANT_SUFFIX = re.compile(r"-(?:only|or-later)$")
-# Every page of creativecommons.org ends with this license of the site itself
+# Every page of creativecommons.org ends with this license of the site itself.
+# Markdown links and emphasis (* or _) may sit between the words.
 _CC_SITE_FOOTER_PATTERN = re.compile(
-    r"\bcontent\s+on\s+this\s+site\s+is\s+licensed\s+under\s+a\W+Creative\s+Commons\s+Attribution\s+4\.0\s+International\b",
+    r"(?<![a-z])content on this site is licensed under a Creative Commons Attribution 4\.0 International(?![a-z])".replace(
+        " ", r"[\W_]+"
+    ),
     re.IGNORECASE,
 )
 # Parser states where a license name or "(" comes next, and states where the

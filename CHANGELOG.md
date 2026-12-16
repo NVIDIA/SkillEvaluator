@@ -9,6 +9,8 @@ All notable changes to SkillEvaluator are documented in this file.
 - Interrupted Docker and Kata Codex trials retain a bounded timeline of
   progress events in `codex.partial.jsonl` when available. It excludes
   prompts, commands, model text and tool output.
+- The Tier 3 goal judge distinguishes cases that only require avoiding a
+  skill from cases that also require a task result.
 - With `--block-on-agent-eval`, the verdict panel under the compact view names
   a Tier 3 run that could not start, as without an LLM provider, one that
   failed before anything was scored or whose results could not be read, and one

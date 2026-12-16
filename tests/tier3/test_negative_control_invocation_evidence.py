@@ -491,7 +491,13 @@ def test_template_main_scores_standard_negative_fail_closed(tmp_path, monkeypatc
         return {"score": 1.0}
 
     monkeypatch.setattr(TEMPLATE, "judge_accuracy", passing_judge)
-    monkeypatch.setattr(TEMPLATE, "judge_goal_accuracy", passing_judge)
+    goal_args = {}
+
+    def record_goal(*_args, **kwargs):
+        goal_args.update(kwargs)
+        return {"score": 1.0}
+
+    monkeypatch.setattr(TEMPLATE, "judge_goal_accuracy", record_goal)
     monkeypatch.setattr(TEMPLATE, "judge_behavior_check", passing_judge)
 
     TEMPLATE.main()
@@ -505,6 +511,8 @@ def test_template_main_scores_standard_negative_fail_closed(tmp_path, monkeypatc
     assert result["skill_efficiency"] is None
     assert result["details"]["skill_efficiency"]["status"] == "not_applicable"
     assert result["skill_execution"] == 0.0
+    assert goal_args["negative_case"] is True
+    assert goal_args["tool_summary"] == ("Target skill activation detected." if include_trusted_identity else "")
     if include_trusted_identity:
         assert result["details"]["skill_execution"]["negative_check"]["score"] == 0.0
     else:

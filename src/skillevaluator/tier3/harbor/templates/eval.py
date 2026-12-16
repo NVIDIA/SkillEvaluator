@@ -95,8 +95,10 @@ evidence_ref_identity = _evidence.evidence_ref_identity
 
 try:
     from character_facts import append_character_facts, character_facts_enabled
+    from optional_reference import GOAL_ACCURACY_PROMPT
 except ImportError:  # pragma: no cover -- source-tree import only
     from skillevaluator.tier3.eval_core.character_facts import append_character_facts, character_facts_enabled
+    from skillevaluator.tier3.eval_core.optional_reference import GOAL_ACCURACY_PROMPT
 
 
 _CHECKS_PATH = _SCRIPT_TESTS_DIR / "checks.py"
@@ -3741,11 +3743,12 @@ SELECTED EVIDENCE (final response + produced artifacts; low-relevance steps may 
 # ── LLM Judge: Goal Accuracy ─────────────────────────────────────────────────
 
 
-def judge_goal_accuracy(question, ground_truth, agent_text, tool_summary=""):
+def judge_goal_accuracy(question, ground_truth, agent_text, tool_summary="", *, negative_case=False):
     if not _has_judge_reference(ground_truth):
         return _judge_not_applicable(_NO_GROUND_TRUTH_REASON)
 
-    if _ragas_goal_accuracy_enabled():
+    # RAGAS infers the goal from the request without our routing rubric.
+    if not negative_case and _ragas_goal_accuracy_enabled():
         try:
             result = _judge_goal_accuracy_ragas(question, ground_truth, agent_text, tool_summary)
             score = result.get("score") if isinstance(result, dict) else None
@@ -3988,26 +3991,9 @@ def _judge_goal_accuracy_ragas(question, ground_truth, agent_text, tool_summary)
 def _judge_goal_accuracy_custom(question, ground_truth, agent_text, tool_summary):
     """Fallback: two-step custom prompt mirroring RAGAS logic, with the same binary score."""
     tool_section = f"\nAGENT'S TOOL CALLS:\n{tool_summary}\n" if str(tool_summary or "").strip() else ""
-    prompt = f"""You are an evaluation judge. Decide whether an AI agent achieved the expected goal.
-
-Step 1: State the user's goal.
-Step 2: State the end state the agent reached.
-Step 3: Decide whether that end state achieves the expected outcome.
-
-USER REQUEST:
-{question}
-
-EXPECTED OUTCOME:
-{ground_truth}
-{tool_section}
-END-STATE EVIDENCE:
-{agent_text}
-
-Respond with ONLY one JSON object with the keys "user_goal", "end_state", "achieved" (true or \
-false) and a one-sentence "reason". Do not include a score: it is 1.0 when achieved and 0.0 otherwise.
-Example of the shape (the values are only an illustration):
-{{"user_goal": "List the open release blockers", "end_state": "Listed two of the three blockers", \
-"achieved": false, "reason": "One blocker from the expected outcome is missing."}}"""
+    prompt = GOAL_ACCURACY_PROMPT.format(
+        question=question, ground_truth=ground_truth, tool_section=tool_section, agent_text=agent_text
+    )
     prompt = append_character_facts(
         prompt, question=question, ground_truth=ground_truth, tool_summary=tool_summary, agent_text=agent_text
     )
@@ -5017,13 +5003,21 @@ def main():
         details["accuracy"] = acc_result
 
         # ── Eval 5: goal_accuracy (RAGAS or custom LLM judge) ────────────
+        # The end-state excerpt may omit an early invocation. Use the full-trace
+        # check when available, without quoting arbitrary tool output.
+        routing = details.get("skill_execution", {}).get("negative_check", {})
+        avoided = routing.get("passed")
+        summary = ""
+        if should_trigger is False and isinstance(avoided, bool):
+            summary = "Target skill activation detected." if not avoided else "No target skill activation detected."
         ga_result = _call_required_judge(
             "goal_accuracy",
             judge_goal_accuracy,
             question,
             ground_truth,
             bundles["goal_accuracy"]["prompt_evidence"],
-            tool_summary="",
+            tool_summary=summary,
+            negative_case=should_trigger is False,
             allow_not_applicable=not _has_judge_reference(ground_truth),
         )
         ga_score = ga_result["score"]

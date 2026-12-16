@@ -223,6 +223,12 @@ goal_accuracy = 1.0 if the judge answers achieved, else 0.0
 only when it is exactly 0.0 or 1.0, and any failure falls back to the prompt
 judge. As with `accuracy`, a `score` field in the reply is ignored.
 
+If the reference only requires avoiding a skill, the prompt judge checks the
+agent's actions for skill use. It can accept a request for missing input.
+If the reference also requires an edit or another result, the judge still
+requires that work. Explicit negative cases use this prompt judge even when
+RAGAS is available. The separate `skill_execution` check still scores routing.
+
 `goal_accuracy` also acts as a required check: see
 [Attempt verdicts and pass@k](#attempt-verdicts-and-passk).
 

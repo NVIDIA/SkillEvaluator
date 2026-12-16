@@ -276,7 +276,9 @@ the case is judged and scored normally.
   that judge metric's Skill Lift and counted in `judge_mixed_cases` in
   `lift.json`. The arm scores keep all scored cases; the affected evaluator,
   dimension, and overall lift use the remaining eligible comparisons.
-- **RAGAS goal scorer.** With the `openai` provider on the canonical
+- **RAGAS goal scorer.** Explicit negative cases use the prompt judge so it
+  can distinguish skill avoidance from a required task outcome. For other
+  cases, with the `openai` provider on the canonical
   `https://api.openai.com/v1` endpoint and a judge model that is not a GPT-5 or
   GPT-6 reasoning model, `goal_accuracy` first tries the RAGAS
   `AgentGoalAccuracyWithReference` scorer through its own client, without the

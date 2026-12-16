@@ -23,8 +23,9 @@ from zipfile import BadZipFile, ZipFile
 try:
     import product_release
     import release_image
+    import stable_channel
 except ModuleNotFoundError:
-    from ci import product_release, release_image
+    from ci import product_release, release_image, stable_channel
 
 REPOSITORY = "NVIDIA/SkillEvaluator"
 API_ROOT = f"repos/{REPOSITORY}"
@@ -390,6 +391,12 @@ def verify_public_image(manifest: dict) -> None:
     published = release_image.resolve_digest(image.partition("@")[0], manifest["image_source_commit"])
     if published != image:
         raise ValueError("The official public image revision does not match the reviewed release digest.")
+    source = manifest["source_commit"]
+    if product_release.has_all_tier_pins(source):
+        # Split validation and publication runs must enforce the same contract as a full release.
+        pins = stable_channel.parse_all_tier_pins(product_release.source_file(source, stable_channel.ALL_TIER_PINS))
+        stable_channel.check_release_images(manifest, pins)
+        stable_channel.verify_all_tier_images(pins)
 
 
 def verify_local(version: str, source_sha: str, assets: Path) -> dict:

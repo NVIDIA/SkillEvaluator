@@ -279,5 +279,5 @@ def test_release_builds_once_and_pushes_the_image_it_verified():
     assert steps.index(build) < smoke < release
     assert '--image "$IMAGE:sha-$SOURCE_SHA"' in steps[smoke]["run"]
     assert 'docker push "$IMAGE:sha-$SOURCE_SHA"' in steps[release]["run"]
-    runs = [step.get("run", "") for job in jobs.values() for step in job["steps"]]
+    runs = [step.get("run", "") for job in jobs.values() for step in job.get("steps", [])]
     assert not any("docker build" in run for run in runs)

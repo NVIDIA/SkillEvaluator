@@ -2,6 +2,15 @@
 name: Release Tier 3 image
 
 on:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+        required: true
+    outputs:
+      image_digest:
+        description: Public digest after anonymous pull and smoke verification
+        value: ${{ jobs.qualify.outputs.image_digest }}
   workflow_dispatch:
     inputs:
       source_sha:
@@ -16,7 +25,9 @@ jobs:
     if: >-
       github.repository == 'NVIDIA/SkillEvaluator' &&
       github.ref == 'refs/heads/main' &&
-      github.workflow_ref == 'NVIDIA/SkillEvaluator/.github/workflows/release-tier3-image.yml@refs/heads/main'
+      github.event_name == 'workflow_dispatch' &&
+      (github.workflow_ref == 'NVIDIA/SkillEvaluator/.github/workflows/release-tier3-image.yml@refs/heads/main' ||
+       github.workflow_ref == 'NVIDIA/SkillEvaluator/.github/workflows/release.yml@refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     environment: release-image
@@ -89,6 +100,8 @@ jobs:
 
   qualify:
     needs: publish
+    outputs:
+      image_digest: ${{ steps.verified.outputs.image_digest }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -105,6 +118,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify and report the public digest
+        id: verified
         run: |
           export DOCKER_CONFIG="$RUNNER_TEMP/anonymous-docker-config"
           mkdir -p "$DOCKER_CONFIG"
@@ -113,6 +127,7 @@ jobs:
           test "$(docker inspect --format='{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE_DIGEST")" = "$SOURCE_SHA"
           python3 ci/smoke_tier3_image.py --image "$IMAGE_DIGEST" --output "$RUNNER_TEMP/public-verification"
           printf 'Verified Tier 3 image `%s` for tools ref `%s`.\n' "$IMAGE_DIGEST" "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf 'image_digest=%s\n' "$IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
       - name: Retain public image verification evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

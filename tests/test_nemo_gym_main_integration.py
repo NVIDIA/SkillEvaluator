@@ -421,3 +421,44 @@ def test_gym_hermes_and_pi_always_use_native_skills_in_mixed_runs(
     for agent in agents:
         assert result["agents"][agent]["num_trials_with"] == 1
         assert result["agents"][agent]["num_trials_without"] == 1
+
+
+def test_cli_refuses_a_dataset_edited_after_the_early_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from skillevaluator import cli as cli_module
+
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch)
+    dataset = skill / "evals" / "evals.json"
+    early_check = cli_module.require_valid_tier3_source
+
+    def check_then_edit(path: Path) -> None:
+        early_check(path)
+        dataset.write_text(dataset.read_text().replace("Add 1+1", "  "))
+
+    monkeypatch.setattr(cli_module, "require_valid_tier3_source", check_then_edit)
+    args = ["tier3", "evaluate", str(skill), "--backend", "nemo-gym", "-a", "codex", "--model", "policy-model"]
+    result = CliRunner().invoke(cli_module.cli, [*args, "--results-dir", str(tmp_path / "results")])
+    assert result.exit_code == 1, result.output
+    assert "entry calc-001: prompt must be a non-empty string" in result.output
+    assert not list((tmp_path / "results").rglob("_harbor-tasks"))
+    dataset.unlink()
+    (skill / "evals").rmdir()  # no source to copy: the run still says how to add a dataset
+    assert "No evals/evals.json found" in _run_fake_gym(skill, tmp_path)["error"][0]
+
+
+def test_every_arm_runs_the_dataset_the_run_started_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from skillevaluator.tier3.nemo_gym import runner as gym_runner
+
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch)
+    dataset, stage = skill / "evals" / "evals.json", gym_runner.stage_for_gym
+    prompts: list[list[str]] = []
+
+    def stage_then_edit(arm_dir: Path, *args, **kwargs) -> None:
+        prompts.append([path.read_text() for path in sorted(arm_dir.rglob("instruction.md"))])
+        stage(arm_dir, *args, **kwargs)
+        dataset.write_text(dataset.read_text().replace("Add 1+1", "Add 5+5"))
+
+    monkeypatch.setattr(gym_runner, "stage_for_gym", stage_then_edit)
+    result = _run_fake_gym(skill, tmp_path)
+    assert len(prompts) == 2 and prompts[0] == prompts[1] and "Add 1+1" in prompts[0][0]
+    # The identity is taken before the snapshot, so a source that changed since is reported, not published.
+    assert result["publication_target"] is None and result["publication_target_conflict"]["run_start"]

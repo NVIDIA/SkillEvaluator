@@ -831,8 +831,14 @@ def run_nemo_gym_eval(
     custom_dockerfile_mode: str | None = None,
     copy_repo: bool = False,
     tolerate_baseline_timeouts: bool | None = None,
+    _evaluator_skill_path: Path | None = None,
+    _publication_target: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Run the selected arms on NeMo Gym and return the shared results mapping."""
+    """Run the selected arms on NeMo Gym and return the shared results mapping.
+
+    As on Harbor, the run reads ``evals/`` only from its own private snapshot, which ``tier3 evaluate`` checks first.
+    """
+    forwarded = dict(locals())
     from skillevaluator.evaluation.tier3_report import render_agent_eval_html_report
     from skillevaluator.provider_config import ProviderConfigurationError, resolve_llm_provider
     from skillevaluator.publication_identity import publication_target_from_path
@@ -878,14 +884,27 @@ def run_nemo_gym_eval(
     )
     from skillevaluator.tier3.results_location import publish_latest_results
     from skillevaluator.tier3.runtime_projection import workspace_only_task_skills
+    from skillevaluator.tier3.workflow import checked_run_snapshot
 
     started_at = time.monotonic()
-    publication_target = publication_target_from_path(skill_path)
     reporter = progress_reporter or NullProgressReporter()
 
     def _config_failure(detail: str) -> dict[str, Any]:
         reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=detail))
         return {"error": [detail]}
+
+    if _evaluator_skill_path is None:
+        if not (skill_path / "evals").is_dir():
+            return _config_failure(_MISSING_EVALS_DATASET_ERROR)
+        # Taken before the snapshot, so an edit made while it is copied shows up as a conflict at the end of the run.
+        forwarded["_publication_target"] = publication_target_from_path(skill_path)
+        with contextlib.ExitStack() as snapshot_stack:
+            try:
+                forwarded["_evaluator_skill_path"] = snapshot_stack.enter_context(checked_run_snapshot(skill_path))
+            except (OSError, ValueError) as exc:
+                return _config_failure(str(exc))
+            return run_nemo_gym_eval(**forwarded)
+    evaluator_skill_path, publication_target = _evaluator_skill_path, _publication_target
 
     gym = nemo_gym_bin()
     if gym is None:
@@ -899,7 +918,7 @@ def run_nemo_gym_eval(
         return _config_failure(cli_error)
     try:
         provider = resolve_llm_provider()
-        config, config_path = load_evals_config(skill_path)
+        config, config_path = load_evals_config(evaluator_skill_path)
     except (ProviderConfigurationError, EvalsConfigError) as exc:
         return _config_failure(str(exc))
 
@@ -954,17 +973,24 @@ def run_nemo_gym_eval(
     configured_task_source = harbor_config.get("task_source", "auto")
     if configured_task_source not in ("auto", "evals_json", "native_harbor"):
         errors.append("harbor.task_source must be auto, evals_json, or native_harbor")
-    task_source = "native_harbor" if uses_native_harbor_tasks(skill_path, configured_task_source) else "evals_json"
-    if task_source == "native_harbor" and not (skill_path / "evals" / "harbor").is_dir():
+    task_source = (
+        "native_harbor" if uses_native_harbor_tasks(evaluator_skill_path, configured_task_source) else "evals_json"
+    )
+    if task_source == "native_harbor" and not (evaluator_skill_path / "evals" / "harbor").is_dir():
         errors.append("No native Harbor task source found at evals/harbor.")
-    if task_source == "evals_json" and find_evals_file(skill_path) is None:
+    if task_source == "evals_json" and find_evals_file(evaluator_skill_path) is None:
         errors.append(_MISSING_EVALS_DATASET_ERROR)
     if setting_error := task_mcp_setting_error():
         errors.append(setting_error)
     pre_agent_setup = list(harbor_config.get("pre_agent_setup") or [])
     errors.extend(
         task_mcp_config_errors(
-            skill_path, agents, task_source, max_cases, grading_mode=effective_grading, pre_agent_setup=pre_agent_setup
+            evaluator_skill_path,
+            agents,
+            task_source,
+            max_cases,
+            grading_mode=effective_grading,
+            pre_agent_setup=pre_agent_setup,
         )
     )
     if pre_agent_setup and not skip_baseline:
@@ -1061,7 +1087,7 @@ def run_nemo_gym_eval(
     # Gym environment server resolves from its own process environment. Resolved before the
     # run folder is reserved, so a bad harbor.runtime_env leaves nothing behind, as on Harbor.
     try:
-        judge_verifier_env, judge_process_env = verifier_judge_env(skill_path, effective_grading, env_mode)
+        judge_verifier_env, judge_process_env = verifier_judge_env(evaluator_skill_path, effective_grading, env_mode)
     except ValueError as exc:
         return _config_failure(str(exc))
     # harbor.runtime_env reaches the agent as ${NAME} templates, resolved from Gym's environment.
@@ -1127,6 +1153,7 @@ def run_nemo_gym_eval(
                 skill_path.resolve(),
                 None,
                 workspace_skill_paths=workspace_source_paths,
+                evaluator_skill_path=evaluator_skill_path,
                 excluded_roots=repo_context_exclude_paths,
                 force_rebuild=base_image_mode == "rebuild",
             )
@@ -1160,6 +1187,7 @@ def run_nemo_gym_eval(
                         arm_dir,
                         with_skill=with_skill,
                         workspace_skill_paths=staged_workspace_skills,
+                        evaluator_skill_path=evaluator_skill_path,
                         workspace_mode=workspace_mode,
                         grading_mode=effective_grading,
                         verifier_env=judge_verifier_env or None,
@@ -1387,7 +1415,7 @@ def run_nemo_gym_eval(
 
         # The same completion contract as a Harbor run, so result discovery (`view`, compare) finds Gym runs.
         try:
-            config_file = str(config_path.relative_to(skill_path)) if config_path else "none"
+            config_file = str(config_path.relative_to(evaluator_skill_path)) if config_path else "none"
         except ValueError:
             config_file = config_path.name if config_path else "none"
         run_config: dict[str, Any] = {

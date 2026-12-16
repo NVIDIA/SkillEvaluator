@@ -168,6 +168,14 @@ before rerunning CI.
 | `expected_script` | No | Script the agent should run; `null` if none applies. |
 | `acceptable_skills` | No | Closely related skills that earn partial routing credit (legacy alias: `acceptable_alternates`). |
 
+Put `expected_skill` and `should_trigger` directly on each case. In the
+agentskills.io format, omitting `expected_skill` defaults it to `skill_name`.
+A nested setting such as `"metadata": {"expected_skill": null}` leaves that
+default in place. An explicit `should_trigger` overrides `expected_skill`.
+`tier3 validate` warns when moving routing fields from one level inside a
+metadata object onto the case would change the effective route. Use
+`--strict` to fail validation on warnings.
+
 `expected_skill` must be a skill name or `null` (use `null` for a negative case,
 not `false`), and `assertions` (legacy `expected_behavior`) must be a list of
 strings. `tier3 validate`, the Tier 3 step of `validate` and CI's strict dataset
@@ -181,6 +189,12 @@ a whitespace-only name is scored as a positive case that never matches.
 `tier3 accept-traces` before it writes the dataset, report an empty,
 whitespace-only or non-string value as an error, because the agent would
 receive no task.
+
+Give each field one name. A case that has both `prompt` and `question`,
+`expected_output` and `ground_truth`, or `assertions` and `expected_behavior`
+with different values is an error in the same checks, because the agent and the
+built-in grader get only the legacy name. `migrate-dataset` refuses such a case
+too.
 
 Use JSON `null` when no script is expected. Case-insensitive whole-value
 placeholders such as `"None"`, `"null"`, `"N/A"`, `"-"`, empty strings, and
@@ -662,6 +676,16 @@ context:
 ## Notes
 - General context and constraints
 ```
+
+In template mode (`--no-llm`, or the fallback when the provider fails), each
+list item or unindented line is one hint. A line indented deeper than the line
+that began a hint continues it, so a long item can wrap; an indented detail such
+as `Expected: 3` under a question becomes part of that question, so put expected
+answers under `## Behaviors`. HTML comments (`<!-- ... -->`) are skipped. A
+comment that spans lines is skipped when its `<!--` starts a line and its `-->`
+ends one, or when it closes on a wrapped line of the same item; otherwise its
+text stays in the hint. With a provider, the LLM prompt receives the file as
+written, comments included.
 
 Author guidance is the highest-priority input: behaviors you list here are
 preserved in the generated cases even when a trial agent skipped them — that

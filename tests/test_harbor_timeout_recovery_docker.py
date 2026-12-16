@@ -22,7 +22,7 @@ from harbor.models.trial.config import TrialConfig
 from harbor.trial.trial import Trial
 
 from skillevaluator.evaluation.tier3_report import render_agent_eval_html_report
-from skillevaluator.tier3.harbor.collector import collect_harbor_results
+from skillevaluator.tier3.harbor.collector import _save_unscored_trials, collect_harbor_results
 from skillevaluator.tier3.harbor.report_data import load_agent_data
 from skillevaluator.tier3.harbor.runner import _merge_attempt_jobs
 
@@ -130,3 +130,70 @@ CHECK
     report = render_agent_eval_html_report(skill, tmp_path / "results", use_llm_judge=False)
     assert report.is_file()
     assert json.loads((tmp_path / "results/opencode/with-skill/summary.json").read_text())["overall_score"] == 1.0
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("interrupted_phase", ["codex", "session-export"])
+def test_codex_progress_survives_docker_timeout_and_unscored_collection(tmp_path, monkeypatch, interrupted_phase):
+    # Exercise Harbor's actual Codex launcher and timeout handling with a deterministic CLI stand-in.
+    monkeypatch.setenv("OPENAI_API_KEY", "unused-test-only")
+    monkeypatch.delenv("CODEX_AUTH_JSON_PATH", raising=False)
+    monkeypatch.delenv("CODEX_FORCE_AUTH_JSON", raising=False)
+    task = tmp_path / "codex-interrupt"
+    (task / "environment").mkdir(parents=True)
+    (task / "tests").mkdir()
+    (task / "instruction.md").write_text("Fixture with private instruction")
+    (task / "task.toml").write_text(
+        'schema_version = "1.3"\n[task]\nname = "local/codex-interrupt"\n'
+        "[agent]\ntimeout_sec = 10\n[environment]\ncpus = 1\nmemory_mb = 384\n"
+    )
+    (task / "tests/test.sh").write_text("exit 1\n")
+    (task / "environment/Dockerfile").write_text(
+        "FROM python:3.12-slim\nCOPY codex cp /usr/local/bin/\nRUN chmod 755 /usr/local/bin/codex /usr/local/bin/cp\n"
+    )
+    (task / "environment/cp").write_text("""#!/bin/sh
+if [ "$1" = "-R" ] && [ "$2" = "$CODEX_HOME/sessions" ]; then sleep 90; fi
+exec /bin/cp "$@"
+""")
+    finish = 'mkdir -p "$CODEX_HOME/sessions"' if interrupted_phase == "session-export" else "sleep 90"
+    (task / "environment/codex").write_text(f"""#!/bin/sh
+case "$1" in
+--version) echo "codex-cli 0.161.0" ;;
+exec)
+echo '{{"type":"thread.started","thread_id":"private"}}'
+echo '{{"type":"item.completed","item":{{"type":"command_execution","command":"private","exit_code":42}}}}'
+echo '{{"type":"item.started","item":{{"type":"command_execution","command":"private"}}}}'
+{finish} ;;
+*) exit 2 ;;
+esac
+""")
+    config = TrialConfig(
+        task={"path": task},
+        trial_name=f"codex-interrupt-{uuid4().hex[:10]}",
+        trials_dir=tmp_path / "jobs",
+        agent={
+            "import_path": "skillevaluator.tier3.harbor.installed_agents:SkillEvaluatorCodex",
+            "model_name": "openai/gpt-5.4-mini",
+            "kwargs": {"skip_install": True},
+        },
+        environment={
+            "import_path": "skillevaluator.tier3.harbor.secure_docker_environment:SkillEvaluatorSecureDockerEnvironment"
+        },
+        verifier={"disable": True},
+    )
+
+    async def run():
+        trial = await Trial.create(config)
+        return await trial.run()
+
+    result = asyncio.run(run())
+    assert result.exception_info.exception_type == "AgentTimeoutError"
+    assert result.verifier_result is None
+    out = tmp_path / "trials"
+    _save_unscored_trials([], out, config.trials_dir, agent="codex", variant="with")
+    retained = out / config.trial_name
+    assert (retained / "failure.json").is_file()
+    assert not (retained / "trajectory.json").exists()
+    timeline = (retained / "codex.partial.jsonl").read_text()
+    assert "private" not in timeline
+    assert any(json.loads(line).get("exit_code") == 42 for line in timeline.splitlines())

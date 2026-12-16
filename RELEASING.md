@@ -268,6 +268,15 @@ the verified artifacts, or another maintainer moves the tag after verification
 starts. GitHub and GitLab consumers following the stable channel pick up the
 approved workflow and image on subsequent runs.
 
+For v1.5.0, the [CI-only refresh](https://github.com/NVIDIA/SkillEvaluator/commit/a810cec6e0b21c2fd91c311afd2320fc1db0624c)
+backports the three files from [#1144](https://github.com/NVIDIA/SkillEvaluator/pull/1144)
+onto the release commit. Consumers following `stable` get the refreshed Tier 2
+and Tier 3 images. The version tag, package, CI archive and Tier 1 image stay
+unchanged. Use `--verify-only v1.5.0` while this is the latest release. The
+check verifies the original release, then checks the backport against the
+reviewed files, the release templates and the public registry. A normal retry
+leaves the refreshed tag in place. Other same-version changes remain blocked.
+
 For the historical `v1.0.1` bootstrap, if it is still GitHub Latest and
 `stable` does not exist, set `STABLE_BOOTSTRAP_SHA` to the full reviewed
 `main` commit containing the generated workflows and GitLab include, then

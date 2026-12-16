@@ -470,6 +470,32 @@ def test_negative_goal_summary_requires_an_attributable_shell_result(command, ob
     assert shared_checks.summarize_goal_skill_use([call], "trusted-target") == expected
 
 
+@pytest.mark.parametrize(
+    ("command", "is_error", "observation", "expected"),
+    [
+        ("head {}", False, "# Read", "Target skill activation detected."),
+        ("tail -n 20 {}", False, "# Read", "Target skill activation detected."),
+        ("head {}", True, "cat: no such file", "The trace records a failed target skill access attempt."),
+        ("head -c 5 {}", False, "# Rea", "inconclusive"),
+        ("head {} && printf done", False, "# Read", "inconclusive"),
+        ("cat {}", None, "Wall time: 0.1 seconds\nProcess exited with code 0\nOutput:\n# Read", "activation"),
+        ("cat {}", None, "Wall time: 0.1 seconds\nProcess exited with code 1\nOutput:\nno such file", "failed"),
+        ("cat {}", None, "# Read\nProcess exited with code 0", "inconclusive"),
+        ("cat {}", None, "# Read", "inconclusive"),
+    ],
+)
+def test_negative_goal_summary_reads_viewers_and_codex_exit_headers(command, is_error, observation, expected) -> None:
+    call = {
+        "action": "exec_command",
+        "action_input": {"cmd": command.format("/workspace/skills/trusted-target/SKILL.md")},
+        "observation": observation,
+        "is_error": is_error,
+    }
+    call = {key: value for key, value in call.items() if value is not None}
+    summary = shared_checks.summarize_goal_skill_use([call], "trusted-target")
+    assert expected in summary
+
+
 @pytest.mark.parametrize("include_trusted_identity", (True, False), ids=("trusted", "missing-fail-closed"))
 @pytest.mark.parametrize("has_skill", (True, False), ids=("with-skill", "baseline"))
 @pytest.mark.parametrize("read_error", (False, True, None), ids=("success", "failed", "unknown"))

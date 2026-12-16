@@ -7277,10 +7277,8 @@ class SecurityValidator(ValidatorBase):
             return not any(word in cls._PAYMENT_LABEL_WORDS for word in words)
 
         if category == "phone_numbers":
-            # International phone syntax can begin at the ``+10`` exponent of a
-            # scientific-notation value and run into the next column. Only a
-            # candidate that starts inside such a literal is dropped, so a real
-            # phone number elsewhere on the line is still reported.
+            # The pattern can start at the ``+10`` exponent of a scientific-notation value. Only a candidate that starts
+            # inside such a literal is dropped, so a real phone number elsewhere on the line is still reported.
             window = (max(0, match.start() - 64), match.start() + 64)
             return any(
                 literal.start() <= match.start() < literal.end()
@@ -7680,7 +7678,6 @@ class SecurityValidator(ValidatorBase):
         ownership_spans = ownership_spans or {}
         comment_lines = comment_lines if comment_lines is not None else _comment_line_numbers(file_path, lines)
         line_exceptions = exceptions
-        min_digits = pattern_def.get("min_digits", 0)
         excepted_card_digits: frozenset[str] = frozenset()
         if category == "credit_cards":
             # Known test card numbers are compared with each candidate, in any
@@ -7704,7 +7701,7 @@ class SecurityValidator(ValidatorBase):
             matches = list(regex.finditer(scan_line))
             if matches and columns is not None and category in ("credit_cards", "phone_numbers"):
                 matches = columns.cell_matches(regex, line_num, line, matches)
-            if min_digits:
+            if min_digits := pattern_def.get("min_digits"):
                 matches = [match for match in matches if sum(map(str.isdecimal, match.group())) >= min_digits]
             if excepted_card_digits:
                 matches = [

@@ -377,6 +377,9 @@ def _read_key(path: Path) -> bytes:
             payload, opened = secure_root.read_bytes(Path(path.name), before.st_size, expected=before)
             after = path.lstat()
     except SecurePathError as exc:
+        cause = exc.__cause__
+        if isinstance(cause, OSError) and _is_access_denied(cause):
+            raise cause from None
         raise ValueError(f"Output provenance key changed while it was read: {path}") from exc
     _validate_key_metadata(path, opened)
     _validate_key_metadata(path, after)
@@ -408,22 +411,26 @@ def _is_access_denied(error: OSError) -> bool:
 
 
 def _key_read_error(path: Path, error: OSError) -> ValueError:
-    """Describe a failed key read, with a remedy when access to the key's folder was denied."""
+    """Describe a failed key read and identify permission denials."""
     if not _is_access_denied(error):
         return ValueError(f"Cannot safely read output provenance key: {path}")
     if not _NATIVE_WINDOWS:
-        remedy = "Set mode 700 on that folder and mode 600 on the key."
-    elif os.environ.get(OUTPUT_PROVENANCE_KEY_ENV):
-        # A folder that the variable names can hold other files, so deleting it is not offered.
-        remedy = "From an elevated prompt, make this account the owner of that folder and the key."
+        remedy = (
+            "Check access through the parent directories and review any access control lists. "
+            "If you own the key folder and file, verify modes 700 and 600, respectively."
+        )
     else:
         remedy = (
-            "From an elevated prompt, make this account the owner of that folder and the key, or delete the folder. "
-            "Deleting it makes output folders from earlier runs count as not created by SkillEvaluator."
+            "Ask the folder owner or an administrator to restore access to the key and its directory for this account. "
+            "Preserve the existing key to keep earlier output markers verifiable."
         )
-    return ValueError(
-        f"This account is denied access to the folder that holds the output provenance key: {path}. {remedy}"
-    )
+    return ValueError(f"This account is denied access to the output provenance key path: {path}. {remedy}")
+
+
+def _key_directory_error(path: Path, error: OSError) -> ValueError:
+    if _is_access_denied(error):
+        return _key_read_error(path, error)
+    return ValueError(f"Cannot inspect output provenance key directory: {path.parent}")
 
 
 def _load_existing_key() -> bytes | None:
@@ -433,7 +440,7 @@ def _load_existing_key() -> bytes | None:
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise ValueError(f"Cannot inspect output provenance key directory: {path.parent}") from exc
+        raise _key_directory_error(path, exc) from exc
     _validate_key_directory(path.parent, parent_metadata)
     try:
         return _read_key(path)
@@ -482,6 +489,8 @@ def _read_key_after_concurrent_publish(path: Path) -> bytes:
             _recover_interrupted_key_publish(path)
             time.sleep(0.002)
     if last_error is not None:
+        if isinstance(last_error, OSError) and _is_access_denied(last_error):
+            raise _key_read_error(path, last_error) from last_error
         raise last_error
     raise ValueError(f"Cannot safely read concurrently published output provenance key: {path}")
 
@@ -506,11 +515,16 @@ def _unlink_temporary_key(path: Path) -> None:
 
 def _load_or_create_key() -> bytes:
     path = _default_key_path()
-    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    except OSError as exc:
+        if _is_access_denied(exc):
+            raise _key_read_error(path, exc) from exc
+        raise
     try:
         parent_metadata = path.parent.lstat()
     except OSError as exc:
-        raise ValueError(f"Cannot inspect output provenance key directory: {path.parent}") from exc
+        raise _key_directory_error(path, exc) from exc
     _validate_key_directory(path.parent, parent_metadata)
     try:
         return _read_key(path)
@@ -525,7 +539,12 @@ def _load_or_create_key() -> bytes:
     stored_key = _protect_key_for_storage(key)
     temporary = path.parent / f"{_KEY_TEMP_PREFIX}{os.getpid()}-{secrets.token_hex(8)}"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(temporary, flags, 0o600)
+    try:
+        descriptor = os.open(temporary, flags, 0o600)
+    except OSError as exc:
+        if _is_access_denied(exc):
+            raise _key_read_error(path, exc) from exc
+        raise
     published = True
     try:
         with os.fdopen(descriptor, "wb", closefd=True) as handle:

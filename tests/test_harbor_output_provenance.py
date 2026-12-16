@@ -434,12 +434,14 @@ def _refusal(winerror: int) -> PermissionError:
     return error
 
 
-_DENIED_FOLDER = "This account is denied access to the folder that holds the output provenance key"
-_MODES = "Set mode 700 on that folder and mode 600 on the key."
-_OWN = "From an elevated prompt, make this account the owner of that folder and the key."
-_OWN_OR_DELETE = (
-    "From an elevated prompt, make this account the owner of that folder and the key, or delete the folder. "
-    "Deleting it makes output folders from earlier runs count as not created by SkillEvaluator."
+_DENIED_FOLDER = "This account is denied access to the output provenance key path"
+_MODES = (
+    "Check access through the parent directories and review any access control lists. "
+    "If you own the key folder and file, verify modes 700 and 600, respectively."
+)
+_OWN = (
+    "Ask the folder owner or an administrator to restore access to the key and its directory for this account. "
+    "Preserve the existing key to keep earlier output markers verifiable."
 )
 _MODES_BIND_THIS_USER = pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs POSIX modes")
 
@@ -449,12 +451,12 @@ _MODES_BIND_THIS_USER = pytest.mark.skipif(os.name != "posix" or os.geteuid() ==
     ("platform", "error", "remedy"),
     [
         pytest.param("posix", _refusal(5), _MODES, id="denied"),
-        # A folder that the variable names can hold other files, so only the default one may be deleted.
         pytest.param("windows", _refusal(5), _OWN, id="denied-on-windows"),
-        pytest.param("windows-default-folder", _refusal(5), _OWN_OR_DELETE, id="denied-in-default-folder"),
+        pytest.param("windows-default-folder", _refusal(5), _OWN, id="denied-in-default-folder"),
         # Native Windows handle opens carry the system error code as errno, without winerror.
         pytest.param("windows", OSError(5, "simulated native open refusal"), _OWN, id="denied-native-open"),
         pytest.param("posix", None, _MODES, id="folder-mode", marks=_MODES_BIND_THIS_USER),
+        pytest.param("posix-search-only", None, _MODES, id="search-only-folder", marks=_MODES_BIND_THIS_USER),
         # Off Windows errno 5 is an input/output error and a sandbox refuses with EPERM. On Windows a sharing
         # or lock violation is no denial, and error 13 is invalid data though Python calls it PermissionError.
         pytest.param("posix", OSError(5, "simulated input/output error"), None, id="io-error"),
@@ -475,7 +477,7 @@ def test_key_read_failure_gives_a_remedy_only_when_access_to_its_folder_is_denie
 ) -> None:
     output_provenance.generated_output_marker_payload(tmp_path / "seed")
     key_path = Path(os.environ["SKILLEVALUATOR_OUTPUT_PROVENANCE_KEY_FILE"])
-    monkeypatch.setattr(output_provenance, "_NATIVE_WINDOWS", platform != "posix")
+    monkeypatch.setattr(output_provenance, "_NATIVE_WINDOWS", platform.startswith("windows"))
     if platform == "windows-default-folder":
         monkeypatch.delenv("SKILLEVALUATOR_OUTPUT_PROVENANCE_KEY_FILE")
         monkeypatch.setattr(output_provenance, "_default_key_path", lambda: key_path)
@@ -484,7 +486,7 @@ def test_key_read_failure_gives_a_remedy_only_when_access_to_its_folder_is_denie
         raise error
 
     if error is None:
-        key_path.parent.chmod(0o000)
+        key_path.parent.chmod(0o100 if platform == "posix-search-only" else 0o000)
     else:
         monkeypatch.setattr(output_provenance.SecureRoot, "__enter__", refuse)
     try:

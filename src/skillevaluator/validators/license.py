@@ -45,7 +45,7 @@ _SPDX_OPERATORS = frozenset({"AND", "OR", "WITH"})
 _SPDX_VERSION_VARIANT_SUFFIX = re.compile(r"-(?:only|or-later)$")
 # Every page of creativecommons.org ends with this license of the site itself
 _CC_SITE_FOOTER_PATTERN = re.compile(
-    r"content\s+on\s+this\s+site\s+is\s+licensed\s+under\s+a\W+Creative\s+Commons\W+Attribution\s+4\.0\s+International",
+    r"\bcontent\s+on\s+this\s+site\s+is\s+licensed\s+under\s+a\W+Creative\s+Commons\s+Attribution\s+4\.0\s+International\b",
     re.IGNORECASE,
 )
 # Parser states where a license name or "(" comes next, and states where the
@@ -404,7 +404,11 @@ class LicenseValidator(ValidatorBase):
         return _LicenseFileScan(detections, unrecognized)
 
     def _identify_all_licenses_from_content(self, content: str) -> list[dict]:
-        """Return every configured license pattern that matches the file text."""
+        """Return every configured license pattern that matches the file text.
+
+        ``required_beside_others`` patterns apply only when another license matches
+        too, where a short notice names the license of some of the files.
+        """
         content = _CC_SITE_FOOTER_PATTERN.sub("", content)
         content_upper = content.upper()
         matches: list[dict] = []
@@ -421,6 +425,15 @@ class LicenseValidator(ValidatorBase):
                     "confidence": pattern_config.get("confidence", "medium"),
                 }
             )
+        if len(matches) > 1:
+            patterns = self.config["license_patterns"]
+            matches = [
+                match
+                for match in matches
+                if self._all_patterns_match(
+                    patterns[match["license_id"]].get("required_beside_others", []), content, content_upper
+                )
+            ]
         return matches
 
     def _identify_license_from_content(self, content: str) -> dict | None:

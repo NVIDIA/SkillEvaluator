@@ -73,6 +73,13 @@ All notable changes to SkillEvaluator are documented in this file.
   domain could pass as `CC0-1.0`, and is now reported as a license file that
   could not be identified.
 
+- A license file that has the text of another license and only mentions CC0,
+  such as an MIT file with `Icons: CC0 1.0 Universal (public domain).`, is no
+  longer read as `CC0-1.0` too. It used to fail the Tier 1 license check with
+  `License 'MIT' conflicts with LICENSE license 'CC0-1.0'`. A short CC0 notice
+  on its own is still identified, and so is the CC0 legal code or summary next
+  to another license.
+
 - `create-eval-dataset` keeps a wrapped `EVAL.md` list item whole in template
   generation: a line indented deeper than the line that began a hint continues
   it, so a long question is no longer cut off as the test prompt, and its second

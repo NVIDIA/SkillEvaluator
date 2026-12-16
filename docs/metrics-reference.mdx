@@ -226,8 +226,11 @@ judge. As with `accuracy`, a `score` field in the reply is ignored.
 If the reference only requires avoiding a skill, the prompt judge checks the
 agent's actions for skill use. It can accept a request for missing input.
 If the reference also requires an edit or another result, the judge still
-requires that work. Explicit negative cases use this prompt judge even when
-RAGAS is available. The separate `skill_execution` check still scores routing.
+requires that work. Negative routing cases use this prompt judge even when
+RAGAS is available. The judge applies the same activation check in both
+evaluation arms. When a reconstructed trace contains no detected
+activation, the prompt marks activation status as inconclusive. The separate
+`skill_execution` check still scores routing.
 
 `goal_accuracy` also acts as a required check: see
 [Attempt verdicts and pass@k](#attempt-verdicts-and-passk).

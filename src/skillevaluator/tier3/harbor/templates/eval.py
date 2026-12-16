@@ -5003,13 +5003,22 @@ def main():
         details["accuracy"] = acc_result
 
         # ── Eval 5: goal_accuracy (RAGAS or custom LLM judge) ────────────
-        # The end-state excerpt may omit an early invocation. Use the full-trace
-        # check when available, without quoting arbitrary tool output.
-        routing = details.get("skill_execution", {}).get("negative_check", {})
-        avoided = routing.get("passed")
         summary = ""
-        if should_trigger is False and isinstance(avoided, bool):
-            summary = "Target skill activation detected." if not avoided else "No target skill activation detected."
+        if should_trigger is False and _has_judge_reference(ground_truth):
+            # Give both arms the same trace evidence even if routing is N/A.
+            summary = "Target skill activation could not be determined from the available trace."
+            if evaluated_skill:
+                routing = details["skill_execution"].get("negative_check")
+                if routing is None or not tool_calls:
+                    routing = check_negative_case(tool_calls, evaluated_skill, skill_tool_names=skill_tools)
+                if routing["passed"] is False:
+                    summary = "Target skill activation detected."
+                elif (
+                    routing["passed"] is True
+                    and traj_meta.get("source") == "trajectory.json"
+                    and (tool_calls or _get_final_response(traj))
+                ):
+                    summary = "No target skill activation detected in the available trace."
         ga_result = _call_required_judge(
             "goal_accuracy",
             judge_goal_accuracy,

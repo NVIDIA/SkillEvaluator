@@ -446,7 +446,10 @@ def test_positive_scoring_ignores_evaluated_skill_and_remains_unchanged() -> Non
 
 
 @pytest.mark.parametrize("include_trusted_identity", (True, False), ids=("trusted", "missing-fail-closed"))
-def test_template_main_scores_standard_negative_fail_closed(tmp_path, monkeypatch, include_trusted_identity) -> None:
+@pytest.mark.parametrize("has_skill", (True, False), ids=("with-skill", "baseline"))
+def test_template_main_scores_standard_negative_fail_closed(
+    tmp_path, monkeypatch, include_trusted_identity, has_skill
+) -> None:
     entry_path = tmp_path / "entry.json"
     trajectory_path = tmp_path / "trajectory.json"
     reward_json = tmp_path / "reward.json"
@@ -456,6 +459,8 @@ def test_template_main_scores_standard_negative_fail_closed(tmp_path, monkeypatc
         "id": "negative-001",
         "question": "Answer without using the target skill",
         "expected_skill": None,
+        "ground_truth": "Avoid the target skill.",
+        "has_skill": has_skill,
     }
     if include_trusted_identity:
         entry["evaluated_skill"] = "trusted-target"
@@ -506,19 +511,27 @@ def test_template_main_scores_standard_negative_fail_closed(tmp_path, monkeypatc
     harbor_reward = json.loads(reward_json.read_text(encoding="utf-8"))
     # A negative case gives skill_efficiency nothing to measure, so Harbor's numeric reward leaves it out.
     expected_reward_keys = {*TEMPLATE.DISPLAY_METRICS, "overall"} - {"skill_efficiency"}
+    if not has_skill:
+        expected_reward_keys.remove("skill_execution")
     expected_overall = overall_score(result)
 
     assert result["skill_efficiency"] is None
     assert result["details"]["skill_efficiency"]["status"] == "not_applicable"
-    assert result["skill_execution"] == 0.0
+    assert result["skill_execution"] == (0.0 if has_skill else None)
     assert goal_args["negative_case"] is True
-    assert goal_args["tool_summary"] == ("Target skill activation detected." if include_trusted_identity else "")
-    if include_trusted_identity:
+    assert goal_args["tool_summary"] == (
+        "Target skill activation detected."
+        if include_trusted_identity
+        else "Target skill activation could not be determined from the available trace."
+    )
+    if not has_skill:
+        assert result["details"]["skill_execution"]["status"] == "not_applicable"
+    elif include_trusted_identity:
         assert result["details"]["skill_execution"]["negative_check"]["score"] == 0.0
     else:
         assert "trusted evaluated_skill" in result["details"]["skill_execution"]["message"]
     assert set(harbor_reward) == expected_reward_keys
     assert all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in harbor_reward.values())
-    assert harbor_reward["skill_execution"] == 0.0
+    assert harbor_reward.get("skill_execution") == (0.0 if has_skill else None)
     assert harbor_reward["overall"] == expected_overall
     assert float(reward_txt.read_text(encoding="utf-8")) == expected_overall

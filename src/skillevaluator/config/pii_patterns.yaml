@@ -54,8 +54,12 @@ home_paths:
     suggestion: "Use a generic path or an environment variable like $HOME"
 
 # Email addresses (excluding RFC 2606 domains, legacy test.com, and OData property names)
+# The SSH login of a Git remote is not an email address: git@<any host>:<path>, and
+# git@github.com, git@gitlab.com or git@bitbucket.org also without a path, with a
+# subdomain (ssh.github.com) or an SSH host alias (github.com-work). Any other git@
+# address may be a person's and is reported.
 emails:
-  - pattern: '(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?!(?:[a-z0-9-]+\.)*(?:example\.(?:com|net|org)|test\.com|test|example|invalid|localhost)\.*(?![a-z0-9.-])|odata\.)[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+  - pattern: '(?<![A-Za-z0-9._%+-])(?!git@(?:(?:[a-z0-9-]+\.)*(?:github\.com|gitlab\.com|bitbucket\.org)(?:-[a-z0-9-]*)?\.*(?![a-z0-9.-])|[a-z0-9.-]+:[\w~/${<]))[A-Za-z0-9._%+-]+@(?!(?:[a-z0-9-]+\.)*(?:example\.(?:com|net|org)|test\.com|test|example|invalid|localhost)\.*(?![a-z0-9.-])|odata\.)[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
     severity: high
     description: Non-placeholder email address
     suggestion: "Keep the metadata.author attribution. Replace other contact addresses with a handle, a contact-directory link, or user@example.com; use a reviewed --pii-waivers entry if the address is required."

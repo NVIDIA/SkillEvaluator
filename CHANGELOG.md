@@ -80,6 +80,18 @@ All notable changes to SkillEvaluator are documented in this file.
   on its own is still identified, and so is the CC0 legal code or summary next
   to another license.
 
+- The PII check no longer reports the SSH login of a Git remote as an email
+  address. `git clone git@github.com:acme/repo.git` in a skill was a HIGH
+  `emails` finding and failed the check. `git@<host>:<path>` is accepted on any
+  host, and `git@github.com`, `git@gitlab.com` and `git@bitbucket.org` also
+  without a path, with a subdomain or with an SSH host alias such as
+  `git@github.com-work`. Other `git@` addresses are still reported. Only the
+  first address on a line is reported, so an email address after a Git remote
+  that used to be hidden is reported now. `tier3 import-traces` keeps such a
+  remote too, instead of writing `[redacted-pii]:acme/repo.git`. A
+  `--pii-waivers` entry for a Git remote now matches no finding, so it is
+  reported as a LOW `stale-pii-waiver` and can be removed.
+
 - `create-eval-dataset` keeps a wrapped `EVAL.md` list item whole in template
   generation: a line indented deeper than the line that began a hint continues
   it, so a long question is no longer cut off as the test prompt, and its second

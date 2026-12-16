@@ -86,6 +86,16 @@ public domain.
 Except where otherwise noted, content on this site is licensed under a Creative Commons Attribution 4.0 International license.
 """
 
+# The same footer as a Markdown link, wrapped over lines
+CC0_MARKDOWN_SUMMARY_TEXT = """# CC0 1.0 Universal
+
+The person who associated a work with this deed has dedicated the work to the
+public domain.
+
+Except where otherwise [noted](https://creativecommons.org/policies#license), content on this site
+is licensed under a [Creative Commons Attribution 4.0 International license](https://creativecommons.org/licenses/by/4.0/).
+"""
+
 # =============================================================================
 # FIXTURES
 # =============================================================================
@@ -917,6 +927,13 @@ this software without specific prior written permission.
         [
             ("CC0-1.0", CC0_LEGAL_CODE_TEXT),
             ("CC0-1.0", CC0_SUMMARY_TEXT),
+            ("CC0-1.0", CC0_MARKDOWN_SUMMARY_TEXT),
+            ("CC0-1.0", CC0_MARKDOWN_SUMMARY_TEXT.replace("Creative Commons", "**Creative Commons**")),
+            (
+                "CC0-1.0",
+                CC0_MARKDOWN_SUMMARY_TEXT.replace("[Creative", "[_Creative").replace("International", "International_"),
+            ),
+            ("CC0-1.0", "These icons are dedicated to the public domain under CC0 1.0 Universal.\n"),
             (
                 "Apache-2.0 AND CC-BY-4.0",
                 APACHE_2_LICENSE_TEXT + CC_4_LEGAL_CODE_TEXT.format(title="Attribution"),
@@ -926,6 +943,7 @@ this software without specific prior written permission.
                 APACHE_2_LICENSE_TEXT + "Images: Creative Commons Attribution 4.0 International License.\n",
             ),
             ("MIT", MIT_LICENSE_TEXT + "Icons: CC0 1.0 Universal.\n"),
+            ("MIT", MIT_LICENSE_TEXT + "Icons: CC0 1.0 Universal (public domain).\n"),
             (
                 "MIT",
                 MIT_LICENSE_TEXT
@@ -939,9 +957,14 @@ this software without specific prior written permission.
         ids=[
             "cc0-legal-code",
             "cc0-summary",
+            "cc0-markdown-summary",
+            "cc0-markdown-bold-footer",
+            "cc0-markdown-italic-footer",
+            "cc0-notice",
             "dual-license",
             "cc-by-mention",
             "cc0-mention",
+            "cc0-public-domain-mention",
             "cc-by-nc-mention",
             "cc-by-sentence",
         ],
@@ -958,6 +981,18 @@ this software without specific prior written permission.
         assert result.passed
         assert result.metadata["license"] == declared
         assert result.metadata["license_status"] == "allowed"
+
+    @pytest.mark.parametrize("cc0_text", [CC0_LEGAL_CODE_TEXT, CC0_SUMMARY_TEXT], ids=["legal-code", "summary"])
+    def test_cc0_text_beside_another_license_is_not_a_mention(self, tmp_path: Path, cc0_text: str):
+        """A file with both texts still conflicts with a skill that declares only one of them."""
+        (tmp_path / "SKILL.md").write_text("---\nname: cc-skill\ndescription: A skill\nlicense: MIT\n---\n")
+        (tmp_path / "LICENSE").write_text(MIT_LICENSE_TEXT + cc0_text)
+
+        result = LicenseValidator().validate(tmp_path)
+
+        assert not result.passed
+        assert result.metadata["license"] == "MIT vs CC0-1.0"
+        assert result.metadata["license_status"] == "conflict"
 
 
 # =============================================================================

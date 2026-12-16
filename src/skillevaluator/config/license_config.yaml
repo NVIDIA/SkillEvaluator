@@ -109,7 +109,8 @@ blocked_licenses:
 # =============================================================================
 # Patterns to identify licenses from LICENSE file content.
 # Each license has a list of required patterns - ALL must match for detection.
-# Uses case-insensitive matching.
+# Uses case-insensitive matching. Patterns under required_beside_others must
+# match too when the file also matches another license.
 
 license_patterns:
   # Apache 2.0 - Most common permissive license
@@ -167,6 +168,10 @@ license_patterns:
     exclude:
       - "Attribution 4.0 International"
       - "Attribution-"
+    # Beside another license, "Icons: CC0, public domain" is only a mention: ask
+    # for a phrase from the legal code or from the summary
+    required_beside_others:
+      - "Affirmer|dedicated\\W+the\\W+work\\W+to\\W+the\\W+public\\W+domain"
     confidence: medium
 
   # Creative Commons Attribution 4.0 family: the title, plus a phrase from the

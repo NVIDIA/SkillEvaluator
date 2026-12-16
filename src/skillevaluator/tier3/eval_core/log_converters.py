@@ -1028,6 +1028,42 @@ def synthetic_trajectory_from_codex_txt(text: str) -> dict[str, Any] | None:
     return None
 
 
+def load_unfinished_opencode_turn(logs_dir: Path) -> tuple[dict[str, Any] | None, bool]:
+    """Recover tool results outside native ATIF and establish whether the log ends in a closed turn."""
+    events: list[str] | None = None
+    closed_turn = False
+    valid_log = True
+    try:
+        path = logs_dir / "opencode.txt"
+        if path.is_symlink():
+            return None, False
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                try:
+                    event = json.loads(line)
+                except (json.JSONDecodeError, RecursionError):
+                    valid_log = False
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                kind = event.get("type")
+                if kind == "step_start":
+                    events = []
+                elif kind == "step_finish":
+                    closed_turn = events is not None
+                    events = None
+                elif kind == "tool_use" and events is not None:
+                    events.append(line)
+    except OSError:
+        return None, False
+
+    if events is not None:
+        return synthetic_trajectory_from_opencode_json("".join(events)), False
+    return None, valid_log and closed_turn
+
+
 def load_trajectory_with_fallback(
     trajectory_path: Path,
     logs_dir: Path | None = None,

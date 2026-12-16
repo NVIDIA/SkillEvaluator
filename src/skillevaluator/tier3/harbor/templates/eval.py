@@ -74,6 +74,14 @@ except ImportError:  # pragma: no cover -- older task bundles
 
 
 try:
+    from log_converters import load_unfinished_opencode_turn
+except ImportError:  # pragma: no cover -- older task bundles
+
+    def load_unfinished_opencode_turn(logs_dir):
+        return None, False
+
+
+try:
     import codex_tool_call_normalizer as _tool_normalizer
 except ImportError:  # pragma: no cover -- source-tree import only
     from skillevaluator.tier3.eval_core import codex_tool_call_normalizer as _tool_normalizer
@@ -5011,14 +5019,17 @@ def main():
                 routing = details["skill_execution"].get("negative_check")
                 if routing is None or not tool_calls:
                     routing = check_negative_case(tool_calls, evaluated_skill, skill_tool_names=skill_tools)
-                use_summary = _shared_checks.summarize_goal_skill_use(tool_calls, evaluated_skill)
+                complete_trace = traj_meta.get("source") == "trajectory.json"
+                goal_tool_calls = tool_calls
+                agent = traj.get("agent")
+                if complete_trace and isinstance(agent, dict) and agent.get("name") == "opencode":
+                    tail, complete_trace = load_unfinished_opencode_turn(ATIF_PATH.parent)
+                    if tail:
+                        goal_tool_calls = [*tool_calls, *extract_tool_calls_as_dicts(tail)]
+                use_summary = _shared_checks.summarize_goal_skill_use(goal_tool_calls, evaluated_skill)
                 if use_summary is not None:
                     summary = use_summary
-                elif (
-                    routing["passed"] is True
-                    and traj_meta.get("source") == "trajectory.json"
-                    and (tool_calls or _get_final_response(traj))
-                ):
+                elif routing["passed"] is True and complete_trace and (tool_calls or _get_final_response(traj)):
                     summary = "No target skill activation detected in the available trace."
         ga_result = _call_required_judge(
             "goal_accuracy",

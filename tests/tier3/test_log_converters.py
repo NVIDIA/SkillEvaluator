@@ -12,6 +12,7 @@ from skillevaluator.tier3.eval_core.atif_helpers import extract_tool_calls_as_di
 from skillevaluator.tier3.eval_core.checks import check_error_recovery
 from skillevaluator.tier3.eval_core.log_converters import (
     load_trajectory_with_fallback,
+    load_unfinished_opencode_turn,
     synthetic_trajectory_from_claude_stream_jsonl,
     synthetic_trajectory_from_codex_txt,
     synthetic_trajectory_from_cursor_cli,
@@ -348,6 +349,32 @@ def test_codex_command_execution_records_exit_code_as_tool_error_flag():
     assert traj is not None
     tcs = extract_tool_calls_as_dicts(traj)
     assert [tc.get("is_error") for tc in tcs] == [True, False]
+
+
+def test_unfinished_opencode_turn_preserves_only_its_completed_results(tmp_path):
+    log = tmp_path / "opencode.txt"
+    closed = (
+        '{"type":"step_start"}\n'
+        '{"type":"tool_use","part":{"tool":"bash","callID":"earlier",'
+        '"state":{"status":"completed","input":{"command":"pwd"},"metadata":{"exit":0}}}}\n'
+        '{"type":"step_finish"}\n'
+    )
+    tail = (
+        '{"type":"step_start"}\n'
+        '{"type":"tool_use","part":{"tool":"bash","callID":"read",'
+        '"state":{"status":"completed","input":{"command":"cat SKILL.md"},"metadata":{"exit":0}}}}\n'
+    )
+    log.write_text(closed + tail, encoding="utf-8")
+
+    recovered, complete = load_unfinished_opencode_turn(tmp_path)
+
+    assert recovered is not None
+    assert not complete
+    calls = extract_tool_calls_as_dicts(recovered)
+    assert [call["action_input"]["command"] for call in calls] == ["cat SKILL.md"]
+    assert calls[0]["is_error"] is False
+    log.write_text(closed + tail + '{"type":"step_finish"}\n', encoding="utf-8")
+    assert load_unfinished_opencode_turn(tmp_path) == (None, True)
 
 
 def test_codex_file_change_preserves_status_and_error():

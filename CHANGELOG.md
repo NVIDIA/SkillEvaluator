@@ -40,10 +40,9 @@ All notable changes to SkillEvaluator are documented in this file.
   Markdown sections, shell functions and shell comment blocks use the same
   line breaks when reporting ranges.
 - When a Tier 3 judge runs out of its time budget, the result summary says
-  what to do next: set `SKILL_EVAL_LLM_JUDGE_BUDGET_SEC` higher and raise
-  `--timeout-multiplier` with it, so three budgets plus 60 seconds still fit
-  in the verifier timeout, then run the evaluation again. It used to list the
-  failure without a next step that named the budget.
+  how to raise `SKILL_EVAL_LLM_JUDGE_BUDGET_SEC` and size the verifier timeout
+  with `--timeout-multiplier`. The generated-task example uses the default
+  verifier timeout. Native tasks use their configured verifier timeout.
 - Tier 3 routing credits a Read tool read of the expected skill's SKILL.md
   when the folder name differs only in case, such as `PDF-Tools` for
   `pdf-tools`, as it already did for shell reads and the Skill tool. It used

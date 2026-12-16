@@ -283,8 +283,9 @@ def next_steps(
 _JUDGE_BUDGET_STEPS = (
     "A judge ran out of its time budget. Set SKILL_EVAL_LLM_JUDGE_BUDGET_SEC (seconds per judge, default 180) "
     "higher in the environment that runs skillevaluator, and raise --timeout-multiplier with it.",
-    "Up to three judges run in turn inside the verifier timeout (600 seconds times --timeout-multiplier for "
-    "generated tasks), so three budgets plus 60 seconds must fit: a budget of 300 needs --timeout-multiplier 1.6. "
+    "Allow for up to three judges plus verifier overhead. For generated tasks, the starting verifier timeout "
+    "is 600 seconds, so three 300-second budgets plus 60 seconds need --timeout-multiplier 1.6. "
+    "For native Harbor tasks, use the verifier timeout configured for the task when calculating the multiplier. "
     "Then run the evaluation again.",
 )
 

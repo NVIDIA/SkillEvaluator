@@ -217,8 +217,9 @@ def test_cli_prints_next_steps_after_the_case_summary(tmp_path: Path) -> None:
 _JUDGE_BUDGET_STEPS = (
     "A judge ran out of its time budget. Set SKILL_EVAL_LLM_JUDGE_BUDGET_SEC (seconds per judge, default 180) "
     "higher in the environment that runs skillevaluator, and raise --timeout-multiplier with it.",
-    "Up to three judges run in turn inside the verifier timeout (600 seconds times --timeout-multiplier for "
-    "generated tasks), so three budgets plus 60 seconds must fit: a budget of 300 needs --timeout-multiplier 1.6. "
+    "Allow for up to three judges plus verifier overhead. For generated tasks, the starting verifier timeout "
+    "is 600 seconds, so three 300-second budgets plus 60 seconds need --timeout-multiplier 1.6. "
+    "For native Harbor tasks, use the verifier timeout configured for the task when calculating the multiplier. "
     "Then run the evaluation again.",
 )
 # The incomplete panel with and without per-trial rows, then the two-arm summary in its short and long form.
@@ -278,8 +279,12 @@ def test_judge_time_budget_steps_quote_the_default_budget_and_verifier_timeout(h
     budget = harbor_eval_template_loader("harbor_template_next_steps_budget")._JUDGE_WALL_TIME_BUDGET_SEC
 
     assert f"(seconds per judge, default {budget:g})" in _JUDGE_BUDGET_STEPS[0]
-    assert f"({DEFAULT_LLM_VERIFIER_TIMEOUT_SEC:g} seconds times --timeout-multiplier" in _JUDGE_BUDGET_STEPS[1]
-    assert "a budget of 300 needs --timeout-multiplier 1.6" in _JUDGE_BUDGET_STEPS[1]
+    assert (
+        f"For generated tasks, the starting verifier timeout is {DEFAULT_LLM_VERIFIER_TIMEOUT_SEC:g} seconds"
+        in (_JUDGE_BUDGET_STEPS[1])
+    )
+    assert "three 300-second budgets plus 60 seconds need --timeout-multiplier 1.6" in _JUDGE_BUDGET_STEPS[1]
+    assert "For native Harbor tasks, use the verifier timeout configured for the task" in _JUDGE_BUDGET_STEPS[1]
     assert (3 * 300 + 60) / DEFAULT_LLM_VERIFIER_TIMEOUT_SEC == 1.6
 
 

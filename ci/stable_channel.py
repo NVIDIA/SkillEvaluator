@@ -78,6 +78,14 @@ def read_all_tier_pins(path: Path | None, templates: Path) -> bytes | None:
     return path.read_bytes()
 
 
+def check_release_images(manifest: dict, pins: dict[str, str]) -> None:
+    """Require the three published image identities to share one reviewed revision."""
+    if pins["tools_ref"] != manifest["image_source_commit"] or any(
+        pins[key] != manifest.get(key) for key in ("tier2_image", "tier3_image")
+    ):
+        raise ValueError("Rebuild all three CI images and include their verified pins in the release.")
+
+
 def verify_all_tier_images(pins: dict[str, str]) -> None:
     for tier in (2, 3):
         try:
@@ -224,6 +232,11 @@ def verify_publication(
                 (tools_ref, "ci/install_tier3_image.py"),
             )
         )
+    # Older immutable releases have no Tier 2/3 identities in either document.
+    if "all_tier_pins" in receipt or "tier2_image" in manifest or "tier3_image" in manifest:
+        if pins is None or pins != receipt.get("all_tier_pins"):
+            raise ValueError("The Stable image pins differ from the published verification receipt.")
+        check_release_images(manifest, pins)
     for ref, path in sources:
         try:
             git("merge-base", "--is-ancestor", ref, release_commit)

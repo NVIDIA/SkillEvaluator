@@ -334,7 +334,7 @@ class TestPiiGroupingByValue:
             ("a.csv", f"id,created_at\n1,{_TS}\n", {_TS: 2}),
             ("a.csv", f"id;timestamp\n1;{_TS}\n", {_TS: 2}),
             ("a.csv", "id,timestamp\n1,2024-01-15T10:00:00+0530\n", {}),
-            ("a.csv", "id,created\n1,2024-01-15T10:00:00+0530\n", {"+0530": 2}),
+            ("a.csv", "id,created\n1,2024-01-15T10:00:00+0530\n", {}),
             # The word counts inside a longer word too, so a column named like this is a timestamp or digest column.
             *(
                 ("a.csv", f"id,{header}\n1,{_TS}\n", {})
@@ -444,12 +444,14 @@ class TestPiiGroupingByValue:
             ),
             ("a.tsv", "item\tbin\tqty\tprice\n1\t2\t3\t4\n\n1001\t1024\t1200\t1100\n", {}),
             ("a.csv", f"id,timestamp\n1,{_TS}\n\n2,{_TS}\n", {_TS: 4}),
-            # A signed fraction is not a number with a country calling code, but a signed integer can be one.
-            ("a.csv", "metric,delta\nm1,+0.3741\n", {}),
-            ("a.csv", "metric,delta\nm1,+3477\nm2,+1.2345\n", {"+3477": 2, "+1.2345": 3}),
+            # A phone number has at least 7 digits and a country calling code, which never starts with 0.
+            ("a.csv", "metric,delta\nm1,+0.37415928\nm2,+3477\nm3,+1.2345\nm4,+683 400\n", {}),
+            ("a.csv", "name,phone\nJane,+683 4002\nSam,+6834002\n", {"+683 4002": 2, "+6834002": 3}),
             ("a.csv", "name,phone\nJane,+14155550123\n", {"+14155550123": 2}),
             ("a.csv", "name,phone\nJane,+44.2079460958\n", {"+44.2079460958": 2}),
-            ("a.txt", "metric,delta\nm1,+0.3741\n", {"+0.3741": 2}),
+            ("a.txt", "downloads +49.53% (+10-32%), U+2014, +1700 tokens, -mmin +1440, +0530\n", {}),
+            ("a.txt", "+33 6 12 34 56 78\n", {"+33 6 12 34": 1}),
+            ("a.txt", "up +1700 tokens, call +1 (415) 555-2671\n", {"+1 (415) 555-2671": 1}),
             # A row is judged only when its columns are certain: width, header position and spanning records.
             ("a.csv", f"id,timestamp\n1,{_TS},x\n", {_TS: 2}),
             ("a.csv", f"id,timestamp\n{_TS}\n", {_TS: 2}),

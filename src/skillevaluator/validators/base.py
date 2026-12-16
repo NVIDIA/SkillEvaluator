@@ -375,10 +375,9 @@ class DelimitedColumns:
     ) -> list[re.Match[str]]:
         """Return the card or phone *matches* on line *line_number* that are not left out of the report.
 
-        Left out: a match whose fields all have approved headers, and a signed fraction such as ``+0.3741`` (no
-        country calling code starts with 0). In an attributed row a match that spans cells (the phone pattern reads
-        ``+14155550123``, a tab and ``42`` as one number) is replaced by what the pattern finds in each cell up to its
-        last one. A row without attribution keeps its matches whole.
+        Left out: a match whose fields all have approved headers. In an attributed row a match that spans cells (the
+        phone pattern reads ``+14155550123``, a tab and ``42`` as one number) is replaced by what the pattern finds in
+        each cell up to its last one. A row without attribution keeps its matches whole.
         """
         fields = self._fields_of(line_number)
         approved, other = fields or ("", "")
@@ -394,11 +393,7 @@ class DelimitedColumns:
                     start += len(cell) + len(self._delimiter)
             else:
                 found.append(match)
-        return [
-            m
-            for m in found
-            if not (re.fullmatch(r"\+0\.\d+", m.group()) or (m.group() in approved and m.group() not in other))
-        ]
+        return [m for m in found if m.group() not in approved or m.group() in other]
 
 
 def find_layout_folder(path: Path, general: str, team: str) -> int | None:

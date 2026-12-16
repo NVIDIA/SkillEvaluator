@@ -96,9 +96,12 @@ phone_numbers:
       - "&id="
       - "Id="
 
+  # An international number starts with a country calling code, which never starts
+  # with 0, and has at least 7 digits (+683 4002). Shorter values are percentages
+  # (+49.53%), signed numbers (+3477), time offsets or code points (U+2014).
   # A candidate that starts inside a scientific-notation value, such as the
-  # "+00" exponent of "1.000000e+00", is discarded in security.py.
-  - pattern: '\+\d{1,3}[\s.-]?\(?\d{1,4}\)?[\s.-]?\d{1,4}[\s.-]?\d{1,9}'
+  # "+10" exponent of "1.000000e+10", is discarded in security.py.
+  - pattern: '\+(?=(?:\)?[\s.-]?\(?\d){7})[1-9]\d{0,2}[\s.-]?\(?\d{1,4}\)?[\s.-]?\d{1,4}[\s.-]?\d{1,9}'
     severity: medium
     description: International phone number
     suggestion: "Remove phone number or use placeholder like +1-555-555-5555"

@@ -7277,7 +7277,7 @@ class SecurityValidator(ValidatorBase):
             return not any(word in cls._PAYMENT_LABEL_WORDS for word in words)
 
         if category == "phone_numbers":
-            # International phone syntax can begin at the ``+00`` exponent of a
+            # International phone syntax can begin at the ``+10`` exponent of a
             # scientific-notation value and run into the next column. Only a
             # candidate that starts inside such a literal is dropped, so a real
             # phone number elsewhere on the line is still reported.

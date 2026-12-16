@@ -566,7 +566,7 @@ def test_bare_home_paths_are_redacted_idempotently():
 
 
 def test_numeric_phone_patterns_do_not_change_literals_or_csv_rows():
-    text = "1.000000e+01 2.500000e+00 delta +15.25 pts at 2026-11-07T10:00:00+0000\nid,score\n1,+12.5\n2,-3.0"
+    text = "1.000000e+01 2.500000e+00 delta +15.25 pts, +1700 tokens, U+2014 at 2026-11-07T10:00:00+0000\nid,score\n1,+12.5\n2,-3.0"
     clean, counts = redact(text)
     assert clean == text
     assert counts["pii"] == 0

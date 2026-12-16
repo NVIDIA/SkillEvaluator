@@ -428,6 +428,111 @@ def test_interrupted_hardlink_publish_is_recovered(tmp_path: Path) -> None:
     assert key_path.stat().st_nlink == 1
 
 
+def _refusal(winerror: int) -> PermissionError:
+    error = PermissionError(errno.EACCES, "simulated Windows refusal")
+    error.winerror = winerror  # type: ignore[attr-defined]
+    return error
+
+
+_DENIED_FOLDER = "This account is denied access to the folder that holds the output provenance key"
+_MODES = "Set mode 700 on that folder and mode 600 on the key."
+_OWN = "From an elevated prompt, make this account the owner of that folder and the key."
+_OWN_OR_DELETE = (
+    "From an elevated prompt, make this account the owner of that folder and the key, or delete the folder. "
+    "Deleting it makes output folders from earlier runs count as not created by SkillEvaluator."
+)
+_MODES_BIND_THIS_USER = pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs POSIX modes")
+
+
+@pytest.mark.parametrize("loader", ["_load_or_create_key", "_load_existing_key"])
+@pytest.mark.parametrize(
+    ("platform", "error", "remedy"),
+    [
+        pytest.param("posix", _refusal(5), _MODES, id="denied"),
+        # A folder that the variable names can hold other files, so only the default one may be deleted.
+        pytest.param("windows", _refusal(5), _OWN, id="denied-on-windows"),
+        pytest.param("windows-default-folder", _refusal(5), _OWN_OR_DELETE, id="denied-in-default-folder"),
+        # Native Windows handle opens carry the system error code as errno, without winerror.
+        pytest.param("windows", OSError(5, "simulated native open refusal"), _OWN, id="denied-native-open"),
+        pytest.param("posix", None, _MODES, id="folder-mode", marks=_MODES_BIND_THIS_USER),
+        # Off Windows errno 5 is an input/output error and a sandbox refuses with EPERM. On Windows a sharing
+        # or lock violation is no denial, and error 13 is invalid data though Python calls it PermissionError.
+        pytest.param("posix", OSError(5, "simulated input/output error"), None, id="io-error"),
+        pytest.param("posix", PermissionError(errno.EPERM, "simulated sandbox refusal"), None, id="sandbox"),
+        pytest.param("posix", OSError(errno.EROFS, "simulated read-only file system"), None, id="read-only"),
+        pytest.param("windows", _refusal(32), None, id="sharing-violation"),
+        pytest.param("windows", _refusal(33), None, id="lock-violation"),
+        pytest.param("windows", OSError(13, "simulated native invalid data"), None, id="invalid-data"),
+    ],
+)
+def test_key_read_failure_gives_a_remedy_only_when_access_to_its_folder_is_denied(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    loader: str,
+    platform: str,
+    error: OSError | None,
+    remedy: str | None,
+) -> None:
+    output_provenance.generated_output_marker_payload(tmp_path / "seed")
+    key_path = Path(os.environ["SKILLEVALUATOR_OUTPUT_PROVENANCE_KEY_FILE"])
+    monkeypatch.setattr(output_provenance, "_NATIVE_WINDOWS", platform != "posix")
+    if platform == "windows-default-folder":
+        monkeypatch.delenv("SKILLEVALUATOR_OUTPUT_PROVENANCE_KEY_FILE")
+        monkeypatch.setattr(output_provenance, "_default_key_path", lambda: key_path)
+
+    def refuse(_root: object) -> None:
+        raise error
+
+    if error is None:
+        key_path.parent.chmod(0o000)
+    else:
+        monkeypatch.setattr(output_provenance.SecureRoot, "__enter__", refuse)
+    try:
+        with pytest.raises(ValueError) as raised:
+            getattr(output_provenance, loader)()
+    finally:
+        if error is None:
+            key_path.parent.chmod(0o700)
+
+    assert isinstance(raised.value.__cause__, OSError)
+    assert error is None or raised.value.__cause__ is error
+    if remedy is None:
+        assert str(raised.value) == f"Cannot safely read output provenance key: {key_path}"
+    else:
+        assert str(raised.value) == f"{_DENIED_FOLDER}: {key_path}. {remedy}"
+
+
+def test_tier3_reports_a_denied_key_folder_with_its_remedy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from click.testing import CliRunner
+    from tests.test_tier3_progress import _stub_runner
+
+    from skillevaluator import provider_config
+    from skillevaluator.cli import cli
+    from skillevaluator.tier3 import commands
+
+    _write_skill(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    runner, _stub_skill = _stub_runner(monkeypatch, tmp_path / "stub")
+    monkeypatch.setattr(provider_config, "resolve_llm_provider", runner.resolve_llm_provider)
+    monkeypatch.setattr(commands, "resolve_llm_provider", runner.resolve_llm_provider)
+    key_path = Path(os.environ["SKILLEVALUATOR_OUTPUT_PROVENANCE_KEY_FILE"])
+    original_lstat = Path.lstat
+
+    def lstat(path: Path) -> os.stat_result:
+        if path == key_path:
+            raise _refusal(5)
+        return original_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+
+    result = CliRunner().invoke(cli, ["tier3", "skill", "--agents", "codex", "--progress", "off"], terminal_width=500)
+
+    output = " ".join(result.output.replace("│", " ").split())
+    assert result.exit_code != 0
+    assert f"{_DENIED_FOLDER}: " in output
+    assert (_OWN if os.name == "nt" else _MODES) in output
+
+
 @pytest.mark.parametrize("failure_point", ["write", "fsync"])
 def test_marker_publication_failure_removes_only_its_partial_file(
     tmp_path: Path,

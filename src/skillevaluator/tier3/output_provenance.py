@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import hmac
 import os
 import secrets
@@ -28,6 +29,8 @@ _MARKER_PREFIX = b"SkillEvaluator generated output v2\n"
 _MARKER_CONTEXT = b"skillevaluator.generated-output.v2\0"
 _MARKER_SIZE = len(_MARKER_PREFIX) + len(base64.urlsafe_b64encode(bytes(_KEY_BYTES)).rstrip(b"=")) + 1
 _PATH_DESCRIPTOR_IDENTITIES_COMPARABLE = os.name == "posix"
+_NATIVE_WINDOWS = os.name == "nt"
+_WINDOWS_ERROR_ACCESS_DENIED = 5
 
 
 def _is_link_or_reparse(metadata: os.stat_result) -> bool:
@@ -393,6 +396,36 @@ def _validate_key_directory(path: Path, metadata: os.stat_result) -> None:
             raise ValueError(f"Output provenance key directory must not be accessible by group or other users: {path}")
 
 
+def _is_access_denied(error: OSError) -> bool:
+    """Return whether file permissions, which their owner can change, refused the read."""
+    if not _NATIVE_WINDOWS:
+        # EPERM comes from a sandbox or system policy, which no owner or mode change lifts.
+        return error.errno == errno.EACCES
+    # Windows raises PermissionError for sharing violations too, and native handle opens carry the
+    # system error code as errno without winerror, so only that code tells a denial apart.
+    winerror = getattr(error, "winerror", None)
+    return (error.errno if winerror is None else winerror) == _WINDOWS_ERROR_ACCESS_DENIED
+
+
+def _key_read_error(path: Path, error: OSError) -> ValueError:
+    """Describe a failed key read, with a remedy when access to the key's folder was denied."""
+    if not _is_access_denied(error):
+        return ValueError(f"Cannot safely read output provenance key: {path}")
+    if not _NATIVE_WINDOWS:
+        remedy = "Set mode 700 on that folder and mode 600 on the key."
+    elif os.environ.get(OUTPUT_PROVENANCE_KEY_ENV):
+        # A folder that the variable names can hold other files, so deleting it is not offered.
+        remedy = "From an elevated prompt, make this account the owner of that folder and the key."
+    else:
+        remedy = (
+            "From an elevated prompt, make this account the owner of that folder and the key, or delete the folder. "
+            "Deleting it makes output folders from earlier runs count as not created by SkillEvaluator."
+        )
+    return ValueError(
+        f"This account is denied access to the folder that holds the output provenance key: {path}. {remedy}"
+    )
+
+
 def _load_existing_key() -> bytes | None:
     path = _default_key_path()
     try:
@@ -407,7 +440,7 @@ def _load_existing_key() -> bytes | None:
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise ValueError(f"Cannot safely read output provenance key: {path}") from exc
+        raise _key_read_error(path, exc) from exc
 
 
 def _recover_interrupted_key_publish(path: Path) -> bool:
@@ -486,7 +519,7 @@ def _load_or_create_key() -> bytes:
     except ValueError:
         return _read_key_after_concurrent_publish(path)
     except OSError as exc:
-        raise ValueError(f"Cannot safely read output provenance key: {path}") from exc
+        raise _key_read_error(path, exc) from exc
 
     key = secrets.token_bytes(_KEY_BYTES)
     stored_key = _protect_key_for_storage(key)

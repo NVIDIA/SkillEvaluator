@@ -431,7 +431,9 @@ def test_gym_evaluate_checks_private_snapshot_when_edited_after_first_check(
 
     skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch)
     dataset = skill / "evals" / "evals.json"
+    results_dir = tmp_path / "results"
     real_run = gym_runner.run_nemo_gym_eval
+    real_stage = gym_runner.stage_for_gym
     seen_instructions: list[str] = []
 
     def edit_then_run(**kwargs):
@@ -440,7 +442,7 @@ def test_gym_evaluate_checks_private_snapshot_when_edited_after_first_check(
 
     def record_stage(arm_dir, *args, **kwargs):
         seen_instructions.extend(p.read_text() for p in sorted(arm_dir.rglob("instruction.md")))
-        return gym_runner.stage_for_gym(arm_dir, *args, **kwargs)
+        return real_stage(arm_dir, *args, **kwargs)
 
     monkeypatch.setattr(gym_runner, "run_nemo_gym_eval", edit_then_run)
     monkeypatch.setattr(gym_runner, "stage_for_gym", record_stage)
@@ -457,8 +459,10 @@ def test_gym_evaluate_checks_private_snapshot_when_edited_after_first_check(
             "--model",
             "m",
             "--results-dir",
-            str(tmp_path / "results"),
+            str(results_dir),
         ],
     )
     assert result.exit_code != 0
+    assert "prompt must be a non-empty string" in result.output
     assert seen_instructions == []
+    assert list(results_dir.rglob("instruction.md")) == []

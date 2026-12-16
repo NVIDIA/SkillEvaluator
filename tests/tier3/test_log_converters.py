@@ -377,6 +377,25 @@ def test_unfinished_opencode_turn_preserves_only_its_completed_results(tmp_path)
     assert load_unfinished_opencode_turn(tmp_path) == (None, True)
 
 
+def test_closed_opencode_turn_ignores_only_permission_notices(tmp_path):
+    log = tmp_path / "opencode.txt"
+    start = '{"type":"step_start"}\n'
+    finish = '{"type":"step_finish"}\n'
+    notice = "\x1b[1;33m! \x1b[0mpermission requested: bash (git status); auto-rejecting\n"
+
+    log.write_text(start + notice + finish, encoding="utf-8")
+    assert load_unfinished_opencode_turn(tmp_path) == (None, True)
+
+    log.write_text(start + notice + finish + '{"type":"step_start"\n', encoding="utf-8")
+    assert load_unfinished_opencode_turn(tmp_path) == (None, False)
+
+    log.write_text(start + notice + finish + '{"type":"error","error":{"name":"APIError"}}\n', encoding="utf-8")
+    assert load_unfinished_opencode_turn(tmp_path) == (None, False)
+
+    log.write_text(start + notice, encoding="utf-8")
+    assert load_unfinished_opencode_turn(tmp_path) == (None, False)
+
+
 def test_codex_file_change_preserves_status_and_error():
     log = (
         '{"type":"item.completed","item":{"type":"file_change","id":"fc-1",'

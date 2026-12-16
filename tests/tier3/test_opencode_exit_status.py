@@ -89,6 +89,23 @@ def test_only_finished_bash_calls_gain_exit_evidence(tool, status, native_events
     assert "Exit code:" not in calls[0]["observation"]
 
 
+@pytest.mark.parametrize("status,is_error", [("completed", False), ("error", True)])
+def test_skill_tool_status_attributed_in_native_and_recovered_turn(status, is_error, native_events, tmp_path):
+    part = native_events[1]["part"]
+    part["tool"] = "skill"
+    part["state"] = {"status": status, "input": {"name": "demo"}, "output": ""}
+
+    native = _convert(SkillEvaluatorOpenCode, native_events, tmp_path)
+    raw = "\n".join(json.dumps(event) for event in native_events[:-1])
+    recovered = extract_tool_calls_as_dicts(synthetic_trajectory_from_opencode_json(raw))
+
+    for result in (native, recovered):
+        assert len(result) == 1
+        assert result[0]["action"] == "skill"
+        assert result[0]["action_input"] == {"name": "demo"}
+        assert result[0]["is_error"] is is_error
+
+
 def test_empty_events_remain_empty(tmp_path):
     agent = SkillEvaluatorOpenCode(logs_dir=tmp_path, model_name="openai/test-model")
     assert agent._convert_events_to_trajectory([]) is None

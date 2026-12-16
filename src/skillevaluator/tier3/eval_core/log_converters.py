@@ -414,7 +414,7 @@ def synthetic_trajectory_from_cline_cli(text: str) -> dict[str, Any] | None:
     }
 
 
-OPENCODE_FILE_TOOLS = frozenset({"read", "read_file", "edit", "write", "multiedit", "apply_patch"})
+OPENCODE_STATUS_TOOLS = frozenset({"read", "read_file", "edit", "write", "multiedit", "apply_patch", "skill"})
 
 
 def _normalize_opencode_tool(tool_name: str, raw_input: Any) -> tuple[str, dict[str, Any]]:
@@ -580,12 +580,12 @@ def synthetic_trajectory_from_opencode_json(text: str) -> dict[str, Any] | None:
             "observation": {"results": []},
         }
         observation_text = _opencode_tool_observation(state)
-        file_outcome = status in {"completed", "error"} and tool_name.lower() in OPENCODE_FILE_TOOLS
+        tool_outcome = status in {"completed", "error"} and tool_name.lower() in OPENCODE_STATUS_TOOLS
         metadata = state.get("metadata")
         exit_code = metadata.get("exit") if isinstance(metadata, dict) else None
-        if observation_text or file_outcome:
+        if observation_text or tool_outcome:
             result = {"source_call_id": call_id, "content": observation_text}
-            if file_outcome:
+            if tool_outcome:
                 result["extra"] = {"tool_result_is_error": status == "error"}
             elif function_name == "bash" and type(exit_code) is int:
                 result["extra"] = {"tool_result_is_error": exit_code != 0}
@@ -1044,12 +1044,17 @@ def load_unfinished_opencode_turn(logs_dir: Path) -> tuple[dict[str, Any] | None
                 try:
                     event = json.loads(line)
                 except (json.JSONDecodeError, RecursionError):
-                    valid_log = False
+                    # The OpenCode launcher captures stderr alongside JSON events.
+                    notice = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+                    if not (notice.startswith("! permission requested: ") and notice.endswith("); auto-rejecting")):
+                        valid_log = False
                     continue
                 if not isinstance(event, dict):
                     continue
                 kind = event.get("type")
-                if kind == "step_start":
+                if kind == "error":
+                    valid_log = False
+                elif kind == "step_start":
                     events = []
                 elif kind == "step_finish":
                     closed_turn = events is not None

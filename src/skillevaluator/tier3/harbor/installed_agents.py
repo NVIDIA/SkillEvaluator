@@ -27,7 +27,7 @@ from harbor.agents.installed.claude_code import ClaudeCode
 from harbor.agents.installed.codex import Codex
 from harbor.agents.installed.opencode import OpenCode
 
-from skillevaluator.tier3.eval_core.log_converters import OPENCODE_FILE_TOOLS
+from skillevaluator.tier3.eval_core.log_converters import OPENCODE_STATUS_TOOLS
 from skillevaluator.tier3.harbor import codex_progress
 from skillevaluator.tier3.output_provenance import write_output_file_atomically
 from skillevaluator.utils.redaction import redact_sensitive_text
@@ -319,7 +319,9 @@ class SkillEvaluatorOpenCode(OpenCode):
             elif event.get("type") == "step_finish" and turn_outcomes is not None:
                 step_outcomes.append(turn_outcomes)
                 turn_outcomes = None
-            elif event.get("type") == "tool_use" and isinstance(part, dict) and part.get("tool") in OPENCODE_FILE_TOOLS:
+            elif (
+                event.get("type") == "tool_use" and isinstance(part, dict) and part.get("tool") in OPENCODE_STATUS_TOOLS
+            ):
                 state = part.get("state")
                 if isinstance(state, dict) and state.get("status") in ("pending", "running"):
                     continue

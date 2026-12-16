@@ -581,10 +581,14 @@ def synthetic_trajectory_from_opencode_json(text: str) -> dict[str, Any] | None:
         }
         observation_text = _opencode_tool_observation(state)
         file_outcome = status in {"completed", "error"} and tool_name.lower() in OPENCODE_FILE_TOOLS
+        metadata = state.get("metadata")
+        exit_code = metadata.get("exit") if isinstance(metadata, dict) else None
         if observation_text or file_outcome:
             result = {"source_call_id": call_id, "content": observation_text}
             if file_outcome:
                 result["extra"] = {"tool_result_is_error": status == "error"}
+            elif function_name == "bash" and type(exit_code) is int:
+                result["extra"] = {"tool_result_is_error": exit_code != 0}
             step["observation"]["results"].append(result)
         steps.append(step)
 
@@ -901,12 +905,11 @@ def synthetic_trajectory_from_codex_json(text: str) -> dict[str, Any] | None:
                 "observation": {"results": []},
             }
             if evidence:
-                step["observation"]["results"].append(
-                    {
-                        "source_call_id": call_id,
-                        "content": evidence,
-                    }
-                )
+                result = {"source_call_id": call_id, "content": evidence}
+                exit_code = item.get("exit_code")
+                if type(exit_code) is int:
+                    result["extra"] = {"tool_result_is_error": exit_code != 0}
+                step["observation"]["results"].append(result)
             steps.append(step)
             continue
 

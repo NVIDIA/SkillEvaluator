@@ -310,14 +310,14 @@ class SkillEvaluatorOpenCode(OpenCode):
 
     def _convert_events_to_trajectory(self, events: list[dict[str, Any]]) -> Trajectory | None:
         normalized = []
-        file_outcomes: list[dict[str, bool]] = []
+        step_outcomes: list[dict[str, bool]] = []
         turn_outcomes: dict[str, bool] | None = None
         for event in events:
             part = event.get("part")
             if event.get("type") == "step_start":
                 turn_outcomes = {}
             elif event.get("type") == "step_finish" and turn_outcomes is not None:
-                file_outcomes.append(turn_outcomes)
+                step_outcomes.append(turn_outcomes)
                 turn_outcomes = None
             elif event.get("type") == "tool_use" and isinstance(part, dict) and part.get("tool") in OPENCODE_FILE_TOOLS:
                 state = part.get("state")
@@ -340,6 +340,8 @@ class SkillEvaluatorOpenCode(OpenCode):
                     metadata = state.get("metadata")
                     exit_code = metadata.get("exit") if isinstance(metadata, dict) else None
                     if type(exit_code) is int:
+                        if turn_outcomes is not None and (call_id := part.get("callID", part.get("id"))):
+                            turn_outcomes[call_id] = exit_code != 0
                         # Harbor retains output but drops metadata.exit from its ATIF observation.
                         # "Exit code: N" is a header spelling the plugin failure scanner skips, so a
                         # leading error line in the output is still read as the first line.
@@ -347,9 +349,9 @@ class SkillEvaluatorOpenCode(OpenCode):
                         event = {**event, "part": {**part, "state": {**state, "output": output}}}
             normalized.append(event)
         trajectory = super()._convert_events_to_trajectory(normalized)
-        if trajectory and any(file_outcomes):
+        if trajectory and any(step_outcomes):
             agent_steps = (step for step in trajectory.steps if step.source == "agent")
-            for step, outcomes in zip(agent_steps, file_outcomes, strict=True):
+            for step, outcomes in zip(agent_steps, step_outcomes, strict=True):
                 for result in step.observation.results if step.observation else ():
                     if result.source_call_id in outcomes:
                         result.extra = {**(result.extra or {}), "tool_result_is_error": outcomes[result.source_call_id]}

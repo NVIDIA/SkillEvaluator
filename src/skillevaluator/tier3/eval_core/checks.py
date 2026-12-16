@@ -15184,7 +15184,10 @@ def _has_direct_skill_read_outcome(call: dict[str, Any], skill_under_test: str) 
     program = tokens[0].rsplit("/", 1)[-1] if tokens else ""
     if program in {"head", "tail"}:
         # Plain `head FILE` or `tail -n N FILE` only; other options may not read the file.
-        match = re.fullmatch(r"(?:-n ?[1-9]\d*|-[1-9]\d*)?", " ".join(tokens[1:-1]).replace("--", "").strip())
+        options = tokens[1:-1]
+        if options[-1:] == ["--"]:
+            options = options[:-1]
+        match = re.fullmatch(r"(?:-n ?[1-9]\d*|-[1-9]\d*)?", " ".join(options))
         operands = tokens[-1:] if len(tokens) >= 2 and match else []
     elif program in {"cat", "nl", "bat", "less", "more"}:
         operands = tokens[-1:] if len(tokens) == 2 or (len(tokens) == 3 and tokens[1] == "--") else []
@@ -15209,13 +15212,14 @@ _RUNNER_EXIT_HEADER = re.compile(
 
 def _shell_read_outcome(call: dict[str, Any]) -> bool | None:
     """Return True for a failed completed call, False for a successful one, None if not recorded."""
-    match = _RUNNER_EXIT_HEADER.match(str(call.get("observation", "")))
-    if match and int(match.group(1)) != 0:
-        return True
     outcome = call.get("is_error")
-    if outcome is None and match:
-        return False
-    return outcome if isinstance(outcome, bool) else None
+    if isinstance(outcome, bool):
+        return outcome
+    # Only the Codex exec tool prefixes this fallback result header.
+    if call.get("action") != "exec_command":
+        return None
+    match = _RUNNER_EXIT_HEADER.match(str(call.get("observation", "")))
+    return int(match.group(1)) != 0 if match else None
 
 
 def summarize_goal_skill_use(tool_calls: list[dict[str, Any]], skill_under_test: str) -> str | None:

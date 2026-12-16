@@ -63,6 +63,7 @@ def test_native_bash_exit_is_attributable(agent_class, exit_code, native_events,
     assert native_events == original
     assert len(calls) == 1
     assert f"Exit code: {exit_code}\n" in calls[0]["observation"]
+    assert calls[0]["is_error"] is (exit_code != 0)
     result = _succeeded(calls)
     assert result["passed"] is (exit_code == 0)
     if exit_code:
@@ -75,6 +76,7 @@ def test_native_bash_exit_is_attributable(agent_class, exit_code, native_events,
 def test_unavailable_exit_stays_not_checked(metadata, native_events, tmp_path):
     native_events[1]["part"]["state"]["metadata"] = metadata
     calls = _convert(SkillEvaluatorOpenCode, native_events, tmp_path)
+    assert "is_error" not in calls[0]
     assert _succeeded(calls)["passed"] is None
     assert "exit status was not recorded" in _succeeded(calls)["reason"]
 

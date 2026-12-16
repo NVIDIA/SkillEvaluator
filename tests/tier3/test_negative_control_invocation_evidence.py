@@ -471,22 +471,41 @@ def test_negative_goal_summary_requires_an_attributable_shell_result(command, ob
 
 
 @pytest.mark.parametrize(
-    ("command", "is_error", "observation", "expected"),
+    ("action", "command", "is_error", "observation", "expected"),
     [
-        ("head {}", False, "# Read", "Target skill activation detected."),
-        ("tail -n 20 {}", False, "# Read", "Target skill activation detected."),
-        ("head {}", True, "cat: no such file", "The trace records a failed target skill access attempt."),
-        ("head -c 5 {}", False, "# Rea", "inconclusive"),
-        ("head {} && printf done", False, "# Read", "inconclusive"),
-        ("cat {}", None, "Wall time: 0.1 seconds\nProcess exited with code 0\nOutput:\n# Read", "activation"),
-        ("cat {}", None, "Wall time: 0.1 seconds\nProcess exited with code 1\nOutput:\nno such file", "failed"),
-        ("cat {}", None, "# Read\nProcess exited with code 0", "inconclusive"),
-        ("cat {}", None, "# Read", "inconclusive"),
+        ("exec_command", "head {}", False, "# Read", "activation detected"),
+        ("exec_command", "tail -n 20 {}", False, "# Read", "activation detected"),
+        ("exec_command", "head {}", True, "cat: no such file", "failed target skill access attempt"),
+        ("exec_command", "head -c 5 {}", False, "# Rea", "inconclusive"),
+        ("exec_command", "head -- -n 1 {}", True, "# Read", "inconclusive"),
+        ("exec_command", "head {} && printf done", False, "# Read", "inconclusive"),
+        (
+            "exec_command",
+            "cat {}",
+            None,
+            "Wall time: 0.1 seconds\nProcess exited with code 0\nOutput:\n# Read",
+            "activation detected",
+        ),
+        (
+            "exec_command",
+            "cat {}",
+            None,
+            "Wall time: 0.1 seconds\nProcess exited with code 1\nOutput:\nno such file",
+            "failed target skill access attempt",
+        ),
+        ("exec_command", "cat {}", None, "# Read\nProcess exited with code 0", "inconclusive"),
+        ("exec_command", "cat {}", None, "# Read", "inconclusive"),
+        ("Bash", "tail -n 1 {}", False, "Exit code: 1", "activation detected"),
+        ("Bash", "tail -n 1 {}", True, "Exit code: 0", "failed target skill access attempt"),
+        ("Bash", "tail -n 1 {}", None, "Exit code: 1", "inconclusive"),
+        ("bash", "tail -n 1 {}", None, "status=completed\nexit_code=1", "inconclusive"),
     ],
 )
-def test_negative_goal_summary_reads_viewers_and_codex_exit_headers(command, is_error, observation, expected) -> None:
+def test_negative_goal_summary_reads_viewers_and_codex_exit_headers(
+    action, command, is_error, observation, expected
+) -> None:
     call = {
-        "action": "exec_command",
+        "action": action,
         "action_input": {"cmd": command.format("/workspace/skills/trusted-target/SKILL.md")},
         "observation": observation,
         "is_error": is_error,

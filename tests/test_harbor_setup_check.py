@@ -250,7 +250,10 @@ def _native_task(skill: Path, body: str) -> Path:
 
 
 @pytest.mark.parametrize("native", [False, True])
-@pytest.mark.parametrize(("multiplier", "seconds"), [(2, 240), (0.5, 60), (1.001, 121), (0.001, 1)])
+@pytest.mark.parametrize(
+    ("multiplier", "seconds"),
+    [(2, 240), (0.5, 60), (1.001, 121), (0.001, 1), (4.15, 498), (4.150001, 499)],
+)
 def test_setup_timeout_scales_only_the_injected_healthcheck(skill, tmp_path, native, multiplier, seconds):
     if native:
         (skill / "evals/evals.json").unlink()

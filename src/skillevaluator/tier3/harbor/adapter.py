@@ -18,7 +18,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import math
 import os
 import posixpath
 import re
@@ -31,6 +30,7 @@ import tomllib
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import ROUND_CEILING, Decimal
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -2398,8 +2398,8 @@ def _reject_baseline_pre_agent_setup(*, with_skill: bool, pre_agent_setup: list[
 def _setup_healthcheck(commands: list[str] | None, multiplier: float) -> dict[str, Any] | None:
     if not (command := _pre_agent_setup_command(commands)):
         return None
-    # Harbor runs health checks outside its timeout scaling and casts their limit to whole seconds.
-    timeout = float(math.ceil(120.0 * multiplier))
+    # Harbor uses whole seconds. Scale in decimal so 120 * 4.15 rounds to 498 instead of 499.
+    timeout = float((Decimal(str(multiplier)) * 120).to_integral_value(rounding=ROUND_CEILING))
     return {"command": command, "interval_sec": 5.0, "timeout_sec": timeout, "retries": 1}
 
 

@@ -64,6 +64,10 @@ skill-evaluation:
     - if: '$CI_PIPELINE_SOURCE == "web"'
 ```
 
+To upgrade, copy the include commit and `SKILL_EVAL_IMAGE` together from one
+newer release bundle. Its `verification-receipt.json` covers only that commit
+and image; other commits have no verification receipt.
+
 A compatible runner must be able to pull the image and run Linux containers.
 If it requires tags, add them to `skill-evaluation`. Static scanning needs no
 model key, but dependency vulnerability checks may contact external services.

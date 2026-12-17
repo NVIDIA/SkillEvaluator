@@ -131,7 +131,7 @@ _AUTHOR_IDENTITY_RE = re.compile(r"^\S[^<>\n]* <(?P<email>[^<>@\s]+@[^<>\s]+)>$"
 _SKILLSPECTOR_POLICY_EXIT_CODES = frozenset({0, 1})
 # SkillSpector maps an unreadable or invalid --baseline file to exit code 2.
 _SKILLSPECTOR_INPUT_ERROR_EXIT_CODE = 2
-_SKILLSPECTOR_BASELINE_SCHEMA_VERSION = 2
+_SKILLSPECTOR_FINDINGS_POLICY_VERSION = (2, 14, 0)
 # SkillSpector's baseline loader limits (v2.12.0 and later); a file beyond
 # them is rejected by SkillSpector, so the pre-check stops there too.
 _SKILLSPECTOR_BASELINE_MAX_BYTES = 2 * 1024 * 1024
@@ -1367,17 +1367,19 @@ def _inspect_skillspector_baseline(path: Path) -> tuple[dict, str | None]:
         return state, (
             f"SkillSpector baseline {', '.join(malformed)} in {name} must be a mapping with 'hash' and 'reason'"
         )
+    # Field aliases match SkillSpector's rule loader.
+    scopes = [
+        ("id", "rule_id", _BASELINE_ID_MIN_LITERAL_RUN),
+        ("path", "file", _BASELINE_TEXT_MIN_LITERAL_RUN),
+        ("message", "message", _BASELINE_TEXT_MIN_LITERAL_RUN),
+    ]
+    if version == 3:
+        scopes.append(("detector_message", "detector_message", _BASELINE_TEXT_MIN_LITERAL_RUN))
     unbounded = [
-        index
-        for index, rule in enumerate(rule_list)
-        # Field aliases match SkillSpector's rule loader.
+        index for index, rule in enumerate(rule_list)
         if not any(
             _baseline_glob_has_literal_scope(rule.get(field) or rule.get(alias), min_run=min_run)
-            for field, alias, min_run in (
-                ("id", "rule_id", _BASELINE_ID_MIN_LITERAL_RUN),
-                ("path", "file", _BASELINE_TEXT_MIN_LITERAL_RUN),
-                ("message", "message", _BASELINE_TEXT_MIN_LITERAL_RUN),
-            )
+            for field, alias, min_run in scopes
         )
     ]
     if unbounded:
@@ -1387,20 +1389,16 @@ def _inspect_skillspector_baseline(path: Path) -> tuple[dict, str | None]:
             f"{_BASELINE_ID_MIN_LITERAL_RUN} literal characters in a row, or a path or message glob with "
             f"{_BASELINE_TEXT_MIN_LITERAL_RUN}; a broader rule would suppress nearly every finding"
         )
-    if version == _SKILLSPECTOR_BASELINE_SCHEMA_VERSION:
-        # SkillSpector rejects a version 2 entry without a reason.
+    if version in (2, 3):
         unexplained = [
-            f"rule {index}" for index, rule in enumerate(rule_list) if not _is_non_empty_text(rule.get("reason"))
-        ]
-        unexplained += [
-            f"fingerprint {index}"
-            for index, entry in enumerate(fingerprint_list)
-            if not _is_non_empty_text(entry.get("reason"))
+            f"{kind} {index}"
+            for kind, entries in (("rule", rule_list), ("fingerprint", fingerprint_list))
+            for index, entry in enumerate(entries) if not _is_non_empty_text(entry.get("reason"))
         ]
         if unexplained:
             return state, (
                 f"SkillSpector baseline {name} has no reason for {', '.join(unexplained)}; "
-                "a version 2 baseline needs a non-empty reason on every rule and fingerprint"
+                f"a version {version} baseline needs a non-empty reason on every rule and fingerprint"
             )
     return state, None
 
@@ -4607,17 +4605,12 @@ class SecurityValidator(ValidatorBase):
                 "skillspector JSON report is missing "
                 "'metadata.skillspector_version'; security scan did not complete"
             )
-        uses_completeness_schema = (
-            skillspector_version is not None
-            and skillspector_version >= _SKILLSPECTOR_COMPLETENESS_SCHEMA_VERSION
-        )
-        uses_statusless_completeness_schema = (
-            skillspector_version in _SKILLSPECTOR_STATUSLESS_COMPLETENESS_VERSIONS
-        )
-        uses_finding_identity = (
-            skillspector_version is not None
-            and skillspector_version >= _SKILLSPECTOR_FINDING_IDENTITY_VERSION
-        )
+        version = skillspector_version or (0, 0, 0)
+        uses_completeness_schema = version >= _SKILLSPECTOR_COMPLETENESS_SCHEMA_VERSION
+        uses_statusless_completeness_schema = version in _SKILLSPECTOR_STATUSLESS_COMPLETENESS_VERSIONS
+        uses_finding_identity = version >= _SKILLSPECTOR_FINDING_IDENTITY_VERSION
+        uses_findings_policy = version >= _SKILLSPECTOR_FINDINGS_POLICY_VERSION
+        budget_limited = False
         uses_versioned_completeness = uses_completeness_schema or uses_statusless_completeness_schema
         completeness_contract = "2.10+" if uses_completeness_schema else "2.9.5/2.9.6"
 
@@ -4798,6 +4791,10 @@ class SecurityValidator(ValidatorBase):
                     )
                     return False
 
+                budget_limited = uses_findings_policy and not is_complete and any(
+                    row.get("outcome") != "completed" and row.get("reason_code") in ("runtime_limit", "output_limit")
+                    for row in ledger_exceptions
+                )
                 analyzer_statuses = analysis_completeness.get("analyzer_statuses")
                 if not isinstance(analyzer_statuses, list) or not analyzer_statuses:
                     result.add_error(
@@ -5287,7 +5284,10 @@ class SecurityValidator(ValidatorBase):
             return False
         recommendation = risk.get("recommendation")
         expected_recommendation = _SKILLSPECTOR_RECOMMENDATION_BY_SEVERITY[severity]
-        if (incomplete_before or partial_reported) and severity == "LOW":
+        active_critical = uses_findings_policy and any(issue.get("severity") == "CRITICAL" for issue in issues)
+        if active_critical:
+            expected_recommendation = "DO_NOT_INSTALL"
+        elif (incomplete_before or partial_reported) and severity == "LOW":
             expected_recommendation = "CAUTION"
         if not isinstance(recommendation, str) or recommendation != expected_recommendation:
             result.add_error(
@@ -5351,7 +5351,7 @@ class SecurityValidator(ValidatorBase):
             )
             return False
 
-        expected_exit_code = 1 if score > 50 else 0
+        expected_exit_code = int(score > 50 or active_critical or budget_limited)
         if process_exit_code != expected_exit_code:
             result.add_error(
                 "skillspector process exit code does not match the report risk score; security scan did not complete"

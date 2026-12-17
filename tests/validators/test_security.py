@@ -1962,21 +1962,13 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
 
     @patch("skillevaluator.validators.security.Tools")
     def test_unexpected_skillspector_suppression_fails_closed(self, mock_tools, sample_skill_dir: Path):
-        mock_tools.skillspector.is_available = True
         payload = _skillspector_json_report()
         payload["suppressed_count"] = 2
         payload["suppressed"] = [{"id": "one"}, {"id": "two"}]
         payload["analysis_completeness"].update(
             {"findings_before_filtering": 2, "findings_after_filtering": 2}
         )
-        mock_tools.skillspector.run.return_value = ToolResult(
-            success=True,
-            stdout=json.dumps(payload),
-            stderr="",
-            exit_code=0,
-        )
-
-        result = SecurityValidator(use_llm=False).validate_security_only(sample_skill_dir)
+        result = _validate_skillspector_payload(mock_tools, sample_skill_dir, payload)
 
         assert result.status == "incomplete"
         assert any("unexpected suppressed findings" in error.lower() for error in result.errors)
@@ -2272,6 +2264,9 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
             'version: 2\nrules:\n  - id: "PE5"\n    reason: "Fine"\n  - path: "*/*"\n    message: "*?*"\n'
             '    reason: "Too broad"\n',
             'version: 2\nrules:\n  - message: "[!a]*"\n    reason: "Too broad"\n',
+            'version: 3\nrules:\n  - detector_message: "*abc*"\n    reason: "Too broad"\n',
+            'version: 3\nrules:\n  - id: "PE5"\n',
+            'version: 2\nrules:\n  - detector_message: "*privileged*"\n    reason: "Wrong version"\n',
             # A single common letter or digit still matches nearly every finding.
             'version: 2\nrules:\n  - message: "*e*"\n    reason: "Too broad"\n',
             'version: 2\nrules:\n  - path: "*s*"\n    reason: "Too broad"\n',
@@ -2371,6 +2366,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
             {"file": "SKILL.md"},
             {"path": "*SKILL.md"},
             {"message": "*--privilege[d]*"},
+            {"detector_message": "*privileged*"},
             {"id": "*", "message": "*[t]elemetry*"},
         ],
     )
@@ -2378,7 +2374,8 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         from skillevaluator.validators.security import _inspect_skillspector_baseline
 
         baseline = tmp_path / "baseline.yaml"
-        baseline.write_text(json.dumps({"version": 2, "rules": [{**rule, "reason": "Reviewed"}]}), encoding="utf-8")
+        version = 3 if "detector_message" in rule else 2
+        baseline.write_text(json.dumps({"version": version, "rules": [{**rule, "reason": "Reviewed"}]}), encoding="utf-8")
 
         state, error = _inspect_skillspector_baseline(baseline)
 
@@ -2452,7 +2449,6 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
 
     @pytest.mark.parametrize("version", [None, 1])
     def test_legacy_rule_only_skillspector_baseline_needs_no_reason(self, version: int | None, tmp_path: Path) -> None:
-        """SkillSpector requires a reason only in version 2 baselines."""
         from skillevaluator.validators.security import _inspect_skillspector_baseline
 
         content: dict = {"rules": [{"id": "PE5"}]}
@@ -4330,28 +4326,39 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         assert result.status == "incomplete"
         assert any("metadata.skillspector_version" in error for error in result.errors)
 
+    @pytest.mark.parametrize(
+        ("version", "severity", "score", "band", "recommendation", "exit_code", "valid"),
+        [
+            ("2.10.0", "HIGH", 80, "HIGH", "DO_NOT_INSTALL", 1, True),
+            ("2.13.7", "CRITICAL", 50, "MEDIUM", "CAUTION", 0, True),
+            ("2.14.0", "CRITICAL", 50, "MEDIUM", "DO_NOT_INSTALL", 1, True),
+            ("2.14.0", "CRITICAL", 50, "MEDIUM", "CAUTION", 1, False),
+            ("2.14.0", "CRITICAL", 50, "MEDIUM", "DO_NOT_INSTALL", 0, False),
+            ("2.14.0", "HIGH", 25, "MEDIUM", "DO_NOT_INSTALL", 1, False),
+        ],
+    )
     @patch("skillevaluator.validators.security.Tools")
-    def test_skillspector_accepts_valid_findings_report(self, mock_tools, sample_skill_dir: Path) -> None:
+    def test_skillspector_findings_policy(
+        self, mock_tools, sample_skill_dir, version, severity, score, band, recommendation, exit_code, valid
+    ) -> None:
         issue = {
             "id": "PI-1",
             "category": "Prompt Injection",
             "pattern": "Instruction override",
-            "severity": "HIGH",
+            "severity": severity,
             "finding": "Ignore prior instructions",
             "location": {"file": "SKILL.md", "start_line": 8},
         }
-        mock_tools.skillspector.is_available = True
-        mock_tools.skillspector.run.return_value = ToolResult(
-            success=True,
-            stdout=json.dumps(_skillspector_json_report([issue])),
-            stderr="",
-            exit_code=1,
-        )
+        payload = _skillspector_json_report([issue])
+        payload["metadata"]["skillspector_version"] = version
+        if version != "2.10.0":
+            statuses = payload["analysis_completeness"]["analyzer_statuses"]
+            statuses.append({**statuses[0], "analyzer_id": "bundled_execution_surface"})
+        payload["risk_assessment"].update(score=score, severity=band, recommendation=recommendation)
+        result = _validate_skillspector_payload(mock_tools, sample_skill_dir, payload, exit_code=exit_code)
 
-        result = SecurityValidator(use_llm=False).validate_security_only(sample_skill_dir)
-
-        assert not result.passed
-        assert any(finding.check_name == "Instruction override (PI-1)" for finding in result.findings)
+        assert result.status == ("failed" if valid else "incomplete"), result.errors
+        assert any(f.check_name == "Instruction override (PI-1)" for f in result.findings) is valid
 
     @patch("skillevaluator.validators.security.Tools")
     def test_skillspector_accepts_post_filter_count_before_report_deduplication(
@@ -4749,15 +4756,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         payload["risk_assessment"] = {"score": 50, "severity": "MEDIUM", "recommendation": "CAUTION"}
         payload["components"] = [{"path": f"scripts/check_{index}.py", "executable": True} for index in range(5)]
         payload["metadata"]["has_executable_scripts"] = True
-        mock_tools.skillspector.is_available = True
-        mock_tools.skillspector.run.return_value = ToolResult(
-            success=True,
-            stdout=json.dumps(payload),
-            stderr="",
-            exit_code=0,
-        )
-
-        result = SecurityValidator(use_llm=False).validate_security_only(sample_skill_dir)
+        result = _validate_skillspector_payload(mock_tools, sample_skill_dir, payload)
 
         assert result.status == "incomplete"
         assert any("understates the reported issues" in error for error in result.errors)

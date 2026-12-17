@@ -89,7 +89,7 @@ class TestSkillSpectorWheel:
         monkeypatch.setattr(scanner_install, "SKILLSPECTOR_WHEEL_SHA256", hashlib.sha256(payload).hexdigest())
         with (
             patch("urllib.request.urlopen", return_value=io.BytesIO(payload)),
-            patch("subprocess.run", return_value=CompletedProcess([], 0, "SkillSpector v2.13.7", "")) as run,
+            patch("subprocess.run", return_value=CompletedProcess([], 0, "SkillSpector v2.14.0", "")) as run,
         ):
             assert scanner_install.prepare_skillspector("/opt/uv") is None
         wheel = scanner_install.managed_skillspector_wheel()
@@ -150,7 +150,7 @@ class TestSkillSpectorWheel:
             patch("skillevaluator.utils.tool_runner._run_subprocess") as run,
         ):
             result = tool.run(["scan", "x"])
-        assert result.error_message == "SkillSpector 2.13.7 download failed checksum verification"
+        assert result.error_message == "SkillSpector 2.14.0 download failed checksum verification"
         run.assert_not_called()
 
     def test_pinned_wheel_url_matches_version(self):

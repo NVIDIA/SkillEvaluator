@@ -313,7 +313,7 @@ matches.
 | `--max-entries` | `1024` | Maximum selected manifests in a fresh collection; accepts `1` through `5000` |
 | `--max-scalar-comparisons` | `128000000` | Maximum comparisons multiplied by embedding dimensions; accepts a positive integer |
 
-The entry budget is independent of the 256-file limit inside one skill. A
+The entry budget is independent of the default 256-file limit inside one skill. A
 343-skill collection fits the defaults, including with 2,048-dimensional
 embeddings. Entry and comparison budgets are separate: a pairwise scan needs
 `n * (n - 1) / 2 * dimensions` scalar comparisons, so increasing the entry
@@ -989,10 +989,11 @@ printed.
 | High-confidence duplicate boundary | `0.70` | Maps actionable duplicate verdicts to HIGH rather than MEDIUM |
 | Frontmatter structure | 100 nesting levels, 20,000 nodes, 1,024 alias references, 1,024 items per mapping, sequence or `!!set`, 65,536 characters per value, integers up to 14,000 bits (about 4,200 digits), 4,194,304 characters in total across the document, counting an aliased value once per reference (or four times the length of the YAML text, if larger) | Bounds every Markdown mapping frontmatter Tier 2 parses; aliases and merge keys count after expansion. A `!!set` is written as a mapping, so it counts against the item limit, and its members count like any other value toward the per-value, integer and total-text limits. A decimal integer longer than 4,300 digits, Python's default limit for converting text to an integer, counts as invalid YAML, not as a limit failure |
 | Inter-skill name and description | 16,384 characters each | Per-field catalog text limit, in every embedding mode; description mode also caps `name: description` at 16,384 characters. A value that is not a string excludes the manifest and makes the scan incomplete |
+| Intra-skill files | 256 | Counts eligible text files, including `SKILL.md`, after exclusions |
 | Intra-skill content chunks | 1,024 | Per-skill ceiling, checked before any embedding request |
 | Intra-skill comparison work | 536,346,624 scalar comparisons | Caps all-pairs clustering at 1,024 chunks with embeddings of up to 1,024 dimensions, 836 chunks at 1,536 (OpenAI's default `text-embedding-3-small`), 724 at 2,048 (NVIDIA Build's default `nvidia/nemotron-3.5-embed-1b` and the OpenAI-compatible default `nvidia/nvidia/nemotron-3-embed-1b`), 591 at 3,072, and 512 at 4,096 |
 | Intra-skill LLM review clusters | 50 | Most candidate clusters sent for chat-LLM review in one skill |
-| Intra-skill cluster members | 1,024 | Same as the chunk ceiling, so it never stops a scan on its own; the review prompt limits decide |
+| Intra-skill cluster members | 1,024 | The maximum for one LLM review also applies to large skills |
 | Intra-skill review prompt | 64,000 characters | One cluster's request, system prompt included; exactly repeated text (a Markdown section's body after its heading line) is listed once before this limit applies, when that shortens the request |
 | Intra-skill verdict text | 8,192 characters | Longest rationale or suggestion accepted in one chat-LLM verdict; a longer one fails that cluster's analysis |
 | Intra-skill verdict reply | 16,384 output tokens (32,768 for GPT-5 and GPT-6 reasoning models; 8,192 for Claude Opus 4 and 4.1 on the Anthropic API, the Anthropic SDK's limit for them) | Output ceiling sent with each cluster request; a reply cut off at it fails that cluster's analysis |
@@ -1002,7 +1003,7 @@ Intra-skill clustering compares every pair of chunks, so its work is
 `n * (n - 1) / 2 * dimensions`. A skill over the chunk ceiling stops before any
 embedding request. A skill within the ceiling whose embeddings are too wide for
 its chunk count stops after the first embedding batch, which sets the width.
-With the 2,048-dimensional default model of NVIDIA Build or of the
+With default limits and the 2,048-dimensional model of NVIDIA Build or of the
 OpenAI-compatible provider, for example, a skill with 725 to 1,024 chunks stops
 there.
 Either way the scan is reported as **INCOMPLETE**. For the comparison-work
@@ -1010,6 +1011,30 @@ limit (`scalar_comparison_limit`), the execution error and the JSON
 `work_limit` record name the effective chunk limit for that embedding width
 (`effective_chunk_limit`) and the skill's chunk count (`chunk_count`).
 Split the skill, remove repeated material, or use a narrower embedding model.
+
+### Scan a large standalone skill
+
+In the unreleased version, set `SKILLEVALUATOR_TIER2_LARGE_SKILL=1` for a
+single command to compare up to 512 eligible files and 2,048 chunks together.
+Only the exact value `1` enables the higher limits.
+
+```bash
+SKILLEVALUATOR_TIER2_LARGE_SKILL=1 skillevaluator tier2 dedup-scan ./my-skill
+```
+
+At the ceiling, the scan compares 2,096,128 pairs and allows 2,146,435,072
+scalar comparisons. Embeddings with 1,024 dimensions fit all 2,048 chunks.
+At 1,536 dimensions the limit is 1,672 chunks, and at 2,048 it is 1,448.
+A larger scan can increase embedding costs, memory use and runtime. The
+JSON result records the selected limits under `resource_limits`. The 513th
+eligible file stops the scan before embedding and records an incomplete
+`file_count_limit` under `work_limit`.
+
+The option leaves plugin members, catalog comparisons and LLM review limits
+unchanged. The same 4,096 discovered paths, 1 MiB per file and 8 MiB total
+still apply.
+
+### Input safety
 
 Tier 2 treats skill content and catalog files as untrusted input. Before any
 provider call, it rejects linked roots and manifests, hard-linked selected

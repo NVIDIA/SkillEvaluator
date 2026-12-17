@@ -47,7 +47,12 @@ from pathlib import Path, PureWindowsPath
 
 import yaml
 
-from skillevaluator.constants import SCAN_EXCLUDED_DIRS, SCAN_EXCLUDED_FILES, SCANNABLE_EXTENSIONS
+from skillevaluator.constants import (
+    SCAN_EXCLUDED_DIRS,
+    SCAN_EXCLUDED_FILES,
+    SCANNABLE_EXTENSIONS,
+    SKILL_NOT_SHIPPED_DIRS,
+)
 from skillevaluator.utils.structured_data import (
     ScalarConstructionError,
     StructuredDataLimitError,
@@ -130,8 +135,8 @@ _ARTIFACT_WIDE_RULE_ID = re.compile(r"SC\d+|YR[123]|AE[23]")
 _ARTIFACT_WIDE_CATEGORIES = frozenset({"supply chain"})
 # Task inputs that Tier 3 stages into ``/workspace/input/``, not into the skill.
 EVAL_INPUT_ROLE = "eval_input"
-# ``evals`` as a folder of a path, import or quoted name, not inside a file name.
-_EVALS_FOLDER = re.compile(r"(?:^|[/.`'\"])evals(?:[/`'\"]|\.files|$)")
+# ``evals`` as a folder of a path, import or quoted name.
+_EVALS_FOLDER = re.compile(r"(?:^|[/.`'\"])evals(?:[/.`'\"]|$)")
 # A raster image extension on a file whose content is not an image.
 UNVERIFIED_IMAGE_ROLE = "unverified_image"
 
@@ -349,10 +354,6 @@ def skillspector_file_role(file_path: str, *, executable: bool = False) -> str:
     ordered_parts = tuple(part.lower() for part in path.parts)
     parts = set(ordered_parts)
 
-    # A fixture mirrors a user's project, so its folder names and file types
-    # say nothing about this agent.
-    if path.parts[:2] == ("evals", "files"):
-        return EVAL_INPUT_ROLE
     if executable:
         return "agent_executable"
     if ordered_parts[:2] == (".github", "workflows"):
@@ -415,6 +416,14 @@ def skillspector_file_role(file_path: str, *, executable: bool = False) -> str:
     if suffix in _SOURCE_EXTENSIONS:
         return "source_code"
     return "ordinary_data"
+
+
+def _is_eval_input(file_path: str, root: Path) -> bool:
+    """Whether *file_path*, relative to *root*, is in ``evals/files/`` of *root* or of a skill inside it."""
+    folder, found, _fixture = f"/{file_path}".partition("/evals/files/")
+    if not found or not folder:
+        return bool(found)
+    return any(file.name.lower() == "skill.md" for file in (root / folder[1:]).iterdir())
 
 
 def is_artifact_wide_issue(issue: Mapping[str, object]) -> bool:
@@ -543,6 +552,10 @@ def scope_skillspector_issues(
     def _role(file_path: str) -> str:
         if file_path not in roles:
             role = skillspector_file_role(file_path, executable=file_path in executable_paths)
+            if _is_eval_input(file_path, scan_root):
+                # A fixture mirrors a user's project, so its folder names and
+                # file type say nothing about this agent.
+                role = EVAL_INPUT_ROLE
             if role == "image_asset" and not _is_verified_image(scan_root / file_path):
                 # The extension that gives the image role is the one an
                 # analysis-evasion finding says is misleading.
@@ -725,6 +738,39 @@ _CODE_TOKEN_LIMIT = 2000
 _GLOB_TOKEN_LIMIT = 100
 
 
+def _glob_names_evals(pattern: str, path: str, letters: int) -> bool:
+    """Whether *pattern* expands to *path* or a folder above it, and spells the ``evals`` folder.
+
+    ``eval*/files/*`` spells it. ``**/*s/guide.md`` does not: there ``**``
+    stands for ``evals`` and ``*s`` for a folder inside the fixture. The part
+    that spells it has at least *letters* characters that are not wildcards.
+    """
+    parts = pattern.split("/")
+    spells = [
+        fnmatch.fnmatchcase("evals", part) and len(re.sub(r"\[[^]]*\]|[*?]", "", part)) >= letters for part in parts
+    ]
+    if not any(spells):
+        return False
+    while not parts[-1].strip("*"):
+        parts.pop()
+    names = path.split("/")
+    evals_depth = names.index("evals")
+    # Pairs of the next pattern part to match and whether a part spelled ``evals``.
+    states = {(0, False)}
+    for depth, name in enumerate(names):
+        following: set[tuple[int, bool]] = set()
+        for position, named in states:
+            while position < len(parts) and parts[position] == "**":
+                following.add((position, named))
+                position += 1
+            if position < len(parts) and fnmatch.fnmatchcase(name, parts[position]):
+                following.add((position + 1, named or (depth == evals_depth and spells[position])))
+        if (len(parts), True) in following:
+            return True
+        states = following
+    return False
+
+
 def _code_span_reference_text(
     text: str, source_path: str, candidate_paths: Mapping[str, str], unnamed_inputs: Collection[str] = ()
 ) -> str | None:
@@ -736,8 +782,8 @@ def _code_span_reference_text(
     restated quoted, which the directory variants accept, and each glob is
     restated as the paths it matches (``candidate_paths`` maps a lowercase
     path to its walk key). A glob matches one of *unnamed_inputs* only when it
-    names the ``evals`` folder. Prose outside code stays excluded. None means a budget
-    was exceeded, and the caller fails closed.
+    names the ``evals`` folder. Prose outside code stays excluded. None means
+    a budget was exceeded, and the caller fails closed.
     """
     words: set[str] = set()
     globs: set[str] = set()
@@ -755,14 +801,17 @@ def _code_span_reference_text(
     extra = [f"`{word}`" for word in sorted(words)]
     source_directory = posixpath.dirname(source_path)
     for pattern in sorted(globs):
-        # ``eval*/files/*`` names the folder; ``*evals*.md`` and ``**/*.md`` do not.
-        names_evals = any(part.strip("*?") and fnmatch.fnmatchcase("evals", part) for part in pattern.split("/")[:-1])
         bare = pattern.removeprefix("./")
+        # A lone ``*s`` in code is more often an operator than a glob.
+        letters = 1 if "/" in bare else 2
         patterns = {bare, posixpath.normpath(posixpath.join(source_directory, bare))}
         extra.extend(
             key
             for lowered, key in candidate_paths.items()
-            if any(fnmatch.fnmatchcase(lowered, p) for p in patterns) and (key not in unnamed_inputs or names_evals)
+            if any(
+                _glob_names_evals(p, lowered, letters) if key in unnamed_inputs else fnmatch.fnmatchcase(lowered, p)
+                for p in patterns
+            )
         )
     return "\n".join(extra)
 
@@ -1067,11 +1116,26 @@ def referenced_report_paths(
     for executable_path in executable_paths:
         if executable_path != "unknown":
             referenceable_files.append(lexical_base / _prefixed(executable_path))
+    # The walk above leaves ``evals/`` out. Its files are added so that a chain
+    # through one without a finding is followed, but they never start a walk or
+    # a skill root. Generated output such as ``evals/results/`` stays out.
+    listed_files = set(referenceable_files)
+    skill_folders = {lexical_base, *(file.parent for file in listed_files if file.name.lower() == "skill.md")}
+    unlisted_evals_files: set[Path] = set()
+    for folder in skill_folders:
+        unlisted_evals_files.update(iter_scannable_files(folder / "evals", _REFERENCE_TEXT_EXTENSIONS, None, ()))
+        # A fixture may have a folder named ``results`` or ``versions`` of its own.
+        unlisted_evals_files.update(
+            iter_scannable_files(folder / "evals/files", _REFERENCE_TEXT_EXTENSIONS, SKILL_NOT_SHIPPED_DIRS, ())
+        )
+    unlisted_evals_files -= listed_files
+    referenceable_files.extend(sorted(unlisted_evals_files))
     referenceable_files = list(dict.fromkeys(referenceable_files))
     if len(referenceable_files) > _REFERENCE_FILE_LIMIT:
         return None
 
     local_files: dict[str, Path] = {}
+    reference_only: set[str] = set()
     for local_file in referenceable_files:
         try:
             local_file.resolve(strict=True).relative_to(resolved_base)
@@ -1082,16 +1146,19 @@ def referenced_report_paths(
         if normalized == "unknown":
             return None
         local_files[normalized] = local_file
+        if local_file in unlisted_evals_files:
+            reference_only.add(normalized)
 
     issue_reference_paths = {candidate: _prefixed(candidate) for candidate in issue_candidates}
     for reference_path in issue_reference_paths.values():
         local_files.setdefault(reference_path, lexical_base / reference_path)
+    reference_only.difference_update(issue_reference_paths.values())
 
     # A SKILL.md inside an input fixture does not start a skill of its own.
     skill_roots = {
         Path(path).parent
         for path in local_files
-        if Path(path).name.lower() == "skill.md" and "/evals/files/" not in f"/{path}"
+        if Path(path).name.lower() == "skill.md" and path not in reference_only and "/evals/files/" not in f"/{path}"
     }
 
     def _enclosing_skill_root(file_path: str) -> Path | None:
@@ -1207,6 +1274,9 @@ def referenced_report_paths(
                 if is_directory[candidate]:
                     unbounded = _marked(_SKILL_ROOT_MARKER, _directory_prefix_path_variants(skill_relative))
                     variants.update(unbounded)
+                if candidate in eval_inputs:
+                    # A nested skill names its fixture folders from its own root.
+                    variants.update(_path_variants(skill_relative), _quoted_directory_variants(skill_relative))
             skill_variant_cache[key] = _lowercase(variants, unbounded)
         return skill_variant_cache[key]
 
@@ -1236,11 +1306,11 @@ def referenced_report_paths(
 
     lowered_candidate_paths = {path.lower(): path for path in local_files}
     prefixed_executable_paths = {_prefixed(path) for path in executable_paths if path != "unknown"}
-    eval_inputs = {path for path in local_files if roles[path] == EVAL_INPUT_ROLE}
+    eval_inputs = {path for path in local_files if _is_eval_input(path, lexical_base)} | reference_only
     reachable = {
         path
-        for path in local_files
-        if roles[path] in AGENT_CONTROL_PATH_ROLES or (path in prefixed_executable_paths and path not in eval_inputs)
+        for path in local_files.keys() - eval_inputs
+        if roles[path] in AGENT_CONTROL_PATH_ROLES or path in prefixed_executable_paths
     }
     pending = list(reachable)
     inspected: set[str] = set()
@@ -1299,10 +1369,13 @@ def referenced_report_paths(
             text = f"{text}\n{' '.join(expanded_imports)}"
         text = _PLUGIN_ROOT_PATTERN.sub(f"{_PLUGIN_ROOT_MARKER}/", text)
         text = _SKILL_ROOT_PATTERN.sub(f"{_SKILL_ROOT_MARKER}/", text)
+        source_skill_root = enclosing_skill_roots[source_path]
         # The skill reaches a fixture only by its ``evals/`` path. A bare name
         # or glob, such as ``index.md`` or ``*.md``, means the user's files. A
-        # file inside ``evals/`` can name a fixture without that folder.
-        unnamed_inputs = eval_inputs if "/evals/" not in f"/{source_path}" else set()
+        # file in the skill's own ``evals/`` can name a fixture without it.
+        unnamed_inputs = eval_inputs
+        if Path(source_path).is_relative_to((source_skill_root or Path()) / "evals"):
+            unnamed_inputs = {path for path in eval_inputs if enclosing_skill_roots[path] != source_skill_root}
         code_references = _code_span_reference_text(text, source_path, lowered_candidate_paths, unnamed_inputs)
         if code_references is None:
             return None
@@ -1319,7 +1392,6 @@ def referenced_report_paths(
             return None
         reference_index = _reference_index(text)
         reference_words = set(_REFERENCE_WORD_PATTERN.findall(text))
-        source_skill_root = enclosing_skill_roots[source_path]
         source_is_code = _is_code_source(
             source_path,
             role=roles[source_path],
@@ -1331,6 +1403,8 @@ def referenced_report_paths(
             reference_pairs += 1
             if reference_pairs > _REFERENCE_PAIR_LIMIT:
                 return None
+            if candidate in unnamed_inputs and "evals" not in reference_words:
+                continue
             candidate_anchor_words = anchor_words[candidate]
             if candidate_anchor_words is not None and candidate_anchor_words.isdisjoint(reference_words):
                 # No variant of the candidate can match without one of its
@@ -1354,7 +1428,8 @@ def referenced_report_paths(
             relative_variants, relative_unbounded = _relative_variants(candidate, control_file.parent)
             variants = variants | relative_variants
             if candidate in unnamed_inputs:
-                variants = {variant for variant in variants if _EVALS_FOLDER.search(variant)}
+                bare_names = {name.lower() for name in _bare_name_variants(candidate)}
+                variants = {variant for variant in variants - bare_names if _EVALS_FOLDER.search(variant)}
             unbounded_directory_variants = unbounded_directory_variants | relative_unbounded
             searchable_variants = [
                 variant for variant in variants if _reference_variant_may_match(variant, reference_index)

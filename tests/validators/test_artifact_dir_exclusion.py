@@ -30,6 +30,7 @@ from skillevaluator.utils.tool_runner import GITLEAKS_FINDINGS_EXIT_CODE, ToolRe
 from skillevaluator.validators.base import iter_scannable_files
 from skillevaluator.validators.secrets import SecretsValidator
 from skillevaluator.validators.security import SecurityValidator
+from skillevaluator.validators.skillspector_scope import referenced_report_paths
 
 
 @pytest.fixture
@@ -615,7 +616,7 @@ class TestEvalInputApplicability:
             "evals/files/case-1/scripts/deploy.sh",
             "evals/files/case-1/skills/demo/SKILL.md",
             "evals/files/case-1/resources/evals-guide.md",
-            "evals/files/case-1/resources/evals.md",
+            "evals/files/case-1/resources/evals.fileset.md",
         ],
     )
     @pytest.mark.parametrize(
@@ -623,18 +624,21 @@ class TestEvalInputApplicability:
         [
             ("Find the guide in `resources/` or `docs/agents/*/`, such as guide.md, SKILL.md or deploy.sh.", False),
             ("Search with `find docs -name '*.md'` and `ls *.sh`.", False),
-            ("Read evals-guide.md and evals.md.", False),
-            ("Run `cat *evals*.md` or `cat **/*evals*.md`.", False),
+            ("Read evals-guide.md and evals.fileset.md.", False),
+            ("Run `cat *evals*.md` or `cat **/*evals*.md`. In C, use `char *s`.", False),
             ("Read {fixture} first.", True),
             ("Sample projects are in `evals/files/`.", True),
             ("Run `cat evals/files/case-1/*/*`.", True),
             ("Run `cat eval*/files/case-1/*/*`.", True),
         ],
     )
+    @pytest.mark.parametrize("skill", ["", "sub/"])  # the scanned skill, and a skill inside it
     def test_fixture_is_kept_only_when_named_by_its_evals_path(
-        self, tmp_path: Path, fixture: str, guidance: str, kept: bool
+        self, tmp_path: Path, fixture: str, guidance: str, kept: bool, skill: str
     ) -> None:
-        _write(tmp_path, "SKILL.md", guidance.format(fixture=fixture))
+        _write(tmp_path, "SKILL.md")
+        _write(tmp_path, f"{skill}SKILL.md", guidance.format(fixture=fixture))
+        fixture = f"{skill}{fixture}"
         _write(tmp_path, fixture)
         components = [{"path": fixture, "executable": fixture.endswith(".sh")}]
 
@@ -651,23 +655,75 @@ class TestEvalInputApplicability:
             ("Read a.md.", set()),
             ("Run evals/files/helper.py.", {"web/notes.txt"}),  # named by the script
             ("Run `python -m evals.files.helper`.", {"web/notes.txt"}),
-            ("Read evals/notes.md.", {"evals/notes.md", "evals/files/a.md", "evals/files/b.md"}),  # names files/a.md
+            (
+                "Read evals/notes.md.",
+                {"evals/notes.md", "evals/files/a.md", "evals/files/b.md", "evals/files/d/SKILL.md"},
+            ),
+            ("Run lib/evals/tools/report.py.", set()),  # names a.md, but is not in the skill's own evals/
         ],
     )
     def test_named_fixture_is_followed_and_other_paths_stay_kept(
         self, tmp_path: Path, guidance: str, kept: set[str]
     ) -> None:
         always = {"references/c.md", "evals/other/agents/c.md", "lib/evals/files/agents/c.md", "evals/files/lock.txt"}
-        fixtures = {"evals/files/a.md", "evals/files/b.md", "evals/notes.md", "web/notes.txt"}
+        fixtures = {
+            "evals/files/a.md",
+            "evals/files/b.md",
+            "evals/files/d/SKILL.md",
+            "evals/notes.md",
+            "evals/env/data.txt",
+            "web/notes.txt",
+        }
         for path in always | fixtures:
             _write(tmp_path, path)
         _write(tmp_path, "SKILL.md", guidance)
-        _write(tmp_path, "evals/notes.md", "Read files/a.md.")
+        _write(tmp_path, "evals/env/SKILL.md", "Read data.txt.")
+        _write(tmp_path, "evals/notes.md", "Read files/a.md and files/d/SKILL.md.")
         _write(tmp_path, "evals/files/a.md", "Then follow b.md.")
         _write(tmp_path, "evals/files/helper.py", "open('../../web/notes.txt')\n")
+        _write(tmp_path, "lib/evals/tools/report.py", "open('a.md')\n")
         issues = [_issue(path) for path in sorted(always | fixtures) if path != "evals/files/lock.txt"]
         issues.append(_issue("evals/files/lock.txt", rule_id="SC2", category="Supply Chain"))
 
-        result = _process(tmp_path, issues, components=[{"path": "evals/files/helper.py", "executable": True}])
+        components = [
+            {"path": path, "executable": True} for path in ("evals/files/helper.py", "lib/evals/tools/report.py")
+        ]
+        result = _process(tmp_path, issues, components=components)
 
         assert {finding.file_path for finding in result.findings} == always | kept
+
+    @pytest.mark.parametrize(
+        ("guidance", "clean_files", "kept"),
+        [
+            ("Read evals/files/c/guide.md.", {"evals/files/c/guide.md": "Run docs/run.sh."}, True),
+            ("Read evals/files/c/versions/a.md.", {"evals/files/c/versions/a.md": "Run ../docs/run.sh."}, True),
+            ("Read evals/notes.md.", {"evals/notes.md": "Run files/c/docs/run.sh."}, True),
+            ("Read guide.md.", {"evals/files/c/guide.md": "Run docs/run.sh."}, False),
+            ("Read the docs.", {"evals/files/c/skills/x/SKILL.md": "Run ../../docs/run.sh."}, False),
+            ("Read the docs.", {"evals/agents/notes.md": "Run ../files/c/docs/run.sh."}, False),
+            ("Read evals/results/run.md.", {"evals/results/run.md": "Run ../files/c/docs/run.sh."}, False),  # output
+            (
+                "Read lib/b/evals/a.md.",
+                {"lib/b/SKILL.md": "", "lib/b/evals/a.md": "Run `ls *.sh`."},
+                False,
+            ),  # other skill
+            ("Run `cat **/*s/run.sh`.", {}, False),  # *s is docs, not evals
+            ("Run `cat eval*/files/c/*s/run.sh`.", {}, True),
+            ("Sample projects are in `evals/files/`.", {}, True),
+            ("In C, use `char *s`.", {}, False),
+        ],
+    )
+    @pytest.mark.parametrize("root", ["", "skills/a"])  # a skill, and a skill of a plugin
+    def test_chain_through_clean_files_keeps_the_finding(
+        self, tmp_path: Path, guidance: str, clean_files: dict[str, str], kept: bool, root: str
+    ) -> None:
+        fixture = "evals/files/c/docs/run.sh"
+        _write(tmp_path, ".claude-plugin/plugin.json", '{"commands": ["./skills/a/", "./evals-kit/"]}')
+        for path, text in {"SKILL.md": guidance, fixture: "", **clean_files}.items():
+            _write(tmp_path / root, path, text)
+
+        reached = referenced_report_paths(
+            [fixture], scan_root=tmp_path / root, reference_root=tmp_path, executable_paths=frozenset({fixture})
+        )
+
+        assert reached == ({fixture} if kept else set())

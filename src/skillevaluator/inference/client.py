@@ -607,9 +607,11 @@ def _single_json_reply(reply: str) -> Any:
     """Parse a judge reply: JSON, optionally inside one fence around the whole reply.
 
     Without structured output a model can put a line of prose before the
-    object. That reply is accepted only when the whole original reply holds
-    exactly one JSON object, so a draft followed by a different final answer,
-    inside or outside a fence, is rejected as ambiguous.
+    object. That reply is accepted only when a scan of the whole original reply
+    reaches its end and finds exactly one answer: an object, or a list of
+    objects such as the dimensions list. A draft followed by another answer,
+    inside or outside a fence, or a bracket that never closes, is rejected as
+    ambiguous. Lists of plain values such as a ``[1]`` citation are ignored.
     """
     content = reply.strip().lstrip("\ufeff")
     if content.startswith("```") and content.endswith("```") and "\n" in content:
@@ -617,10 +619,24 @@ def _single_json_reply(reply: str) -> Any:
     try:
         return json.loads(content)
     except ValueError:
-        objects = _embedded_json_objects(reply)
-        if len(objects) != 1:
+        answers: list[Any] = []
+        cursor = 0
+        while (match := _JSON_CONTAINER_START.search(reply, cursor)) is not None:
+            end = balanced_json_container_end(reply, match.start())
+            if end is None:
+                raise
+            try:
+                value = json.loads(reply[match.start() : end], **STRICT_JSON_DECODE_HOOKS)
+            except (RecursionError, ValueError):
+                value = None
+            if isinstance(value, dict) or (
+                isinstance(value, list) and value and all(isinstance(item, dict) for item in value)
+            ):
+                answers.append(value)
+            cursor = end
+        if len(answers) != 1:
             raise
-        return objects[0]
+        return answers[0]
 
 
 class LLMClient:

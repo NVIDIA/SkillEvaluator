@@ -603,6 +603,26 @@ def _embedded_json_objects(text: str) -> list[dict[str, Any]]:
     return objects
 
 
+def _single_json_reply(reply: str) -> Any:
+    """Parse a judge reply: JSON, optionally inside one fence around the whole reply.
+
+    Without structured output a model can put a line of prose before the
+    object. That reply is accepted only when the whole original reply holds
+    exactly one JSON object, so a draft followed by a different final answer,
+    inside or outside a fence, is rejected as ambiguous.
+    """
+    content = reply.strip().lstrip("\ufeff")
+    if content.startswith("```") and content.endswith("```") and "\n" in content:
+        content = content.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+    try:
+        return json.loads(content)
+    except ValueError:
+        objects = _embedded_json_objects(reply)
+        if len(objects) != 1:
+            raise
+        return objects[0]
+
+
 class LLMClient:
     """Public-provider client for chat completions.
 

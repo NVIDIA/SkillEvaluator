@@ -91,18 +91,24 @@ class TestInsightsJudgeFallback:
 
 
 @pytest.mark.parametrize("judge", [DimensionJudge, InsightsJudge])
-@pytest.mark.parametrize("draft", ["", '\n{"draft": true}'])
-def test_judges_parse_one_json_object_after_prose(evaluators: dict, judge: type, draft: str) -> None:
+@pytest.mark.parametrize("shape", ["prose", "second object", "fenced draft"])
+def test_judges_parse_one_json_object_after_prose(evaluators: dict, judge: type, shape: str) -> None:
     # Models without structured output can put a line of prose before the fenced object.
     if judge is DimensionJudge:
         payload: dict = {"dimensions": compute_dimensions_deterministic(evaluators)}
     else:
         claim = {"claim_type": "general", "title": "Skill helped", "message": "Case pos-1 met its goal."}
         payload = {"conclusions": [{**claim, "severity": "pass", "evidence_case_ids": ["pos-1"]}]}
-    reply = "Here is the assessment:\n```json\n" + json.dumps(payload) + "\n```" + draft
+    answer = json.dumps(payload)
+    reply = {
+        "prose": f"Here is the assessment:\n```json\n{answer}\n```",
+        "second object": f'Here is the assessment:\n```json\n{answer}\n```\n{{"draft": true}}',
+        # A fenced draft followed by a final answer is ambiguous.
+        "fenced draft": f"```text\nDraft:\n{answer}\n```\nFinal answer\n{answer}",
+    }[shape]
     canonical = {"dataset": [{"id": "pos-1", "expected_skill": "calc"}], "trials": []}
 
-    if draft:
+    if shape != "prose":
         with pytest.raises(ValueError):
             judge().parse_response(reply, canonical=canonical)
         return

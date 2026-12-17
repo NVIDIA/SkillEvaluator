@@ -15,7 +15,6 @@ unavailable.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from skillevaluator.constants import (
@@ -29,7 +28,7 @@ from skillevaluator.constants import (
     TIER3_LIFT_FAIL_THRESHOLD,
     TIER3_LIFT_PASS_THRESHOLD,
 )
-from skillevaluator.inference.client import LLMClient, _embedded_json_objects
+from skillevaluator.inference.client import LLMClient, _single_json_reply
 from skillevaluator.inference.diagnostics import safe_llm_model
 from skillevaluator.logging_config import get_logger
 
@@ -174,19 +173,7 @@ class DimensionJudge(LLMClient):
         return "\n".join(lines)
 
     def parse_response(self, response_text: str, **_kwargs: Any) -> list[dict]:
-        content = response_text.strip().lstrip("\ufeff")
-        if content.startswith("```"):
-            content = content.split("\n", 1)[1]
-            content = content.rsplit("```", 1)[0].strip()
-        try:
-            data = json.loads(content)
-        except ValueError:
-            # Without structured output the object can follow a line of prose;
-            # accept exactly one embedded object, as LLMClient does.
-            objects = _embedded_json_objects(content)
-            if len(objects) != 1:
-                raise
-            data = objects[0]
+        data = _single_json_reply(response_text)
         dims = data.get("dimensions", data) if isinstance(data, dict) else data
         if not isinstance(dims, list) or len(dims) < 5:
             raise ValueError(f"Expected 5 dimensions, got {len(dims) if isinstance(dims, list) else type(dims)}")

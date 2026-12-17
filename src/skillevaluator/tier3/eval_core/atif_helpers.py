@@ -17,6 +17,7 @@ import os
 import re
 import shlex
 from collections.abc import Callable
+from functools import lru_cache
 from typing import Any
 
 if __package__:
@@ -470,7 +471,9 @@ def _tool_name_looks_like_write(fn_lower: str) -> bool:
     return any(candidate in _BEHAVIOR_WRITE_TOOLS for candidate in candidates)
 
 
-def _collect_file_change_evidence(traj: dict[str, Any], *, full: bool = False) -> list[str]:
+def _collect_file_change_evidence(
+    traj: dict[str, Any], *, full: bool = False, redact: Callable[[str], str] | None = None
+) -> list[str]:
     """Render one entry per write the agent made.
 
     Each write body and tool result is clipped to a per-entry allowance, and a
@@ -478,9 +481,22 @@ def _collect_file_change_evidence(traj: dict[str, Any], *, full: bool = False) -
     entries with those limits lifted, which is what the completeness
     accounting compares against so a body this function shortened is not
     reported as having reached the judge.
+
+    ``redact`` masks a body or result that is over its allowance before it is
+    cut, as ``_late_observation_excerpts`` masks a tool result, and one over
+    ``_BUNDLE_ITEM_MASK_CHARS`` keeps its beginning only, masked.
     """
-    body_limit = 10**9 if full else 1800
-    observation_limit = 10**9 if full else 500
+
+    def excerpt(text: str, allowance: int) -> str:
+        limit = 10**9 if full else allowance
+        if redact is not None and len(text) > limit:
+            if len(text) > _BUNDLE_ITEM_MASK_CHARS:
+                return f"{redact(text[:_BUNDLE_ITEM_MASK_CHARS])[:limit]} …[clipped]"
+            masked = redact(text)
+            # Masking also trims the text, so one with nothing to mask is cut as it was written.
+            text = text if masked == text.strip() else masked
+        return _truncate_for_behavior(text, limit)
+
     changes: list[str] = []
     for step in traj.get("steps", []):
         if step.get("source") != "agent":
@@ -512,9 +528,9 @@ def _collect_file_change_evidence(traj: dict[str, Any], *, full: bool = False) -
             if file_path:
                 entry_parts.append(f"Path: {file_path}")
             if body:
-                entry_parts.append(_truncate_for_behavior(body, body_limit))
+                entry_parts.append(excerpt(body, 1800))
             if obs:
-                entry_parts.append(f"Tool returned: {_truncate_for_behavior(obs, observation_limit)}")
+                entry_parts.append(f"Tool returned: {excerpt(obs, 500)}")
             changes.append("\n".join(entry_parts))
     return changes
 
@@ -524,12 +540,15 @@ def build_behavior_evidence(
     question: str,
     max_chars: int | None = None,
     final_response_limit: int | None = None,
+    *,
+    redact: Callable[[str], str] | None = None,
 ) -> str:
     """Build compact, behavior-check-specific evidence from an ATIF trajectory.
 
     Behavior checks often ask whether the agent produced or changed artifacts.
     Put final output and write/edit evidence before exploratory reads so a
-    fixed-size judge prompt does not miss late file creation.
+    fixed-size judge prompt does not miss late file creation. ``redact`` masks
+    a long write body or tool result of a file change before it is cut.
     """
     effective_final_limit = (
         _behavior_final_response_limit() if final_response_limit is None else max(1, int(final_response_limit))
@@ -548,7 +567,7 @@ def build_behavior_evidence(
     parts: list[str] = []
     remaining = max_chars
 
-    file_changes = "\n\n".join(_collect_file_change_evidence(traj))
+    file_changes = "\n\n".join(_collect_file_change_evidence(traj, redact=redact))
     final = get_final_response(traj)
     history = build_conversation_summary(traj, question)
     user_request_limit = _behavior_user_request_limit()
@@ -929,9 +948,9 @@ def attach_metric_evidence_refs(
 # ---------------------------------------------------------------------------
 
 _BUNDLE_ITEM_CHARS = 1500  # per-item excerpt for the judge prompt (refs use 300)
-# The longest tool result that is masked whole before its excerpt is cut. The
-# masking finds a credential by how it starts (its name, the first line of a
-# key block), so the end of a longer result cannot be masked on its own.
+# The longest tool result or write body that is masked whole before it is cut.
+# The masking finds a credential by how it starts (its name, the first line of
+# a key block), so the end of a longer text cannot be masked on its own.
 _BUNDLE_ITEM_MASK_CHARS = 1_000_000
 _DEFAULT_ACCURACY_BUDGET = 8000
 _DEFAULT_GOAL_ACCURACY_BUDGET = 12000
@@ -1692,12 +1711,16 @@ def build_metric_evidence_bundles(
     blob: it is relevance-/recency-selected, always includes the final response,
     and records what it dropped (never silent). Deterministic verified facts are
     prepended at the top when any checkable tokens are found. ``redact`` masks
-    a tool result that is longer than its excerpt before it is cut; the
-    verifier passes the masking it applies to saved judge evidence, which for
-    a tool result ends a key block that has no END line where its data ends.
+    a tool result or write body that is longer than its excerpt before it is
+    cut; the verifier passes the masking it applies to saved judge evidence,
+    which for such a text ends a key block that has no END line where its data
+    ends.
     """
     if not isinstance(expected_behavior, list):
         expected_behavior = []
+    if redact is not None:
+        # Each rendering below masks the same long texts, so each is masked once.
+        redact = lru_cache(maxsize=None)(redact)
     refs = build_metric_evidence_refs(traj, question, ground_truth=ground_truth, expected_behavior=expected_behavior)
 
     # Compute verified facts once; prepend the same section to all metrics
@@ -1705,7 +1728,7 @@ def build_metric_evidence_bundles(
     facts_section = _build_verified_facts_section(facts)
 
     final = get_final_response(traj)
-    file_changes = "\n\n".join(_collect_file_change_evidence(traj))
+    file_changes = "\n\n".join(_collect_file_change_evidence(traj, redact=redact))
     file_changes_shortened = file_changes != "\n\n".join(_collect_file_change_evidence(traj, full=True))
     result_count = len(_late_observation_excerpts(traj, 10**9))
     results_cut: list[bool] = []
@@ -1783,14 +1806,14 @@ def build_metric_evidence_bundles(
 
     facts_overhead = len(facts_section) + 2 if facts_section else 0
     bc_budget = max(1, budgets["behavior_check"] - facts_overhead)
-    bc_text = build_behavior_evidence(traj, question, max_chars=bc_budget)
+    bc_text = build_behavior_evidence(traj, question, max_chars=bc_budget, redact=redact)
     # Compare against a rendering with neither limit applied. The budgeted
     # rendering also caps the final-response section at its own limit
     # (independent of max_chars), so comparing two budget renderings shares
     # that cap and misses content the cap dropped from the middle of a long
     # final answer: the bundle then reported truncated=False for evidence
     # that was not complete.
-    bc_full = build_behavior_evidence(traj, question, max_chars=10**9, final_response_limit=10**9)
+    bc_full = build_behavior_evidence(traj, question, max_chars=10**9, final_response_limit=10**9, redact=redact)
     bc_causes: list[str] = []
     if bc_full != bc_text:
         # An unlimited-budget rendering with the usual final-response cap
@@ -1801,7 +1824,7 @@ def build_metric_evidence_bundles(
         # judge, whole in the compact history or split between the history
         # and the end of that section (see _final_answer_reaches_judge). Name
         # every cause that applied so users know which settings to raise.
-        bc_capped = build_behavior_evidence(traj, question, max_chars=10**9) if final else bc_full
+        bc_capped = build_behavior_evidence(traj, question, max_chars=10**9, redact=redact) if final else bc_full
         if bc_text != bc_capped:
             bc_causes.append("behavior evidence shortened to fit SKILL_EVAL_BEHAVIOR_CHECK_BUDGET")
         if bc_capped != bc_full and not _final_answer_reaches_judge(final, bc_capped):

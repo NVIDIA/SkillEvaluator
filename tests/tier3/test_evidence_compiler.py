@@ -868,6 +868,60 @@ def test_accuracy_and_goal_bundles_report_a_write_body_cut_to_its_allowance() ->
             assert bundle["omitted"]["incomplete_sections"] == ["file changes"]
 
 
+def _write_steps(*writes: tuple[str, str]) -> dict:
+    steps: list[dict] = []
+    for idx, (content, result) in enumerate(writes):
+        arguments = {"file_path": f"/workspace/output/file-{idx}.txt", "content": content}
+        call = {"tool_call_id": f"write-{idx}", "function_name": "Write", "arguments": arguments}
+        observation = {"results": [{"source_call_id": f"write-{idx}", "content": result}]}
+        steps.append({"source": "agent", "tool_calls": [call], "observation": observation})
+    steps.append({"source": "agent", "message": "Done, wrote the files."})
+    return {"steps": steps}
+
+
+@pytest.mark.parametrize("length", [3000, 60_000], ids=["over-the-allowance", "far-over-the-allowance"])
+def test_long_write_body_is_masked_before_it_is_cut(length: int) -> None:
+    # A long write body keeps its beginning and its end, and so does the long
+    # result of a write. A value that a cut would go through is masked while it
+    # is still whole: where the kept beginning of the body ends, where its kept
+    # end starts and where the kept end of the result starts. A body that fits
+    # its allowance is left as it is, because it reaches the saved evidence
+    # whole and is masked there.
+    first, second, third = "S3CRET-" + "v" * 40, "T0KEN-" + "w" * 40, "K3Y-" + "x" * 40
+    outcome = "end of the written file"
+    marker = "\n...[truncated]...\n"
+    head, result_head = (1800 - len(marker)) * 2 // 3, (500 - len(marker)) * 2 // 3
+    tail, result_tail = 1800 - len(marker) - head, 500 - len(marker) - result_head
+    beginning = "a" * (head - 20 - len("content:\n")) + first
+    ending = second + "c" * (tail - len(second) + 20 - len(outcome) - 1) + "\n" + outcome
+    content = beginning + "b" * (length - len(beginning) - len(ending)) + ending
+    result = "d" * (3000 - result_tail - 20) + third + "e" * (result_tail + 20 - len(third))
+    traj = _write_steps((content, result), (f"short file with {first}", "ok"))
+    masked: list[str] = []
+
+    def redact(text: str) -> str:
+        masked.append(text)
+        return text.replace(first, "<masked>").replace(second, "<masked>").replace(third, "<masked>")
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        masked.clear()
+        bundles = module.build_metric_evidence_bundles(traj, "Write the files.", redact=redact)
+        for metric in METRICS:
+            evidence = bundles[metric]["prompt_evidence"]
+            assert "a" + first[:8] not in evidence
+            assert "w" * 8 not in evidence
+            assert "x" * 8 not in evidence
+            assert f"short file with {first}" in evidence
+            assert outcome in evidence
+            assert "file changes" in bundles[metric]["omitted"]["incomplete_sections"]
+        assert masked == [f"content:\n{content}", result]
+    # The masking also trims a text. A long body with nothing to mask is cut
+    # the way it is without masking, last line break included.
+    plain = _write_steps(("file line\n" * 400, "ok"))
+    built = atif_helpers.build_metric_evidence_bundles(plain, "Write the files.", redact=str.strip)
+    assert built == atif_helpers.build_metric_evidence_bundles(plain, "Write the files.")
+
+
 @pytest.mark.parametrize(
     ("replacements", "reported"),
     [

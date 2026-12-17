@@ -2181,6 +2181,69 @@ def test_tool_result_masking_ends_an_open_key_block_where_its_data_ends(result: 
         assert eval_template._redact_judge_evidence(result).endswith("<redacted private key>")
 
 
+def test_credential_across_the_cut_of_a_long_write_body_is_not_saved(tmp_path: Path, monkeypatch) -> None:
+    # The judges get the beginning and the end of a long write body, and of a
+    # long result of a write. A credential that a cut goes through must be
+    # masked while it is whole. A key block that the cut leaves without its
+    # header must leave no line, and one that it leaves without its END line
+    # must not take the rest of the saved prompt with it.
+    for name in ("SKILL_EVAL_ACCURACY_BUDGET", "SKILL_EVAL_GOAL_ACCURACY_BUDGET", "SKILL_EVAL_BEHAVIOR_CHECK_BUDGET"):
+        monkeypatch.setenv(name, "100000")
+    verifier = _stage_verifier(tmp_path)
+    configured = "configured-" + "Hn5" * 10
+    monkeypatch.setenv("ANTHROPIC_API_KEY", configured)
+    password, token, teed_value = "pass-" + "Qm8" * 12, "ghp_" + "Tr4Ys2" * 6, "teed-" + "Rb6" * 12
+    rng = random.Random(1003)
+    key_lines = ["".join(rng.choices(string.ascii_letters + string.digits, k=64)) for _ in range(12)]
+    private_key = "PRIVATE " + "KEY"
+    key_block = "\n".join([f"-----BEGIN {private_key}-----", *key_lines, f"-----END {private_key}-----"])
+    # A body is "content:" and a line break, then the 3,000 characters written.
+    marker = "\n...[truncated]...\n"
+    head_end = _cut_point(1800) - len("content:\n")
+    tail_start = 3000 - (1800 - len(marker) - _cut_point(1800))
+
+    def written(at_head: str, at_tail: str) -> str:
+        content = _tool_result_with(at_tail, at=tail_start)
+        start = head_end - len(at_head) // 2
+        return content[: start - 1] + "\n" + at_head + "\n" + content[start + len(at_head) + 1 :]
+
+    contents = [
+        written(configured, key_block),
+        _tool_result_with(f"DB_PASSWORD={password}", at=tail_start),
+        _tool_result_with(token, at=tail_start),
+        _tool_result_with(key_block, at=head_end),
+    ]
+    steps: list[dict[str, Any]] = []
+    for index, content in enumerate(contents):
+        arguments = {"file_path": f"/workspace/output/file-{index}.txt", "content": content}
+        call = {"tool_call_id": f"write-{index}", "function_name": "Write", "arguments": arguments}
+        observation = {"results": [{"source_call_id": f"write-{index}", "content": "File written."}]}
+        steps.append({"source": "agent", "tool_calls": [call], "observation": observation})
+    result = _tool_result_with(f"export API_TOKEN={teed_value}", at=3000 - (500 - len(marker) - _cut_point(500)))
+    call = {"tool_call_id": "tee-0", "function_name": "bash", "arguments": {"command": "tee .env < staged.env"}}
+    observation = {"results": [{"source_call_id": "tee-0", "content": result}]}
+    steps.insert(-1, {"source": "agent", "tool_calls": [call], "observation": observation})
+    steps.append({"source": "agent", "message": "I completed the task."})
+    verifier.ATIF_PATH.write_text(json.dumps({"steps": steps}), encoding="utf-8")
+    prompts: list[str] = []
+    route = _routed(prompts, accuracy=_ACCURACY_RESPONSE, goal=_GOAL_RESPONSE, behavior=_BEHAVIOR_RESPONSE)
+    verifier.call_public_llm = route
+    verifier._call_public_llm_with_provenance = lambda prompt, **kwargs: (*route(prompt, **kwargs), {})
+
+    verifier.main()
+
+    saved_text = (verifier.VERIFIER_DIR / "judge_attempts.json").read_text(encoding="utf-8")
+    assert len(prompts) == 3
+    for text in (saved_text, *prompts):
+        for value in (password, token, configured, teed_value):
+            assert value[:8] not in text
+            assert value[-8:] not in text
+        assert not any(line in text for line in key_lines)
+    for prompt in prompts:
+        assert prompt.count("exit status 0.") >= len(contents)
+    assert all("I completed the task." in attempt["prompt"] for attempt in _attempts(verifier.VERIFIER_DIR))
+
+
 def test_judge_evidence_write_failure_never_changes_the_score(tmp_path: Path, monkeypatch) -> None:
     verifier = _stage_verifier(tmp_path)
     calls: list[str] = []

@@ -142,6 +142,65 @@ def test_render_pins_all_tier_images_without_changing_tier1(bundle):
             render(bundle, all_tier_pins=json.dumps({**pins, **update}).encode())
 
 
+def test_only_reviewed_v150_ci_refresh_is_accepted(tmp_path, bundle, monkeypatch):
+    from ci import stable_channel as sc
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    monkeypatch.setattr(sc, "ROOT", tmp_path)
+    git("init", "--initial-branch=main")
+    git("config", "user.name", "Release Test")
+    git("config", "user.email", "test@example.com")
+    git("config", "commit.gpgsign", "false")
+    git("add", ".")
+    git("commit", "-m", "Release")
+    release = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-m", "Unrelated work on main")
+    updated = tmp_path / "1.5.0"
+    shutil.copytree(bundle, updated)
+    raw = json.dumps(
+        {
+            "tools_ref": release,
+            "tier2_image": "ghcr.io/nvidia/skillevaluator-tier2@sha256:" + "2" * 64,
+            "tier3_image": "ghcr.io/nvidia/skillevaluator-tier3@sha256:" + "3" * 64,
+        }
+    ).encode()
+    files = sc.render(updated, all_tier_pins=raw)
+    for name, path in sc.ALL_TIER_PATHS.items():
+        dest = tmp_path / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(files[name].encode())
+    (tmp_path / sc.ALL_TIER_PINS).write_bytes(raw)
+    git("add", "--", sc.ALL_TIER_PINS, *sc.ALL_TIER_PATHS.values())
+    git("commit", "-m", "Reviewed refresh")
+    review = git("rev-parse", "HEAD")
+    git("checkout", "--detach", release)
+    git("cherry-pick", review)
+    current = git("rev-parse", "HEAD")
+    checked = []
+    monkeypatch.setattr(sc, "verify_all_tier_images", checked.append)
+    monkeypatch.setattr(sc, "V150_REFRESH", (release, current, review))
+    sc.verify_existing_refresh(updated, sc.TEMPLATES, release, current, review)
+    assert checked == [json.loads(raw)]
+    with pytest.raises(ValueError, match="different commit"):
+        sc.verify_existing_refresh(updated, sc.TEMPLATES, release, review, review)
+    with pytest.raises(ValueError, match="different commit"):
+        sc.verify_existing_refresh(bundle, sc.TEMPLATES, release, current, review)
+    with pytest.raises(subprocess.CalledProcessError):
+        sc.verify_existing_refresh(updated, sc.TEMPLATES, release, current, release)
+
+    # Matching an allowlisted ID alone is insufficient if unrelated files enter the tree.
+    (tmp_path / "unrelated").write_text("extra", encoding="utf-8")
+    git("add", "unrelated")
+    git("commit", "--amend", "--no-edit")
+    extra = git("rev-parse", "HEAD")
+    monkeypatch.setattr(sc, "V150_REFRESH", (release, extra, review))
+    with pytest.raises(ValueError, match="three reviewed files"):
+        sc.verify_existing_refresh(updated, sc.TEMPLATES, release, extra, review)
+    assert len(checked) == 1
+
+
 def test_manual_stable_comment_template_matches_the_callable_workflow(bundle):
     from ci.stable_channel import COMMENTS_WORKFLOW, render
 
@@ -631,6 +690,14 @@ def test_promotion_bootstraps_or_preserves_an_existing_release(tmp_path, bundle,
 
     assert pins["tier2_image"] in git("show", f"{second}:.github/workflows/skill-checks-all-tiers-stable.yml")
     assert pins["tier3_image"] in git("show", f"{second}:ci/gitlab/stable-all-tiers.yml")
+
+    # Even if all files are identical, a different commit cannot replace Stable.
+    other = git("commit-tree", f"{second}^{{tree}}", "-p", second, "-m", "Unauthorized same-version change")
+    git("push", "origin", f"+{other}:refs/tags/stable")
+    changed = promote("v1.0.2", mode="--manual")
+    assert changed.returncode != 0 and "points to a different commit" in changed.stderr
+    assert published_ref() == other
+    git("push", "origin", f"+{second}:refs/tags/stable")
 
     git("checkout", "--detach", first)
     stale = promote("v1.0.1")

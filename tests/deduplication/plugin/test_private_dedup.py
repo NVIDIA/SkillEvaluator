@@ -485,7 +485,7 @@ def test_private_cluster_allowance_keeps_default_skill_behavior(tmp_path, monkey
         ContentChunk("SKILL.md", "one", 1, 2, "a" * 100, "markdown"),
         ContentChunk("SKILL.md", "two", 3, 4, "b" * 100, "markdown"),
     ]
-    monkeypatch.setattr(core, "build_clusters", lambda *_args: [ContentCluster(chunks, 1.0, 1.0, False)] * 2)
+    monkeypatch.setattr(core, "build_clusters", lambda *_args, **_kwargs: [ContentCluster(chunks, 1.0, 1.0, False)] * 2)
 
     class LLM:
         def __init__(self, **_kwargs):

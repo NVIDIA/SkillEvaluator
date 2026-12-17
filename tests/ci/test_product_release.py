@@ -96,7 +96,9 @@ def release(tmp_path, monkeypatch, request):
         {"schema_version": 2, "capabilities": CAPABILITIES, "report_contract": "skillevaluator-ci-v1"},
     )
     candidate = commit(repo)
+    images = {}
     if getattr(request, "param", False):
+        images = {f"tier{t}_image": f"ghcr.io/nvidia/skillevaluator-tier{t}@sha256:" + str(t) * 64 for t in (2, 3)}
         pins = json.loads((SCRIPT.parents[1] / stable_channel.ALL_TIER_PINS).read_bytes())
         shutil.copytree(stable_channel.TEMPLATES, repo / "ci/templates/stable")
         write_json(repo / stable_channel.ALL_TIER_PINS, {**pins, "tools_ref": candidate})
@@ -140,12 +142,10 @@ def release(tmp_path, monkeypatch, request):
         patch.setattr(
             stable_channel.release_image, "verify_public_digest", lambda *args: verified_runtimes.append(args)
         )
-        release_bundle.build_bundle(generated, VERSION, candidate, IMAGE, smoke, RUN)
+        release_bundle.build_bundle(generated, VERSION, candidate, IMAGE, smoke, RUN, **images)
     if getattr(request, "param", False):
-        reviewed_pins = json.loads((repo / stable_channel.ALL_TIER_PINS).read_bytes())
-        assert verified_runtimes == [
-            (reviewed_pins[f"tier{tier}_image"], reviewed_pins["tools_ref"]) for tier in (2, 3)
-        ]
+        assert json.loads((generated / stable_channel.ALL_TIER_PINS).read_bytes()) == {**images, "tools_ref": candidate}
+        assert verified_runtimes == [(images[f"tier{tier}_image"], candidate) for tier in (2, 3)]
     else:
         assert verified_runtimes == []
     shutil.copytree(generated, repo, dirs_exist_ok=True)
@@ -180,6 +180,7 @@ def test_release_workflow_builds_only_distribution_artifacts():
     assert "--no-create-gitignore" in command, "uv build adds .gitignore to the strict distribution directory"
 
 
+@pytest.mark.parametrize("release", [False, True], indirect=True, ids=["tier1-only", "all-tiers"])
 def test_assembles_generated_bundle_and_verifies_exact_assets(release):
     repo, source, dist, assets, candidate = release
     result = release_command(repo, source, "assemble", "--dist", dist, "--output", assets)
@@ -191,6 +192,11 @@ def test_assembles_generated_bundle_and_verifies_exact_assets(release):
     assert manifest["source_tree"] == git(repo, "rev-parse", "HEAD^{tree}")
     assert manifest["image_source_commit"] == candidate
     assert manifest["image"] == IMAGE
+    if (repo / stable_channel.ALL_TIER_PINS).exists():
+        runtime = json.loads((repo / stable_channel.ALL_TIER_PINS).read_bytes())
+        assert runtime["tools_ref"] == candidate
+        for tier in (2, 3):
+            assert manifest[f"tier{tier}_image"] == runtime[f"tier{tier}_image"]
     assert manifest["artifacts"] == [
         {"filename": name, "size": (dist / name).stat().st_size, "sha256": digest((dist / name).read_bytes())}
         for name in (WHEEL, SDIST)
@@ -786,3 +792,91 @@ def test_index_redirect_is_not_followed_or_treated_as_missing():
             server.shutdown()
             listener.join()
     assert paths == ["/index"]
+
+
+@pytest.mark.parametrize("release", [True], indirect=True)
+@pytest.mark.parametrize("key", ["tier2_image", "tier3_image", "tools_ref"])
+def test_rejects_unreviewed_runtime_pins(release, key):
+    repo, _, dist, assets, _ = release
+    path = repo / stable_channel.ALL_TIER_PINS
+    pins = json.loads(path.read_bytes())
+    pins[key] = pins[key][:-2] + ("ff" if not pins[key].endswith("ff") else "00")
+    write_json(path, pins)
+    result = release_command(repo, commit(repo), "assemble", "--dist", dist, "--output", assets)
+    assert result.returncode and "verified release receipt" in result.stderr
+    assert not assets.exists()
+
+
+@pytest.mark.parametrize("release", [True], indirect=True)
+def test_publication_rechecks_both_images_and_rejects_a_stale_manifest(release, monkeypatch):
+    repo, source, dist, assets, candidate = release
+    result = release_command(repo, source, "assemble", "--dist", dist, "--output", assets)
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads((assets / "artifact-manifest.json").read_bytes())
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(github_release.release_image, "resolve_digest", lambda *_: IMAGE)
+    checked = []
+    monkeypatch.setattr(stable_channel.release_image, "verify_public_digest", lambda *pair: checked.append(pair))
+    manifest_sha = digest((assets / "artifact-manifest.json").read_bytes())
+    github_release.verify_public_image(manifest, manifest_sha)
+    assert checked == [(manifest[f"tier{tier}_image"], candidate) for tier in (2, 3)]
+    for key in ("tier2_image", "tier3_image", "image_source_commit"):
+        with pytest.raises(ValueError, match="Rebuild all three"):
+            github_release.verify_public_image({**manifest, key: "f" * 40}, manifest_sha)
+    inherited = {key: value for key, value in manifest.items() if not key.startswith("tier")}
+    with pytest.raises(ValueError, match="Rebuild all three"):
+        github_release.verify_public_image(inherited, manifest_sha)
+
+
+@pytest.mark.parametrize("release", [True], indirect=True)
+def test_only_the_exact_historical_manifest_can_use_inherited_pins(release, monkeypatch):
+    repo, source, dist, assets, candidate = release
+    result = release_command(repo, source, "assemble", "--dist", dist, "--output", assets)
+    assert result.returncode == 0, result.stderr
+    path = assets / "artifact-manifest.json"
+    manifest = json.loads(path.read_bytes())
+    images = [manifest.pop(f"tier{tier}_image") for tier in (2, 3)]
+    checksums = assets / "SHA256SUMS.txt"
+
+    def rewrite_manifest(contents):
+        previous = digest(path.read_bytes())
+        path.write_bytes(contents)
+        updated = digest(contents)
+        checksums.write_text(checksums.read_text().replace(previous, updated))
+        return updated
+
+    original = rewrite_manifest(json.dumps(manifest).encode())
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(github_release, "INHERITED_PINS_MANIFEST_SHA256", original)
+    monkeypatch.setattr(github_release, "release_notes", lambda *_: None)
+    monkeypatch.setattr(github_release.release_image, "resolve_digest", lambda *_: IMAGE)
+    checked = []
+    monkeypatch.setattr(stable_channel.release_image, "verify_public_digest", lambda *pair: checked.append(pair))
+    github_release.verify_release_metadata(VERSION, source, assets)
+    assert checked == [(image, candidate) for image in images]
+    rewrite_manifest(path.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="Rebuild all three"):
+        github_release.verify_release_metadata(VERSION, source, assets)
+
+
+@pytest.mark.parametrize("release", [True], indirect=True)
+def test_promotion_rejects_a_manifest_with_a_different_public_digest(release, monkeypatch):
+    repo, source, dist, assets, _ = release
+    result = release_command(repo, source, "assemble", "--dist", dist, "--output", assets)
+    assert result.returncode == 0, result.stderr
+    manifest_path = assets / "artifact-manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["tier3_image"] = "ghcr.io/nvidia/skillevaluator-tier3@sha256:" + "f" * 64
+    write_json(manifest_path, manifest)
+    monkeypatch.setattr(stable_channel, "ROOT", repo)
+    with pytest.raises(ValueError, match="Rebuild all three"):
+        stable_channel.verify_publication(
+            repo / "ci/bundles" / VERSION,
+            manifest_path,
+            source,
+            "sha256:" + digest(manifest_path.read_bytes()),
+            manifest_path.stat().st_size,
+            "sha256:" + manifest["ci_bundle"]["sha256"],
+            manifest["ci_bundle"]["size"],
+            all_tier_pins=(repo / stable_channel.ALL_TIER_PINS).read_bytes(),
+        )

@@ -4,8 +4,25 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Set `SKILLEVALUATOR_TIER2_LARGE_SKILL=1` to compare up to 512 eligible
+  files and 2,048 chunks in one standalone Tier 2 scan. The default limits
+  remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
+  ceilings.
+
 ### Fixed
 
+- Tier 1 now uses SkillSpector 2.14.0 for managed scans and new CI images.
+  Older automatically discovered scanners fall back to the managed wheel.
+  Linked Markdown guides can show literal code fences without making the scan
+  incomplete. Tier 1 retains Critical findings even when the risk score is 50
+  or lower and keeps scans that hit runtime or output limits incomplete.
+  Previously passing skills may gain findings for Ruby or Go uploads or
+  bundled settings that disable sandboxing. Version 3 baselines can match
+  `detector_message`. Regenerate exact `--skillspector-baseline` fingerprints
+  after upgrading. Older fingerprints are ignored and reported as
+  `fingerprint_version_mismatch`.
 - `tier3 validate` warns when nested routing metadata disagrees with the
   skill or trigger setting used to score a case.
 - Interrupted Docker and Kata Codex trials retain a bounded timeline of

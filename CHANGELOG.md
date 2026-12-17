@@ -164,11 +164,12 @@ All notable changes to SkillEvaluator are documented in this file.
   the operand the read verb reads, also when it is quoted, piped, redirected,
   chained or relative to an earlier `cd`, so these reads of another skill also
   count as a wrong skill. When that folder is not the expected skill, the
-  output counts only if the `name` in its leading frontmatter is. Output that
-  shows no frontmatter, such as a `sed` range, and a path the shell expands,
-  such as a glob, still count by a mention. Activation still gives its
-  documented partial credit when the output cites the expected skill's
-  SKILL.md.
+  output counts only if the root `name` in its leading frontmatter is, and
+  that name identifies a read without a folder, such as `cat ./SKILL.md`.
+  Output that shows no frontmatter, such as a `sed` range, and a path whose
+  skill folder the shell expands, such as a glob, still count by a mention.
+  Activation still gives its documented partial credit when the output cites
+  the expected skill's SKILL.md.
 
 - `skillevaluator tier3 validate`, `skillevaluator tier3 PATH`,
   `tier3 evaluate`, the Tier 3 step of `validate` for a skill and CI's dataset

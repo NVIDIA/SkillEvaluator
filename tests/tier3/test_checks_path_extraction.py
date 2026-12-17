@@ -190,21 +190,36 @@ def test_check_routing_detects_wrong_skill_via_file_path():
     assert "wrong skill" in result["reason"].lower()
 
 
-def test_check_routing_accepts_alternate_skill_with_partial_credit():
-    tool_calls = [
-        {
-            "action": "Read",
-            "action_input": {"file_path": "/workspace/skills/http-client/SKILL.md"},
-            "observation": "...",
-        }
-    ]
-
-    result = check_routing(tool_calls, "api-caller", acceptable_skills=["http-client"])
+@pytest.mark.parametrize(
+    ("expected", "alternate", "call"),
+    (
+        (
+            "api-caller",
+            "http-client",
+            {"action": "Read", "action_input": {"file_path": "/workspace/skills/http-client/SKILL.md"}},
+        ),
+        # Expanding only the parent keeps the literal folder, so the expected name inside it is not a match.
+        *(
+            (
+                "pdf-tools",
+                "pdf-tools-legacy",
+                {
+                    "action": "exec_command",
+                    "action_input": {"cmd": f"cat {parent}/pdf-tools-legacy/SKILL.md"},
+                    "observation": "---\nname: pdf-tools-legacy\n---\n",
+                },
+            )
+            for parent in ("$HOME", "/root")
+        ),
+    ),
+)
+def test_check_routing_accepts_alternate_skill_with_partial_credit(expected: str, alternate: str, call: dict):
+    result = check_routing([{"observation": "...", **call}], expected, acceptable_skills=[alternate])
 
     assert result["passed"] is True
     assert result["score"] == 0.75
     assert "acceptable alternate" in result["reason"]
-    assert result["details"]["matched_alternates"] == ["http-client"]
+    assert result["details"]["matched_alternates"] == [alternate]
 
 
 def test_check_routing_still_fails_unlisted_alternate_skill():
@@ -223,16 +238,28 @@ def test_check_routing_still_fails_unlisted_alternate_skill():
     assert "wrong skill" in result["reason"].lower()
 
 
-def test_check_routing_detects_multiple_reads_one_correct_one_wrong():
-    tool_calls = [
-        {
-            "action": "Read",
-            "action_input": {"file_path": "/workspace/skills/api-caller/SKILL.md"},
-            "observation": "...",
-        },
+@pytest.mark.parametrize(
+    "wrong_read",
+    (
         {
             "action": "Read",
             "action_input": {"file_path": "/workspace/skills/calculator/SKILL.md"},
+            "observation": "...",
+        },
+        # A read without a folder is named by the frontmatter its output declares.
+        {
+            "action": "exec_command",
+            "action_input": {"cmd": "cat ./SKILL.md"},
+            "observation": "---\nname: calculator\n---\n",
+        },
+    ),
+)
+def test_check_routing_detects_multiple_reads_one_correct_one_wrong(wrong_read: dict):
+    tool_calls = [
+        wrong_read,
+        {
+            "action": "Read",
+            "action_input": {"file_path": "/workspace/skills/api-caller/SKILL.md"},
             "observation": "...",
         },
     ]
@@ -295,6 +322,12 @@ _TWO_SKILLS_OBS = "---\nname: other-skill\n---\n# Other\n---\nname: sandbox-smok
         (f"cat {_SMOKE_DIR}/SKILL.md", "---\nname: sandbox-smoke # canonical\n---\n"),
         (f"cat -n {_SMOKE_DIR}/SKILL.md", "     1\t---\n     2\tname: sandbox-smoke\n     3\t---\n"),
         (f"nl -ba {_SMOKE_DIR}/SKILL.md", "     1\t---\n     2\tname: 'sandbox-smoke'\n     3\t---\n"),
+        # A quoted key is still the root name; output cut off inside the block still shows it.
+        (f"cat {_SMOKE_DIR}/SKILL.md", '---\n"name": sandbox-smoke\ndescription: Smoke checks\n---\n'),
+        (f"sed -n '1,2p' {_SMOKE_DIR}/SKILL.md", "---\nname: sandbox-smoke\n"),
+        # Without a folder, the frontmatter name identifies the skill, and a mention counts when none shows.
+        ("cat ./SKILL.md", "---\nname: sandbox-smoke\n---\n"),
+        ("sed -n '6,40p' SKILL.md", "Run the sandbox-smoke checks.\n"),
         # One file read in chunks is still one file, also when spelled with "./".
         (
             f"sed -n '1,3p' {_SMOKE_DIR}/SKILL.md && sed -n '4,20p' {_SMOKE_DIR}/SKILL.md",
@@ -307,6 +340,7 @@ _TWO_SKILLS_OBS = "---\nname: other-skill\n---\n# Other\n---\nname: sandbox-smok
         ("sed -n '5,40p' /workspace/skills/*/SKILL.md", "Run the sandbox-smoke checks.\n"),
         ("sed -n '1,40p' /workspace/skills/*/SKILL.md", _TWO_SKILLS_OBS),
         ("cat $SKILL_DIR/SKILL.md", _TWO_SKILLS_OBS),
+        ("cat $HOME/sandbox-*/SKILL.md", "---\nname: sandbox-smoke\n---\n"),
     ),
 )
 def test_check_routing_recognizes_codex_exec_command_cat_skill_md_with_frontmatter_name(cmd: str, observation: str):
@@ -660,6 +694,11 @@ _WRONG_SKILL_READS = (
         ),
         # Only the leading frontmatter names the skill, not a YAML example in the body.
         (_WRONG_SKILL_READS[0], f"{_OTHER_OBS}Example:\n---\nname: sandbox-smoke\n---\n", 0.0),
+        # A name nested in a flow mapping is not the root name.
+        (_WRONG_SKILL_READS[1], "---\nmetadata: {\nname: sandbox-smoke\n}\nname: other-skill\n---\n", 0.0),
+        # Without a folder the declared name decides; a glob in the folder is decided by the output.
+        ("cat ./SKILL.md", _OTHER_OBS, 0.0),
+        ("cat /workspace/skills/other-*/SKILL.md", _OTHER_OBS, 0.0),
         # A long name line with a run of spaces is read in linear time.
         pytest.param(
             _WRONG_SKILL_READS[0], "---\nname: x" + " " * 20_000 + "a" * 180_000 + "\n---\n", 0.0, id="long-name-line"

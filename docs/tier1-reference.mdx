@@ -1306,10 +1306,10 @@ It runs as a separate executable in its own uv environment on Python 3.12 or
 3.13, so its dependencies and Python requirement do not constrain a
 SkillEvaluator install, which also supports Python 3.14.
 
-PyPI 1.4.0 and GitHub main accept automatically discovered SkillSpector
-versions that report a plain `X.Y.Z` at 2.13.7 or newer. It falls back to the
-managed 2.13.7 runtime for an older, suffixed, or unreadable version. The
-1.4.0 CI image also pins SkillSpector 2.13.7. Use
+GitHub main accepts automatically discovered SkillSpector versions that report
+a plain `X.Y.Z` at 2.14.0 or newer. It falls back to the managed 2.14.0 runtime
+for an older, suffixed, or unreadable version. SkillEvaluator 1.4.0 and 1.5.0
+use 2.13.7 as their minimum and pin it in their Tier 1 CI images. Use
 `skillevaluator doctor --tier 1 --checks security,code-integrity,dependency`
 to check all scanner versions including pip-audit. The readiness command
 reports missing Semgrep as a failure even when validation would skip it. It
@@ -1335,9 +1335,9 @@ skillevaluator validate ./my-skill --tiers 1 \
   --skillspector-baseline ./trusted/skillspector-baseline.yaml
 ```
 
-Keep the baseline outside the skill under review, for example in a checkout of the base branch or a separate policy repository. A baseline kept inside the skill is only as trusted as the review of that file: whoever edits the skill can edit its exceptions, SkillSpector leaves the selected baseline file out of its own scan so extra text in it is never inspected, and a version 2 rule needs only a non-empty `reason`. In a pull-request pipeline, the checked-out skill is the PR's version, so pass a baseline from the target branch instead.
+Keep the baseline outside the skill under review, for example in a checkout of the base branch or a separate policy repository. A baseline kept inside the skill is only as trusted as the review of that file: whoever edits the skill can edit its exceptions, SkillSpector leaves the selected baseline file out of its own scan so extra text in it is never inspected, and a version 2 or 3 rule needs only a non-empty `reason`. In a pull-request pipeline, the checked-out skill is the PR's version, so pass a baseline from the target branch instead.
 
-Prefer narrow rules. Every field a rule sets must match the finding. `id` (the rule ID), `path` (the file), and `message` (the finding text) are all case-insensitive globs, and `reason` is required.
+Prefer narrow rules. Every field a rule sets must match the finding. The `id`, `path`, and `message` fields are case-insensitive globs, and `reason` is required. With SkillSpector 2.14.0 on GitHub main, set `version: 3` to use `detector_message` for the detector's description alone. The `message` glob can also match text from the scanned file.
 
 ```yaml title="config/skillspector-baseline.yaml"
 version: 2
@@ -1348,7 +1348,7 @@ rules:
     reason: "Reviewed: the diagnostics container needs host device access."
 ```
 
-The bracket class `[d]` matches the letter `d`, so the rule still matches `--privileged`, but the baseline file does not contain the literal text that triggers the finding. SkillEvaluator rejects a rule unless its `id` has at least two literal letters or digits in a row, or its `path` or `message` has at least four. Wildcards and multi-character classes break a run. This rejects `id: "*"` and also `message: "*e*"`, which matches almost every finding because SkillSpector matches the glob case-insensitively against the finding text. Before the scan it also rejects a version 2 rule or fingerprint without a `reason`, `rules` or `fingerprints` that are not lists or contain entries that are not mappings, a file that is not valid YAML or JSON (including an impossible date such as `2026-06-31`), and a file larger than 2 MiB or whose aliases and merge keys expand beyond SkillSpector's own limits. An empty or comment-only file is an empty baseline, as in SkillSpector. SkillSpector checks the rest of the schema. If it rejects the baseline, it exits with code 2, the security check is `INCOMPLETE`, and the error suggests checking the file with `skillspector scan <skill> --baseline <file>`.
+The bracket class `[d]` matches the letter `d`, so the rule still matches `--privileged`, but the baseline file does not contain the literal text that triggers the finding. SkillEvaluator rejects a rule unless its `id` has at least two literal letters or digits in a row, or its `path`, `message`, or `detector_message` has at least four. Wildcards and multi-character classes break a run. This rejects `id: "*"` and also `message: "*e*"`, which matches almost every finding because SkillSpector matches the glob case-insensitively against the finding text. Before the scan it also rejects a version 2 or 3 rule or fingerprint without a `reason`, `rules` or `fingerprints` that are not lists or contain entries that are not mappings, a file that is not valid YAML or JSON (including an impossible date such as `2026-06-31`), and a file larger than 2 MiB or whose aliases and merge keys expand beyond SkillSpector's own limits. An empty or comment-only file is an empty baseline, as in SkillSpector. SkillSpector checks the rest of the schema. If it rejects the baseline, it exits with code 2, the security check is `INCOMPLETE`, and the error suggests checking the file with `skillspector scan <skill> --baseline <file>`.
 
 To waive individual findings exactly, generate fingerprints with SkillSpector. The command records every current finding, so review each entry before you commit the file:
 
@@ -1385,7 +1385,7 @@ For a single-skill target, when SkillSpector is installed, JSON reports record t
 
 Markdown and HTML reports show the same outcome as a `skillspector_baseline` line in the Security result, with the file name and digest, and a scan whose only findings were suppressed reads "No active security findings; N finding(s) suppressed by the requested baseline" rather than a clean result.
 
-`security-scan` and `tier1 security-scan` on a folder of skills write one merged report without the JSON field. When a skill in the folder passes, its outcome is appended to that skill's summary line in the Markdown and HTML reports. `validate` on a folder validates each skill as its own job, so each skill's JSON report records the field. The field keeps the `fingerprint_version_mismatch` and `llm_stage_unmatched` messages even when a later `--llm-verify` downgrade or policy severity override rebuilds the error and warning lists. See the [SkillSpector suppression reference](https://github.com/NVIDIA/SkillSpector/blob/v2.13.3/docs/SUPPRESSION.md) for the full baseline schema.
+`security-scan` and `tier1 security-scan` on a folder of skills write one merged report without the JSON field. When a skill in the folder passes, its outcome is appended to that skill's summary line in the Markdown and HTML reports. `validate` on a folder validates each skill as its own job, so each skill's JSON report records the field. The field keeps the `fingerprint_version_mismatch` and `llm_stage_unmatched` messages even when a later `--llm-verify` downgrade or policy severity override rebuilds the error and warning lists. See the [SkillSpector suppression reference](https://github.com/NVIDIA/SkillSpector/blob/v2.14.0/docs/SUPPRESSION.md) for the full baseline schema.
 
 ## Reviewed command hook waivers
 

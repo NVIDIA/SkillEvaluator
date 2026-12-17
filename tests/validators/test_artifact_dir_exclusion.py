@@ -614,6 +614,8 @@ class TestEvalInputApplicability:
             "evals/files/case-1/resources/guide.md",
             "evals/files/case-1/scripts/deploy.sh",
             "evals/files/case-1/skills/demo/SKILL.md",
+            "evals/files/case-1/resources/evals-guide.md",
+            "evals/files/case-1/resources/evals.md",
         ],
     )
     @pytest.mark.parametrize(
@@ -621,9 +623,12 @@ class TestEvalInputApplicability:
         [
             ("Find the guide in `resources/` or `docs/agents/*/`, such as guide.md, SKILL.md or deploy.sh.", False),
             ("Search with `find docs -name '*.md'` and `ls *.sh`.", False),
+            ("Read evals-guide.md and evals.md.", False),
+            ("Run `cat *evals*.md` or `cat **/*evals*.md`.", False),
             ("Read {fixture} first.", True),
             ("Sample projects are in `evals/files/`.", True),
             ("Run `cat evals/files/case-1/*/*`.", True),
+            ("Run `cat eval*/files/case-1/*/*`.", True),
         ],
     )
     def test_fixture_is_kept_only_when_named_by_its_evals_path(
@@ -645,16 +650,19 @@ class TestEvalInputApplicability:
             ("Read evals/files/a.md.", {"evals/files/a.md", "evals/files/b.md"}),  # a.md names b.md
             ("Read a.md.", set()),
             ("Run evals/files/helper.py.", {"web/notes.txt"}),  # named by the script
+            ("Run `python -m evals.files.helper`.", {"web/notes.txt"}),
+            ("Read evals/notes.md.", {"evals/notes.md", "evals/files/a.md", "evals/files/b.md"}),  # names files/a.md
         ],
     )
     def test_named_fixture_is_followed_and_other_paths_stay_kept(
         self, tmp_path: Path, guidance: str, kept: set[str]
     ) -> None:
         always = {"references/c.md", "evals/other/agents/c.md", "lib/evals/files/agents/c.md", "evals/files/lock.txt"}
-        fixtures = {"evals/files/a.md", "evals/files/b.md", "web/notes.txt"}
+        fixtures = {"evals/files/a.md", "evals/files/b.md", "evals/notes.md", "web/notes.txt"}
         for path in always | fixtures:
             _write(tmp_path, path)
         _write(tmp_path, "SKILL.md", guidance)
+        _write(tmp_path, "evals/notes.md", "Read files/a.md.")
         _write(tmp_path, "evals/files/a.md", "Then follow b.md.")
         _write(tmp_path, "evals/files/helper.py", "open('../../web/notes.txt')\n")
         issues = [_issue(path) for path in sorted(always | fixtures) if path != "evals/files/lock.txt"]

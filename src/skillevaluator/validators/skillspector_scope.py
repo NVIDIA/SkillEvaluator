@@ -130,6 +130,8 @@ _ARTIFACT_WIDE_RULE_ID = re.compile(r"SC\d+|YR[123]|AE[23]")
 _ARTIFACT_WIDE_CATEGORIES = frozenset({"supply chain"})
 # Task inputs that Tier 3 stages into ``/workspace/input/``, not into the skill.
 EVAL_INPUT_ROLE = "eval_input"
+# ``evals`` as a folder of a path, import or quoted name, not inside a file name.
+_EVALS_FOLDER = re.compile(r"(?:^|[/.`'\"])evals(?:[/`'\"]|\.files|$)")
 # A raster image extension on a file whose content is not an image.
 UNVERIFIED_IMAGE_ROLE = "unverified_image"
 
@@ -734,7 +736,7 @@ def _code_span_reference_text(
     restated quoted, which the directory variants accept, and each glob is
     restated as the paths it matches (``candidate_paths`` maps a lowercase
     path to its walk key). A glob matches one of *unnamed_inputs* only when it
-    names ``evals``. Prose outside code stays excluded. None means a budget
+    names the ``evals`` folder. Prose outside code stays excluded. None means a budget
     was exceeded, and the caller fails closed.
     """
     words: set[str] = set()
@@ -753,13 +755,14 @@ def _code_span_reference_text(
     extra = [f"`{word}`" for word in sorted(words)]
     source_directory = posixpath.dirname(source_path)
     for pattern in sorted(globs):
+        # ``eval*/files/*`` names the folder; ``*evals*.md`` and ``**/*.md`` do not.
+        names_evals = any(part.strip("*?") and fnmatch.fnmatchcase("evals", part) for part in pattern.split("/")[:-1])
         bare = pattern.removeprefix("./")
         patterns = {bare, posixpath.normpath(posixpath.join(source_directory, bare))}
         extra.extend(
             key
             for lowered, key in candidate_paths.items()
-            if any(fnmatch.fnmatchcase(lowered, p) for p in patterns)
-            and (key not in unnamed_inputs or "evals" in pattern)
+            if any(fnmatch.fnmatchcase(lowered, p) for p in patterns) and (key not in unnamed_inputs or names_evals)
         )
     return "\n".join(extra)
 
@@ -1297,8 +1300,9 @@ def referenced_report_paths(
         text = _PLUGIN_ROOT_PATTERN.sub(f"{_PLUGIN_ROOT_MARKER}/", text)
         text = _SKILL_ROOT_PATTERN.sub(f"{_SKILL_ROOT_MARKER}/", text)
         # The skill reaches a fixture only by its ``evals/`` path. A bare name
-        # or glob, such as ``index.md`` or ``*.md``, means the user's files.
-        unnamed_inputs = eval_inputs if source_path not in eval_inputs else set()
+        # or glob, such as ``index.md`` or ``*.md``, means the user's files. A
+        # file inside ``evals/`` can name a fixture without that folder.
+        unnamed_inputs = eval_inputs if "/evals/" not in f"/{source_path}" else set()
         code_references = _code_span_reference_text(text, source_path, lowered_candidate_paths, unnamed_inputs)
         if code_references is None:
             return None
@@ -1350,7 +1354,7 @@ def referenced_report_paths(
             relative_variants, relative_unbounded = _relative_variants(candidate, control_file.parent)
             variants = variants | relative_variants
             if candidate in unnamed_inputs:
-                variants = {variant for variant in variants if "evals" in variant}
+                variants = {variant for variant in variants if _EVALS_FOLDER.search(variant)}
             unbounded_directory_variants = unbounded_directory_variants | relative_unbounded
             searchable_variants = [
                 variant for variant in variants if _reference_variant_may_match(variant, reference_index)

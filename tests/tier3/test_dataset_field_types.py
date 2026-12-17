@@ -61,7 +61,8 @@ def test_validate_rejects_an_expected_skill_that_is_not_a_string_or_null(
 
 @SHAPES
 @pytest.mark.parametrize(
-    ("value", "type_name"), [("false", "str"), ("true", "str"), (0, "int"), (1, "int"), (["no"], "list")]
+    ("value", "type_name"),
+    [("false", "str"), ("true", "str"), (0, "int"), (1, "int"), (["no"], "list"), (None, "NoneType")],
 )
 def test_validate_rejects_a_should_trigger_that_is_not_a_boolean(
     tmp_path: Path, shape: str, value: object, type_name: str
@@ -130,7 +131,6 @@ def test_validate_rejects_behaviors_that_are_not_a_list_of_strings(
         {"expected_skill": ""},
         {"should_trigger": False},
         {"should_trigger": True, "expected_skill": "summarizer"},
-        {"should_trigger": None},
         {"expected_behavior": []},
         {"assertions": []},
         {"assertions": None, "expected_behavior": None},

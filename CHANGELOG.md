@@ -149,10 +149,14 @@ All notable changes to SkillEvaluator are documented in this file.
   command. A dataset beside a native task is not checked.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
 
-- `skillevaluator tier3 validate`, and Tier 3 evaluation before the run,
-  report a `should_trigger` that is not `true` or `false`, such as the string
-  `"false"` from quoted YAML, as an error. Such a value used to be accepted and
-  scored as a positive case, so the dataset summary counted no negative cases.
+- `skillevaluator tier3 validate`, `skillevaluator tier3 PATH`,
+  `tier3 evaluate`, the Tier 3 step of `validate` for a skill and CI's dataset
+  preflight report a `should_trigger` that is not `true` or `false` as an
+  error. A truthy value such as the string `"false"` from quoted YAML used to
+  be scored as a positive case, so the dataset summary counted no negative
+  cases, and `null` was scored as a negative case. Datasets that use `0` or
+  `1`, which used to work, need `false` or `true` instead. Bundle runs
+  (`tier3 evaluate-plugin`, and `validate` on a bundle) do not run this check.
 
 ## 1.5.0 - 2026-12-15
 

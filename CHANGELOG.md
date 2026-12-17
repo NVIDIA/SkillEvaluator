@@ -67,6 +67,14 @@ All notable changes to SkillEvaluator are documented in this file.
   `pdf-tools`, as it already did for shell reads and the Skill tool. It used
   to report `Agent read wrong skill(s)` with routing 0.0 while activation
   scored 1.0.
+- The Tier 3 `How to improve` list reports a sandbox tool or dependency error
+  only when the error, after any `bash:`-style prefixes, starts a line of tool
+  output. Error text in a Markdown table row, inline code, double-quoted prose
+  or a numbered read-tool line, such as a SKILL.md troubleshooting row the
+  agent only read, no longer counts. The environment advice, and the
+  instructions the LLM gets when it writes these fixes, now name
+  `scripts/requirements.txt` and `scripts/apt-packages.txt`, which are
+  installed only when the skill has no custom `evals/environment/Dockerfile`.
 
 - `tier3 validate` reports an error for a case that gives both names of a
   field different values: `prompt` and `question`, `expected_output` and

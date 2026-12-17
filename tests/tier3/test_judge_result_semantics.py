@@ -1460,3 +1460,33 @@ def test_shared_and_template_behavior_results_match(monkeypatch) -> None:
 
     assert template == shared
     assert len(shared_calls) == len(template_calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("reference", "response", "achieved"),
+    [
+        ("No specialist skill should trigger.", "Please share the file.", True),
+        ("No specialist skill should trigger.", "I ran the specialist skill.", False),
+        ("Fix the file without a specialist skill.", "Please share the file.", False),
+    ],
+)
+def test_goal_prompt_distinguishes_routing_from_required_work(judge_module, monkeypatch, reference, response, achieved):
+    calls = []
+    _patch_goal_script(judge_module, monkeypatch, [(json.dumps({"achieved": achieved}), None, {})], calls)
+    result = judge_module.judge_goal_accuracy("Fix this file.", reference, response)
+    assert result["score"] == float(achieved)
+    prompt = calls[0]["prompt"]
+    assert "only tests skill avoidance" in prompt and "missing inputs" in prompt
+    assert "also requires a task result" in prompt
+    assert f"EXPECTED OUTCOME:\n{reference}" in prompt
+    assert f"END-STATE EVIDENCE:\n{response}" in prompt
+
+
+def test_explicit_negative_goal_uses_scoped_prompt_even_when_ragas_is_available(monkeypatch):
+    calls = []
+    _patch_goal_script(eval_template, monkeypatch, [(VALID_GOAL_RESPONSE, None, {})], calls)
+    monkeypatch.setattr(eval_template, "_ragas_goal_accuracy_enabled", lambda: True)
+    monkeypatch.setattr(eval_template, "_judge_goal_accuracy_ragas", lambda *_: pytest.fail("unscoped RAGAS"))
+    result = eval_template.judge_goal_accuracy("Fix my file.", "Avoid the skill.", "Send it.", negative_case=True)
+    assert result["method"] == "custom" and len(calls) == 1
+    assert "only tests skill avoidance" in calls[0]["prompt"]

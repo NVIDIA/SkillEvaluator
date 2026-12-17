@@ -1144,6 +1144,43 @@ def _dataset_alias_conflict_errors(entry: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _nested_routing_conflict(entry: dict[str, Any]) -> bool:
+    """Check one level of extension metadata against the normalized case route."""
+    from .eval_core.checks import resolve_should_trigger
+
+    trigger = resolve_should_trigger(entry)
+    expected_skill = entry.get("expected_skill")
+    if expected_skill is None:
+        expected_skill = ""
+    for key, value in entry.items():
+        # An expected answer may itself be an object describing a route.
+        if key in ("expected_output", "ground_truth") or not isinstance(value, dict):
+            continue
+        if "expected_skill" not in value and "should_trigger" not in value:
+            continue
+        # Compare the effective route after moving the nested fields onto the case.
+        nested_routing = {
+            name: value[name] if name in value else entry[name]
+            for name in ("expected_skill", "should_trigger")
+            if name in value or name in entry
+        }
+        nested_trigger = resolve_should_trigger(nested_routing)
+        if nested_trigger != trigger:
+            return True
+        if trigger and "expected_skill" in value:
+            nested_skill = value["expected_skill"]
+            if nested_skill is None:
+                nested_skill = ""
+            if (
+                not isinstance(nested_skill, str)
+                or not isinstance(expected_skill, str)
+                or bool(nested_skill) != bool(expected_skill)
+                or nested_skill.strip().lower() != expected_skill.strip().lower()
+            ):
+                return True
+    return False
+
+
 def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_path: Path | None = None) -> None:
     """Validate the contents of a dataset file."""
     from .dataset_utils import load_dataset_entries_with_format
@@ -1225,6 +1262,18 @@ def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_
             )
         for error in authored_type_errors[i]:
             results.append(CheckResult(f"entry {entry_id}", "error", error))
+        if _nested_routing_conflict(entry):
+            results.append(
+                CheckResult(
+                    f"entry {entry_id}",
+                    "warning",
+                    "Nested routing metadata differs from the route used for scoring. "
+                    "Set expected_skill or should_trigger directly on the case. "
+                    "An explicit should_trigger overrides expected_skill. "
+                    "Use should_trigger: false, or omit should_trigger and set expected_skill: null, "
+                    "when the skill should stay inactive.",
+                )
+            )
         for warning in _baseline_fairness_warnings(entry, skill_scripts=skill_scripts, skill_names=skill_names):
             results.append(CheckResult(f"entry {entry_id}", "warning", warning))
         if dataset_format == "legacy" and "expected_script" not in entry and skill_has_scripts:

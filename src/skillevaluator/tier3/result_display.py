@@ -524,6 +524,10 @@ def _render_incomplete_execution(*, result: Mapping[str, Any], console: Console,
         )
     if any("judge" in reason.casefold() and "timed out" in reason.casefold() for reason in reasons):
         body.append("  • Check the judge provider's availability and retry after resolving the request timeout.\n")
+    from skillevaluator.tier3.next_steps import judge_budget_steps
+
+    for step in judge_budget_steps(covered):
+        body.append(f"  • {step}\n")
     if result.get("result_path") or result.get("run_dir") or result.get("output_dir"):
         body.append("  • Inspect result.json and the trial artifacts for the full execution diagnostics.\n")
     else:
@@ -1447,6 +1451,9 @@ def _render_evaluation_result(
                     padding=(1, 1),
                 )
             )
+        from skillevaluator.tier3.next_steps import render_judge_budget_steps
+
+        render_judge_budget_steps(rendered_errors, console=console)
 
     # Keep payload-only insights while filtering exact items already printed by
     # the detailed per-evaluator report.

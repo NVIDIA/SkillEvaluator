@@ -442,7 +442,7 @@ The subprocess environment is isolated. Only the selected provider settings and 
 
 SkillSpector sends its own structured-output requests, so it has its own default model per provider instead of following the chat default. On Anthropic and Bedrock the default is Claude Opus 5.5, the same as the chat default; SkillSpector 2.13.4 returns structured output for Claude 5.5 models. An explicit `SKILL_EVAL_LLM_MODEL` still reaches SkillSpector, and `SKILLSPECTOR_MODEL` overrides both. See [SkillSpector bridge](/skills/skillevaluator/environment-variables#skillspector-bridge) for the defaults.
 
-With its built-in OpenAI model registry, SkillSpector 2.13.7 uses a fallback budget of 96,000 input tokens and 32,000 output tokens for the qualified AI/ML API request ID `openai/gpt-6.1-sol`.
+With its built-in OpenAI model registry, SkillSpector 2.14.0 uses a fallback budget of 96,000 input tokens and 32,000 output tokens for the qualified AI/ML API request ID `openai/gpt-6.1-sol`.
 
 Setting `SKILLSPECTOR_PROVIDER` yourself overrides the bridge, but it must name a supported public provider (`openai`, `anthropic`, or `bedrock` — or `nv_build` to force the Build mapping) or a local CLI provider; anything else fails closed and the subprocess receives no credential.
 

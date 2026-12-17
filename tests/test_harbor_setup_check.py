@@ -357,16 +357,17 @@ def test_relative_skill_path_is_checked(skill, monkeypatch):
 @pytest.mark.parametrize("grace", [None, 30.0])
 def test_cleanup_grace_lets_a_stopped_process_finish(tmp_path, grace):
     marker = tmp_path / "cleaned"
-    # Stand in for Harbor removing its containers after SIGTERM. The output overrun stops the process
-    # only once its handler is installed, so the outcome does not depend on how fast it starts.
+    limit = 16
+    # Trigger the overrun after installing the handler, in one write smaller than PIPE_BUF.
+    # The reader closes the pipe on overrun, so a second write can fail before SIGTERM arrives.
     script = (
-        "import pathlib, signal, sys, time\n"
+        "import os, pathlib, signal, sys, time\n"
         "def stop(*_):\n"
         "    time.sleep(1)\n"
         f"    pathlib.Path({str(marker)!r}).write_text('done')\n"
         "    sys.exit(0)\n"
         "signal.signal(signal.SIGTERM, stop)\n"
-        "print('x' * 4096, flush=True)\n"
+        f"os.write(1, b'x' * {limit + 1})\n"
         "time.sleep(60)\n"
     )
     result = runner._run_bounded_harbor_process(
@@ -375,12 +376,13 @@ def test_cleanup_grace_lets_a_stopped_process_finish(tmp_path, grace):
         cwd=tmp_path,
         stdin_text=None,
         timeout_seconds=60,
-        max_output_bytes=16,
+        max_output_bytes=limit,
         diagnostic_tail_chars=16,
         secret_values=set(),
         **({} if grace is None else {"cleanup_grace_seconds": grace}),
     )
     assert result.output_exceeded
+    assert result.returncode == (0 if grace is not None else -signal.SIGKILL)
     assert marker.exists() == (grace is not None)
 
 

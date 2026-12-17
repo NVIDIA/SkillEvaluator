@@ -454,6 +454,18 @@ class TestPiiGroupingByValue:
             ("a.txt", "Release delta +1700 (100% increase), U+2014 (8212 decimal)\n", {}),
             ("a.txt", "Fax +683 4002 (100% free)\n+33 6 12 34 56 78\n", {"+683 4002": 1, "+33 6 12 34": 2}),
             ("a.txt", "up +1700 tokens, call +1 (415) 555-2671\n", {"+1 (415) 555-2671": 1}),
+            # A trunk prefix, a long area code, a "/" or a spaced "-" does not end the number before its seventh digit.
+            (
+                "a.txt",
+                "+33 (0)6 12 34 56 78\n+46-(0)8-12 34 56\n+33 (0)1.23.45.67.89\n+7 (48439) 2-14-56\n",
+                {"+33 (0)6 12 34": 1, "+46-(0)8-12 34": 2, "+33 (0)1.23.45": 3, "+7 (48439) 2-14": 4},
+            ),
+            (
+                "a.txt",
+                "+49 30/1234567\n+49 (0)30/12345678\n+49 30 / 1234567\n+49 30 - 1234567\n",
+                {"+49 30/1234567": 1, "+49 (0)30/12345678": 2, "+49 30 / 1234567": 3, "+49 30 - 1234567": 4},
+            ),
+            ("a.txt", "U+2028/2029, +2024/12/17, +1700/2000 tokens, +2000 - 1500, +10/100/1000 Mbps\n", {}),
             # A row is judged only when its columns are certain: width, header position and spanning records.
             ("a.csv", f"id,timestamp\n1,{_TS},x\n", {_TS: 2}),
             ("a.csv", f"id,timestamp\n{_TS}\n", {_TS: 2}),

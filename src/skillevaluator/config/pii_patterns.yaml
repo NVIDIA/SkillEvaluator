@@ -100,9 +100,13 @@ phone_numbers:
   # An international number starts with a country calling code, which never starts
   # with 0, and has at least 7 digits (+683 4002). Shorter values are percentages
   # (+49.53%), signed numbers (+3477), time offsets or code points (U+2014).
+  # A "(0)" trunk prefix is not one of the digit groups. A "/" or a spaced "-" may
+  # follow an area code that is set apart from the country code (+49 30/1234567),
+  # so U+2028/2029 and +2024/12/17 are not numbers. That form comes first, because
+  # the other one would stop before the "/" with too few digits.
   # A candidate that starts inside a scientific-notation value, such as the
   # "+10" exponent of "1.000000e+10", is discarded in security.py.
-  - pattern: '\+[1-9]\d{0,2}[\s.-]?\(?\d{1,4}\)?[\s.-]?\d{1,4}[\s.-]?\d{1,9}'
+  - pattern: '\+[1-9]\d{0,2}(?:(?:[\s.-]?\(0\)[\s.-]?|[\s.-])\(?\d{1,5}\)?\s?[/-]\s?|[\s.-]?(?:\(0\)[\s.-]?)?\(?\d{1,5}\)?[\s.-]?)\d{1,4}[\s.-]?\d{1,9}'
     min_digits: 7
     severity: medium
     description: International phone number

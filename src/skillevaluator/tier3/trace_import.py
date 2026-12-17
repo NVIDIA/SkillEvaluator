@@ -44,7 +44,6 @@ _FIELDS = {
 }
 _SCIENTIFIC_LITERAL_PATTERN = re.compile(r"(?<![\w.])[-+]?(?:\d+(?:\.\d*)?|\.\d+)[eE][-+]?\d+")
 _SIGNED_DECIMAL_PATTERN = re.compile(r"(?<![\w.])[+-]\d+\.\d+(?![\w.])")
-_HHMM_OFFSET_PATTERN = re.compile(r"\b\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?P<offset>[+-]\d{4})\b")
 _MAX_TOOL_SUMMARY_CHARS = 250
 
 
@@ -139,11 +138,6 @@ def redact(value: Any, *, structured: bool = False) -> tuple[Any, dict[str, int]
                     if any(
                         number.start() <= match.start() and match.end() <= number.end()
                         for number in _SIGNED_DECIMAL_PATTERN.finditer(text)
-                    ):
-                        return found
-                    if any(
-                        offset.start("offset") <= match.start() and match.end() <= offset.end("offset")
-                        for offset in _HHMM_OFFSET_PATTERN.finditer(text)
                     ):
                         return found
                 counts["pii"] += 1

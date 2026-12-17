@@ -120,7 +120,9 @@ All notable changes to SkillEvaluator are documented in this file.
   `+49.53%`, a count such as `+1700`, a UTC offset such as `+0530` and a code
   point such as `U+2014` were MEDIUM `phone_numbers` findings. A phone number
   now needs a country calling code, which never starts with 0, and at least
-  seven digits with that code, as in `+683 4002`. This applies in every scanned
+  seven digits with that code, as in `+683 4002`. A trunk prefix or a `/` after
+  the area code does not end the number early, so `+33 (0)6 12 34 56 78` and
+  `+49 30/1234567` are still reported. This applies in every scanned
   file, also to `+3477` and `+1.2345` in a `.csv` or `.tsv`. Only the first phone
   number on a line is reported, so one that such a value used to hide is
   reported now. `tier3 import-traces` keeps these values too, instead of writing

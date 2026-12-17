@@ -566,11 +566,13 @@ def test_bare_home_paths_are_redacted_idempotently():
 
 
 def test_numeric_phone_patterns_do_not_change_literals_or_csv_rows():
-    text = "1.000000e+01 2.500000e+00 delta +15.25 pts, +1700 (100% increase), U+2014 (8212 decimal) at 2026-11-07T10:00:00+0000\nid,score\n1,+12.5\n2,-3.0"
+    text = "1.000000e+01 2.500000e+00 delta +15.25 pts, +1700 (100% increase), U+2014 (8212 decimal), U+2028/2029 at 2026-11-07T10:00:00+0000\nid,score\n1,+12.5\n2,-3.0"
     clean, counts = redact(text)
     assert clean == text
     assert counts["pii"] == 0
     assert redact("fax +683 4002 (100% free)")[0] == "fax [redacted-pii] (100% free)"
+    assert redact("Tel.: +49 30/1234567, +49 (0)30/12345678")[0] == "Tel.: [redacted-pii], [redacted-pii]"
+    assert redact("Mobile: +33 (0)6 12 34 56 78")[0] == "Mobile: [redacted-pii] 56 78"
 
 
 def test_redaction_disambiguates_fixture_keys_after_pii_replacement():

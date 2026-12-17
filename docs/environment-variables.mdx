@@ -176,6 +176,7 @@ Tier 2 semantic checks use an OpenAI-compatible embeddings API. Workflow context
 
 | Variable | Default | Effect |
 | --- | --- | --- |
+| `SKILLEVALUATOR_TIER2_LARGE_SKILL` | off | In the unreleased version, set to exactly `1` to [scan a large standalone skill](/skills/skillevaluator/tier2-reference#scan-a-large-standalone-skill) with up to 512 files and 2,048 chunks. |
 | `SKILL_EVAL_EMBEDDING_PROVIDER` | falls back to `SKILL_EVAL_LLM_PROVIDER` | Embedding provider: `openai`, `nv_build`, `aimlapi`, or `openai-compatible`. `anthropic` and `bedrock` are rejected — they provide no embeddings API. |
 | `SKILL_EVAL_EMBEDDING_MODEL` | `text-embedding-3-small` for OpenAI, `nvidia/nemotron-3.5-embed-1b` for NVIDIA Build on PyPI 1.4.0 and GitHub main, `text-embedding-3-small` for AI/ML API, `nvidia/nvidia/nemotron-3-embed-1b` for OpenAI-compatible gateways | Select an embedding model using the exact provider catalog ID. With NVIDIA Build on PyPI 1.2.1, set this to `nvidia/nemotron-3.5-embed-1b` because the built-in endpoint retired. |
 | `SKILL_EVAL_EMBEDDING_BASE_URL` | provider default endpoint | Embedding endpoint override; for `openai-compatible` it falls back to `SKILL_EVAL_LLM_BASE_URL`. Ignored by `nv_build` and `aimlapi`, whose endpoints are fixed to `https://integrate.api.nvidia.com/v1` and `https://api.aimlapi.com/v1` — use `openai-compatible` for a custom endpoint. |

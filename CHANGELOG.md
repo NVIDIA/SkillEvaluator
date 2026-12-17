@@ -4,6 +4,13 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Set `SKILLEVALUATOR_TIER2_LARGE_SKILL=1` to compare up to 512 eligible
+  files and 2,048 chunks in one standalone Tier 2 scan. The default limits
+  remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
+  ceilings.
+
 ### Fixed
 
 - Tier 1 now uses SkillSpector 2.14.0 for managed scans and new CI images.

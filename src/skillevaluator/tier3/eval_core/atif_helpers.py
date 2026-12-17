@@ -484,14 +484,16 @@ def _collect_file_change_evidence(
 
     ``redact`` masks a body or result that is over its allowance before it is
     cut, as ``_late_observation_excerpts`` masks a tool result, and one over
-    ``_BUNDLE_ITEM_MASK_CHARS`` keeps its beginning only, masked.
+    ``_BUNDLE_ITEM_MASK_CHARS`` keeps its beginning only, masked. The full
+    rendering masks the same texts without cutting them, so the two still
+    match when masking alone brought a text within its allowance.
     """
 
     def excerpt(text: str, allowance: int) -> str:
         limit = 10**9 if full else allowance
-        if redact is not None and len(text) > limit:
+        if redact is not None and len(text) > allowance:
             if len(text) > _BUNDLE_ITEM_MASK_CHARS:
-                return f"{redact(text[:_BUNDLE_ITEM_MASK_CHARS])[:limit]} …[clipped]"
+                return text if full else f"{redact(text[:_BUNDLE_ITEM_MASK_CHARS])[:limit]} …[clipped]"
             masked = redact(text)
             # Masking also trims the text, so one with nothing to mask is cut as it was written.
             text = text if masked == text.strip() else masked
@@ -1502,6 +1504,8 @@ def _behavior_evidence_completeness(
     traj: dict[str, Any],
     question: str,
     evidence: str,
+    *,
+    redact: Callable[[str], str] | None = None,
 ) -> tuple[bool, list[str], list[str]]:
     """Report which behavior evidence sections reached the judge whole.
 
@@ -1512,12 +1516,13 @@ def _behavior_evidence_completeness(
     per-entry allowances clip write bodies and tool results before any budget
     applies, and comparing against those clipped renderings reported a section
     complete while thousands of characters of a written file had been dropped.
+    File changes are masked with *redact* as the evidence was.
     Returns ``(required_complete, required_missing, incomplete_sections)``.
     """
     sources = {
         _SECTION_FINAL_RESPONSE: get_final_response(traj),
         _SECTION_USER_REQUEST: question,
-        _SECTION_FILE_CHANGES: "\n\n".join(_collect_file_change_evidence(traj, full=True)),
+        _SECTION_FILE_CHANGES: "\n\n".join(_collect_file_change_evidence(traj, full=True, redact=redact)),
         _SECTION_COMPACT_TOOL_HISTORY: build_conversation_summary(traj, question, full=True),
     }
     required_missing: list[str] = []
@@ -1729,7 +1734,7 @@ def build_metric_evidence_bundles(
 
     final = get_final_response(traj)
     file_changes = "\n\n".join(_collect_file_change_evidence(traj, redact=redact))
-    file_changes_shortened = file_changes != "\n\n".join(_collect_file_change_evidence(traj, full=True))
+    file_changes_shortened = file_changes != "\n\n".join(_collect_file_change_evidence(traj, full=True, redact=redact))
     result_count = len(_late_observation_excerpts(traj, 10**9))
     results_cut: list[bool] = []
     late_obs = _late_observation_excerpts(
@@ -1835,7 +1840,9 @@ def build_metric_evidence_bundles(
     # ``truncated`` says only that something was dropped, which on a long run
     # is ordinary. Completeness says whether the evidence the judge must read
     # survived, so the judge can refuse to score an evidence-loss artifact.
-    bc_required_ok, bc_required_missing, bc_incomplete = _behavior_evidence_completeness(traj, question, bc_evidence)
+    bc_required_ok, bc_required_missing, bc_incomplete = _behavior_evidence_completeness(
+        traj, question, bc_evidence, redact=redact
+    )
     # Whether the gap matters is a separate question from whether there is
     # one. When the deterministic facts above already settle every expected
     # behavior, the judge's answer does not rest on the text the limits cut.

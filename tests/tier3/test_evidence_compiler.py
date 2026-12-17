@@ -922,6 +922,26 @@ def test_long_write_body_is_masked_before_it_is_cut(length: int) -> None:
     assert built == atif_helpers.build_metric_evidence_bundles(plain, "Write the files.")
 
 
+@pytest.mark.parametrize(("lines", "masked"), [(150, True), (100, False)], ids=["fits-once-masked", "fits-as-written"])
+def test_long_write_body_that_fits_once_masked_is_not_reported_cut(lines: int, masked: bool) -> None:
+    # The body is over its allowance as the agent wrote it and under it once
+    # the value in it is masked, so the judges read all of what is left. A
+    # body that fits as written reaches them as it is.
+    secret = "S3CRET-" + "v" * 400
+    content = f"first line\n{secret}\n" + "file line\n" * lines + "end of file."
+    assert (len(f"content:\n{content}") > 1800) is masked
+    assert len(f"content:\n{content}") - len(secret) < 1800
+    traj = _write_steps((content, "ok"))
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        bundles = module.build_metric_evidence_bundles(
+            traj, "Write the files.", redact=lambda text: text.replace(secret, "<masked>")
+        )
+        for metric in METRICS:
+            assert (content.replace(secret, "<masked>") if masked else content) in bundles[metric]["prompt_evidence"]
+            assert "file changes" not in bundles[metric]["omitted"]["incomplete_sections"]
+
+
 @pytest.mark.parametrize(
     ("replacements", "reported"),
     [

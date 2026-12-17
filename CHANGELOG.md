@@ -13,6 +13,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- When `validate` cannot stage a plugin because a file or the whole tree is
+  too large, the `Plugin Tree Coverage` finding now names the file and the
+  limit it hit (1 MiB per file or 8 MiB in total), and its fix hint says to
+  make the file smaller, remove it, or validate a copy without it. The check
+  still fails.
 - Tier 1 now uses SkillSpector 2.14.0 for managed scans and new CI images.
   Older automatically discovered scanners fall back to the managed wheel.
   Linked Markdown guides can show literal code fences without making the scan
@@ -46,6 +51,9 @@ All notable changes to SkillEvaluator are documented in this file.
   worker's Python was not found or cannot import `nemo_gym`, the worker has no
   task skill staging helper, or the worker does not declare support for that
   agent. It used to name every selected agent with no cause.
+- When access to the output provenance key is denied, the error now explains
+  how to restore access and keep earlier output markers verifiable. A denied
+  read could previously look like a key that changed while it was being read.
 - `skillevaluator tier3 evaluate --backend nemo-gym` reports both a bad
   `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
   in one error, as `skillevaluator tier3` already does, instead of only the
@@ -154,6 +162,13 @@ All notable changes to SkillEvaluator are documented in this file.
   ungrounded. Part of a dotted case id such as `v1.2`, `eval.2` or `eval.x`,
   and a score written as `.2`, no longer count as a separate case either. A
   `Case No.2` label still names case `2`.
+
+### Documentation
+
+- The GitHub Actions and GitLab CI guides explain how to update pinned CI
+  workflows between releases: copy every pin from one release bundle, or
+  follow the stable channel. Other commits, including the commit a release
+  tag points to, have no verification receipt.
 
 ## 1.5.0 - 2026-12-15
 

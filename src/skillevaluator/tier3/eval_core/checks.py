@@ -5727,22 +5727,26 @@ def _shell_read_matches(
     folder, the output's frontmatter ``name`` must be an accepted skill, so a
     folder that differs from its skill's name still counts while another skill
     whose text merely mentions the expected one does not. The output of a
-    command that reads several SKILL.md files cannot be split among them, so
-    there only the folder counts. When a sole literal read shows no frontmatter
-    name (a ``sed`` range past it, output wrapped in a JSON record), a mention of
+    command that reads several different SKILL.md files cannot be split among
+    them, so there only the folder counts; repeated reads of one file count as
+    one. When a sole literal read shows no frontmatter name (a ``sed`` range
+    past it, output wrapped in a JSON record), a mention of
     the expected skill still counts, as before: scoring it wrong would fail
     correct reads of a skill whose folder differs from its name. A path the
     shell expands, or one without a folder, may have read any skill, so a
     mention in its output counts too.
     """
     reads = _shell_skill_md_reads(cmd) or [("", True)]
+    # Reading one file in chunks (sed -n '1,3p' f && sed -n '4,20p' f) is still a single file.
+    literal_paths = {posixpath.normpath(path) for path, expanded in reads if not expanded}
+    one_file = len(reads) == 1 or (len(literal_paths) == 1 and not any(expanded for _, expanded in reads))
     results: list[tuple[str, dict[str, Any] | None]] = []
     for path, expanded in reads:
         folder = _skill_md_folder(path)
         name = None
         if folder and not expanded:
             match = _classify_skill_match(folder, expected_skill, acceptable_skills)
-            name = _shell_output_frontmatter_name(observation) if not match and len(reads) == 1 else ""
+            name = _shell_output_frontmatter_name(observation) if not match and one_file else ""
             match = _classify_skill_match(name, expected_skill, acceptable_skills) if name else match
         if name is None:
             match = _classify_skill_match(observation, expected_skill, acceptable_skills, fuzzy=True)

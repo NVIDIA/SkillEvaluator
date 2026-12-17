@@ -295,6 +295,12 @@ _TWO_SKILLS_OBS = "---\nname: other-skill\n---\n# Other\n---\nname: sandbox-smok
         (f"cat {_SMOKE_DIR}/SKILL.md", "---\nname: sandbox-smoke # canonical\n---\n"),
         (f"cat -n {_SMOKE_DIR}/SKILL.md", "     1\t---\n     2\tname: sandbox-smoke\n     3\t---\n"),
         (f"nl -ba {_SMOKE_DIR}/SKILL.md", "     1\t---\n     2\tname: 'sandbox-smoke'\n     3\t---\n"),
+        # One file read in chunks is still one file, also when spelled with "./".
+        (
+            f"sed -n '1,3p' {_SMOKE_DIR}/SKILL.md && sed -n '4,20p' {_SMOKE_DIR}/SKILL.md",
+            "---\nname: sandbox-smoke\n---\n",
+        ),
+        ("sed -n '1,3p' smoke/SKILL.md && sed -n '4,20p' ./smoke/SKILL.md", "---\nname: sandbox-smoke\n---\n"),
         # Output without frontmatter is matched by mention, as before.
         (f"sed -n '6,40p' {_SMOKE_DIR}/SKILL.md", "# Sandbox Smoke Skill\nRun the sandbox-smoke checks.\n"),
         # A path the shell expands may have read any skill, so a mention in the output counts.

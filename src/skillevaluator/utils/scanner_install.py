@@ -25,12 +25,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 
-SKILLSPECTOR_VERSION = "2.13.7"
+SKILLSPECTOR_VERSION = "2.14.0"
 SKILLSPECTOR_WHEEL = f"skillspector-{SKILLSPECTOR_VERSION}-py3-none-any.whl"
 SKILLSPECTOR_WHEEL_URL = (
     f"https://github.com/NVIDIA/SkillSpector/releases/download/v{SKILLSPECTOR_VERSION}/{SKILLSPECTOR_WHEEL}"
 )
-SKILLSPECTOR_WHEEL_SHA256 = "e2356aa11f0d484f789543f25da6208fe2408641c8b16e7b59bc6600c5c39ffb"
+SKILLSPECTOR_WHEEL_SHA256 = "c3e5b68d1094562676cfaf2b12c15935cac06f7b9e9916498cec6b61419109af"
 # SkillSpector needs Python 3.12+, and its yara-python dependency publishes wheels only
 # through CPython 3.13. Left unpinned, uv picks its newest Python and has to compile
 # yara-python, which fails on hosts without a C toolchain such as a default Windows install.

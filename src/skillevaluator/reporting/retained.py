@@ -17,7 +17,7 @@ from skillevaluator.models import Finding, SuccessDetail, ValidationResult, Vali
 from skillevaluator.publication_evidence import TIER1_REQUIRED_CHECKS_KEY, TIER1_UNSCANNED_PATHS_KEY
 from skillevaluator.reporting.base import is_cleanly_skipped, is_tier2_result, is_tier3_result, passes_required_gate
 from skillevaluator.reporting.html import HTMLReporter
-from skillevaluator.reporting.json_reporter import _tier1_scope_strings
+from skillevaluator.reporting.json_reporter import _tier1_scope_strings, _tier2_resource_limits
 from skillevaluator.reporting.run_status import resolve_run_status, result_status
 from skillevaluator.skillspector_diagnostics import sanitize_completeness
 from skillevaluator.skillspector_provenance import sanitize_skillspector_provenance_metadata
@@ -343,6 +343,8 @@ def retained_results(
         for source, dest in mappings.items():
             if source in row:
                 metadata[dest] = mapping(row[source], source)
+        if resource_limits := _tier2_resource_limits(row.get("resource_limits")):
+            metadata["resource_limits"] = resource_limits
         if "quality_all" in row:
             members = row["quality_all"]
             _require(isinstance(members, list), "Invalid quality_all: expected array")

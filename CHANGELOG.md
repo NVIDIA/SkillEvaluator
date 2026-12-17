@@ -13,6 +13,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The standalone Harbor scorer now recognizes nested metrics when inferring
+  the metric set. A nested security score of zero could previously be ignored,
+  and rewards with all scores under `metrics` could fail to aggregate. Each
+  reward is checked separately so a v1 declaration cannot hide a v2 score
+  from another reward.
 - When `validate` cannot stage a plugin because a file or the whole tree is
   too large, the `Plugin Tree Coverage` finding now names the file and the
   limit it hit (1 MiB per file or 8 MiB in total), and its fix hint says to

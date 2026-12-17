@@ -140,7 +140,8 @@ clipped first:
 
 The tool results of `accuracy` and `goal_accuracy` go in newest first. When
 they do not all fit, the judge gets the most recent ones that do and the older
-ones are dropped. The budget never cuts a tool result.
+ones are dropped. A result longer than 1,500 characters goes in as the excerpt
+described below, and the budget keeps each result or excerpt whole.
 
 When the case's expected output or assertions contain a backtick-quoted
 snippet of four or more characters, or an output path under

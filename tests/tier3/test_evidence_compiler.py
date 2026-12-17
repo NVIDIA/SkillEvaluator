@@ -783,6 +783,32 @@ def test_accuracy_and_goal_bundles_keep_the_newest_tool_results_that_fit() -> No
             assert bundles[metric]["omitted"]["incomplete_sections"] == ["tool results", "older tool results"]
 
 
+@pytest.mark.parametrize("over", [0, 1], ids=["fills-the-budget", "one-character-over"])
+def test_partly_kept_tool_results_fill_the_budget_to_the_character(monkeypatch: pytest.MonkeyPatch, over: int) -> None:
+    # No result is longer than its excerpt, so none is cut. Each budget holds
+    # the final response and the three newest results to the character, or is
+    # one character short of that and holds two. The section goes in partly
+    # either way, and that alone lists it as incomplete.
+    newest = [f"RESULT_{idx} begins\n" + "log line\n" * 100 + f"RESULT_{idx} ends" for idx in range(3, -1, -1)]
+    traj = _tool_result_steps(newest[::-1])
+    sections = (
+        ("accuracy", "SKILL_EVAL_ACCURACY_BUDGET", "KEY OBSERVATIONS"),
+        ("goal_accuracy", "SKILL_EVAL_GOAL_ACCURACY_BUDGET", "RECENT TOOL RESULTS (newest first)"),
+    )
+
+    def evidence(title: str, count: int) -> str:
+        return f"FINAL RESPONSE\nDone.\n\n{title}\n" + "\n---\n".join(newest[:count])
+
+    for _metric, name, title in sections:
+        monkeypatch.setenv(name, str(len(evidence(title, 3)) - over))
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        bundles = module.build_metric_evidence_bundles(traj, "Run the checks and report.")
+        for metric, _name, title in sections:
+            assert bundles[metric]["prompt_evidence"] == evidence(title, 3 - over)
+            assert bundles[metric]["omitted"]["incomplete_sections"] == ["tool results"]
+
+
 @pytest.mark.parametrize("length", [3000, 60_000], ids=["over-the-allowance", "far-over-the-allowance"])
 def test_long_tool_result_is_masked_before_it_is_cut(length: int) -> None:
     # A value that a cut would go through is masked while it is still whole,

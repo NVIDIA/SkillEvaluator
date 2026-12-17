@@ -247,6 +247,43 @@ def verify_publication(
         verify_all_tier_images(pins)
 
 
+# The one CI-only backport for the immutable v1.5.0 release. The existing
+# Stable tag may be rechecked, never moved, through this exception.
+V150_REFRESH = (
+    "29deb79c358789b415f474922db81139fb5b1f3e",  # Published release
+    "a810cec6e0b21c2fd91c311afd2320fc1db0624c",  # Stable backport
+    "83cb4549211a4397b3bef6a5fbc0c1710ffc95dc",  # Reviewed change on main (#1144)
+)
+
+
+def verify_existing_refresh(bundle: Path, templates: Path, release: str, current: str, main: str) -> None:
+    """Verify an already promoted CI refresh after checking the original release."""
+    original, refresh, reviewed = V150_REFRESH
+    if bundle.name != "1.5.0" or release != original or current != refresh or not github_api.COMMIT_SHA.fullmatch(main):
+        raise ValueError(f"The existing stable tag for v{bundle.name} points to a different commit.")
+
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(["git", *args], cwd=ROOT, stderr=subprocess.PIPE)
+
+    git("merge-base", "--is-ancestor", reviewed, main)
+    if git("rev-list", "--parents", "-1", current).decode().split() != [current, release]:
+        raise ValueError("The Stable refresh must be a direct child of v1.5.0.")
+    paths = {ALL_TIER_PINS, *ALL_TIER_PATHS.values()}
+    changes = git("diff", "--name-only", "--no-renames", "-z", release, current).decode().split("\0")
+    if set(changes[:-1]) != paths:
+        raise ValueError("The Stable refresh must change only the three reviewed files.")
+    git("diff", "--exit-code", reviewed, current, "--", *sorted(paths))
+    raw = git("cat-file", "blob", f"{current}:{ALL_TIER_PINS}")
+    pins = parse_all_tier_pins(raw)
+    if pins["tools_ref"] != release:
+        raise ValueError("The refresh must run the published v1.5.0 source.")
+    rendered = render(bundle, templates=templates, all_tier_pins=raw)
+    for name, path in ALL_TIER_PATHS.items():
+        if git("cat-file", "blob", f"{current}:{path}") != rendered[name].encode():
+            raise ValueError(f"{path} differs from the v1.5.0 templates rendered with the reviewed pins.")
+    verify_all_tier_images(pins)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path, help="Versioned CI bundle directory")
@@ -260,7 +297,10 @@ def main() -> None:
     parser.add_argument(
         "--publication", nargs=6, metavar=("MANIFEST", "COMMIT", "DIGEST", "SIZE", "ZIP_DIGEST", "ZIP_SIZE")
     )
+    parser.add_argument("--existing-refresh", nargs=2, metavar=("STABLE", "MAIN"))
     args = parser.parse_args()
+    if args.existing_refresh and not (args.check and args.publication):
+        parser.error("--existing-refresh requires --check and --publication")
     gitlab_dir = ROOT / "ci/gitlab" if args.output == GITHUB_OUTPUT else args.output
     gitlab_output = args.gitlab_output or gitlab_dir / GITLAB_INCLUDE
     all_tier_gitlab_output = gitlab_output.with_name(ALL_TIER_INCLUDE)
@@ -314,6 +354,8 @@ def main() -> None:
                 include_comments=include_comments,
                 all_tier_pins=all_tier_data,
             )
+            if args.existing_refresh:
+                verify_existing_refresh(args.bundle, args.templates, commit, *args.existing_refresh)
         archived = ARCHIVED_COMMENTERS.get(args.bundle.name)
         archived_commenter = None
         if (

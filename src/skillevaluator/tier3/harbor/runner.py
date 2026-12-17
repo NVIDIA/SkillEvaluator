@@ -116,7 +116,6 @@ from skillevaluator.tier3.harbor.adapter import (
     build_eval_base_image,
     find_evals_file,
     generate_harbor_tasks,
-    private_evaluator_skill_snapshot,
     stage_native_harbor_tasks,
     validate_output_provenance_key_location,
     validate_results_root_location,
@@ -131,6 +130,7 @@ from skillevaluator.tier3.harbor.collector import (
     collect_harbor_results,
     harbor_job_passed,
     harbor_timeout_job_recovered,
+    preserve_interrupted_codex_progress,
     validate_harbor_job_result,
 )
 from skillevaluator.tier3.harbor.credential_policy import (
@@ -197,6 +197,7 @@ from skillevaluator.tier3.output_provenance import (
 )
 from skillevaluator.tier3.results_location import publish_latest_results
 from skillevaluator.tier3.version_comparison import compare_versions, select_prior_version
+from skillevaluator.tier3.workflow import checked_run_snapshot
 from skillevaluator.tier3_environments import (
     DEFAULT_ENV_MODE,
     ENV_MODE_LOCAL,
@@ -5934,7 +5935,7 @@ def _run_harbor_eval_impl(
         with ExitStack() as snapshot_stack:
             try:
                 snapshot_publication_target = publication_target_from_path(publication_source)
-                evaluator_skill_path = snapshot_stack.enter_context(private_evaluator_skill_snapshot(skill_path))
+                evaluator_skill_path = snapshot_stack.enter_context(checked_run_snapshot(skill_path))
                 snapshot_config, _ = load_evals_config(evaluator_skill_path)
                 snapshot_workspace = snapshot_config.get("skill_workspace", {})
                 if "decoy_manifest" in snapshot_workspace:
@@ -7590,6 +7591,7 @@ def _finalize_harbor_artifacts(
     run_dir_value: object,
     keep_requested: bool,
     result: dict[str, Any] | None,
+    interrupted: bool = False,
 ) -> None:
     """Finalize transient paths and persist corrected metadata when available."""
     if not run_dir_value:
@@ -7599,6 +7601,11 @@ def _finalize_harbor_artifacts(
         return
     jobs_dir = run_dir / "_harbor-jobs"
     tasks_dir = run_dir / "_harbor-tasks"
+    if interrupted:
+        try:
+            preserve_interrupted_codex_progress(jobs_dir, run_dir / "interrupted-diagnostics")
+        except OSError:
+            logger.debug("Could not preserve Codex progress from interrupted Harbor jobs", exc_info=True)
     hooks = _private_runtime_hooks()
     capture = getattr(hooks, "collect_evidence", None)
     if capture is not None:
@@ -7658,13 +7665,15 @@ def run_harbor_eval(*args: Any, **kwargs: Any) -> dict[str, Any]:
         lifecycle.finish_result(result)
         return result
     except BaseException as exc:
+        interrupted = isinstance(exc, (KeyboardInterrupt, _HarborRunCancelledError))
         _finalize_harbor_artifacts(
             run_dir_value=lifecycle.output_dir,
             keep_requested=bool(kwargs.get("keep_harbor_jobs", False)),
             result=None,
+            interrupted=interrupted,
         )
         try:
-            lifecycle.fail_unfinished(interrupted=isinstance(exc, (KeyboardInterrupt, _HarborRunCancelledError)))
+            lifecycle.fail_unfinished(interrupted=interrupted)
         except BaseException:
             logger.debug("Tier 3 progress terminalization failed", exc_info=True)
         raise

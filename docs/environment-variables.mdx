@@ -222,7 +222,7 @@ execution environments are covered in
 | `SKILL_EVAL_NEMO_GYM_TASK_MCP` | `0` | Set to `1` to grant [task MCP servers](/skills/skillevaluator/nemo-gym#task-mcp-servers) in both arms with a compatible Gym worker. |
 | `SKILL_EVAL_NEMO_GYM_HOST` | — | Address of this host that the Gym sandbox can reach (for example the Docker bridge gateway). Needed when the host name resolves to a loopback address. |
 | `SKILL_EVAL_NEMO_GYM_SANDBOX` | `docker` | NeMo Gym sandbox provider for `--backend nemo-gym`. |
-| `SKILL_EVAL_NEMO_GYM_REWARD_KEY` | unset | Set to `overall` on a [compatible Gym worker](/skills/skillevaluator/nemo-gym) to select the overall score for generated datasets. Leave unset on the pinned worker. |
+| `SKILL_EVAL_NEMO_GYM_REWARD_KEY` | unset | Set to `overall` on a [compatible Gym worker](/skills/skillevaluator/nemo-gym) to use the verifier's `overall` score as Gym's rollout reward for generated tasks. SkillEvaluator's own scores do not change. Leave unset on the pinned worker, which does not accept the setting. |
 | `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` | `21600` | Wall-clock limit, in seconds, for one `gym eval run` (one agent and arm); must be a finite number greater than 0. With Vertex AI ADC credentials it is also capped to the token's lifetime. On timeout, Ctrl-C, SIGTERM or SIGHUP, Gym's process group gets SIGTERM and 30 seconds to clean up its servers and sandboxes, then SIGKILL; a second Ctrl-C skips the wait. If the group still cannot be confirmed stopped after one last SIGKILL, no further arm starts. After a timeout, the run then finishes as failed with that error and keeps the scores of the arms that finished; after an interruption, the progress output reports it. |
 | `SKILLEVALUATOR_LOCAL_ALLOW_NET` | `true` | Network egress for local-mode trials. Set to `0` to airgap a skill that must not reach the network. Incompatible with the `nv_build` provider — NVIDIA Build local agents require network access, so airgapped runs are rejected up front. |
 | `SKILLEVALUATOR_LOCAL_STRICT_READS` | `false` | Tightens the sandbox's read-only view of the host system to a stricter path set. |
@@ -347,6 +347,8 @@ environment.
 ### Tier 3 judge failure semantics
 
 In standard grading, a required judge transport, authentication, timeout, HTTP, or exhausted response-parsing error is an evaluation infrastructure failure, not a numeric `0.0`. A condition containing a failed or incomplete default trial publishes none of its scores, dimensions, pass@k, or quality findings, and no cross-condition lift is published. Redacted diagnostics and coverage information remain available. A genuine model score of `0.0` remains valid and is published normally.
+
+When the diagnostic reads `LLM judge time budget exhausted`, a judge ran out of its wall-time budget. Raise `SKILL_EVAL_LLM_JUDGE_BUDGET_SEC` and adjust `--timeout-multiplier` to allow for up to three judges plus verifier overhead. For generated tasks the starting verifier timeout is 600 seconds, so three 300-second budgets plus 60 seconds need `--timeout-multiplier 1.6`. For native Harbor tasks, calculate the multiplier from each task's configured verifier timeout. Then run the evaluation again. See [Judge requests and retries](/skills/skillevaluator/tier3-grading#judge-requests-and-retries).
 
 `default_plus_custom` cannot use a custom score to rescue failed standard judging. `custom_only` is unchanged and does not invoke the standard judge.
 

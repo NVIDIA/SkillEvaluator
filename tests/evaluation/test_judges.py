@@ -850,6 +850,8 @@ class TestInsightsJudgeNegativeControls:
             (["v1.2", "2"], ["v1.2"], "Accuracy fell in case v1.2."),
             (["eval", "eval.2", "2"], ["eval.2"], "Accuracy fell in case eval.2."),
             (["eval", "eval.2", "2"], ["eval.2", "2"], "Accuracy fell in case eval.2 and case 2."),
+            (["eval", "eval.x", "x"], ["eval.x"], "Accuracy fell in case eval.x."),
+            (["eval", "eval.x", "x"], ["eval", "eval.x"], "Case eval.x fell and case eval held."),
             ([1, 2], ["2"], "Case No.2 accuracy fell."),
         ],
     )

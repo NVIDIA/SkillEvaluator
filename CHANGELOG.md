@@ -132,12 +132,12 @@ All notable changes to SkillEvaluator are documented in this file.
 - `tier3 evaluate PATH` now applies the dataset checks of `skillevaluator
   tier3 PATH` before it generates any task, and stops with the error instead
   of running the dataset. It checks a private snapshot before any prompt. On
-  the Harbor backend, the runner checks its own snapshot again before it
-  builds tasks, so an edit made in between is caught; `--backend nemo-gym`
-  gets only the first check. The source checked is the one the run selects:
-  the dataset, including `evals/dataset.json` and `evals/dataset.jsonl`, or a
-  native `evals/harbor/` task. The whole dataset is checked, also when
-  `--case`, `--max-cases` or `--rerun-failed` runs part of it.
+  both backends, the runner checks its own snapshot again before it builds
+  tasks, so an edit made in between is caught. The source checked is the one
+  the run selects: the dataset, including `evals/dataset.json` and
+  `evals/dataset.jsonl`, or a native `evals/harbor/` task. The whole dataset
+  is checked, also when `--case`, `--max-cases` or `--rerun-failed` runs part
+  of it.
 
   These datasets ran before and now stop the command: a blank `prompt`,
   different `prompt` and `question` text, `assertions` that are not a list, an
@@ -156,6 +156,12 @@ All notable changes to SkillEvaluator are documented in this file.
   does not parse, and a `tests/grader.py` that does not compile now stop the
   command. A dataset beside a native task is not checked.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
+
+- `--backend nemo-gym` now reads `evals/` from one private snapshot for the
+  whole run, as the Harbor backend does. Before, the tasks of each agent and
+  arm were built from the live folder in turn, so a dataset edited while the
+  run was starting could give the with-skill and baseline arms different
+  cases. A skill that changes while the snapshot is made stops the run.
 
 - `skillevaluator tier3 validate`, `skillevaluator tier3 PATH`,
   `tier3 evaluate`, the Tier 3 step of `validate` for a skill and CI's dataset

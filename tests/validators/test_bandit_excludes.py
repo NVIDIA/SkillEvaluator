@@ -219,6 +219,23 @@ def test_python_is_scanned_whatever_its_file_is_called(
         assert ("Found 1 Python, 0 Shell, 0 JavaScript/TypeScript files" in result.messages) is scanned
 
 
+@needs_bandit
+@pytest.mark.parametrize("name", ["deploy", "deploy.py"])
+def test_scan_error_names_the_file_bandit_could_not_parse(plain_root: Path, name: str) -> None:
+    # Python 2 under a Python #! line is code that Bandit cannot parse. The
+    # scan is incomplete, and the error says which file it was.
+    skill = plain_root / "skills" / "webapp-checks"
+    (skill / "scripts").mkdir(parents=True)
+    (skill / "scripts" / name).write_text("#!/usr/bin/python2\nprint 'deploying'\n", encoding="utf-8")
+    (skill / "SKILL.md").touch()
+
+    result = CodeRiskValidator(use_semgrep=False).validate(skill)
+
+    assert result.is_incomplete
+    (error,) = result.errors
+    assert error.startswith("Bandit scan error: ") and error.endswith(f" (scripts/{name})")
+
+
 CLEAN = ToolResult(success=True, stdout=json.dumps({"results": [], "errors": []}), stderr="", exit_code=0)
 
 

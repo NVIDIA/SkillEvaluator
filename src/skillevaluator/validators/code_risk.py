@@ -282,6 +282,7 @@ class CodeRiskValidator(ValidatorBase):
                     result,
                     exit_code=tool_result.exit_code,
                     error_limit=_BANDIT_ERROR_LIMIT - errors,
+                    skill_path=root,
                 )
                 # A crash can also exit 1. Only a report that could be read
                 # shows that Bandit ran.
@@ -450,12 +451,14 @@ class CodeRiskValidator(ValidatorBase):
         *,
         exit_code: int | None = None,
         error_limit: int = _BANDIT_ERROR_LIMIT,
+        skill_path: Path | None = None,
     ) -> tuple[list[dict], list | None]:
         """Parse the JSON output of one Bandit run.
 
         Return its issues and its scan errors, with None in their place for
         a report that cannot be used. No more than *error_limit* of the scan
-        errors are written out.
+        errors are written out, each with the file it is about, relative to
+        *skill_path*.
         """
         data = parse_json_output(output)
         if not isinstance(data, dict):
@@ -477,7 +480,9 @@ class CodeRiskValidator(ValidatorBase):
         if errors:
             for error in errors[: max(error_limit, 0)]:
                 detail = error.get("reason") or error.get("message") if isinstance(error, dict) else str(error)
-                result.add_error(f"Bandit scan error: {str(detail or 'Unknown error')[:200]}")
+                filename = error.get("filename") if isinstance(error, dict) else None
+                where = f" ({_semgrep_display_path(str(filename), skill_path)})" if filename else ""
+                result.add_error(f"Bandit scan error: {str(detail or 'Unknown error')[:200]}{where}")
             result.mark_scan_incomplete("bandit", reported=True)
 
         if exit_code == 1 and not issues:

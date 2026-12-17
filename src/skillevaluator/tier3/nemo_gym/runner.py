@@ -1002,8 +1002,12 @@ def run_nemo_gym_eval(
         errors.append(str(exc))
     timeout_s = DEFAULT_RUN_TIMEOUT_S
     use_native_by_default = False
+    # Report each bad setting, as the CLI preflight does, rather than stopping at the first one.
     try:
         timeout_s = nemo_gym_timeout_s()
+    except ValueError as exc:
+        errors.append(str(exc))
+    try:
         use_native_by_default = nemo_gym_task_skills_enabled()
     except ValueError as exc:
         errors.append(str(exc))

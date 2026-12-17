@@ -465,10 +465,9 @@ Two settings turn the request job off. Use both; setting both is harmless.
 - The root job override of `skill-evaluation-request-feedback` shown below, a
   single `when: never` rule, works with every template version.
 - `SKILL_EVAL_PUBLISH_MR_FEEDBACK: "false"` needs an `all-tiers.yml` from a
-  release after v1.4.0. Older pins ignore it, including the v1.4.0 pin in the
-  bundled release descriptor and in the include that
-  `ci init --mode preview --show-files` prints, and they still request
-  feedback for same-project merge requests. Set the value to exactly `true` or
+  v1.5.0 or later. The v1.5.0 descriptor includes that revision.
+  Older pins ignore the setting and still request feedback for same-project
+  merge requests. Set the value to exactly `true` or
   `false`. Any other value, such as `True`, `1` or an empty string, also turns
   feedback off, and nothing reports it.
 

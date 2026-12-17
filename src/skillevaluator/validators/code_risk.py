@@ -269,15 +269,17 @@ class CodeRiskValidator(ValidatorBase):
 
             if not tool_result.error_message and tool_result.exit_code in (0, 1):
                 # Exit code 0 = clean, 1 = findings; both emit JSON on stdout
-                if not recorded:
-                    result.record_scanner("bandit", Tools.bandit.version)
-                    recorded = True
                 found, scan_errors = self._read_bandit_output(
                     tool_result.stdout,
                     result,
                     exit_code=tool_result.exit_code,
                     error_limit=_BANDIT_ERROR_LIMIT - errors,
                 )
+                # A crash can also exit 1. Only a report that could be read
+                # shows that Bandit ran.
+                if scan_errors is not None and not recorded:
+                    result.record_scanner("bandit", Tools.bandit.version)
+                    recorded = True
                 issues.extend(found)
                 errors += len(scan_errors or ())
                 complete = complete and scan_errors == []
@@ -455,7 +457,7 @@ class CodeRiskValidator(ValidatorBase):
             for error in errors[: max(error_limit, 0)]:
                 detail = error.get("reason") or error.get("message") if isinstance(error, dict) else str(error)
                 result.add_error(f"Bandit scan error: {str(detail or 'Unknown error')[:200]}")
-            result.mark_scan_incomplete("bandit")
+            result.mark_scan_incomplete("bandit", reported=True)
 
         if exit_code == 1 and not issues:
             result.add_error("Bandit findings exit code 1 did not include findings; scan did not complete")
@@ -508,22 +510,26 @@ class CodeRiskValidator(ValidatorBase):
         cwe_ref = f" (CWE-{cwe_id})" if cwe_id else ""
         message = f"{issue_text}{cwe_ref}"
 
-        # HIGH severity or MEDIUM with decent confidence are errors
-        is_error = severity_str == "HIGH" or (severity_str == "MEDIUM" and confidence in ("HIGH", "MEDIUM"))
+        metadata: dict = {"cwe": cwe_id} if cwe_id else {}
+        metadata["bandit_confidence"] = confidence
+        # HIGH severity, or MEDIUM with MEDIUM or HIGH confidence, fails the
+        # result. Recording the MEDIUM gate on the finding keeps it when a
+        # policy rebuilds the result from its findings. The gate follows
+        # Bandit's severity: a HIGH finding a policy lowers to MEDIUM is advisory.
+        if severity_str == "MEDIUM" and confidence in ("HIGH", "MEDIUM"):
+            metadata["fail_on_medium"] = True
 
-        result.add_structured_finding(
-            Finding(
-                category="BANDIT",
-                severity=severity,
-                check_name=f"{test_id}:{test_name}",
-                message=message,
-                file_path=filename,
-                line_number=line,
-                suggestion=f"Review {test_name} ({test_id}){cwe_ref}",
-                metadata={"cwe": cwe_id} if cwe_id else {},
-            ),
-            is_error=is_error,
+        finding = Finding(
+            category="BANDIT",
+            severity=severity,
+            check_name=f"{test_id}:{test_name}",
+            message=message,
+            file_path=filename,
+            line_number=line,
+            suggestion=f"Review {test_name} ({test_id}){cwe_ref}",
+            metadata=metadata,
         )
+        result.add_structured_finding(finding, is_error=finding.is_blocking)
 
     def _map_bandit_severity(self, severity_str: str) -> Severity:
         """Map Bandit severity string to Severity enum."""
@@ -574,7 +580,6 @@ class CodeRiskValidator(ValidatorBase):
             result.mark_scan_incomplete("semgrep")
         elif tool_result.exit_code in (0, 1):
             # Exit code 0 = clean, 1 = findings; both emit JSON on stdout
-            result.record_scanner("semgrep", Tools.semgrep.version)
             self._process_semgrep_output(
                 tool_result.stdout, result, exit_code=tool_result.exit_code, skill_path=skill_path.resolve()
             )
@@ -634,6 +639,9 @@ class CodeRiskValidator(ValidatorBase):
             result.add_error("Semgrep JSON 'errors' entries must be objects; scan did not complete")
             result.mark_scan_incomplete("semgrep")
             return
+        # A crash can also exit 1. Only a report that could be read shows that
+        # Semgrep ran.
+        result.record_scanner("semgrep", Tools.semgrep.version)
 
         # File-level parse errors mean Semgrep ran but skipped part of the input; every
         # other error is reported one by one (limited to avoid noise).
@@ -647,7 +655,7 @@ class CodeRiskValidator(ValidatorBase):
             message = str(error.get("message") or error.get("type") or "Unknown scan error")
             result.add_error(f"Semgrep scan error: {message[:100]}")
         if scan_errors:
-            result.mark_scan_incomplete("semgrep")
+            result.mark_scan_incomplete("semgrep", reported=True)
 
         if exit_code == 1 and not findings:
             result.add_error("Semgrep findings exit code 1 did not include findings; scan did not complete")

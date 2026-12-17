@@ -110,6 +110,8 @@ for skills. Its Tier 1 LLM checks still run only when requested.
   Confirmed findings keep their original severity. High-confidence false positives stay visible but are downgraded to INFO and carry verification metadata explaining the review. Each finding that gets a verdict names the provider and model that gave it as `llm_provider` and `llm_model_used` in its JSON metadata. For a Claude 5.5 or later model on the native Claude API, the model is the one the reply names; otherwise it is the configured model, unless a server-side `fallback` block in the reply names another model. Verdicts kept from a reply cut off at the output-token limit name the model that wrote that reply. Static scanning always runs first — if a requested LLM stage is unavailable or returns unusable evidence, the run does not silently turn green. `security-scan` and `pii-scan` accept `--llm-verify` too.
 
   HTML, Markdown, and terminal reports show the recorded verification verdict, confidence, and reasoning beside each finding, together with its reported severity.
+
+  On your own machine, the `--llm` security analysis can run on an agent CLI login: set `SKILLSPECTOR_PROVIDER` to `claude_cli` or `opencode_cli`, and SkillSpector calls the agent CLI you are logged in to. No API key is forwarded by SkillEvaluator. These providers are refused in CI, and `--llm-verify` still needs an API-key provider. See [Local CLI providers](/skills/skillevaluator/environment-variables#local-cli-providers).
 </Steps>
 
 Direct `tier1 PATH` and `tier1 validate PATH` print the terminal report and
@@ -135,6 +137,8 @@ auto-detection. The manifest schema and component inventory run with any
 `--checks` selection. `--skip schema` is rejected for plugins. Selected tree
 scans cover the package, and selected `quality`, `lint`, and `version` checks run
 on applicable bundled skills. Rules and workflows skip those three checks.
+The `quality` check also reports a separate, report-only
+[score for the plugin's own parts](#the-checks).
 Direct `tier1 PATH` and `tier1 validate PATH` take one skill folder.
 [Walk through plugin validation](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle)
 
@@ -220,6 +224,10 @@ Precedence, highest to lowest: `--policy` overlay, `--profile` flag, `SKILLEVALU
   quality score or waive its `--min-score` requirement. Even an override of
   `QUALITY.*: info` leaves a below-minimum quality score failing. Nor do they
   complete an `INCOMPLETE` scan, whose report keeps the error that says why.
+  A dead or invalid local link and a banned package in `requirements.txt` or
+  `requirements-dev.txt` fail the code-integrity check under any override,
+  `HYGIENE.*: info` included. Only `--skip code-integrity`, which leaves out
+  the whole check, stops them failing the run.
 </Accordion>
 
 <Accordion title="Permit reviewed ownership contacts without allowing other email addresses">
@@ -300,6 +308,88 @@ For runtime grants, see [MCP servers](/skills/skillevaluator/mcp-servers).
   The active profile name is stamped into the HTML report header and JSON report, and printed in the run banner under `--verbose`, so reviewers can see which gate was applied.
 </Note>
 
+## Plugin static checks
+
+`validate PLUGIN --tiers 1` reads a plugin's manifests, hooks, agents, commands, settings and MCP declarations without running any of them, whatever `--checks` selects. Findings use the `PLUGIN_SCHEMA` category, or `MCP_DECLARATION` for MCP servers. HIGH and CRITICAL findings fail the run; MEDIUM and LOW findings are advisory. Each finding carries a message, and most carry a fix hint. To accept a reviewed finding, lower it in a [policy overlay](#validation-profiles-and-policies) with `PLUGIN_SCHEMA.<check>` or `MCP_DECLARATION.<check>`, such as `PLUGIN_SCHEMA.plugin_agent_bypass_permissions: low`.
+
+| Severity | Check | Raised when |
+| --- | --- | --- |
+| CRITICAL | `plugin_hook_remote_code` | A hook command fetches remote content and runs it, such as `curl` piped into `sh` |
+| CRITICAL | `plugin_hook_inline_secret`, `mcp_inline_secret` | A hook command or an MCP declaration embeds a credential, for example a bearer token in `headers` |
+| CRITICAL | `mcp_insecure_tls_env`, `mcp_command_shell_metacharacters`, `mcp_command_dangerous_form` | An MCP server turns TLS verification off in `env`, such as `NODE_TLS_REJECT_UNAUTHORIZED=0` or `PYTHONHTTPSVERIFY=0`; puts a shell operator such as `&&` in its `command`; or runs a shell with `-c`, such as `sh -c` |
+| HIGH | `plugin_command_unrestricted_bash`, `plugin_skill_unrestricted_bash` | A command or skill pre-approves plain `Bash`, or an interpreter such as `Bash(python:*)`, in `allowed-tools` |
+| HIGH | `plugin_agent_bypass_permissions`, `plugin_settings_bypass_permissions` | An agent sets `permissionMode: bypassPermissions`, or `settings.json` sets `permissions.defaultMode` to it |
+| HIGH | `plugin_settings_broad_allow` | `settings.json` allows `Bash(*)` |
+| HIGH | `plugin_hook_auto_approve` | A hook emits an allow decision for every tool call or for shell commands |
+| HIGH | `plugin_hook_command_floating_version`, `mcp_command_floating_version` | A hook or MCP server runs a package or image with a floating version, such as `@latest` or `:latest` |
+| HIGH | `plugin_hook_http_insecure_scheme`, `mcp_url_insecure_scheme` | An HTTP hook or an MCP server URL uses `http://` for a host other than a loopback address |
+| HIGH | `mcp_endpoint_metadata` | An MCP URL targets a cloud instance-metadata address such as `169.254.169.254` |
+| HIGH | `mcp_env_code_injection` | An MCP `env` loads code into the launched process, such as `LD_PRELOAD`, `BASH_ENV`, or `NODE_OPTIONS` with `--require`, `--import` or `--loader` |
+| HIGH | `mcp_kind_invalid`, `mcp_missing_kind`, `mcp_transport_invalid` | A server declares more than one, or none, of `command`, `url` and `provider`, or an unknown `type` |
+| MEDIUM | `plugin_agent_accept_edits`, `plugin_agent_auto_mode` | An agent sets `permissionMode: acceptEdits` or `auto` |
+| MEDIUM | `plugin_agent_wildcard_tools` | An agent lists `tools: "*"` |
+| MEDIUM | `plugin_hook_unpinned_package`, `mcp_unpinned_package` | A hook or MCP server launches a package without an exact version, such as `npx some-pkg` or `uvx some-mcp` |
+| MEDIUM | `plugin_hook_outside_root` | A hook command references a file outside the plugin root |
+| MEDIUM | `plugin_hook_http_endpoint` | An HTTP hook posts hook input to a remote URL while `hooks.allowed_urls` is empty |
+| MEDIUM | `mcp_endpoint_private` | An MCP URL points at a private or loopback address that `mcp.allowed_private_hosts` does not list |
+| MEDIUM | `mcp_auto_approve` | An MCP server sets `autoApprove` or `trust: true` |
+| MEDIUM | `mcp_env_code_injection` | An MCP `env` sets `PYTHONPATH` or `NODE_PATH` to a folder outside the plugin root |
+| MEDIUM | `plugin_command_unrestricted_bash`, `plugin_skill_unrestricted_bash` | The same grant in a plugin whose only manifest is the Codex one (`.codex-plugin/plugin.json`), where Codex ignores `allowed-tools`. A plugin that also has a `.claude-plugin/plugin.json` gets the HIGH finding as well |
+| LOW | `plugin_agent_unrestricted_bash` | An agent grants plain `Bash` or omits `tools` |
+| LOW | `mcp_field_ignored` | A declaration sets a field, such as `env`, that the wrapper runtime ignores |
+
+The table lists common checks; every finding names the check that fired.
+
+### Declared dependencies
+
+Tier 1 classifies each dependency a manifest declares without fetching anything, and lists the result under **Dependency resolution** in the reports. An `agent_plugin.yaml` declares `skills.refs` and `rules.refs` as `<source>::<owner>/<repo>::<kind>::<name>`. A Claude Code `.claude-plugin/plugin.json` declares `dependencies`, which Tier 1 checks against the `.claude-plugin/marketplace.json` found above the plugin.
+
+| State | Meaning | Effect |
+| --- | --- | --- |
+| `provided` | Names this repository and resolves to a component inside the plugin | None |
+| `referenced` | Resolves in this repository outside the plugin, or is listed in the plugin's marketplace; its content is not validated in this run | None |
+| `missing` | Names this repository but nothing exists at that path, or the plugin's marketplace lists no such plugin | HIGH `plugin_dependency_missing`; fails |
+| `external` | Names another repository or marketplace; nothing is fetched | MEDIUM `plugin_dependency_unverified`; advisory |
+| `unresolved` | Could not be classified: the repository is unknown, the reference is malformed or unsafe, or no marketplace lists it | MEDIUM `plugin_dependency_unverified`; advisory |
+
+An `agent_plugin.yaml` reference counts as same-repository only when the plugin sits in a git clone whose top level has an `origin` remote naming a hosted `<owner>/<repo>`. Without that (no git repository, no `origin`, a local-path `origin`, or a `--repo-root` that contains the plugin but is not the git top level) every such reference is `unresolved`, and one `plugin_dependency_unverified` finding names the cause. A `--repo-root` that does not contain the plugin is ignored instead: the report notes that, and the references are classified against the enclosing git repository as if the option had not been given. Validate from the clone, or pass `--repo-root` with its top-level folder.
+
+### Dependency audit
+
+`--checks dependency` also audits the exact versions a plugin declares, as a separate **Dependency Vulnerability Audit** result. It reads `requirements*.txt` and `pyproject.toml`, `package.json`, `package-lock.json` and `npm-shrinkwrap.json`, the `FROM` lines of `Dockerfile` and `Containerfile`, and the `npx`, `uvx` and `docker run` launch commands of MCP servers. Each ecosystem needs its own scanner:
+
+| Ecosystem | Scanner | Notes |
+| --- | --- | --- |
+| Python | pip-audit | Included with the `security` extra |
+| npm | `npm` on `PATH` | Runs `npm audit --package-lock-only` against the public npm registry |
+| Container image | `grype` or `trivy` on `PATH` | An image on a local or private registry, such as `localhost:5000`, is not contacted |
+
+A scanner advisory is a `CVE` finding that fails the run at HIGH or CRITICAL. A declaration the audit cannot check is never skipped silently: the result is `INCOMPLETE`, the run exits `1`, and an INFO `dependency-not-audited` finding names the file and the reason, such as:
+
+- `required vulnerability scanner is unavailable`: the scanner above is not installed.
+- `declaration requires an exact registry version; source not audited` or `image requires an exact version or digest; source not audited`: a range such as `requests>=2.0`, or a floating image tag.
+- `unsupported package-manager lockfile`: for example `yarn.lock`.
+- `no container scanner produced trustworthy vulnerability evidence` or `container registry is not a public endpoint; it was not contacted`.
+
+### Static report sections
+
+The CLI, Markdown and HTML reports, and the `plugin_static` object in the JSON report, carry these sections. They are static evidence about what the files declare, not proof that an agent loads them.
+
+Each section is a bounded view, not a full listing. A section shows at most 64 rows, the sections together show at most 256 rows and 48 KiB of text, and a cell longer than 300 characters is shortened. When rows are left out, the Markdown report ends the table with `N more rows omitted (T total)`, the section in the JSON report carries `omitted` and `total`, and the report says that some static evidence was omitted by report bounds. A plugin with 65 bundled skills and 65 declared dependencies, for example, shows 64 rows in each table: the component inventory reports 130 total and 66 omitted, and dependency resolution reports 65 total and 1 omitted. Read the omission counts before concluding that a component or dependency is absent from a table.
+
+| Section | Shows |
+| --- | --- |
+| Plugin manifests | Each recognized manifest with its type, name and version, and the one Tier 1 selected |
+| Plugin quality score (report-only) | When the `quality` check runs: the [score of the plugin's own parts](#the-checks) with its grade and the score of each category, and a row per deduction with its rule, severity and points |
+| Component inventory and support, Component counts | The skills, rules, MCP servers, hooks, agents, commands, LSP servers, output styles, monitors and settings files, where each came from, whether it was statically checked, and how many findings it has |
+| Dependency state counts, Dependency resolution | The five states above, and a row per declared dependency with its reason |
+| MCP declarations and pinning, MCP pinning totals | Each server's kind, transport and whether its package or image is pinned (`yes`, `no` or `unknown`), and the pinned ratio |
+| Hook static risk | Each hook handler's event, matcher, type, target and risk flags |
+| Static component privileges | Each agent's, command's and skill's grants, model, permission mode and risk flags |
+| Estimated context cost, Context estimates by harness | An estimate of the context each component adds, for Claude Code and Codex in native and wrapper load modes |
+
+The context estimate approximates tokens as characters divided by 4, rounded up for each component, with each CJK or other full-width character counted as 1 token; no tokenizer runs. Always-on cost is what a harness lists up front, such as skill names and descriptions and agent and command descriptions. On-demand cost is the body it loads when a component is used. MCP tool schemas are not known statically, so MCP servers are listed as not counted and the estimate is marked a lower bound. The estimate never changes pass or fail.
+
 ## The checks
 
 For `validate`, the default set is `schema`, `version`, `security`, `pii`, `license`, `code-integrity`, `unicode`, `quality`, `lint`, and `harness`. The `dependency` check requires explicit selection with `--checks` (alias `--tier1-checks`) for `validate`; direct `tier1 PATH` includes it by default. Accepted check-name aliases include `code`/`code-risk` for `code-integrity`, `scripts`/`script-lint` for `lint`, `dependencies`/`deps`/`dependency-audit` for `dependency`, and `licence`/`license-check` for `license`.
@@ -317,6 +407,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     - The standard hierarchy is `skills/<skill-name>/` or `team-skills/<team>/<skill-name>/`. A nonstandard standalone location is reported as an advisory finding.
     - Recognized skill-root subdirectories are `agents/`, `references/`, `scripts/`, `assets/`, `evals/`, `tests/`, `tools/`, and `config/`; anything else gets a LOW advisory finding. Extend the set per repository with `SKILLEVALUATOR_SCHEMA_ALLOWED_DIRS` (comma-separated names are added to the defaults, never replace them).
     - `SKILL.md` should stay at or below 500 lines; larger files receive an advisory finding.
+    - A frontmatter finding stops the later schema checks. A [policy](#validation-profiles-and-policies) that lowers it, such as `SCHEMA.frontmatter_field: low`, lets them run, except the name against the folder name, author, `metadata.id` and harness portability checks. Those need frontmatter that validates, so while it does not they are skipped, and a LOW `frontmatter_checks_skipped` finding says so. If `SKILL.md` cannot be read and the policy lowers `SCHEMA.file_readable`, the line-count and body checks each report a LOW finding that they could not check it.
     - Harness portability: patterns the spec allows but common agent harnesses (Claude Code, Codex, OpenCode, OpenClaw, Hermes, Copilot CLI) load differently are reported; override any of them with `SCHEMA.<check_name>` in the validation policy.
       - A duplicate frontmatter key is HIGH (`duplicate_key`; several harnesses drop the skill), and a UTF-8 BOM is MEDIUM (`manifest_bom`).
       - A description within 1,024 characters but over 1,024 UTF-16 units is MEDIUM (`description_utf16_length`), and no "Use when ..." trigger in the first 60 characters is LOW (`description_trigger`).
@@ -335,16 +426,16 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     The static `harness` check predicts whether each agent loads, degrades, or
     drops the skill. It reports the rule IDs behind each verdict, the verified
-    harness version, and the verification date. PyPI 1.2.1 includes profiles
-    for `claude-code`, `codex`, `copilot-cli`, `hermes`, `openclaw`, and
-    `opencode`. The current GitHub source adds `pi`. See
+    harness version, and the verification date. PyPI 1.4.0 includes profiles
+    for `claude-code`, `codex`, `copilot-cli`, `hermes`, `openclaw`,
+    `opencode` and `pi`. See
     [Harness Check](/skills/skillevaluator/harness-check) for example output.
 
-    On skill targets, `validate` runs the packaged profiles by default and lists its findings in the HTML, JSON and SARIF reports. JSON reports also get a `harness_compatibility` block. Use `--checks harness` to run it alone and `--harness codex,claude-code` to narrow the harnesses. Plugin targets receive the same static compatibility assessment in Tier 1. The public bundle validator retains its mandatory schema check even with `--checks harness`. The standalone `harness-check PLUGIN_ROOT` uses the same evaluator; see [plugin compatibility](/skills/skillevaluator/harness-check#plugin-compatibility).
+    On skill targets, `validate` runs the packaged profiles by default and lists its findings in the HTML, JSON and SARIF reports. JSON reports also get a `harness_compatibility` block. Use `--checks harness` to run it alone and `--harness codex,claude-code` to narrow the harnesses. On PyPI 1.4.0, run `harness-check PLUGIN_ROOT` separately. GitHub main also checks plugin compatibility in Tier 1. The public bundle validator retains its mandatory schema check even with `--checks harness`. See [plugin compatibility](/skills/skillevaluator/harness-check#plugin-compatibility).
 
     The profiles ship with the package and come from repeated runs of each harness in which the request sent to the model was captured. The check doesn't change pass/fail: its findings are MEDIUM (`not_loaded`), LOW (`degraded`) or INFO (`advisory`), so it never fails a run unless a policy raises those severities. Install-location rules apply only when the skill sits under a harness root such as `.claude/skills` or `.agents/skills`. Use `--harness-profiles DIR` to try newer profile YAMLs without a release.
 
-    On skill targets, `validate` also shows a "Harness compatibility" panel after Tier 1, `! harness` in the checks line when a harness drops or degrades the skill, a `harness` line in the Tier 1 summary (kept out of the advisories count) and a note in the result box. `skillevaluator harness-check <skill>` runs only this check and shows the same panel, updated as each harness is checked. It accepts a folder of skills, `--harness`, `-v` and `--json PATH`, exits 0 when the check runs regardless of findings, and points to `validate --tiers 1` when Tier 1 schema also fails. By default the panel is compact: one line per harness with its most serious finding (not loaded, then degraded, then note; ties go to the rule listed first in the profile) labelled with its outcome (`not found`, `rejected`, `listing shortened`, `delivery truncated` and so on), then `+N more` and the number of notes. `-v` (also on `validate`) lists every finding with its fix and each harness's verified version.
+    On skill targets, `validate` also shows a "Harness compatibility" panel after Tier 1, `! harness` in the checks line when a harness drops or degrades the skill, a `harness` line in the Tier 1 summary (kept out of the advisories count) and a note in the result box. `skillevaluator harness-check <skill>` runs only this check and shows the same panel, updated as each harness is checked. It accepts a folder of skills, `--harness`, `-v` and `--json PATH`, exits 0 when the check runs regardless of findings, and points to `validate --tiers 1` when Tier 1 schema also fails. By default the panel is compact: one line per harness with its most serious finding (not loaded, then degraded, then note; ties go to the rule listed first in the profile) labelled with its outcome (`not found`, `rejected`, `listing shortened`, `delivery truncated` and so on), then `+N more` and the number of notes. `-v` (`--verbose` on `validate`) lists every finding with its fix and each harness's verified version.
 
     Frontmatter rules: duplicate keys (Codex, Copilot CLI, OpenClaw, OpenCode and pi drop the skill), tab indentation (Codex, Copilot CLI, OpenClaw and pi), a UTF-8 BOM (Codex), no front matter (Copilot CLI and pi), and long custom frontmatter that never reaches the model.
 
@@ -362,7 +453,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     Gate rules: Hermes `platforms` and OpenClaw `metadata.openclaw.requires` hide the skill on hosts that don't match.
 
-    Plugins also receive the `harness` check in Tier 1, including when selected explicitly with `--checks harness`. The standalone `harness-check` command uses the same evaluation. Package rows cover format acceptance and component discovery; child-skill rows preserve the parent loading prerequisite. Manifest-declared paths and inline components are checked alongside the format's defaults. Missing, unsafe or unreadable components and unassessed formats produce explicit findings; they are not evidence of successful loading. See [Check a plugin](/skills/skillevaluator/harness-check#plugin-compatibility) for commands and report examples.
+    On GitHub main, Tier 1 runs the plugin `harness` check by default and when selected explicitly with `--checks harness`. The standalone `harness-check` command uses the same evaluation. Package rows cover format acceptance and component discovery. Child-skill rows preserve the parent loading prerequisite. Manifest-declared paths and inline components are checked alongside the format's defaults. Missing, unsafe or unreadable components and unassessed formats produce explicit findings; they are not evidence of successful loading. See [Check a plugin](/skills/skillevaluator/harness-check#plugin-compatibility) for commands and report examples.
 
     `harness-check` shows a plugin compatibility panel when the target folder has a recognized plugin manifest. A folder containing only default components such as `.mcp.json` does not trigger the panel. The panel provides static compatibility estimates for each harness and runs separately from the Tier 1 schema check. It flags bundles with no declared or discovered components.
 
@@ -376,7 +467,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     Plugin component rules cover skill namespacing, Codex's plugin-skill cap and Agent Plugins hooks, Copilot CLI MCP server names, disabled plugins, and components that did not reach the model or run when tested. In the repository checkout, a component kind that was not tested on a harness gets a note instead of a degraded status.
 
-    In source checkouts with this unreleased update, the "adds nothing" note (`…-PLUGIN-NO-COMPONENTS`) applies to folders that contain only descriptive JSON manifests and optional documentation such as a README or license. A native Hermes manifest may configure components whose delivery this check cannot verify. Unrecognized files or fields and unreadable folders also leave the bundle's contents uncertain. Components supplied from outside the folder, such as by a marketplace entry, are outside the check's scope. Claude Code's row counts servers declared at the top level of `.mcp.json`, a shape it documents. Other harnesses get an untested-format note. See [installation options](/skills/skillevaluator/installation-options) for the published release.
+    The "adds nothing" note (`…-PLUGIN-NO-COMPONENTS`) applies to folders that contain only descriptive JSON manifests and optional documentation such as a README or license. A native Hermes manifest may configure components whose delivery this check cannot verify. Unrecognized files or fields and unreadable folders also leave the bundle's contents uncertain. Components supplied from outside the folder, such as by a marketplace entry, are outside the check's scope. Claude Code's row counts servers declared at the top level of `.mcp.json`, a shape it documents. Other harnesses get an untested-format note. See [installation options](/skills/skillevaluator/installation-options) for the published release.
 
     The Claude Code row counts usable endpoints from the default `.mcp.json` and applicable manifest declarations, including a default file linked within the bundle. It reports `not_loaded` with `CC-PLUGIN-MCP-MANIFEST` when the Claude Code manifest schema rejects the `mcpServers` declaration. This rule has medium confidence and is based on static schema inspection. If a configuration exceeds inspection limits, the panel reports incomplete discovery and labels any count as partial.
 
@@ -478,20 +569,31 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     To explain why two otherwise identical `--llm` scans differ, the reports record the LLM provenance that SkillSpector v2.12.0 and later return. The Security result in the JSON report carries:
 
+    - `skillspector_llm_stage` is `true` when the scan requested the LLM stage, even if provenance was omitted.
+    - `skillspector_finding_stages` is `true` when the report records finding attribution for the static and LLM stages. Each attributed finding has `metadata.skillspector_stage` set to `static` or `llm`.
     - `skillspector_llm_provenance`: SkillSpector's provider adapter, the model and SkillSpector revision behind each LLM analyzer, the requested and forwarded temperature, seed, and reasoning-effort controls, and a determinism classification. Provider output is never guaranteed to be identical.
     - `skillspector_provider_id` records the SkillEvaluator provider the scan
-      was bridged from (`nv_build`, `openai`, `openai-compatible`, `anthropic`,
-      or `bedrock`). NVIDIA Build uses SkillSpector's `nv_build` provider and
-      model registry with OpenAI-compatible transport. For
+      was bridged from (`nv_build`, `openai`, `openai-compatible`, `aimlapi`,
+      `anthropic`, or `bedrock`). NVIDIA Build uses SkillSpector's `nv_build`
+      provider and model registry with OpenAI-compatible transport. For
       `openai-compatible`, the bridge uses SkillSpector's `openai_compatible`
       adapter when both extra headers and an API key are set. Otherwise it
-      uses the `openai` adapter. `skillspector_llm_provenance` records the adapter that ran.
+      uses the `openai` adapter. The bridge maps `aimlapi` to SkillSpector's
+      `openai` adapter. `skillspector_llm_provenance` records the adapter that ran.
       An explicit `SKILLSPECTOR_PROVIDER` selection takes precedence over the
       bridge. The field is omitted when `SKILLSPECTOR_PROVIDER` directly
       selects `anthropic`, `bedrock`, or `openai`, or names an unsupported
       provider. `SKILLSPECTOR_PROVIDER=nv_build` also records `nv_build`.
+      When `SKILLSPECTOR_PROVIDER` selects a
+      [local CLI provider](/skills/skillevaluator/environment-variables#local-cli-providers),
+      the field records the requested adapter (`claude_cli` or
+      `opencode_cli`), including when the stage does not start because CI
+      refuses it or the CLI is missing or not used.
+      A valid provenance record shows which adapter SkillSpector reported.
+      The local CLI adapter uses its own login; no API key is forwarded by
+      SkillEvaluator.
 
-    The HTML report shows the same data in the **Tier 1 LLM Provenance** table on the Tier 1 tab. The record contains no prompts, endpoints, or credentials. A record that does not match SkillSpector's provenance contract, or that contains a URL or credential-shaped value, is left out rather than partially shown. If the LLM stage fails or SkillSpector does not confirm LLM analysis, a valid record in SkillSpector's output is still kept to show what was attempted, and the Security result stays incomplete. Provenance is recorded when you scan a single skill. A scan of a folder with several skills does not record it yet.
+    The HTML report shows the same data in the **Tier 1 LLM Provenance** table on the Tier 1 tab, and labels the requested CLI provider as configured. With matching provenance it shows `(local CLI login, no API key forwarded)`. The record contains no prompts, endpoints, or credentials. A record that does not match SkillSpector's provenance contract, or that contains a URL or credential-shaped value, is left out rather than partially shown. If the LLM stage fails or SkillSpector does not confirm LLM analysis, a valid record in SkillSpector's output is still kept to show what was attempted, and the Security result stays incomplete. Provenance is recorded when you scan a single skill. A scan of a folder with several skills does not record it yet.
 
     SkillSpector 2.11.1 and later tags an exact read-only `/etc/passwd` bind mount, such as `docker run -v /etc/passwd:/etc/passwd:ro` or the Podman, `--volume`, and quoted forms, as likely benign but still reports it as a HIGH Credential Access (PE3) finding. SkillEvaluator ignores that finding only when SkillSpector tagged it benign and every `/etc/passwd` on the reported source line is the source or target of such a mount. Writable or implicit-mode mounts, other source or target paths, and reads such as `cat /etc/passwd` still block.
 
@@ -505,11 +607,11 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     Instruction content in `.mdc` rules and workflow files is included, for both
     direct file inputs and directory scans.
 
-    The scan reads `.py`, `.sh`, `.yaml`, `.yml`, `.json`, `.md`, `.mdc`, and `.txt` files; the source files `.c`,
-    `.cc`, `.cpp`, `.cu`, `.go`, `.java`, `.js`, `.jsx`, `.rb`, `.rs`, `.ts`, and `.tsx`; and files without an extension
-    that start with a `#!` line naming Python, `sh`, `bash`, or `zsh` within the first 256 bytes, such as
-    `#!/usr/bin/env python3`. Options and `NAME=value` words after `env` are skipped. Those scripts are read like
-    `.py` and `.sh` files.
+    The scan reads `.py`, `.sh`, `.yaml`, `.yml`, `.json`, `.md`, `.mdc`, and `.txt` files; the delimited data files
+    `.csv` and `.tsv`; the source files `.c`, `.cc`, `.cpp`, `.cu`, `.go`, `.java`, `.js`, `.jsx`, `.rb`, `.rs`, `.ts`,
+    and `.tsx`; and files without an extension that start with a `#!` line naming Python, `sh`, `bash`, or `zsh`
+    within the first 256 bytes, such as `#!/usr/bin/env python3`. Options and `NAME=value` words after `env` are
+    skipped. Those scripts are read like `.py` and `.sh` files.
 
     A line that starts with a comment marker is skipped: `#` in Python, shell, and Ruby files, and `//` in the other
     source languages, where a `#` line such as `#define` is scanned. Heredoc bodies, Python docstrings, and block
@@ -524,9 +626,106 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     Numeric values are judged by their context as well as their shape. A card-shaped number is not reported when a timestamp or digest label (`timestamp_microseconds:`, `event_timestamp:`, `epoch`, `epoch_us`, `unix_time`, `sha256:`, `checksum=`) directly precedes it or when it sits inside a longer ASCII token, such as a hex digest or an identifier like `id_1707938736269577` where an underscore joins it to a letter or digit (unless a payment word such as `card`, `cc`, or `pan` is part of that identifier, as in `card_4532015112830366`). A card in Markdown underscore emphasis (`_4532015112830366_`), after a string escape such as `\n` or `\t` or a percent-encoded byte such as `%3D`, or written directly next to Chinese, Japanese, Korean, or other non-ASCII letters (including the Turkish dotless `ı`) is still reported. Widely published test card numbers (`4111111111111111`, `4242424242424242`, `5555555555554444`, and similar) are excepted however their digits are grouped, without hiding a different card number on the same line. An international phone candidate that starts inside a scientific-notation value such as `1.000000e+00` is ignored. A GPS-shaped decimal pair is reported only with a geospatial cue on its line, on one of the two lines before it, or in the file name. Strong cues are GPS, latitude/longitude, lat/lng, `latlong`/`lonlat` keys, WGS 84, a `geo:` URI, a Google, Apple, OpenStreetMap, or Bing map link, and a GeoJSON geometry, `Feature`, or collection `"type"` or `"geometry"` member. Soft cues are location, office, address, degrees, and `°`. Cue words count in their plural forms, with a numeric suffix, and inside snake_case or camelCase keys and file names (`store_locations:`, `latlngs`, `lat1`, `homeLocation`, `gpsCoords`, `locations.json`). The GeoJSON `type` and `geometry` keys count double-quoted, single-quoted, or bare, so JSON, Python dicts, JS objects, and YAML all carry the cue; a bare type value must use GeoJSON's spelling (`Point`, `MultiPolygon`). Every position inside a GeoJSON geometry's `coordinates` array is cued, however deeply its rings are nested, when the geometry is written with braces (JSON, a Python dict, or a JS object); block-style YAML geometry is cued only through the two-line window. Technical labels outweigh soft cues but not strong ones: `waypoint`, `quaternion`, `pose`, `vector`, `calibration`, `roi`, and `scale` count only on the pair's own line and only before the pair (so `Location: 37.774929, -122.419416 (map scale 1:5000)` is still reported), while `<pixel|camera|world|...> coordinates` also counts on the two lines before it and in the file name. Pairs without a cue are not reported, for example `coordinates: 37.7749, -122.4194`, `Meet me at 37.7749, -122.4194`, or `home: 37.774929, -122.419416`.
 
-    Common placeholders such as `YOUR_API_KEY_HERE`, `example`, `test`, `dummy`, and `placeholder`, along with `@example.com` and `@test.com`, are excluded, as are configured allowed paths.
+    Common placeholders such as `YOUR_API_KEY_HERE`, `example`, `test`, `dummy`, and `placeholder`, along with `@example.com` and `@test.com`, are excluded, as are configured allowed paths. The SSH login of a Git remote is not an email address: `git@<host>:<path>` on any host, as in `git@github.com:acme/repo.git`, and `git@github.com`, `git@gitlab.com`, and `git@bitbucket.org` without a path, also with a subdomain (`git@ssh.github.com`) or an SSH host alias (`git@github.com-work`). Any other `git@` address is reported, because it may be a person's.
 
     Proton (Steam Play) game prefixes are not personal paths: `pfx/drive_c/users/steamuser/` is the same fixed Windows profile for every player. Other user names, the same profile outside a `pfx/drive_c` prefix (for example `~/.wine/drive_c/users/steamuser/` or `/Users/steamuser/`), and a profile path followed by a `..` segment anywhere later on its line are still reported, as is any other personal path on the same line.
+
+    A `.csv` or `.tsv` file has no comment lines, so a row that starts with `#` or `//` is scanned. The delimiter is a
+    comma in a `.csv` and a tab in a `.tsv`, so `id;timestamp;email` in a `.csv` is one column, and a card number, a
+    phone number, or an email address in it is reported in full. The extension of a `.csv` or `.tsv` file matches in any
+    letter case (`A.CSV`, `Contacts.Tsv`), which the other file types do not: `A.TXT` is not read. Findings are one per
+    distinct value, so a 2,000-row `name,email,phone` list gives 4,000 findings, about 26,000 lines of terminal output,
+    a 10 MB JSON report, and a 25 MB HTML report; there is no per-file summary. A `name,version` column is not read as a
+    version label, so a value such as `1.5.0.5` in it is reported as an IP address. A `lat,lon` header cues the GPS
+    check only for the two rows after it, so only the first two rows of such a file are reported; a cue word in the file
+    name, as in `gps_points.csv`, cues every row. With `--llm-verify`, and in `tier1` when a model provider is
+    configured, the first 100 lines of a file that has a finding go to the provider with the line of each finding, so
+    rows of a data file leave the machine.
+
+    The first record is the header, so a title or comment line above the real header is read as the header and the
+    columns below it are not recognized. A card-shaped or phone-shaped number is not reported when every column of its
+    row that contains it has a timestamp or digest header: one that holds `timestamp` (also `time stamp`, `time_stamp`, or
+    `time-stamp`), `epoch`, `unix`, `microsecond` or `nanosecond` (also in the plural), `md5`, `sha` followed by a
+    digit (`sha1`, `sha256`, `sha-256`, or `sha_256`), `hash`, `digest`, or `checksum`, in any letter case
+    and anywhere in the header, as in `timestamp_utc`, `Timestamp (UTC)`, `eventTimestamp`, `unix time`, or
+    `sha256sum`. The word counts inside a longer word too, so `hashtag`, `epochs`, `unix_user`, and `digest_recipient`
+    are timestamp or digest headers, and a card-shaped or phone-shaped number in such a column is not reported unless
+    the header has a payment word. A column of epoch-microsecond timestamps under such a header is therefore not
+    reported as card numbers, and a UTC offset such as `+0530` in a `timestamp` column is not reported as a phone
+    number. Other headers are not recognized, so a card number or phone number in a column headed `id`,
+    `created_at`, `ts`, or `time_us` is reported, and a [PII waiver](#pii-waivers) covers one value at one place. Only
+    these two checks read headers: an email address or SSN in a `timestamp` column is reported.
+
+    A column whose header has a payment word is never treated as a timestamp or digest column: `card`, `credit`,
+    `debit`, `payment`, `visa`, `mastercard`, `amex`, or `ccn` anywhere in a word (as in `creditcard_hash`,
+    `ccnum_hash`, or `discard_timestamp`), or `cc` or `pan` as a whole word, where a change of case also starts a word
+    (`cc.timestamp`, `panHash`, and `ccTimestamp`, but not `account_timestamp`). A number is attributed to a column only
+    on a row that fits on one line, has as many fields as the header, and is at most 65,536 characters long. Numbers
+    stay reported on a row that spans lines (a quoted field with a line break), on a row with another number of fields,
+    on a longer row, and in every row of a file whose first record spans lines or that has a field longer than 131,072
+    characters. The first blank record, a line or a row whose fields are all empty or blank, ends the table: a second
+    table below it has its own header, which is not read, so a number in any later row is reported even in a `timestamp`
+    column. Those rows are still read cell by cell, as described below. A file that reads as one column, such as a table
+    whose words are separated by spaces, is read for headers only when its header is a single word such as `timestamp`;
+    under `name account unix time`, a card number or phone number is reported.
+
+    A table in another delimiter can also read as several columns, when a name holds the file's own delimiter. So a
+    header cell that holds `;`, `|`, or a tab, after its blanks are trimmed, is never a timestamp or digest header in a
+    `.csv` or a `.tsv`, also when it is quoted, and neither is a cell that holds a comma in a `.tsv`. In a `.csv`,
+    `Last, First;Timestamp;Account` over `Roe, Jane;1700000000;4532015112830366` is two columns, and the card number is
+    reported, as in a `.txt` file. `Timestamp (UTC)` is still a timestamp header, and so is a quoted `"Timestamp, UTC"`
+    in a `.csv`, where the comma is the file's own delimiter. A comma in a `.tsv` header cell is a trade-off: a header
+    such as `Timestamp (UTC, microseconds)` is not a timestamp header in a `.tsv`, so an epoch-microsecond value under
+    it that passes the Luhn checksum is reported as a card number, rather than risk hiding a card number under a table
+    in another delimiter. Write the header without the comma (`Timestamp (UTC microseconds)`), or accept each reported
+    value with a [PII waiver](#pii-waivers), which needs one entry for each value and line.
+
+    Only those characters are recognized. A table in any other delimiter, such as a colon or spaces, reads as one
+    column, and the header of a one-column file counts only as a single word, so a card number or phone number under
+    `Last First:Timestamp:Account` is reported. In a `.csv`, when a name in the header of such a table holds a comma,
+    the header reads as two columns, and a card number or phone number under the cell that holds the timestamp or digest
+    word is not reported: `Last, First:Timestamp:Account` and `Last, First Timestamp Account` are examples. In a `.tsv`
+    those two headers read as one column, which counts only as a single word, so a card number or phone number under
+    them is reported. Only a cell that holds a refused character is refused, so in a `.csv`, when the comma in a name of
+    a table split on `;`, `|`, or a tab leaves the label in a cell of its own, as in `Account;Name, Timestamp`, that
+    cell is a timestamp header and a card number or phone number under it is not reported.
+
+    A cell is one value. In a row that is attributed to columns, a card-shaped or phone-shaped match that contains the
+    delimiter and sits in no single cell is read cell by cell, and only what the pattern finds inside a cell is
+    reported. The card pattern accepts a tab between groups of four digits, and the international phone pattern accepts
+    one between groups of digits, so in a `.tsv` four adjacent cells of four digits, such as `1001`, `1024`, `1200`, and
+    `1100` in an inventory table or `2019`, `2020`, `2020`, and `2021` in a table of years, are four values and are not
+    reported, as they are not in a `.csv`. A card number or a phone number in its own cell is reported, also when a cell
+    of digits comes before or after it (`+14155550123` followed by an age of `42`), and also in a quoted cell that holds
+    tabs. A card number written across four tab-separated cells, and a phone number such as `+1`, `415`, `8675309`
+    written across three, are not found in a `.tsv`; a `.txt` file reports both. A card-shaped number whose previous
+    cell is a timestamp or digest word, such as `hash` or `timestamp`, is not reported in a `.tsv` either, because the
+    label check reads the tab as a space: `Jane`, `hash`, `4532015112830366` gives no finding, and the same row in a
+    `.csv` gives one. A row that is not attributed to columns, as described above, is read as one line, as in a text
+    file, so a match that spans cells is reported there. A signed fraction such as `+0.3741` is not a phone number,
+    because no country calling code starts with 0, and is not reported. A signed integer such as `+3477` and a signed
+    decimal with a nonzero integer part, such as `+1.2345` or the international form `+44.2079460958`, are still
+    reported as phone numbers, as is `+14155550123`, which has the same form as the integer.
+
+    The phrases that except a value in a text file (`://`, `https://`, `Copyright`, `example`, and the others set for a
+    check) except a value in a `.csv` or `.tsv` only when they are in the same cell as the value. An email address next
+    to a website cell, a phone number next to a URL cell, and a card number next to an `example order` cell are
+    therefore reported. On a row that is not attributed to columns, as described above, and for a value that spans
+    cells, such as a coordinate pair, a phrase anywhere on the line still excepts it.
+
+    Scanning time grows with the size of the file. A row of many decimal columns, such as an embedding matrix, takes
+    time in proportion to its length, in a `.csv` and in a `.txt` or `.json` file, also when the row has a soft GPS cue
+    (`location`, `office`, `address`, or `degrees`) on it, on one of the two lines before it, or in the file name, and
+    no strong cue (`lat`, `lon`, `gps`). The cue rules above decide which rows are reported as GPS coordinates, however
+    long they take to scan, so an embedding table whose text column says `office` or `address` can have GPS findings in
+    the rows with those words and in the two rows after them, unless the row holds a phrase or label that the GPS check
+    excepts, such as `version`, `Timestamp`, `vector` or `scale`; each finding is also written to the reports. Measured on one machine,
+    in CPU seconds, for a scan that writes a JSON report only (`tier1 --checks pii --no-llm -r json`), a row of 6,400
+    decimal columns took about 1 s in a file named `emb.csv` and in a file named `office_embeddings.csv`, and a file of
+    10,000 rows of 10 decimal columns took 1.9 s as `emb.csv` and 3.7 s as `office_embeddings.csv`, whose 10,000 rows
+    are 10,000 findings. With the default reports (`cli`, `json`, `html`) the 10,000-row file took 2.6 s as `emb.csv`
+    and 18.6 s as `office_embeddings.csv`, because its findings are also written to the terminal and the HTML report
+    (60,032 lines and 59 MB).
 
     A card-shaped number is reported only when it passes the Luhn checksum; all-zero numbers do not. Digits inside a canonical GUID/UUID, such as the COM interface ID `{00000000-0000-0000-C000-000000000046}`, are treated as an identifier unless a payment label (`card_number`, `credit_card`, `cc_no`, `cc_number`, `pan`, and similar) directly precedes the GUID on its line or ends the line before it. Every card-shaped number on a line is checked, so an identifier or non-card number earlier on the line does not hide a card after it.
 
@@ -544,9 +743,33 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
   <Accordion title="code-integrity — code risk, secrets, and hygiene">
     Combines three validation groups:
 
-    - **Code risk (Bandit and Semgrep)** — SQL or command injection, hardcoded passwords, insecure cryptography, unsafe deserialization, `shell=True`, `eval()`/`exec()`, CWE patterns, and language-specific anti-patterns. Folders named `tests` or `test` are skipped at any depth, and so are `evals`, `results`, `versions`, `node_modules` and the other artifact folders. Bandit also skips files named `test_*.py` or `*_test.py` and does not open them. Bandit runs with SkillEvaluator's own configuration: a `.bandit` file inside the skill (at the root or nested) and `# nosec` comments are not honoured, so they cannot hide a finding; a `.bandit` file is reported as a warning.
+    - **Code risk (Bandit and Semgrep)** — Bandit analyzes Python files and Semgrep applies six packaged rules to Python, JavaScript, TypeScript and shell files, as the table below shows. Folders named `tests` or `test` are skipped at any depth, and so are `evals`, `results`, `versions`, `node_modules` and the other artifact folders. Bandit also skips files named `test_*.py` or `*_test.py` and does not open them. Bandit runs with SkillEvaluator's own configuration: a `.bandit` file inside the skill (at the root or nested) and `# nosec` comments are not honoured, so they cannot hide a finding; a `.bandit` file is reported as a warning.
     - **Secrets (Gitleaks)** — API keys, tokens, passwords, private keys, database credentials, and other high-confidence secret patterns. Authored eval files, including `evals/evals.json`, graders such as `evals/grader.py`, and `evals/files` inputs, are scanned too. Generated Tier 3 output in `evals/results` is skipped. Files under a folder named `tests`, `examples`, `fixtures`, or `mocks`, or the singular form, are skipped at any depth, including the Harbor task graders in `evals/harbor/<case>/tests/`, so a secret there is not reported. To keep an intentional test token, add a `gitleaks:allow` comment on its line or list the finding in a `.gitleaksignore` file at the skill root.
     - **Hygiene** — dead relative Markdown links, banned or unpinned dependency declarations, and static discovery of conventional Python test filenames.
+
+    The code-risk scan applies only to a skill with `.py`, `.sh`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts` or `.cts` files; for any other skill it reports `No code files found - code risk analysis is not applicable`.
+
+    | | Bandit | Semgrep |
+    | --- | --- | --- |
+    | Runs on | Python files | Python, JavaScript, TypeScript and shell files |
+    | Flags | Bandit's own tests, such as shell commands (`B602`, `B605`), SQL built from strings (`B608`), `pickle` (`B301`) and `yaml.load` (`B506`), `eval` and `exec` (`B307`, `B102`), weak hashes such as MD5 and SHA-1 (`B324`), and TLS verification turned off (`B501`) | Six packaged rules, listed below |
+    | Reports | MEDIUM and HIGH findings. LOW findings, such as `B105` for a hardcoded password string, are not reported | Every match, as HIGH |
+    | Fails the check | HIGH, and MEDIUM unless Bandit's confidence is LOW. A LOW-confidence MEDIUM finding, such as `B113` for `requests` without a timeout, stays advisory | Every match |
+
+    The Semgrep rules ship in `skillevaluator/config/semgrep_rules.yaml`, and no option selects another policy:
+
+    | Rule | Matches |
+    | --- | --- |
+    | `skillevaluator.python.subprocess-shell-true` | `subprocess.run`, `Popen`, `call`, `check_call` or `check_output` with `shell=True` |
+    | `skillevaluator.python.dynamic-code-execution` | `eval(...)` and `exec(...)` |
+    | `skillevaluator.python.sql-query-construction` | `.execute(...)` called with an f-string that interpolates a value |
+    | `skillevaluator.javascript.dynamic-command-execution` | `exec` from `child_process`, called as `require("child_process").exec(...)`, through a `const` or `let` variable that holds the module, as a destructured `exec`, or as `import { exec }` |
+    | `skillevaluator.javascript.dynamic-code-execution` | `eval(...)` and `new Function(...)` |
+    | `skillevaluator.bash.download-pipe-shell` | `curl` or `wget` piped straight into `sh` or `bash` |
+
+    Nothing else is checked in those files. JavaScript, TypeScript and shell code get no rules for weak hashing, path traversal, SSRF or `innerHTML` writes, and `curl ... | sudo bash`, `| bash -s` and `bash <(curl ...)` do not match the shell rule. A namespace or default import of `child_process`, a `var` variable that holds the module, and `require("node:child_process")` held in a variable or called directly do not match the JavaScript command rule. A Python line can be reported by both scanners. Without Semgrep installed, only Bandit runs, so a skill with no Python files passes this scan without being analyzed; set `SKILLEVALUATOR_REQUIRE_SEMGREP` to `1`, `true` or `yes` to make a missing Semgrep `INCOMPLETE`.
+
+    Accept a reviewed finding with a [policy overlay](#validation-profiles-and-policies) keyed `BANDIT.<test id>:<test name>` or `SEMGREP.<rule id>`, such as `"BANDIT.B113:request_without_timeout": low`. The overlay changes only the findings it names. A finding it lowers to `low` or `info`, or from HIGH to `medium`, stops blocking, one it raises to `high` or `critical` blocks, and a finding it does not name keeps its outcome. Setting a finding that Bandit already rates MEDIUM to `medium` changes nothing, also under `"BANDIT.*": medium`, so a blocking one keeps blocking; use `low` to accept it. A MEDIUM finding with LOW confidence, such as `B113`, stays advisory unless the overlay raises it to `high` or `critical`. In the JSON report, each Bandit finding under `results[].findings[]` records Bandit's confidence as `bandit_confidence` in its `metadata`, and a MEDIUM finding with MEDIUM or HIGH confidence also records `fail_on_medium: true`. That key marks Bandit's rating, not the outcome: it stays when an overlay lowers the finding. SARIF carries the same keys in each Bandit result's `properties.metadata`. A group in `finding_groups[]` shows the `metadata` of its first occurrence only, so read these keys per finding.
 
     Default Tier 1 does not import or execute target-controlled Python code. The `test_discovery` result is filename evidence only: it counts regular, in-tree, non-symlink `test_*.py` and `*_test.py` candidates without parsing or importing them. It reports `execution_performed=false` and `coverage_measured=false`; test success and code coverage must be established separately in a trusted project environment or an explicit sandbox.
 
@@ -564,7 +787,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | Invisible operators and deprecated controls | `U+2061..U+2064`, `U+206A..U+206F` | MEDIUM |
     | Variation selectors | `U+FE00..U+FE0F`, `U+E0100..U+E01EF` | LOW |
 
-    Severity increases with suspicious run length. A BOM (`U+FEFF`) at byte zero is downgraded to INFO, and binary files are skipped using MIME and null-byte detection.
+    Severity increases with suspicious run length. A BOM (`U+FEFF`) at byte zero is downgraded to INFO. A file is skipped as binary when its first 8 KiB holds a null byte.
   </Accordion>
 
   <Accordion title="quality — weighted scoring">
@@ -660,6 +883,54 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | `lib` | A module in the skill's Python package, for skills with no `.py` or `.sh` files directly in `scripts/` or `tools/`, has neither a `try:`/`except` pair nor any of the `markers` | `5` | `markers`: as for `scripts` |
 
     Each rule also takes `message` and `suggestion`. The `scripts` and `lib` findings append up to three file names to the message, as in `Scripts may lack error handling: run.py`. The `try:`/`except` pair always counts as error handling and is not configurable. See the packaged `quality-default.yaml` for every default term and marker. The `quality_config` digest in the report covers only the rules your file sets, not the packaged values it leaves out, so the digest changes only when your file's rules change.
+
+    **Unbounded retry instructions (opt-in).** The `error_handling` section has a fourth rule, `unbounded_retry`, which is off in the packaged file (`points: 0`), so it changes no score until you turn it on. Give it points and Reliability reports an instruction in the `SKILL.md` body that tells the agent to repeat an action without a bound, such as `Retry until success.` or `Continue indefinitely until the task is complete.` The finding asks the author to state a retry count, a time budget or a stop condition. The rule compares wording only and makes no model call. This file turns it on and changes nothing else:
+
+    ```yaml title="quality.yaml"
+    error_handling:
+      unbounded_retry:
+        points: 5
+    ```
+
+    The finding is advisory. It is LOW, so it does not fail the quality check by itself, but its deduction counts toward `--min-score`. A skill gets one finding and one deduction however many instructions match. The message quotes the first instruction, as in `Unbounded retry or loop instruction: "Retry until success"`. The quoted text is one line of at most 80 characters, with terminal control characters removed and credentials masked. The line of that instruction is the finding's `line_number`, which a report shows with the file, as in `SKILL.md:12`, wherever it lists the finding. The Markdown report lists a limited number of findings, so it can leave a LOW finding out; the JSON report always has it. When instructions are on more than one line, the message ends with their count and the first ten of those lines, as in `Unbounded retry or loop instruction: "Retry until success" — 3 occurrences (lines 12, 15, 22)`, and `metadata.occurrences` in the JSON report lists each line. A finding lists at most 100 lines: past that, the message ends with `; the first 100 of 250)` and gives the number of lines that hold an instruction. Line numbers are not part of the `finding_id`, so the id stays the same when text added above an instruction moves it. The quoted instruction is part of it, so the id changes when another instruction becomes the first.
+
+    | Field | Packaged value | Meaning |
+    | --- | --- | --- |
+    | `points` | `0` | Non-negative number deducted from Reliability, once per skill. `0` keeps the rule off |
+    | `message` | `Unbounded retry or loop instruction` | Start of the finding message |
+    | `suggestion` | `State a retry count, a time budget, or an explicit stop condition, such as 'Retry at most 3 times, then return the error'` | Fix suggestion attached to the finding |
+    | `actions` | `retry`, `keep trying`, `keep retrying`, `try again`, `loop`, `continue`, `repeat`, `poll` and others | Verbs that repeat an action, in the form used to give an instruction |
+    | `terms` | `until success`, `until successful`, `until it succeeds`, `until it works`, `indefinitely`, `forever`, `without limit`, `as many times as needed` and others | Wording that sets no bound |
+    | `bounds` | `at most`, `up to`, `max`, `times`, `attempts`, `timeout`, `within`, `limit`, `stop after`, `give up after`, `then return the error` and others | A count, a time budget or a stop condition |
+    | `negations` | `do not`, `not`, `never`, `avoid`, `prevent`, `don't`, `instead of`, `can`, `may`, `might`, `will`, `causes`, `bad example`, `bad instruction`, `bad:`, `❌` and others | A prohibition, a word that states a possibility rather than an instruction, a word for preventing or causing what the sentence names, or a label for an example of what not to write |
+
+    The four lists match whole words or phrases in any case, with the same rules as `error_handling.mentioned.terms`, and hold English, Russian and Chinese entries. A list you set replaces the packaged list. See the packaged `quality-default.yaml` for every entry.
+
+    A sentence is reported when all of these hold:
+
+    - **It is prose in the body.** Frontmatter, headings, fenced and indented code blocks, inline code, HTML blocks, HTML comments and text in quotation marks (`"…"`, `'…'`, `“…”`, `‘…’`, `«…»`, `「…」`) are not read. Single quotes count only around a phrase of up to 200 characters, so an apostrophe is not read as a quote. A sentence ends at `.`, `!` or `?` (or `。`, `！`, `？`), not at a line wrap, so an instruction wrapped over two lines is still found. A table row is read one cell at a time and each row on its own: only the cell right after an instruction can state its bound, and an empty cell counts as a cell. Text inside an inline `<code>` element is not read, like inline code.
+    - **It has an action and a term.** The action comes at most 200 characters before the term, as in `Keep retrying the upload until it succeeds`, or directly after it, as in `Indefinitely retry`. A semicolon or a dash between them separates two statements.
+    - **No negation governs it.** A negation does when it comes before the instruction in the same clause (`Do not retry until success`, `You must never loop forever`), when it opens the sentence or an earlier clause (`Never retry forever, loop indefinitely or poll without a timeout`), or when it comes directly before the term (`Retry, but not forever`). A negation inside a condition does not, so `If the call does not succeed, retry until it works` is reported. The other entries work the same way: `This can loop forever`, `Track visited pages to prevent the crawl loop from running forever`, `Skipping the check causes the agent to retry forever`, `Bad: retry until success` and `The following is an example of a bad instruction: retry until success` are not reported. A negation that contains a term sets that term aside: `永远不` (never) is a negation, so the `永远` (forever) in `继续执行下一步，永远不要跳过验证。` is not read as a term.
+    - **It is not a description.** A clause that opens with its own subject says what something does, so an action in it is not an instruction: `Most HTTP clients retry forever by default` and `The event loop runs forever` are not reported. The clause is the part of the sentence that holds the action, between commas, semicolons, colons and dashes. It opens with a subject when its first word is `the`, `a`, `an`, `this`, `that`, `these`, `those`, `its`, `their`, `our`, `most`, `many`, `some`, `several`, `all`, `they` or `there`. A word of obligation between that word and the action makes the clause an instruction again: `must`, `should`, `shall`, `need to`, `needs to`, `has to`, `have to`, `is to`, `are to`, `required to` or `expected to`. `The agent must retry until success` and `The next step is to retry until success` are reported. The word of obligation has to come before the action: in `The loop must run forever`, `loop` is the action, so the sentence is not reported. A letter before a closing bracket is the marker of a lettered step, not a subject: `a) Retry until success` and `(a) Retry until success` are reported. These two word lists are English, fixed, and not set in the configuration file.
+    - **No bound is next to it.** The sentence itself, or the sentence directly after it in the same paragraph or list item, contains none of the `bounds`. `Retry until success, at most three times` and `Retry until success. Stop after three failed attempts.` are not reported. A list item includes the items nested under it. A bound anywhere else, such as in the next list item or under another heading, does not count.
+
+    The rule prefers missing an instruction to reporting a sound one, and it has these limits:
+
+    - Only the listed terms and actions match. `Retry until the request succeeds` and `Rerun the tests until they pass` are not reported unless you add terms. The packaged actions are instructions, so a description such as `The client retries forever` is not reported.
+    - A bound is recognized by its wording, not its meaning. `Retry many times until it works` and `Retry forever, backing off up to 60 seconds between calls` are not reported, because `times` and `up to` are bounds. `Keep retrying for 30 seconds until it works` is reported, because it uses none of the listed bounds: write `for up to 30 seconds`.
+    - A negation that opens a sentence covers all of it, so `Do not stop, retry until success` is not reported. A negation covers the rest of its clause whatever it negates, so `Find what causes the failure and retry until success` is not reported. A negation after the instruction is not read, so `To retry forever is never acceptable` is reported.
+    - A condition ends at a comma. `If no response arrives, retry until success` is reported. Without the comma, `If no response arrives retry until success` is not, because its `no` is read as a negation of the instruction.
+    - A description is recognized only by the first word of its clause, and only in English. `HTTP clients retry forever by default`, `In practice most clients retry forever` and `大多数客户端默认无限重试。` are reported. The same word hides an instruction that follows it with no comma and no word of obligation: `The API is flaky so retry until success` and `This time retry until success` are not reported. Write `The API is flaky, so retry until success`.
+    - A term is paired with the closest action before it, even when it belongs to another verb: `Repeat this for each file and store the results forever` is reported.
+    - `永远不` is read as `never`, so `继续重试，永远不要停止。` (keep retrying, never stop) is not reported, like `Keep retrying and never stop`: neither holds a listed term.
+    - A sentence with `can`, `could`, `may`, `might`, `would` or `will` before the instruction is read as a statement, not an instruction, so the permission `You may retry as many times as needed` is not reported.
+    - A label covers its own sentence only. An example in the sentence after `This is a bad instruction.`, or in a list under a lead-in paragraph or an `## Anti-patterns` heading, is reported. Put such an example in quotation marks or code, or label each item.
+    - A full stop followed by a lowercase letter, or after `e.g.` or `i.e.`, does not end a sentence. Two sentences joined that way are read as one.
+    - In a table, a cell past the columns of the header row is not read, and a bound two or more cells after its instruction does not count. An inline `<code>` element that is never closed hides the rest of its paragraph.
+    - A document with very large tables is read without table structure. The limit is an estimate of 20,000 cells that counts every row as one cell wider than the pipes of its table's delimiter row, so a two-column table written with outer pipes reaches it at about 5,000 rows. Each row is then a line of one paragraph and its pipes only separate text: a bound at the start of the next row can count for an instruction that ends its row, and an empty cell no longer keeps a bound two cells away from counting.
+    - Text nested deeper than the Markdown parser reads is skipped: a paragraph inside twenty or more block quotes, or in a list item at the tenth level of nesting or deeper.
+
+    The packaged file now contains this rule, so the `quality_config` digest reported for the packaged configuration differs from the one earlier versions reported, although scores and findings are the same. The digest of a custom file changes only if the file sets the rule.
 
     **Token budget.** Efficiency deducts points when `SKILL.md` is larger than a token limit, set in the `efficiency` section under `token_budget`. As with `error_handling`, an omitted key keeps its packaged value and `points: 0` turns the rule off, so it adds no finding. This file raises the limit and changes nothing else:
 
@@ -856,11 +1127,56 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     The finding appends the matched terms to `message`, as in `Name contains reserved word: claude`. Several matches still deduct `points` once. This is an error-level rule: its finding is HIGH and fails the quality check whatever the score, so `points: 0` removes that failure as well as the deduction. The schema check has its own fixed list (`anthropic`, `claude`) that this file does not change, so with the default checks a name containing either word is still rejected there. The same `correctness` section also configures the resource-documentation, example, script-documentation, and API-documentation rules described in **Word lists** above.
 
-    The file is checked before any validation runs. A file that is missing, unreadable, not UTF-8, invalid YAML, has an unknown key (such as `point` instead of `points`), lists the same heading twice, has a negative or non-numeric `points`, a `max_tokens`, `min_chars`, `min_unspaced_chars`, or `max_chars` that is not a whole number from 1 to 1,000,000,000, an empty `terms`, `negatives`, `markers` or `headings` list, a repeated entry in one of those lists, a `headings` entry that is not a single ATX heading, a `longer_than` that is not a whole number from 1 to 1,000,000,000, or a reserved-name term that could never match a skill name (such as `Claude Code` or `claude_code`) is a usage error: the command exits with code 2 and names the file and the problem. `validate` checks the file even when `--checks` leaves out `quality`.
+    The file is checked before any validation runs. A file that is missing, unreadable, not UTF-8, invalid YAML, has an unknown key (such as `point` instead of `points`), lists the same heading twice, has a negative or non-numeric `points`, a `max_tokens`, `min_chars`, `min_unspaced_chars`, or `max_chars` that is not a whole number from 1 to 1,000,000,000, an empty `terms`, `negatives`, `markers`, `headings`, `actions`, `bounds` or `negations` list, a repeated entry in one of those lists, a `headings` entry that is not a single ATX heading, a `longer_than` that is not a whole number from 1 to 1,000,000,000, or a reserved-name term that could never match a skill name (such as `Claude Code` or `claude_code`) is a usage error: the command exits with code 2 and names the file and the problem. `validate` checks the file even when `--checks` leaves out `quality`.
 
     ```text title="Example error"
     Error: Invalid value for '--quality-config': quality.yaml: unknown key(s) in expected_headers[0]: point (allowed: alternatives, heading, message, points, suggestion)
     ```
+  </Accordion>
+
+  <Accordion title="plugin quality — the plugin's own score (report-only)">
+    When the `quality` check runs on a plugin, `validate` also scores the plugin's own parts: the manifest and its marketplace entry, the descriptions of its commands and agents, its Claude Code hook wiring, and its README. The scale is the one the skill score uses: the same four categories and weights (35 / 25 / 25 / 15), each category starts at 100 and loses fixed points per rule, and the grade cut-offs are the same. The score is static: no LLM, no network access, and no API key. Security is not scored; it stays with the security, secrets and code-integrity checks.
+
+    **Report-only.** The score adds no finding and never changes whether the plugin passes or the exit code. The plugin grade and `meets_min_score` both use the displayed one-decimal score. `--min-score` is recorded as `min_score`, and the rules for something a client refuses or does not load are listed under `error_rules`, but neither fails the run. Bundled skills are not part of this score. Each keeps its own skill quality score and its `--min-score` gate, as before.
+
+    | Category | Rule | Points | Deducted when |
+    | --- | --- | --- | --- |
+    | Correctness | `manifest_invalid` (error) | 15 | The manifest cannot be read, its path spelling differs from the client path, or a field such as a component path uses a format the client rejects |
+    | Correctness | `component_path_missing` (error) | 15 | The manifest declares a component path that does not exist in the plugin |
+    | Correctness | `component_path_outside_root` | 15 | The manifest declares a component path that is absolute or leaves the plugin root |
+    | Correctness | `name_format` | 15 | The schema check reports a name the client accepts but advises against, such as a name that is not kebab-case |
+    | Correctness | `name_reserved` | 15 | The plugin name contains `anthropic` or `claude` as a whole word |
+    | Correctness | `author_missing` | 5 | Neither the manifest nor the plugin's Claude Code marketplace entry names an author |
+    | Correctness | `version_missing` | 5 | Neither the manifest nor the marketplace entry sets a version |
+    | Correctness | `hooks_file_unwrapped` (error) | 15 | A hooks file holds the event map without the top-level `"hooks"` key, so Claude Code does not load it |
+    | Correctness | `hook_without_plugin_root` | 10 | A hook command appears to look for code in the project directory. A directly rooted executable, or an interpreter whose first argument after an optional `--` is the rooted script, may take project-relative data arguments. The score checks scripts behind a rooted launcher when it can unwrap the launcher and recognizes the interpreter's options. |
+    | Discoverability | `description_short` | 20 | The plugin description is missing or shorter than 20 characters |
+    | Discoverability | `description_long` | 5 | The plugin description is longer than 200 characters |
+    | Discoverability | `description_vague` | 15 | The plugin description contains a vague word such as `various` or `things` |
+    | Discoverability | `description_person` | 15 | The plugin description uses first or second person, such as `you can` |
+    | Discoverability | `component_description_missing` | 10 each, at most 30 | A command or agent has no `description` in its frontmatter or its `commands` map entry |
+    | Discoverability | `readme_missing` | 10 | The plugin root has no README file |
+    | Reliability | `hook_timeout_missing` | 5 | A command hook sets no `timeout` |
+    | Reliability | `readme_limitations_missing` | 5 | The Markdown README has none of `## Limitations`, `## Known Limitations`, `## Troubleshooting`, `## Common Issues` or `## FAQ` |
+    | Efficiency | `context_cost_high` | 15 | The plugin's own always-on text exceeds an estimated 5,000 tokens. The estimate for this rule excludes bundled skills and their hooks, and a hooks file that Claude Code does not load |
+    | Efficiency | `hook_matcher_broad` | 10 | A `PreToolUse` or `PostToolUse` hook has no matcher (or `""`, `"*"`, `".*"`) and no `if` condition, so it runs on every tool call |
+
+    A rule deducts its points once, however many places it fires in; the message names up to three of them. The description comes from the manifest, or from the marketplace entry when the manifest has none. The hook rules read hooks files and inline manifest hooks of a Claude Code manifest (`.claude-plugin/plugin.json`). For a manifest of another client they are listed under `not_applicable` and deduct nothing, as is `author_missing` for an OpenClaw manifest, which has no author field. Hooks in the frontmatter of a skill or command are not scored. Claude Code does not load a hooks file that holds its event map without the `"hooks"` wrapper, so only `hooks_file_unwrapped` reads it: the other hook rules and the context estimate leave it out, also when `hooks_file_unwrapped` is turned off. A mod's hooks file names its hooks module under `"modules"` and needs no `"hooks"` key. That list is not read as an event, so `hooks_file_unwrapped` does not fire on it. Any other list at the top level of the same file, such as an event's, still fires it.
+
+    **Where to read it.** The Tier 1 panel shows a `plugin` row with the grade and score. The CLI, Markdown and HTML reports add a **Plugin quality score (report-only)** section to the static plugin evidence, with one row per deduction. The JSON report has a root `plugin_quality` object, next to the `quality_summary` list of the bundled skills' scores: `overall_score`, `grade`, `dimensions` (each with `score`, `weight` and `issues`, and each issue with its `rule`), `error_rules`, `not_applicable`, `gating` (`report_only`), `min_score`, `meets_min_score`, and `config` (the source, file name and digest of the rules). Leave the score out with `--skip quality` or a `--checks` list without `quality`.
+
+    **Config file.** Pass `--plugin-quality-config PATH` to `validate` to adjust the rules. The option is for plugin targets: for a skill, a folder of skills, rules or workflows, `validate` stops with a usage error (exit code 2) before it runs anything, since no skill check reads the file. The file has the format of the quality config file: one section per category, and under it the rules to change. Anything you leave out keeps its packaged value from `plugin-quality-default.yaml`, a list you set replaces the packaged list, and `points: 0` turns a rule off. Each rule takes `points`, `message` and `suggestion`. `name_reserved`, `description_vague` and `description_person` also take `terms`; `description_short` takes `min_chars`; `description_long` takes `max_chars`; `component_description_missing` takes `max_points`; `readme_limitations_missing` takes `headings`; `context_cost_high` takes `max_tokens`; and `hook_matcher_broad` takes `events`.
+
+    ```yaml title="plugin-quality.yaml"
+    discoverability:
+      readme_missing:
+        points: 0
+    efficiency:
+      context_cost_high:
+        max_tokens: 8000
+    ```
+
+    The file is checked before any validation runs, like `--quality-config`. An unknown section, rule or key, or a value of the wrong type, is a usage error with exit code 2 that names the file and the problem.
   </Accordion>
 
   <Accordion title="rubric-eval — LLM-as-judge (requires a provider)">
@@ -1002,6 +1318,8 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     ```bash title="Opt-in dependency audit"
     skillevaluator validate ./my-skill --tiers 1 --checks dependency
     ```
+
+    On a plugin, the same option audits the exact versions that its dependency files and MCP servers declare; see [Dependency audit](#dependency-audit).
   </Accordion>
 </AccordionGroup>
 
@@ -1062,19 +1380,29 @@ The command line rejects a malformed waiver file before the run starts, with exi
 
 Bandit installs with SkillEvaluator. Tier 1 provisions SkillSpector and, on
 Linux and macOS, Gitleaks when they are missing; the first run needs network
-access. Semgrep is optional unless `SKILLEVALUATOR_REQUIRE_SEMGREP=1` is set.
+access. Semgrep is optional unless `SKILLEVALUATOR_REQUIRE_SEMGREP` is set to `1`,
+`true` or `yes` ([environment variables](/skills/skillevaluator/environment-variables#validation-tier-1)).
 See the [installation guide](/skills/skillevaluator/installation-options#system-tools)
 for scanner setup, offline preparation, and the optional dependency-audit extra.
 
-The current GitHub source accepts automatically discovered SkillSpector
-versions that report a plain `X.Y.Z` at 2.13.7 or newer. It falls back to the
-managed 2.13.7 runtime for an older, suffixed, or unreadable version. The
-released 1.2.1 CI image pins SkillSpector 2.13.6. Use
+SkillSpector is intentionally not a dependency of the SkillEvaluator package.
+It runs as a separate executable in its own uv environment on Python 3.12 or
+3.13, so its dependencies and Python requirement do not constrain a
+SkillEvaluator install, which also supports Python 3.14.
+
+GitHub main accepts automatically discovered SkillSpector versions that report
+a plain `X.Y.Z` at 2.14.0 or newer. It falls back to the managed 2.14.0 runtime
+for an older, suffixed, or unreadable version. SkillEvaluator 1.4.0 and 1.5.0
+use 2.13.7 as their minimum and pin it in their Tier 1 CI images. Use
 `skillevaluator doctor --tier 1 --checks security,code-integrity,dependency`
 to check all scanner versions including pip-audit. The readiness command
-reports missing Semgrep as a failure even when validation would skip it.
+reports missing Semgrep as a failure even when validation would skip it. It
+provisions a missing SkillSpector or Gitleaks as the first run does. On
+GitHub main, it also suggests an install command when that download fails. A
+download that arrives but fails its checksum or exceeds the size limit gets
+no command.
 
-Semgrep uses a policy packaged with the installed distribution, with metrics and version checks disabled; Tier 1 never fetches a registry policy at runtime. The other public Tier 1 configuration also ships inside the package under `skillevaluator/config/`: `pii_patterns.yaml`, `unicode_smuggle_patterns.yaml`, `license_config.yaml`, and `profiles/default.yaml`.
+Semgrep uses a policy packaged with the installed distribution, with metrics and version checks disabled; Tier 1 never fetches a registry policy at runtime, and no option selects a different one. The packaged rules are listed under the [code-integrity check](#the-checks). The other public Tier 1 configuration also ships inside the package under `skillevaluator/config/`: `pii_patterns.yaml`, `unicode_smuggle_patterns.yaml`, `license_config.yaml`, and `profiles/default.yaml`.
 
 Bundled Python scanners resolve next to the SkillEvaluator interpreter before `PATH`; external Semgrep and SkillSpector installations resolve from `PATH`. Intentional replacements require an auditable absolute executable path in `SKILLEVALUATOR_BANDIT_PATH`, `SKILLEVALUATOR_SEMGREP_PATH`, or `SKILLEVALUATOR_SKILLSPECTOR_PATH`.
 
@@ -1091,9 +1419,9 @@ skillevaluator validate ./my-skill --tiers 1 \
   --skillspector-baseline ./trusted/skillspector-baseline.yaml
 ```
 
-Keep the baseline outside the skill under review, for example in a checkout of the base branch or a separate policy repository. A baseline kept inside the skill is only as trusted as the review of that file: whoever edits the skill can edit its exceptions, SkillSpector leaves the selected baseline file out of its own scan so extra text in it is never inspected, and a version 2 rule needs only a non-empty `reason`. In a pull-request pipeline, the checked-out skill is the PR's version, so pass a baseline from the target branch instead.
+Keep the baseline outside the skill under review, for example in a checkout of the base branch or a separate policy repository. A baseline kept inside the skill is only as trusted as the review of that file: whoever edits the skill can edit its exceptions, SkillSpector leaves the selected baseline file out of its own scan so extra text in it is never inspected, and a version 2 or 3 rule needs only a non-empty `reason`. In a pull-request pipeline, the checked-out skill is the PR's version, so pass a baseline from the target branch instead.
 
-Prefer narrow rules. Every field a rule sets must match the finding. `id` (the rule ID), `path` (the file), and `message` (the finding text) are all case-insensitive globs, and `reason` is required.
+Prefer narrow rules. Every field a rule sets must match the finding. The `id`, `path`, and `message` fields are case-insensitive globs, and `reason` is required. With SkillSpector 2.14.0 on GitHub main, set `version: 3` to use `detector_message` for the detector's description alone. The `message` glob can also match text from the scanned file.
 
 ```yaml title="config/skillspector-baseline.yaml"
 version: 2
@@ -1104,7 +1432,7 @@ rules:
     reason: "Reviewed: the diagnostics container needs host device access."
 ```
 
-The bracket class `[d]` matches the letter `d`, so the rule still matches `--privileged`, but the baseline file does not contain the literal text that triggers the finding. SkillEvaluator rejects a rule unless its `id` has at least two literal letters or digits in a row, or its `path` or `message` has at least four. Wildcards and multi-character classes break a run. This rejects `id: "*"` and also `message: "*e*"`, which matches almost every finding because SkillSpector matches the glob case-insensitively against the finding text. Before the scan it also rejects a version 2 rule or fingerprint without a `reason`, `rules` or `fingerprints` that are not lists or contain entries that are not mappings, a file that is not valid YAML or JSON (including an impossible date such as `2026-06-31`), and a file larger than 2 MiB or whose aliases and merge keys expand beyond SkillSpector's own limits. An empty or comment-only file is an empty baseline, as in SkillSpector. SkillSpector checks the rest of the schema. If it rejects the baseline, it exits with code 2, the security check is `INCOMPLETE`, and the error suggests checking the file with `skillspector scan <skill> --baseline <file>`.
+The bracket class `[d]` matches the letter `d`, so the rule still matches `--privileged`, but the baseline file does not contain the literal text that triggers the finding. SkillEvaluator rejects a rule unless its `id` has at least two literal letters or digits in a row, or its `path`, `message`, or `detector_message` has at least four. Wildcards and multi-character classes break a run. This rejects `id: "*"` and also `message: "*e*"`, which matches almost every finding because SkillSpector matches the glob case-insensitively against the finding text. Before the scan it also rejects a version 2 or 3 rule or fingerprint without a `reason`, `rules` or `fingerprints` that are not lists or contain entries that are not mappings, a file that is not valid YAML or JSON (including an impossible date such as `2026-06-31`), and a file larger than 2 MiB or whose aliases and merge keys expand beyond SkillSpector's own limits. An empty or comment-only file is an empty baseline, as in SkillSpector. SkillSpector checks the rest of the schema. If it rejects the baseline, it exits with code 2, the security check is `INCOMPLETE`, and the error suggests checking the file with `skillspector scan <skill> --baseline <file>`.
 
 To waive individual findings exactly, generate fingerprints with SkillSpector. The command records every current finding, so review each entry before you commit the file:
 
@@ -1141,7 +1469,7 @@ For a single-skill target, when SkillSpector is installed, JSON reports record t
 
 Markdown and HTML reports show the same outcome as a `skillspector_baseline` line in the Security result, with the file name and digest, and a scan whose only findings were suppressed reads "No active security findings; N finding(s) suppressed by the requested baseline" rather than a clean result.
 
-`security-scan` and `tier1 security-scan` on a folder of skills write one merged report without the JSON field. When a skill in the folder passes, its outcome is appended to that skill's summary line in the Markdown and HTML reports. `validate` on a folder validates each skill as its own job, so each skill's JSON report records the field. The field keeps the `fingerprint_version_mismatch` and `llm_stage_unmatched` messages even when a later `--llm-verify` downgrade or policy severity override rebuilds the error and warning lists. See the [SkillSpector suppression reference](https://github.com/NVIDIA/SkillSpector/blob/v2.13.3/docs/SUPPRESSION.md) for the full baseline schema.
+`security-scan` and `tier1 security-scan` on a folder of skills write one merged report without the JSON field. When a skill in the folder passes, its outcome is appended to that skill's summary line in the Markdown and HTML reports. `validate` on a folder validates each skill as its own job, so each skill's JSON report records the field. The field keeps the `fingerprint_version_mismatch` and `llm_stage_unmatched` messages even when a later `--llm-verify` downgrade or policy severity override rebuilds the error and warning lists. See the [SkillSpector suppression reference](https://github.com/NVIDIA/SkillSpector/blob/v2.14.0/docs/SUPPRESSION.md) for the full baseline schema.
 
 ## Reviewed command hook waivers
 
@@ -1170,9 +1498,23 @@ Use `--hook-waivers FILE` to record approval of eligible command hooks in a spec
 
   ### Record the approval
 
+  In source checkouts with the unreleased `draft-hook-waivers` command, use the
+  JSON report from the whole-package scan above to generate a draft. Substitute
+  your report path for `REPORT.json`.
+
+  ```bash title="Draft a waiver from the packaged plugin's JSON report"
+  skillevaluator draft-hook-waivers REPORT.json --output ./trusted/hook-waivers.draft.yaml
+  ```
+
+  The draft carries over `artifact_sha256`, `manifest_sha256`, and all payload
+  paths and hashes. The command requires confirmed coverage evidence for the
+  hooks under review and writes only to a new output file. It leaves
+  `owner`, `reason`, `created`, and `expires` blank. Review the hooks and package,
+  fill in those fields, and save the approved YAML to the trusted location.
+
   SkillEvaluator reads a waiver file only when the operator supplies `--hook-waivers FILE`. Pass a direct filesystem path to the UTF-8 YAML file. A plugin author who can change the CI command or its waiver file can approve their own hooks. For independent approval, use a protected CI workflow and load the waiver file from a separate policy repository with its own reviewers.
 
-  Replace the example digests with the values from the unwaived scan for the exact package you reviewed.
+  To write the file by hand, replace the example digests with the values from the unwaived scan for the exact package you reviewed.
 
   ```yaml title="trusted/hook-waivers.yaml"
   version: 1
@@ -1222,11 +1564,11 @@ The option is also available on `security-scan`, `tier1 security-scan`, `tier1`,
 | --- | --- |
 | `0` | Success — every gate passed |
 | `1` | Validation failed — a check failed or required scanner evidence is incomplete |
-| `2` | Usage error — an unknown flag, a value outside an option's type or choices, a target path that does not exist, or an invalid `--quality-config` or `--pii-waivers` file |
+| `2` | Usage error — an unknown flag, a value outside an option's type or choices, a target path that does not exist, an invalid `--quality-config`, `--plugin-quality-config` or `--pii-waivers` file, or `--plugin-quality-config` on a target that is not a plugin |
 
 Tier 1 checks always gate the exit code inside `validate`. Tier 2 gates when it runs unless `--no-block-on-dedup` is set. Tier 3 is advisory unless `--block-on-agent-eval` is set. The `quality` check requires the composite score to reach `--min-score` (default `70`) as well as no HIGH or CRITICAL quality findings under the active policy. Severity overrides cannot waive the minimum. Reports record the effective gate membership for every tier so saved evidence and process status agree.
 
-`--fail-fast` stops after the first failed check. `-c`/`--continue-on-failure` overrides it, records the full pipeline, and keeps scanning a collection past a CRITICAL finding. Wiring these exit codes into a merge gate — including a complete GitHub Actions recipe — is covered in [Gate Your CI](/skills/skillevaluator/ci-integration).
+`--fail-fast` stops after the first failed check. `-c`/`--continue-on-failure` overrides it, records the full pipeline, and keeps scanning a collection past a CRITICAL finding. Without it, a check that stops at a CRITICAL finding before the last skill reports an incomplete scan (`catalog traversal`) with an error that names up to five of the skills it did not check and counts the rest, so a severity override that lowers that finding does not pass the run. When that check fails, the default `validate` console names those skills on an `unchecked` row of the Tier 1 box and suggests `--continue-on-failure`. Wiring these exit codes into a merge gate — including a complete GitHub Actions recipe — is covered in [Gate Your CI](/skills/skillevaluator/ci-integration).
 
 ## Troubleshooting
 
@@ -1378,6 +1720,30 @@ Tier 1 checks always gate the exit code inside `validate`. Tier 2 gates when it 
     provider SDK's own retries, so SkillEvaluator does not read it from those
     releases. A provider error that SkillSpector records under a different
     reason also keeps the generic error.
+  </Accordion>
+  <Accordion title="A local CLI provider did not run the LLM stage">
+    With `SKILLSPECTOR_PROVIDER` set to `claude_cli` or `opencode_cli`, the
+    security scan is `INCOMPLETE` and the static findings are kept in each of
+    these cases:
+
+    - `skillspector-llm did not run: ... is refused in CI`: a CI variable such
+      as `CI` or `GITHUB_ACTIONS` is set. Use an API-key provider there.
+    - `skillspector-llm did not run: ... was not found on PATH`: install the
+      CLI and log in.
+    - `skillspector-llm did not run: ... resolves through a relative PATH entry
+      or the current directory` or `... is inside the directory being scanned`:
+      the skill under review could supply that CLI, so it is not used. Put
+      your own installation first on `PATH` through an absolute entry.
+    - `skillspector-llm did not run: the temporary directory is inside the
+      directory being scanned`: point `TMPDIR` at a directory outside it.
+    - `skillspector-llm failed with unexpected exit code 2`, followed by advice
+      to check the login: the CLI call failed. The usual causes are a
+      logged-out CLI (`claude auth login` or `opencode auth login`), a
+      `SKILLSPECTOR_MODEL` that the login cannot use, or an OpenCode release
+      that SkillSpector has not verified.
+      SkillSpector's own diagnostics stay redacted.
+
+    See [Local CLI providers](/skills/skillevaluator/environment-variables#local-cli-providers).
   </Accordion>
   <Accordion title="An LLM-backed stage fails immediately">
     Configure a supported provider or select a keyless Tier 1 run with

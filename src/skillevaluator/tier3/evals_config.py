@@ -9,10 +9,13 @@ dataset says what to evaluate; this config says how SkillEvaluator should run Ha
 
 from __future__ import annotations
 
+import functools
 import json
+import logging
 import math
 import os
 import re
+import stat
 import sys
 from itertools import pairwise
 from pathlib import Path
@@ -21,8 +24,9 @@ from typing import Any
 import yaml
 
 from skillevaluator.quality_config import _yaml_error_detail
+from skillevaluator.tier3.case_selection import normalize_case_patterns
 from skillevaluator.tier3.harbor import canonical_agent_name
-from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
+from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot, stat_is_link_or_reparse
 from skillevaluator.utils.structured_data import (
     ScalarConstructionError,
     StructuredDataLimitError,
@@ -57,6 +61,7 @@ _HARBOR_KEYS = {
     "n_concurrent",
     "max_agents",
     "max_cases",
+    "cases",
     "timeout_multiplier",
     "agent_runtime_preflight",
     "tolerate_baseline_timeouts",
@@ -314,6 +319,8 @@ def _validate_config(raw: dict[str, Any], config_path: Path) -> dict[str, Any]:
             harbor["max_agents"] = _int_at_least(harbor_raw["max_agents"], 1, config_path, "harbor.max_agents")
         if "max_cases" in harbor_raw:
             harbor["max_cases"] = _int_at_least(harbor_raw["max_cases"], 1, config_path, "harbor.max_cases")
+        if "cases" in harbor_raw:
+            harbor["cases"] = _case_patterns(harbor_raw["cases"], config_path)
         if "timeout_multiplier" in harbor_raw:
             harbor["timeout_multiplier"] = _float_greater_than(
                 harbor_raw["timeout_multiplier"],
@@ -371,6 +378,8 @@ def _validate_config(raw: dict[str, Any], config_path: Path) -> dict[str, Any]:
             harbor["price_file"] = _non_empty_string(harbor_raw["price_file"], config_path, "harbor.price_file")
         if "max_cost_usd" in harbor and "price_file" not in harbor:
             raise EvalsConfigError(f"{config_path}: harbor.max_cost_usd requires harbor.price_file")
+        if "cases" in harbor and "max_cases" in harbor:
+            raise EvalsConfigError(f"{config_path}: harbor.cases and harbor.max_cases are mutually exclusive")
 
         out["harbor"] = harbor
 
@@ -838,6 +847,20 @@ def _pre_agent_setup(value: Any, config_path: Path) -> list[str]:
     return commands
 
 
+def _case_patterns(value: Any, config_path: Path) -> list[str]:
+    """Normalize ``harbor.cases`` into non-empty id or glob patterns."""
+    field = "harbor.cases"
+    if not isinstance(value, list):
+        raise EvalsConfigError(f"{config_path}: {field} must be a list")
+    try:
+        patterns = normalize_case_patterns(value)
+    except ValueError as exc:
+        raise EvalsConfigError(f"{config_path}: {field}: {exc}") from exc
+    if patterns is None:
+        raise EvalsConfigError(f"{config_path}: {field} must list at least one case id pattern")
+    return patterns
+
+
 def _string_list(value: Any, config_path: Path, field: str) -> list[str]:
     if value is None:
         return []
@@ -869,6 +892,38 @@ def _skill_workspace(value: Any, config_path: Path) -> dict[str, Any]:
             value["decoy_manifest"], config_path, "skill_workspace.decoy_manifest"
         )
     return out
+
+
+def workspace_include_path(source: Path, value: str | Path) -> Path:
+    """Locate an include relative to the authored source before staging it."""
+    path = Path(value).expanduser()
+    candidate = source.parent / path
+    if path.parent != Path("..") or path.name == ".." or os.path.lexists(candidate):
+        return candidate
+
+    sibling = source.parent / path.name
+    try:
+        folder, manifest = sibling.lstat(), (sibling / "SKILL.md").lstat()
+    except OSError:
+        return candidate
+    # The fallback is for a real sibling skill. A link is not followed, and neither is a Windows junction,
+    # which is_symlink() does not report.
+    if stat_is_link_or_reparse(folder) or stat_is_link_or_reparse(manifest) or not stat.S_ISREG(manifest.st_mode):
+        return candidate
+    _note_sibling_include(str(value), Path(os.path.normpath(candidate)), sibling)
+    return sibling
+
+
+@functools.cache
+def _note_sibling_include(value: str, missing: Path, sibling: Path) -> None:
+    """Say once which folder an include was read as, since a new folder at ``missing`` would change it."""
+    logging.getLogger(__name__).warning(
+        "skill_workspace.include %s: %s does not exist. The path resolves to skill %s. Write %s to name it directly.",
+        value,
+        missing,
+        sibling,
+        sibling.name,
+    )
 
 
 def _grading(value: Any, config_path: Path) -> dict[str, str]:

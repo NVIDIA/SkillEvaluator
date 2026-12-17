@@ -30,6 +30,7 @@ import tomllib
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -62,6 +63,7 @@ from skillevaluator.tier3.output_provenance import (
     validate_provenance_key_outside,
     write_generated_output_marker,
 )
+from skillevaluator.tier3.runtime_projection import runtime_cache_entry_is_excluded, task_skill_copy_lines
 from skillevaluator.tier3.toml_utils import extract_toml_metadata_entry_id, toml_quote
 from skillevaluator.utils.path_security import (
     find_git_repo_root,
@@ -917,6 +919,7 @@ def _runtime_skill_copy_ignore(skill_root: Path, excluded_roots: Sequence[Path] 
             candidate = current / name
             if (
                 publication_source_entry_is_excluded(skill_root, candidate)
+                or runtime_cache_entry_is_excluded(skill_root, candidate)
                 or publication_source_link_is_generated(skill_root, candidate)
                 or _is_skill_evals_path(candidate, skill_root)
                 or _path_is_excluded(candidate, excluded_roots)
@@ -1606,7 +1609,7 @@ def build_eval_base_image(
         lines.append("    " + " ".join(extra_apt) + " \\")
     lines.append("    && rm -rf /var/lib/apt/lists/*")
 
-    lines.extend(["", *_verifier_install_lines(extra_pip)])
+    lines.extend(["", *_verifier_install_lines(extra_pip, default_image=True)])
 
     lines.extend(
         [
@@ -2187,8 +2190,9 @@ def _load_mcp_servers(
     skill_path: Path,
     *,
     allowed_runtime_env: Mapping[str, str] | None = None,
+    strict: bool = False,
 ) -> list[dict[str, Any]]:
-    """Load MCP server declarations from evals/environment/mcp_servers.toml."""
+    """Load task MCP declarations. Strict callers require every declared server to be granted."""
     if allowed_runtime_env is None:
         from skillevaluator.tier3.evals_config import load_allowed_runtime_env
 
@@ -2203,10 +2207,6 @@ def _load_mcp_servers(
     if not os.path.lexists(mcp_file):
         _validate_evaluator_parent_snapshot(parent_snapshot, label="MCP server configuration")
         return []
-    try:
-        import tomllib
-    except ImportError:
-        import tomli as tomllib  # type: ignore[no-redef]
     payload = _read_regular_evals_file(
         mcp_file,
         label="MCP server configuration",
@@ -2215,34 +2215,35 @@ def _load_mcp_servers(
     )
     try:
         data = tomllib.loads(payload.decode("utf-8"))
-        if not isinstance(data, dict):
-            logger.warning("mcp_servers.toml: expected a TOML table, got %s", type(data).__name__)
-            return []
-        servers = data.get("mcp_servers", [])
+        servers = data.get("mcp_servers", None if strict and data else [])
         if not isinstance(servers, list):
+            if strict:
+                raise ValueError("Expected an array of MCP servers")
             logger.warning("mcp_servers.toml: expected [[mcp_servers]] array, got %s", type(servers).__name__)
             return []
         valid = []
         for s in servers:
             if not isinstance(s, dict) or "name" not in s:
+                if strict:
+                    raise ValueError("Expected an MCP server table with a name")
                 logger.warning("mcp_servers.toml: skipping entry missing 'name': %s", s)
                 continue
             if "url" not in s and "command" not in s:
+                if strict:
+                    raise ValueError("Expected an MCP server endpoint or command")
                 logger.warning("mcp_servers.toml: entry '%s' needs 'url' or 'command'", s.get("name"))
                 continue
             if "command" in s and "transport" not in s:
                 s = {**s, "transport": "stdio"}
                 logger.debug("mcp_servers.toml: inferred transport=stdio for '%s'", s["name"])
             valid.append(s)
-        validate_mcp_server_declarations(
-            valid,
-            allowed_runtime_env=allowed_runtime_env,
-            source_label=str(mcp_file),
-        )
+        validate_mcp_server_declarations(valid, allowed_runtime_env=allowed_runtime_env, source_label=str(mcp_file))
         if valid:
             logger.debug("Loaded %d MCP server(s) from %s", len(valid), mcp_file)
         return valid
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        if strict:
+            raise
         logger.warning("Failed to parse %s: %s", mcp_file, e)
         return []
 
@@ -2368,8 +2369,21 @@ def _pre_agent_setup_command(pre_agent_setup: list[str] | None) -> str:
     commands = [cmd.strip() for cmd in (pre_agent_setup or []) if cmd and cmd.strip()]
     if not commands:
         return ""
-    script = "set -euo pipefail\n" + "\n".join(commands)
-    return "bash -lc " + shlex.quote(script)
+    check = (TEMPLATES_DIR / "setup_venv_pip.sh").read_text(encoding="utf-8")
+    script = "\n".join(commands)
+    # Keep setup failures intact, including a final failed conditional or exit.
+    # The no-op keeps a setup of comments only valid inside the subshell.
+    # The repair is best effort: a setup that passed stays passed when its shell cannot start.
+    wrapped = f"""set -euo pipefail
+before=$(type -P python || :)
+(
+:
+{script}
+)
+if [[ -f /.dockerenv ]]; then
+    bash -lc {shlex.quote(check)} setup-venv "$before" || :
+fi"""
+    return shlex.join(["bash", "-lc", wrapped])
 
 
 def _reject_baseline_pre_agent_setup(*, with_skill: bool, pre_agent_setup: list[str] | None) -> None:
@@ -2386,13 +2400,13 @@ def _pre_agent_setup_healthcheck_toml_block(pre_agent_setup: list[str] | None) -
     command = _pre_agent_setup_command(pre_agent_setup)
     if not command:
         return ""
-    return (
-        "\n[environment.healthcheck]\n"
-        f"command = {_toml_quote(command)}\n"
-        "interval_sec = 5.0\n"
-        "timeout_sec = 120.0\n"
-        "retries = 1\n"
-    )
+    return f"""
+[environment.healthcheck]
+command = {_toml_quote(command)}
+interval_sec = 5.0
+timeout_sec = 120.0
+retries = 1
+"""
 
 
 def _write_entry_json(
@@ -3614,6 +3628,9 @@ def _custom_compose_path(environment_dir: Path) -> Path | None:
 
 
 _VERIFIER_DEPS = "ragas~=0.4.0 langchain-community<0.4.2 openai>=1.0 anthropic>=0.40 boto3>=1.34 idna>=3.10,<4"
+# Allow slow package downloads on cold builds without changing pip settings
+# for custom images or commands run by the skill.
+_DEFAULT_IMAGE_PIP_TIMEOUT = "--timeout=120"
 # Run this check with the interpreter and flags test.sh uses for eval.py (see
 # _write_test_sh). `python3 -I` ignores PYTHONPATH and the user site, so
 # packages installed only there fail the image build instead of every trial's
@@ -3634,25 +3651,22 @@ def _managed_run(command: str, *args: str) -> str:
     return "RUN " + json.dumps(["/bin/sh", "-c", _MANAGED_PATH_SHELL, "skillevaluator", command, *args])
 
 
-def _verifier_install_lines(extra_requirements: Sequence[str] = (), *, import_check: bool = True) -> list[str]:
+def _verifier_install_lines(
+    extra_requirements: Sequence[str] = (), *, import_check: bool = True, default_image: bool = False
+) -> list[str]:
     """Install verifier and skill requirements in one resolver transaction.
 
     ``import_check=False`` skips the eval.py import check for custom_only
     grading, whose test.sh never runs eval.py.
     """
     requirements = [*_VERIFIER_DEPS.split(), *extra_requirements]
-    lines = [_managed_run("python", "-m", "pip", "install", "--no-cache-dir", *requirements)]
+    options = [_DEFAULT_IMAGE_PIP_TIMEOUT] if default_image else []
+    lines = [_managed_run("python", "-m", "pip", "install", "--no-cache-dir", *options, *requirements)]
     if import_check:
         lines.append(_managed_run("python3", "-I", "-c", _VERIFIER_IMPORT_SMOKE))
     return lines
 
 
-_WORKSPACE_SKILL_PATH = "COPY skills/ /workspace/skills/"
-_AGENT_SKILL_PATHS = [
-    "COPY skills/ /root/.claude/skills/",
-    "COPY skills/ /root/.agents/skills/",
-    "COPY skills/ /root/.config/opencode/skills/",
-]
 _RUNTIME_SKILL_DIRS = (
     "/tmp/hermes/skills",
     "/root/.hermes/skills",
@@ -3921,8 +3935,7 @@ def _runtime_copy_lines(
         _RUNTIME_ROOT_PREFLIGHT,
         *_runtime_skill_reset_lines(agent_workdir),
         *_RUNTIME_REPO_RESET_LINES,
-        _WORKSPACE_SKILL_PATH,
-        *_AGENT_SKILL_PATHS,
+        *task_skill_copy_lines(),
         *agent_config_lines,
     ]
     if include_repo:
@@ -3953,8 +3966,7 @@ def _append_task_input_projection(
         [
             "RUN " + json.dumps(["/bin/sh", "-c", _RUNTIME_PROJECTION_OVERLAP_PREFLIGHT]),
             "RUN " + json.dumps(["/bin/sh", "-c", _PROJECT_SKILL_ANCESTOR_RESET]),
-            _WORKSPACE_SKILL_PATH,
-            *_AGENT_SKILL_PATHS,
+            *task_skill_copy_lines(),
             *agent_config_lines,
             _RUNTIME_LOADER_ENV_RESET,
             _RUNTIME_POLICY_ENV_RESET,
@@ -3983,8 +3995,7 @@ def _extend_task_input_projection(lines: list[str], *, include_input: bool, agen
         [
             "RUN " + json.dumps(["/bin/sh", "-c", _RUNTIME_PROJECTION_OVERLAP_PREFLIGHT]),
             "RUN " + json.dumps(["/bin/sh", "-c", _PROJECT_SKILL_ANCESTOR_RESET]),
-            _WORKSPACE_SKILL_PATH,
-            *_AGENT_SKILL_PATHS,
+            *task_skill_copy_lines(),
             *agent_config_lines,
             _RUNTIME_LOADER_ENV_RESET,
             _RUNTIME_POLICY_ENV_RESET,
@@ -4483,7 +4494,9 @@ def _write_dockerfile(
         dockerfile_lines.append("    " + " ".join(apt_pkgs) + " \\")
     dockerfile_lines.append("    && rm -rf /var/lib/apt/lists/*")
 
-    dockerfile_lines.extend(["", *_verifier_install_lines(pip_reqs, import_check=verifier_import_check)])
+    dockerfile_lines.extend(
+        ["", *_verifier_install_lines(pip_reqs, import_check=verifier_import_check, default_image=True)]
+    )
 
     dockerfile_lines.extend(
         [
@@ -4620,9 +4633,11 @@ def _write_default_environment_dockerfile(
         dockerfile_lines.append("    " + " ".join(apt_pkgs) + " \\")
     dockerfile_lines.append("    && rm -rf /var/lib/apt/lists/*")
     if include_verifier_deps:
-        dockerfile_lines.extend(["", *_verifier_install_lines(pip_reqs)])
+        dockerfile_lines.extend(["", *_verifier_install_lines(pip_reqs, default_image=True)])
     elif pip_reqs:
-        dockerfile_lines.append(_managed_run("python", "-m", "pip", "install", "--no-cache-dir", *pip_reqs))
+        dockerfile_lines.append(
+            _managed_run("python", "-m", "pip", "install", "--no-cache-dir", _DEFAULT_IMAGE_PIP_TIMEOUT, *pip_reqs)
+        )
     dockerfile_lines.extend(
         [
             "",
@@ -5725,11 +5740,8 @@ def _ensure_native_skills_dir(task_dir: Path) -> None:
     _mutate_native_task_toml(task_dir / "task.toml", update)
 
 
-def _ensure_skill_evaluator_verifier_env(task_dir: Path, *, verifier_env: dict[str, str] | None) -> None:
+def _ensure_skill_evaluator_verifier_env(task_dir: Path, *, env_names: tuple[str, ...]) -> None:
     """Ensure staged native tasks forward configured public provider variables."""
-    env_names = _verifier_env_vars(verifier_env)
-    if not env_names:
-        return
 
     def update(data: dict[str, Any]) -> None:
         verifier_missing = "verifier" not in data
@@ -5762,11 +5774,7 @@ def _ensure_environment_env(task_dir: Path, runtime_env: dict[str, str]) -> None
     _mutate_native_task_toml(task_dir / "task.toml", update)
 
 
-def _ensure_pre_agent_setup_healthcheck(task_dir: Path, pre_agent_setup: list[str]) -> None:
-    command = _pre_agent_setup_command(pre_agent_setup)
-    if not command:
-        return
-
+def _ensure_pre_agent_setup_healthcheck(task_dir: Path, *, command: str) -> None:
     task_toml = task_dir / "task.toml"
 
     def update(data: dict[str, Any]) -> None:
@@ -5791,14 +5799,20 @@ def _ensure_pre_agent_setup_healthcheck(task_dir: Path, pre_agent_setup: list[st
         ) from exc
 
 
-def _ensure_runtime_env_and_pre_agent_setup(
-    task_dir: Path,
+def _native_task_toml_updates(
     *,
-    runtime_env: dict[str, str] | None,
+    grading_mode: str,
+    verifier_names: tuple[str, ...],
     pre_agent_setup: list[str] | None,
-) -> None:
-    _ensure_environment_env(task_dir, runtime_env or {})
-    _ensure_pre_agent_setup_healthcheck(task_dir, pre_agent_setup or [])
+    runtime_env: dict[str, str] | None = None,
+) -> Iterator[Callable[[Path], None]]:
+    """Each staged update re-renders task.toml once. Gym preflight follows this same sequence."""
+    yield _ensure_native_skills_dir
+    yield partial(_ensure_environment_env, runtime_env=runtime_env or {})
+    if command := _pre_agent_setup_command(pre_agent_setup):
+        yield partial(_ensure_pre_agent_setup_healthcheck, command=command)
+    if grading_mode in ("default", "default_plus_custom") and verifier_names:
+        yield partial(_ensure_skill_evaluator_verifier_env, env_names=verifier_names)
 
 
 def _load_entries_by_id(skill_path: Path) -> dict[str, dict[str, Any]]:
@@ -6004,16 +6018,17 @@ def _stage_native_harbor_tasks_into(
             verifier_env=verifier_env,
             sanitize_verifier_compose=True,
         )
-        _ensure_native_skills_dir(task_dir)
         entry = entries_by_id.get(entry_id)
         if grading_mode in ("default", "default_plus_custom") and entry is None:
             raise ValueError(f"Native Harbor task '{entry_id}' has no matching entry in evals/evals.json")
 
-        _ensure_runtime_env_and_pre_agent_setup(
-            task_dir,
+        for update in _native_task_toml_updates(
+            grading_mode=grading_mode,
             runtime_env=runtime_env,
+            verifier_names=_verifier_env_vars(verifier_env if verifier_env is not None else runtime_env),
             pre_agent_setup=pre_agent_setup,
-        )
+        ):
+            update(task_dir)
 
         tests_dir = task_dir / "tests"
         tests_dir.mkdir(parents=True, exist_ok=True)
@@ -6035,10 +6050,6 @@ def _stage_native_harbor_tasks_into(
             custom_grader = _copy_custom_grader(task_dir, skill_path, grading_mode, evals_dir=evals_dir)
 
         if grading_mode in ("default", "default_plus_custom"):
-            _ensure_skill_evaluator_verifier_env(
-                task_dir,
-                verifier_env=verifier_env if verifier_env is not None else runtime_env,
-            )
             _write_entry_json(
                 task_dir,
                 entry or {"id": entry_id},

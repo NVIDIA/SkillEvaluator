@@ -44,7 +44,7 @@ from skillevaluator.tier3.eval_core.atif_helpers import (
     behavior_evidence_gap,
 )
 from skillevaluator.tier3.eval_core.character_facts import append_character_facts
-from skillevaluator.tier3.eval_core.optional_reference import normalize_expected_behaviors
+from skillevaluator.tier3.eval_core.optional_reference import GOAL_ACCURACY_PROMPT, normalize_expected_behaviors
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +62,7 @@ _CREDENTIAL_ENV_VARS = (
     "OPENAI_API_KEY",
     "NVIDIA_API_KEY",
     "ANTHROPIC_API_KEY",
+    "AIMLAPI_API_KEY",
     "SKILL_EVAL_LLM_API_KEY",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
@@ -902,27 +903,6 @@ def judge_accuracy(
 # ---------------------------------------------------------------------------
 # Goal accuracy judge
 # ---------------------------------------------------------------------------
-
-GOAL_ACCURACY_PROMPT = """You are an evaluation judge. Decide whether an AI agent achieved the expected goal.
-
-Step 1: State the user's goal.
-Step 2: State the end state the agent reached.
-Step 3: Decide whether that end state achieves the expected outcome.
-
-USER REQUEST:
-{question}
-
-EXPECTED OUTCOME:
-{ground_truth}
-{tool_section}
-END-STATE EVIDENCE:
-{agent_text}
-
-Respond with ONLY one JSON object with the keys "user_goal", "end_state", "achieved" (true or \
-false) and a one-sentence "reason". Do not include a score: it is 1.0 when achieved and 0.0 otherwise.
-Example of the shape (the values are only an illustration):
-{{"user_goal": "List the open release blockers", "end_state": "Listed two of the three blockers", \
-"achieved": false, "reason": "One blocker from the expected outcome is missing."}}"""
 
 
 def _goal_payload_error(parsed: Any) -> str | None:

@@ -1868,13 +1868,9 @@ def test_verifier_refreshes_adc_token_on_401_for_vertex_openapi(monkeypatch: pyt
                 fp=io.BytesIO(b'{"error": {"message": "Token expired"}}'),
             )
         if auth_header == "Bearer refreshed-metadata-token":
-            resp = Mock()
-            resp.read.return_value = json.dumps(
-                {"choices": [{"message": {"content": "grading verdict from refreshed token"}}]}
-            ).encode("utf-8")
-            resp.__enter__ = Mock(return_value=resp)
-            resp.__exit__ = Mock(return_value=False)
-            return resp
+            return io.BytesIO(
+                json.dumps({"choices": [{"message": {"content": "grading verdict from refreshed token"}}]}).encode()
+            )
         raise RuntimeError(f"Unexpected auth header: {auth_header}")
 
     monkeypatch.setattr(verifier.urllib.request, "urlopen", mock_urlopen)
@@ -1933,13 +1929,9 @@ def test_verifier_refreshes_adc_token_on_401_via_gcloud_cli(monkeypatch: pytest.
                 fp=io.BytesIO(b'{"error": {"message": "Token expired"}}'),
             )
         if auth_header == "Bearer refreshed-gcloud-token":
-            resp = Mock()
-            resp.read.return_value = json.dumps(
-                {"choices": [{"message": {"content": "grading verdict from gcloud token"}}]}
-            ).encode("utf-8")
-            resp.__enter__ = Mock(return_value=resp)
-            resp.__exit__ = Mock(return_value=False)
-            return resp
+            return io.BytesIO(
+                json.dumps({"choices": [{"message": {"content": "grading verdict from gcloud token"}}]}).encode()
+            )
         raise RuntimeError(f"Unexpected auth header: {auth_header}")
 
     monkeypatch.setattr(verifier.urllib.request, "urlopen", mock_urlopen)
@@ -2839,22 +2831,45 @@ def test_write_task_toml_forwards_retry_and_pattern_limits_env(tmp_path: Path) -
         ("daytona", "skillevaluator.tier3.harbor.local_agents:SkillEvaluatorGatewayCodex"),
     ],
 )
+@pytest.mark.parametrize(
+    ("provider", "model", "effort"),
+    [
+        ("openai-compatible", None, {"reasoning_effort": "high"}),
+        ("openai-compatible", "gpt-5.4-mini", {"reasoning_effort": "high"}),
+        ("openai-compatible", "openai/openai/gpt-6.1-sol", {"reasoning_effort": "high"}),
+        # The deployment named by SKILL_EVAL_LLM_REASONING_MODEL, which only openai-compatible reads.
+        ("openai-compatible", "eval-prod", {"reasoning_effort": "high"}),
+        ("aimlapi", "eval-prod", {}),
+        ("openai-compatible", "eval-staging", {}),
+        ("openai-compatible", "Qwen/Qwen3.8-27B", {}),
+        ("openai-compatible", "gpt-4.1", {}),
+        ("openai-compatible", "o4-mini", {}),
+        ("openai-compatible", "ft:gpt-5-mini:org::id", {}),
+        ("openai-compatible", "qwen3-gpt-5-distill", {}),
+    ],
+)
 def test_codex_runs_pin_harbor_022_reasoning_effort_and_cli_version(
-    env_mode: str, agent_import_path: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    env_mode: str,
+    agent_import_path: str | None,
+    provider: str,
+    model: str | None,
+    effort: dict,
 ) -> None:
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", provider)
+    monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "eval-prod")
+    monkeypatch.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-5-mini")
     command = build_harbor_run_command(
         dataset_path="/tmp/dataset",
         agent="codex",
         job_name="effort",
         env_mode=env_mode,
         agent_import_path=agent_import_path,
+        model=model,
     )
 
     # Local mode runs the installed CLI, so only Harbor-installed runs pin a version.
-    expected = (
-        {"reasoning_effort": "high"} if env_mode == "local" else {"reasoning_effort": "high", "version": "0.161.0"}
-    )
-    assert _harbor_agent_kwargs(command) == expected
+    assert _harbor_agent_kwargs(command) == (effort if env_mode == "local" else {**effort, "version": "0.161.0"})
 
 
 def _harbor_agent_kwargs(command: list[str]) -> dict[str, object]:

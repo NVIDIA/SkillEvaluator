@@ -34,6 +34,7 @@ skillevaluator validate <skills-dir> --profile default --tiers 1 -c \
 
 Set `--min-score 80` for a stricter gate on every skill. If a downstream job
 reads saved JSON, use the [recursive quality gate](https://docs.nvidia.com/skills/skillevaluator/ci-integration#parse-the-json).
+Compare two saved JSON reports with `skillevaluator report-diff BASE NEW`; add `--fail-on-new` to fail when the newer report introduces findings. Severity is not part of a finding's identity, so a raised severity is listed under `changed` and does not fail `--fail-on-new`; gate on `changed` in the JSON to catch escalations.
 
 Add `junit` to `-r` when the CI system shows native test reports (GitLab
 `artifacts:reports:junit`, Jenkins, Azure Pipelines). `tier1` writes

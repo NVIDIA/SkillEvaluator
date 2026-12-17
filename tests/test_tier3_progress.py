@@ -4794,7 +4794,7 @@ def test_runner_rejects_source_change_after_private_snapshot_before_engine_launc
         task_emitter=emit_tasks,
         run_agent=run_agent,
     )
-    original_snapshot = runner.private_evaluator_skill_snapshot
+    original_snapshot = runner.checked_run_snapshot
     initial_target = publication_target_from_path(skill)
     assert initial_target is not None
 
@@ -4805,7 +4805,7 @@ def test_runner_rejects_source_change_after_private_snapshot_before_engine_launc
             (path / "evals" / "evals.json").write_text('{"changed": true}', encoding="utf-8")
             yield snapshot
 
-    monkeypatch.setattr(runner, "private_evaluator_skill_snapshot", mutate_after_copy)
+    monkeypatch.setattr(runner, "checked_run_snapshot", mutate_after_copy)
 
     result = runner.run_harbor_eval(skill, ["codex"], output_dir=tmp_path / "results")
 
@@ -5335,6 +5335,9 @@ def test_runner_emits_truthful_stages_plan_and_per_agent_state(
         return []
 
     monkeypatch.setattr(runner, "_run_agent_pair", _run_agent)
+    real_wait = runner.wait
+    # The loop wakes only after both agents ran and finished, in one wait: it must still report them in that order.
+    monkeypatch.setattr(runner, "wait", lambda pending, **_kwargs: real_wait(pending, timeout=30))
     monkeypatch.setattr(
         runner,
         "collect_harbor_results",
@@ -5403,9 +5406,6 @@ def test_runner_emits_truthful_stages_plan_and_per_agent_state(
         ("report", "complete"),
         ("run-finished", "complete"),
     ]
-    assert transitions.index(("environment-preflight", "complete")) > transitions.index(
-        ("environment-preflight", "running")
-    )
     assert operations == [
         "environment-preflight",
         "emit-with",

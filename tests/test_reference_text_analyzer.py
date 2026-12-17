@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -45,6 +46,17 @@ def test_top_words_keep_numbers_and_inner_punctuation() -> None:
         {"word": "3.14", "count": 1},
         {"word": "well-known", "count": 1},
     ]
+
+
+def test_top_words_strip_typographic_quotes_and_emphasis() -> None:
+    stats = _load_analyzer().analyze(
+        "yes \u201cYes\u201d \u2018yes\u2019 \u00abyes\u00bb \u2039yes\u203a **yes** *yes*. \u201eyes\u201c \u201ayes\u2018 "
+        "\u201c**yes**\u201d don\u2019t \u201cdon\u2019t\u201d"
+    )
+    code = _load_analyzer().analyze("*args **kwargs char* *.txt")
+
+    assert stats["top_words"] == [{"word": "yes", "count": 10}, {"word": "don\u2019t", "count": 2}]
+    assert [entry["word"] for entry in code["top_words"]] == ["*args", "**kwargs", "char*", "*.txt"]
 
 
 def test_starter_eval_text_statistics_are_unchanged() -> None:
@@ -127,6 +139,38 @@ def test_file_argument_reports_a_missing_file(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert result.stdout == ""
     assert result.stderr == f"Error: file not found: {path}\n"
+
+
+def test_file_argument_ignores_a_utf8_byte_order_mark(tmp_path: Path) -> None:
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"\xef\xbb\xbfhello hello world\n")
+
+    result = _run_analyzer("--file", str(path), "--json")
+
+    assert result.returncode == 0, result.stderr
+    stats = json.loads(result.stdout)
+    assert stats == _load_analyzer().analyze("hello hello world\n")
+    assert stats["character_count"] == 18
+    assert stats["top_words"][0] == {"word": "hello", "count": 2}
+
+
+def test_file_argument_preserves_an_interior_byte_order_mark(tmp_path: Path) -> None:
+    text = "hello \ufeffhello world"
+    path = tmp_path / "notes.txt"
+    path.write_text(text, encoding="utf-8")
+
+    result = _run_analyzer("--file", str(path), "--json")
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == _load_analyzer().analyze(text)
+
+
+def test_file_argument_rejects_an_empty_path() -> None:
+    result = _run_analyzer("--file", "")
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr.endswith("error: argument --file: expected a file path\n")
 
 
 def test_file_argument_rejects_a_directory(tmp_path: Path) -> None:

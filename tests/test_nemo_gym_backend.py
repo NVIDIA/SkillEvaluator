@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import importlib
+import io
 import json
 import os
 import re
@@ -16,6 +18,7 @@ import pytest
 from skillevaluator.evaluation.options import EvaluationOptions
 from skillevaluator.tier3.case_summary import ERROR, PASS, live_case_marks
 from skillevaluator.tier3.harbor.collector import collect_harbor_results
+from skillevaluator.tier3.harbor.progress import PlainProgressReporter
 from skillevaluator.tier3.nemo_gym.backend import (
     DEFAULT_EXECUTION_BACKEND,
     nemo_gym_bin,
@@ -96,7 +99,7 @@ def test_gym_command_keeps_api_key_out_of_argv(tmp_path: Path, monkeypatch: pyte
     assert "+default_host=172.17.0.1" in command
 
 
-@pytest.mark.parametrize("agent", ["claude-code", "codex", "opencode"])
+@pytest.mark.parametrize("agent", ["claude-code", "codex", "opencode", "hermes", "pi"])
 def test_gym_claude_command_configures_model_server_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: str
 ) -> None:
@@ -637,6 +640,11 @@ def _fake_gym_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str
     from skillevaluator.provider_config import ProviderConfig
     from skillevaluator.tier3.eval_core import llm_judge
 
+    # These modules bind the provider resolver by name. Import them before it is patched below,
+    # or a first import during the test keeps the fake provider for every later test.
+    for module in ("skillevaluator.tier3.commands", "skillevaluator.tier3.harbor.runner"):
+        importlib.import_module(module)
+    monkeypatch.delenv("SKILL_EVAL_NEMO_GYM_TASK_MCP", raising=False)
     # Keep report parsing/rendering real while replacing unrelated remote advice requests.
     monkeypatch.setattr(llm_judge, "call_public_llm", lambda *_args, **_kwargs: ("[]", None))
     monkeypatch.setattr(
@@ -1074,7 +1082,7 @@ def test_fake_gym_run_uses_config_agent_model_and_resources(
 
 @pytest.mark.parametrize(
     "harbor_config",
-    ["  resources:\n    storage_mb: 4096\n"],
+    ["  resources:\n    storage_mb: 4096\n", "  cases:\n    - case-001\n"],
 )
 def test_fake_gym_run_rejects_harbor_only_config_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, harbor_config: str
@@ -1402,6 +1410,11 @@ def test_config_errors_let_cli_overrides_win(tmp_path: Path) -> None:
             "harbor.trial_retries is not supported with --backend nemo-gym yet",
             id="trial-retries",
         ),
+        pytest.param(
+            "harbor:\n  cases: [case-001]\n",
+            "harbor.cases is not supported with --backend nemo-gym yet",
+            id="cases",
+        ),
         pytest.param("plugin:\n  load: wrapper\n", "plugin.load is not supported with --backend nemo-gym", id="load"),
         pytest.param(
             "plugin:\n  lift_mode: effectiveness\n",
@@ -1416,6 +1429,32 @@ def test_config_errors_reject_settings_gym_does_not_read(tmp_path: Path, setting
     (tmp_path / "evals").mkdir()
     (tmp_path / "evals" / "config.yml").write_text(f"schema_version: 1\n{setting}", encoding="utf-8")
     assert nemo_gym_config_errors(tmp_path) == [error]
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        pytest.param({}, ["harbor.cases is not supported with --backend nemo-gym yet"], id="config-only"),
+        pytest.param(
+            {"case_ids": ("case-002",)}, ["--case is not supported with --backend nemo-gym yet"], id="case-flag-wins"
+        ),
+        pytest.param(
+            {"rerun_failed": "latest"},
+            ["--rerun-failed is not supported with --backend nemo-gym yet"],
+            id="rerun-flag-wins",
+        ),
+        pytest.param({"max_cases": 1}, [], id="max-cases-flag-overrides"),
+    ],
+)
+def test_gym_preflight_reports_one_case_selection_error(tmp_path: Path, params: dict, expected: list[str]) -> None:
+    from skillevaluator.tier3.workflow import nemo_gym_preflight_errors
+
+    (tmp_path / "evals").mkdir()
+    (tmp_path / "evals" / "config.yml").write_text(
+        "schema_version: 1\nharbor:\n  cases: [case-001]\n", encoding="utf-8"
+    )
+    errors = nemo_gym_preflight_errors(tmp_path, {"agents": "codex", "env_mode": "docker", **params})
+    assert [error for error in errors if "case" in error or "rerun" in error] == expected
 
 
 def test_config_errors_accept_zero_trial_retries_and_an_empty_block(tmp_path: Path) -> None:
@@ -1460,6 +1499,52 @@ def test_version_probe_ignores_the_callers_directory_and_environment(
     assert calls[0]["args"][1] == "-P"
     assert calls[0]["cwd"] == python.parent
     assert "GITHUB_TOKEN" not in calls[0]["env"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires a POSIX worker shebang and home directory")
+def test_native_skill_probe_can_import_gym_from_the_workers_user_site(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from skillevaluator.tier3.nemo_gym.backend import _native_skill_error
+    from skillevaluator.tier3.nemo_gym.runner import gym_launch_environment
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    worker_dir = tmp_path / "bin"
+    worker_dir.mkdir()
+    python = worker_dir / "python"
+    python.symlink_to(sys._base_executable)
+    worker = worker_dir / "gym"
+    worker.write_text(f"#!{python}\n", encoding="utf-8")
+    (worker_dir / "nemo_gym.py").write_text("PARENT_DIR = None\n", encoding="utf-8")
+
+    user_site = Path(
+        subprocess.check_output(
+            [str(python), "-E", "-P", "-m", "site", "--user-site"],
+            env=gym_launch_environment({}),
+            text=True,
+        ).strip()
+    )
+    assert user_site.is_relative_to(home)
+    package = user_site / "nemo_gym"
+    helper = package / "agents" / "utils" / "task_skills.py"
+    helper.parent.mkdir(parents=True)
+    helper.touch()
+    (package / "__init__.py").write_text(
+        "from pathlib import Path\nPARENT_DIR = Path(__file__).parent.parent\n", encoding="utf-8"
+    )
+    for agent in ("hermes", "pi"):
+        app = user_site / "responses_api_agents" / f"{agent}_agent" / "app.py"
+        app.parent.mkdir(parents=True)
+        app.write_text(
+            f"class {agent.title()}Agent:\n    def supports_task_skills(self):\n        return True\n",
+            encoding="utf-8",
+        )
+
+    assert _native_skill_error(str(worker), ["hermes", "pi"]) is None
 
 
 def test_stage_for_gym_adds_job_level_judge_env(tmp_path: Path) -> None:
@@ -1952,6 +2037,22 @@ def test_tier3_doctor_accepts_backend_option() -> None:
     assert result.exit_code == 0 and "--backend" in result.output
 
 
+def test_tier3_doctor_aimlapi_requires_an_explicit_nemo_gym_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from skillevaluator.tier3 import commands
+
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "aimlapi")
+    monkeypatch.setenv("AIMLAPI_API_KEY", "aimlapi-test-key")
+    monkeypatch.setattr(commands, "_nemo_gym_doctor_rows", lambda *_args, **_kwargs: [])
+
+    rows = commands.readiness_rows(agents=None, env_mode="docker", backend="nemo-gym")
+
+    assert (
+        "Harbor agents",
+        "fail",
+        "No automatic NeMo Gym agent is configured for provider 'aimlapi'. Select one with --agents.",
+    ) in rows
+
+
 def test_fake_gym_run_stages_native_harbor_tasks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from skillevaluator.tier3.nemo_gym import runner as gym_runner
 
@@ -2106,6 +2207,350 @@ def test_rollout_row_failures_are_redacted(tmp_path: Path, monkeypatch: pytest.M
     assert all(secret not in path.read_text() for path in run_dir.rglob("*.json"))
 
 
+def test_gym_run_masks_the_harbor_value_set_in_the_judge_text_of_every_arm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skillevaluator.tier3.nemo_gym import runner
+
+    config = (
+        "schema_version: 1\nharbor:\n  runtime_env:\n"
+        '    SERVICE_API_TOKEN: ${SERVICE_API_TOKEN}\n    SERVICE_KEY: "Bearer ${SERVICE_KEY}"\n'
+        "    PLAIN_SETTING: ${PLAIN_SETTING}\n    TARGET_CASE: ${TARGET_CASE}\n    ALIAS_SETTING: ${CORP_VALUE}\n"
+    )
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch, config=config)
+    # No value has a known key shape, so only its exact text identifies it. The shell also holds a credential
+    # (GITHUB_TOKEN="host-only-token", set by the fixture) that nothing passes to Gym or to the agent.
+    masked = {
+        "token": "svc-live-aaaabbbbcccc-1111",  # approved by name, passed as a runtime_env entry
+        "bare key": "svc-key-aaaabbbb-7777",  # approved by name; the entry wraps it as "Bearer <value>"
+        "shell key": "shell-key-aaaabbbb-6666",  # approved by name, exported, and in no runtime_env entry
+        "policy": "gw-policy-aaaabbbb-5555",
+        "judge": "judge-key",  # the judge's key, which the fixture sets
+        "uv index": "uv-pass-aaaabbbb-1212",  # a credential-named host variable that Gym receives
+        "proxy password": "proxy-pass-1111",  # the userinfo of a URL with credentials that Gym receives
+        "first launch": "tok-arm1-aaaabbbbcccc",  # the provider token of the first launch only
+        "second launch": "tok-arm2-aaaabbbbcccc",  # and of the second launch only
+        "alias": "corp-alias-aaaabbbb-4242",  # approved by name, and the value of another variable
+    }
+    plain, shell_only = "plain-setting-aaaa", "host-only-token"
+    approved = "SERVICE_API_TOKEN,SERVICE_KEY,SHELL_APPROVED_KEY,ALIAS_SETTING"  # names, which the verifier may print
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", approved)
+    monkeypatch.setenv("SERVICE_API_TOKEN", masked["token"])
+    monkeypatch.setenv("SERVICE_KEY", masked["bare key"])
+    monkeypatch.setenv("SHELL_APPROVED_KEY", masked["shell key"])
+    monkeypatch.setenv("CORP_VALUE", masked["alias"])  # the entry ALIAS_SETTING takes it; the shell has no such name
+    monkeypatch.setenv(MODEL_API_KEY_ENV, masked["policy"])
+    monkeypatch.setenv("UV_INDEX_PRIVATE_PASSWORD", masked["uv index"])
+    monkeypatch.setenv("HTTPS_PROXY", f"http://proxyproxy:{masked['proxy password']}@pp.test:80")
+    monkeypatch.setenv("PLAIN_SETTING", plain)
+    monkeypatch.setenv("TARGET_CASE", "calc-001")  # an ordinary setting that equals the id of the case
+    launches = iter([masked["first launch"], masked["second launch"]])
+
+    def refresh(credentials, *, policy_uses_provider_key, timeout_s):
+        return {**credentials, "OPENAI_API_KEY": next(launches)}, timeout_s  # a token minted for each launch
+
+    monkeypatch.setattr(runner, "_refresh_adc_credentials", refresh)
+    quoted = ", ".join([*masked.values(), plain, shell_only])
+    debug_line = f"{approved} approved; debug: SERVICE_API_TOKEN=svc-live-aaabbbcccdddeee"
+    reason_text = f"{debug_line}; printed {quoted}"
+    real_run_gym = runner._run_gym
+    kept: dict[Path, str] = {}  # what Gym writes in its own folder, which the run leaves as it was written
+
+    def replay(command, *, cwd, **kwargs):
+        # Gym prints the debug line, which the runner writes to gym.log through its own redactor.
+        real_run_gym([sys.executable, "-c", f"print({debug_line!r})"], cwd=cwd, **kwargs)
+        # A verifier that quotes every value in its judge text, as the fake Gym in this file writes rollouts.
+        output = Path(command[command.index("--output") + 1])
+        trajectory = {
+            "schema_version": "ATIF-v1.7",
+            "session_id": "s",
+            "agent": {"name": "a", "version": "1"},
+            "steps": [{"step_id": 1, "source": "agent", "message": debug_line}],
+        }
+        rows = []
+        for task in sorted(path for path in Path(command[3]).iterdir() if (path / "task.toml").is_file()):
+            logs = cwd / "verifier" / task.name
+            logs.mkdir(parents=True)
+            reward = {"overall": 0.5, "details": {"goal_accuracy": {"score": 0.5, "reason": reason_text}}}
+            for name, content in (
+                ("reward.json", reward),
+                ("skill_evaluator_reward.json", reward),
+                ("trajectory.json", trajectory),
+            ):
+                kept[logs / name] = json.dumps(content)
+                (logs / name).write_text(kept[logs / name], encoding="utf-8")
+            rows.append(
+                {
+                    "_ng_task_id": {"taskset": Path(command[3]).name, "task_id": task.name},
+                    "verifier_return_code": 0,
+                    "verifier_logs_dir": str(logs),
+                    "episode_id": {"rollout_id": "r0", "attempt": 0},
+                }
+            )
+        kept[output] = "".join(json.dumps(row) + "\n" for row in rows)
+        output.write_text(kept[output], encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "_run_gym", replay)
+    result = _run_fake_gym(skill, tmp_path, max_cases=1, n_attempts=1)
+    assert "error" not in result, result
+    run_dir = Path(result["run_dir"])
+
+    shown = f"{approved} approved; debug: SERVICE_API_TOKEN=<redacted>"
+    for arm in ("with-skill", "without-skill"):
+        (trial,) = (run_dir / "codex" / arm / "trials").iterdir()
+        reward = json.loads((trial / "reward.json").read_text(encoding="utf-8"))
+        reason = reward["details"]["goal_accuracy"]["reason"]
+        # The approved names stay readable, in the judge text and where the runner masks the text it writes
+        # (gym.log and the trajectory), and the trajectory keeps the key-shape mask of NAME=value.
+        gym_log = (run_dir / "_nemo-gym" / f"codex-{arm.partition('-')[0]}" / "gym.log").read_text(encoding="utf-8")
+        trajectory = json.loads((trial / "trajectory.json").read_text(encoding="utf-8"))
+        assert gym_log.startswith(f"{approved} approved; debug: SERVICE_API_TOKEN="), (arm, gym_log)
+        assert trajectory["steps"][0]["message"] == shown, (arm, trajectory)
+        # Every passed value is masked, whichever launch held it (a last-arm-only or first-arm-only set
+        # leaves the other launch's token).
+        assert reason.startswith(f"{shown}; printed ") and reason.count("<redact") == len(masked) + 1, (arm, reason)
+        # An ordinary setting and the credential that nothing passed stay as written, and so do the identifiers.
+        assert reason.endswith(f", {plain}, {shell_only}"), (arm, reason)
+        assert (reward["entry_id"], reward["trial_id"]) == ("calc-001", "calc-001__gym001")
+    # Every file the run publishes outside Gym's own folder, and the returned result, hold none of the values.
+    suffixes = {".json", ".txt", ".log", ".html", ".md"}
+    published = [
+        path
+        for path in run_dir.rglob("*")
+        if path.is_file() and path.suffix in suffixes and "_nemo-gym" not in path.relative_to(run_dir).parts
+    ]
+    published_texts = {str(path.relative_to(run_dir)): path.read_text(encoding="utf-8") for path in published}
+    published_texts["returned result"] = json.dumps(result, default=str)
+    assert any(name.endswith("report.html") for name in published_texts)
+    leaked = [name for name, text in published_texts.items() if any(value in text for value in masked.values())]
+    assert leaked == []
+    # Gym's own folder keeps the rollouts and the verifier files as Gym wrote them, in both arms.
+    assert len(kept) == 8
+    assert all(path.read_text(encoding="utf-8") == text for path, text in kept.items())
+
+
+def _replay_gym_failures(monkeypatch: pytest.MonkeyPatch, text_of) -> dict[Path, str]:
+    """Run Gym as a process that prints a failure text and returns no rollout; return the files Gym wrote.
+
+    ``text_of`` gets the environment of each launch. The text is what Gym prints, which the runner writes to
+    gym.log through its own redactor, and the failure that Gym records for each staged task beside the rollouts.
+    """
+    from skillevaluator.tier3.nemo_gym import runner
+
+    real_run_gym = runner._run_gym
+    kept: dict[Path, str] = {}  # what Gym writes in its own folder, which the run leaves as it was written
+
+    def replay(command, *, cwd, **kwargs):
+        text = text_of(kwargs["env"])
+        real_run_gym([sys.executable, "-c", f"print({text!r})"], cwd=cwd, **kwargs)
+        output = Path(command[command.index("--output") + 1])
+        tasks = sorted(path.name for path in Path(command[3]).iterdir() if (path / "task.toml").is_file())
+        kept[output] = ""
+        kept[output.with_name("rollouts_failures.jsonl")] = "".join(
+            json.dumps({"_ng_task_id": {"taskset": Path(command[3]).name, "task_id": task}, "error": text}) + "\n"
+            for task in tasks
+        )
+        for path in (output, output.with_name("rollouts_failures.jsonl")):
+            path.write_text(kept[path], encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "_run_gym", replay)
+    return kept
+
+
+def _published_gym_texts(run_dir: Path, result: dict) -> dict[str, str]:
+    """Every text a Gym run publishes, gym.log included but not Gym's other files, and the returned result.
+
+    A JSON file also gives its decoded strings and a report gives its unescaped text, so a value is found
+    whatever escapes the file puts around it.
+    """
+    import html
+
+    def strings(node) -> list[str]:
+        if isinstance(node, str):
+            return [node]
+        items = [*node, *node.values()] if isinstance(node, dict) else node if isinstance(node, list) else []
+        return [text for item in items for text in strings(item)]
+
+    texts: dict[str, str] = {}
+    for path in run_dir.rglob("*"):
+        parts = path.relative_to(run_dir).parts
+        if not path.is_file() or path.suffix not in {".json", ".txt", ".log", ".html", ".md"}:
+            continue
+        if "_nemo-gym" in parts and path.name != "gym.log":
+            continue
+        text = path.read_text(encoding="utf-8")
+        if path.suffix == ".json":
+            text += "\n" + "\n".join(strings(json.loads(text)))
+        texts["/".join(parts)] = html.unescape(text) if path.suffix == ".html" else text
+    texts["returned result"] = json.dumps(result, default=str) + "\n" + "\n".join(strings(result))
+    return texts
+
+
+def test_gym_run_masks_approved_values_in_the_failure_text_of_a_failed_rollout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skillevaluator.tier3.nemo_gym import runner
+
+    config = 'schema_version: 1\nharbor:\n  runtime_env:\n    SERVICE_KEY: "Bearer ${SERVICE_KEY}"\n'
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch, config=config)
+    wrapped, shell_only = "svc-key-aaaabbbb-7777", "shell-key-aaaabbbb-6666"
+    launch_tokens = ["tok-arm1-aaaabbbbcccc", "tok-arm2-aaaabbbbcccc"]  # the provider token of each launch
+    values = [wrapped, shell_only, *launch_tokens]
+    tokens = iter(launch_tokens)
+    approved = "SERVICE_KEY,SHELL_APPROVED_KEY,SERVICE_MODE"  # names, which stay readable
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", approved)
+    # The entry wraps SERVICE_KEY as "Bearer <value>", so its bare value is no entry; SHELL_APPROVED_KEY is in none.
+    monkeypatch.setenv("SERVICE_KEY", wrapped)
+    monkeypatch.setenv("SHELL_APPROVED_KEY", shell_only)
+    monkeypatch.setenv("SERVICE_MODE", "on")  # approved too, but a flag: too short to mask in text
+
+    def refresh(credentials, *, policy_uses_provider_key, timeout_s):
+        return {**credentials, "OPENAI_API_KEY": next(tokens)}, timeout_s  # a token minted for each launch
+
+    monkeypatch.setattr(runner, "_refresh_adc_credentials", refresh)
+    failure = f"{approved} approved; request failed with {wrapped} and {shell_only}; mode on"
+    launched: list[str] = []  # the token of each launch, in order
+
+    def failure_text(env) -> str:
+        # The failure quotes the token of this launch and of each earlier one.
+        launched.append(env["OPENAI_API_KEY"])
+        return failure + "".join(f"; launch token {token}" for token in launched)
+
+    kept = _replay_gym_failures(monkeypatch, failure_text)
+    result = _run_fake_gym(skill, tmp_path, max_cases=1, n_attempts=1)
+    run_dir = Path(result["run_dir"])
+
+    # Every file the run publishes, gym.log included, and the returned result hold none of the values.
+    published_texts = _published_gym_texts(run_dir, result)
+    names = {Path(name).name for name in published_texts}
+    assert {"result.json", "report.html", "failure.json", "summary.json", "gym.log"} <= names
+    leaked = [name for name, text in published_texts.items() if any(value in text for value in values)]
+    assert leaked == []
+    # The approved names stay readable where the failure is shown: in gym.log and in the result's execution errors.
+    shown = f"{approved} approved; request failed with "
+    gym_logs = sorted(run_dir.glob("_nemo-gym/*/gym.log"))
+    assert len(gym_logs) == 2
+    for log, markers in zip(gym_logs, (3, 4), strict=True):  # the values, and one token per launch so far
+        first_line = log.read_text(encoding="utf-8").splitlines()[0]
+        assert first_line.startswith(shown) and first_line.count("<redact") == markers, first_line
+        assert "; mode on; launch token " in first_line, first_line
+    assert result["execution_status"] == "failed"
+    launch_errors = [error for error in result["execution_errors"] if error.startswith("codex ")]
+    assert launch_errors == [
+        f"codex {arm}-skill: NeMo Gym returned 0/1 rollouts for case calc-001: {shown}<redacted> and <redacted>; mode on"
+        + "; launch token <redacted>" * count
+        for arm, count in (("with", 1), ("without", 2))
+    ]
+    # Gym's own folder keeps the failures as Gym wrote them.
+    assert len(kept) == 4 and all(path.read_text(encoding="utf-8") == text for path, text in kept.items())
+
+
+def _json_forms(value: str) -> list[str]:
+    """Return ``value`` and the two forms JSON writes it in, with and without ``\\u`` escapes."""
+    return [value, json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]]
+
+
+@pytest.mark.parametrize(
+    "approved_value",
+    ['q"uo\\te-ü-aaaabbbb-1111', "-----BEGIN KEY-----\naaaabbbb11112222\n-----END KEY-----"],
+    ids=["quote, backslash and non-ASCII", "multi-line key"],
+)
+def test_gym_run_masks_json_forms_and_short_values_in_the_failure_text_of_a_failed_rollout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, approved_value: str
+) -> None:
+    config = "schema_version: 1\nharbor:\n  runtime_env:\n    ORDINARY_NOTE: ${ORDINARY_NOTE}\n"
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch, config=config)
+    short_approved, short_ordinary = "pq-r5", "note5"  # five characters: below the eight that the collector needs
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SHELL_APPROVED_KEY,SHORT_APPROVED_KEY")
+    monkeypatch.setenv("SHELL_APPROVED_KEY", approved_value)
+    monkeypatch.setenv("SHORT_APPROVED_KEY", short_approved)
+    monkeypatch.setenv("ORDINARY_NOTE", short_ordinary)
+    # The text quotes the value as it is, and in the two forms JSON writes it in (with and without \u escapes).
+    forms = _json_forms(approved_value)
+    failure = f"raw={forms[0]} ascii={forms[1]} utf8={forms[2]}; approved {short_approved}; note {short_ordinary}; on"
+    _replay_gym_failures(monkeypatch, lambda _env: failure)
+    result = _run_fake_gym(skill, tmp_path, max_cases=1, n_attempts=1)
+    run_dir = Path(result["run_dir"])
+
+    published_texts = _published_gym_texts(run_dir, result)
+    assert {"result.json", "report.html", "failure.json", "summary.json", "gym.log"} <= {
+        Path(name).name for name in published_texts
+    }
+    leaked = [
+        name
+        for name, text in published_texts.items()
+        if any(value in text for value in (*forms, short_approved, short_ordinary))
+    ]
+    assert leaked == []
+    # What the failure says besides the values stays readable, in the execution errors and in gym.log.
+    assert [error for error in result["execution_errors"] if error.startswith("codex ")] == [
+        f"codex {arm}-skill: NeMo Gym returned 0/1 rollouts for case calc-001: "
+        "raw=<redacted> ascii=<redacted> utf8=<redacted>; approved <redacted>; note <redacted>; on"
+        for arm in ("with", "without")
+    ]
+    for log in run_dir.glob("_nemo-gym/*/gym.log"):
+        assert log.read_text(encoding="utf-8").rstrip().endswith("; on"), log
+
+
+@pytest.mark.parametrize("stage", ["credential refresh", "launch", "cleanup"])
+def test_gym_run_masks_launch_credentials_and_their_json_forms_in_the_text_of_a_failed_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    from skillevaluator.tier3.nemo_gym import runner
+
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch)
+    # What a launch holds beside the judge's key: the policy key, host variables that Gym takes in Docker mode and
+    # the provider token minted for the launch. The values hold a quote, a backslash and a non-ASCII character,
+    # or JSON text, so that the forms JSON writes them in differ from the values.
+    policy, token = 'q"uo\\te-ü-aaaabbbb-1111', 'tok"en\\ü-aaaabbbbcccc'
+    docker_auth = '{"a":{"b":{"auth":"aaaabbbb"}}}'
+    proxy_user, proxy_password = "proxyuser", "proxy-pass-1111"
+    short_user, short_password = "zqj", "kx7"  # under four characters: masked as whole words, as a URL's userinfo is
+    monkeypatch.setenv(MODEL_API_KEY_ENV, policy)
+    monkeypatch.setenv("DOCKER_AUTH_CONFIG", docker_auth)
+    monkeypatch.setenv("HTTPS_PROXY", f"http://{proxy_user}:{proxy_password}@pp.test:80")
+    monkeypatch.setenv("HTTP_PROXY", f"http://{short_user}:{short_password}@pp.test:80")
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SERVICE_KEY")  # a name, which stays readable
+    values = [policy, docker_auth, proxy_user, proxy_password, f"{proxy_user}:{proxy_password}"]
+    if stage != "credential refresh":
+        values.append(token)  # the token exists only once the refresh has succeeded
+    forms = list(dict.fromkeys(form for value in values for form in _json_forms(value)))
+    quoted = [*forms, short_user, short_password, f"{short_user}:{short_password}"]
+    failure = f"SERVICE_KEY approved; failed with {', '.join(quoted)}; mode on; {short_user}x"
+    masked = f"SERVICE_KEY approved; failed with {', '.join(['<redacted>'] * len(quoted))}; mode on; {short_user}x"
+
+    def refresh(credentials, *, policy_uses_provider_key, timeout_s):
+        if stage == "credential refresh":
+            raise RuntimeError(failure)
+        return {**credentials, "OPENAI_API_KEY": token}, timeout_s
+
+    def launch(command, **_kwargs):
+        raise (runner.GymLaunchError if stage == "launch" else runner.GymCleanupError)(failure)
+
+    monkeypatch.setattr(runner, "_refresh_adc_credentials", refresh)
+    monkeypatch.setattr(runner, "_run_gym", launch)
+    console = io.StringIO()
+    reporter = PlainProgressReporter(stream=console, refresh_interval=3600)
+    result = _run_fake_gym(skill, tmp_path, max_cases=1, n_attempts=1, progress_reporter=reporter)
+    reporter.close()
+
+    published_texts = {**_published_gym_texts(Path(result["run_dir"]), result), "console": console.getvalue()}
+    assert {"result.json", "report.html", "summary.json"} <= {Path(name).name for name in published_texts}
+    leaked = [name for name, text in published_texts.items() if any(form in text for form in forms)]
+    assert leaked == []
+    # The text keeps its words, and so do the names. The warning of a run that could not be stopped holds it too.
+    errors = [error.partition(": ")[2] for error in result["execution_errors"] if error.startswith("codex ")]
+    prefix = {
+        "credential refresh": "Vertex AI ADC credentials could not be refreshed: ",
+        "launch": "gym eval run could not start: ",
+        "cleanup": "",
+    }[stage]
+    assert [error for error in errors if masked in error] == [prefix + masked] * (1 if stage == "cleanup" else 2)
+    assert (masked in result.get("warnings", [])) == (stage == "cleanup")
+
+
 @pytest.mark.parametrize("multiline", [False, True])
 def test_published_turn_diagnostics_mask_configured_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, multiline: bool
@@ -2159,9 +2604,12 @@ def test_published_turn_diagnostics_mask_configured_credentials(
     assert stdout.splitlines()[::2] == ["start", "end"]
 
 
-def test_malformed_mcp_servers_toml_is_handled_as_on_harbor(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    from skillevaluator.tier3.nemo_gym.backend import MCP_SERVERS_ERROR, nemo_gym_config_errors
+def test_malformed_mcp_servers_toml_is_handled_as_on_harbor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from skillevaluator.tier3.nemo_gym.backend import MCP_SERVERS_ERROR, TASK_MCP_ENV, nemo_gym_config_errors
 
+    monkeypatch.delenv(TASK_MCP_ENV, raising=False)
     skill = tmp_path / "calc"
     (skill / "evals" / "environment").mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: calc\ndescription: Adds numbers.\n---\n# Calc\n")
@@ -2487,6 +2935,72 @@ def test_second_interrupt_during_stop_still_kills_the_gym_group(tmp_path: Path) 
         time.sleep(0.1)
     else:
         pytest.fail("Gym leader survived a second interrupt")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX SIGINT handling")
+def test_two_real_sigints_still_kill_the_gym_group_without_waiting(tmp_path: Path) -> None:
+    """Two real Ctrl-C (SIGINT) signals skip the Gym shutdown grace and force-kill the group."""
+    import signal
+    import subprocess
+    import sys
+    import time
+    from contextlib import suppress
+
+    pid_file = tmp_path / "leader.pid"
+    child_script = (
+        "import os, pathlib, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"tmp = pathlib.Path({str(pid_file) + '.tmp'!r})\n"
+        "tmp.write_text(str(os.getpid()), encoding='utf-8')\n"
+        f"tmp.replace({str(pid_file)!r})\n"
+        "time.sleep(60)\n"
+    )
+    parent_script = (
+        "import os, pathlib, sys\n"
+        "from skillevaluator.tier3.nemo_gym import runner as gym_runner\n"
+        "gym_runner._GYM_SHUTDOWN_GRACE_SECONDS = 15.0\n"
+        f"log_path = pathlib.Path({str(tmp_path / 'gym.log')!r})\n"
+        "try:\n"
+        "    with log_path.open('w') as log:\n"
+        f"        gym_runner._run_gym([sys.executable, '-c', {child_script!r}], cwd=pathlib.Path({str(tmp_path)!r}), env=dict(os.environ), log=log, timeout_s=60)\n"
+        "except KeyboardInterrupt:\n"
+        "    sys.exit(42)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    parent = subprocess.Popen([sys.executable, "-c", parent_script], env=env)
+    try:
+        deadline = time.monotonic() + 10.0
+        while not pid_file.exists() and time.monotonic() < deadline:
+            assert parent.poll() is None, f"parent exited early with {parent.returncode}"
+            time.sleep(0.02)
+        assert pid_file.exists(), "Gym leader did not start"
+        leader = int(pid_file.read_text(encoding="utf-8").strip())
+
+        started = time.monotonic()
+        os.kill(parent.pid, signal.SIGINT)
+        time.sleep(0.5)
+        os.kill(parent.pid, signal.SIGINT)
+        parent.wait(timeout=8)
+        elapsed = time.monotonic() - started
+        assert parent.returncode == 42
+        assert elapsed < 10.0, f"Second SIGINT waited through grace period ({elapsed:.2f}s)"
+
+        for _ in range(50):
+            try:
+                os.kill(leader, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail("Gym leader survived two real SIGINTs")
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            with suppress(subprocess.TimeoutExpired):
+                parent.wait(timeout=2)
+        if pid_file.exists():
+            with suppress(ValueError, ProcessLookupError):
+                os.kill(int(pid_file.read_text(encoding="utf-8").strip()), signal.SIGKILL)
 
 
 def test_eperm_race_while_stopping_is_treated_as_exited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2996,6 +3510,8 @@ def test_gym_cli_probe_ignores_wrapped_option_prose_starting_with_tasks(tmp_path
         ("max_attempts_total", 1, "--max-attempts-total"),
         ("max_cost_usd", 1.0, "--max-cost-usd"),
         ("price_file", Path("prices.json"), "--price-file"),
+        ("case_ids", ["case-001"], "--case"),
+        ("rerun_failed", "latest", "--rerun-failed"),
     ],
 )
 def test_nemo_gym_rejects_unsupported_run_options(
@@ -3177,3 +3693,14 @@ def test_autopilot_skips_harbor_agent_preflight_for_nemo_gym(tmp_path: Path, mon
     assert len(seen) == 1
     assert seen[0]["backend"] == "nemo-gym"
     assert seen[0]["agents"] == "claude-code"
+
+
+@pytest.mark.parametrize(("max_cases", "rejected"), [(None, True), (1, False)])
+def test_gym_run_lets_max_cases_override_harbor_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, max_cases: int | None, rejected: bool
+) -> None:
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch, config="schema_version: 1\nharbor:\n  cases: [calc-001]\n")
+
+    result = _run_fake_gym(skill, tmp_path, max_cases=max_cases)
+
+    assert ("harbor.cases is not supported with --backend nemo-gym yet" in json.dumps(result)) is rejected

@@ -33,7 +33,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
-from queue import Empty, SimpleQueue
+from queue import SimpleQueue
 from types import MappingProxyType
 from typing import Any, NoReturn
 from urllib.parse import urlparse
@@ -43,6 +43,8 @@ from skillevaluator import __version__
 from skillevaluator.evaluation.tier3_report import render_agent_eval_html_report
 from skillevaluator.provider_config import (
     ADC_DISCOVERY_ENV_VARS,
+    AIMLAPI_BASE_URL,
+    CHAT_DEFAULT_AIMLAPI,
     CHAT_DEFAULT_ANTHROPIC,
     CHAT_DEFAULT_NVIDIA,
     CHAT_DEFAULT_OPENAI,
@@ -57,6 +59,7 @@ from skillevaluator.provider_config import (
     _is_vertex_openapi_endpoint,
     _normalize_anthropic_base_url,
     _normalize_expiry_epoch,
+    codex_reasoning_effort,
     compute_adc_job_timeout,
     effective_reasoning_effort,
     get_adc_token_expiry,
@@ -88,6 +91,7 @@ from skillevaluator.tier3.evals_config import (
     encode_environment_kwarg,
     load_evals_config,
     validate_environment_kwargs,
+    workspace_include_path,
 )
 from skillevaluator.tier3.harbor import (
     CONTAINER_AGENT_IMPORT_PATHS,
@@ -104,6 +108,7 @@ from skillevaluator.tier3.harbor.adapter import (
     _VERIFIER_JUDGE_CONTROL_ENV_VARS,
     _VERIFIER_JUDGE_MODEL_ENV_VARS,
     _VERIFIER_RETRY_ENV_VARS,
+    McpSecurityPolicy,
     _native_entry_id,
     _native_verifier_build_contexts,
     _prevalidate_baseline_skill_candidates,
@@ -111,7 +116,6 @@ from skillevaluator.tier3.harbor.adapter import (
     build_eval_base_image,
     find_evals_file,
     generate_harbor_tasks,
-    private_evaluator_skill_snapshot,
     stage_native_harbor_tasks,
     validate_output_provenance_key_location,
     validate_results_root_location,
@@ -119,10 +123,14 @@ from skillevaluator.tier3.harbor.adapter import (
 from skillevaluator.tier3.harbor.artifact_retention import HarborArtifactLifecycle, RetentionOutcome
 from skillevaluator.tier3.harbor.collector import (
     TRUNCATED_AGGREGATE_ATTEMPT_PREFIX,
+    _exact_artifact_values,
+    _mask_exact_values,
     _score_definition_for_policy,
+    _with_json_forms,
     collect_harbor_results,
     harbor_job_passed,
     harbor_timeout_job_recovered,
+    preserve_interrupted_codex_progress,
     validate_harbor_job_result,
 )
 from skillevaluator.tier3.harbor.credential_policy import (
@@ -189,6 +197,7 @@ from skillevaluator.tier3.output_provenance import (
 )
 from skillevaluator.tier3.results_location import publish_latest_results
 from skillevaluator.tier3.version_comparison import compare_versions, select_prior_version
+from skillevaluator.tier3.workflow import checked_run_snapshot
 from skillevaluator.tier3_environments import (
     DEFAULT_ENV_MODE,
     ENV_MODE_LOCAL,
@@ -210,6 +219,10 @@ from skillevaluator.tier3_environments import (
 from skillevaluator.utils.path_security import matches_filesystem_name
 from skillevaluator.utils.redaction import is_sensitive_key, redact_sensitive_text
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
+from skillevaluator.utils.tool_runner import (
+    _verified_windows_taskkill_path as _resolve_verified_windows_taskkill_path,
+)
+from skillevaluator.utils.tool_runner import _windows_system_directory
 
 logger = logging.getLogger(__name__)
 _MAX_REPO_CONTEXT_METADATA_BYTES = 16 * 1024 * 1024
@@ -369,6 +382,13 @@ _FINAL_RESULT_CONTRACT_ERROR = (
 _MISSING_EVALS_DATASET_ERROR = (
     "No evals/evals.json found. Add task guidance in evals/EVAL.md or pass --prompt to "
     "create-eval-dataset; add --grounding skill for an explicit skill-only starter, or author a dataset."
+)
+AIMLAPI_HARBOR_AGENT_ERROR = (
+    "aimlapi does not support live agents. For Tier 3 use "
+    "SKILL_EVAL_LLM_PROVIDER=openai-compatible with SKILL_EVAL_LLM_BASE_URL set to "
+    f"{AIMLAPI_BASE_URL}, SKILL_EVAL_LLM_API_KEY set to your AI/ML API key, and "
+    f"SKILL_EVAL_LLM_MODEL={CHAT_DEFAULT_AIMLAPI}. Pass --agents codex "
+    f"--agent-model codex={CHAT_DEFAULT_AIMLAPI}."
 )
 
 
@@ -1445,12 +1465,9 @@ _CODEX_VERSION = PINNED_RUNTIME_VERSIONS["codex"]
 _CLAUDE_CODE_VERSION = PINNED_RUNTIME_VERSIONS["claude-code"]
 OPENCODE_VERSION = PINNED_RUNTIME_VERSIONS["opencode"]
 PI_VERSION = PINNED_RUNTIME_VERSIONS["pi"]
-# Harbor 0.22's Codex agent ran with ``model_reasoning_effort=high``; later
-# releases defer to Codex's own default. Pin the effort SkillEvaluator was
-# validated with so scores and cost stay comparable across Harbor upgrades.
 _HARBOR_AGENT_KWARGS: Mapping[str, Mapping[str, str]] = MappingProxyType(
     {
-        "codex": MappingProxyType({"reasoning_effort": "high", "version": _CODEX_VERSION}),
+        "codex": MappingProxyType({"version": _CODEX_VERSION}),
         "claude-code": MappingProxyType({"version": _CLAUDE_CODE_VERSION}),
         "opencode": MappingProxyType({"version": OPENCODE_VERSION}),
         "hermes": MappingProxyType({"version": HERMES_VERSION}),
@@ -1886,6 +1903,8 @@ def _harbor_agent_kwargs(agent: str, model: str | None, env_mode: str) -> dict[s
         kwargs.pop("version", None)
     if agent == "claude-code" and model and is_claude_5_5_or_later(model):
         kwargs["reasoning_effort"] = _CLAUDE_CODE_REASONING_EFFORT
+    if agent == "codex" and (effort := codex_reasoning_effort(model)):
+        kwargs["reasoning_effort"] = effort
     return kwargs
 
 
@@ -2120,6 +2139,13 @@ def _provider_environment(config: ProviderConfig) -> dict[str, str]:
     else:
         environment["OPENAI_API_KEY"] = api_key
         environment["OPENAI_BASE_URL"] = config.base_url or ""
+        if config.provider == "aimlapi":
+            # The judge reads SKILL_EVAL_LLM_BASE_URL before OPENAI_BASE_URL and
+            # SKILL_EVAL_LLM_API_KEY before OPENAI_API_KEY. Pin both, so a leftover
+            # host value never receives this key and a leftover key never reaches
+            # this endpoint.
+            environment["SKILL_EVAL_LLM_BASE_URL"] = config.base_url or ""
+            environment["SKILL_EVAL_LLM_API_KEY"] = api_key
     return {name: value for name, value in environment.items() if value}
 
 
@@ -2934,9 +2960,29 @@ def _is_operator_owned_runtime_name(name: str, *, env_mode: str = DEFAULT_ENV_MO
         return True
     if not is_sensitive_key(name):
         return False
-    from skillevaluator.tier3.harbor.adapter import McpSecurityPolicy
-
     return name.strip() not in McpSecurityPolicy.from_environ().allowed_secrets
+
+
+# The references a template names. A literal fallback may be empty.
+# Match expandvars' ASCII word boundary for a legacy unbraced reference.
+_RUNTIME_REFERENCE = re.compile(
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^${}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)\b|%([A-Za-z_][A-Za-z0-9_]*)%",
+    re.ASCII,
+)
+
+
+def _expand_runtime_template(template: str) -> str:
+    """Replace each ``${NAME:-default}`` once and expand the text around it as ``os.path.expandvars`` does.
+
+    What a default form gives is not expanded again. The rest keeps the platform's rules, which on Windows
+    cover a name with punctuation such as ``%ProgramFiles(x86)%``, a quoted span and a doubled percent sign.
+    """
+    parts, end = [], 0
+    for match in _RUNTIME_REFERENCE.finditer(template):
+        if match[2] is not None:
+            parts += [os.path.expandvars(template[end : match.start()]), os.environ.get(match[1]) or match[2]]
+            end = match.end()
+    return "".join(parts) + os.path.expandvars(template[end:])
 
 
 def _resolve_runtime_env(
@@ -2946,34 +2992,31 @@ def _resolve_runtime_env(
 ) -> tuple[dict[str, str], list[str]]:
     resolved: dict[str, str] = {}
     errors: list[str] = []
-    for name, template in (templates or {}).items():
+    for name, raw in (templates or {}).items():
+        template = str(raw)
         if _is_operator_owned_runtime_name(name, env_mode=env_mode):
             errors.append(f"harbor.runtime_env.{name} controls the host process and is not allowed")
             continue
-        template_value = str(template)
-        dollar_references = {
-            braced or plain
-            for braced, plain in re.findall(
-                r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)\b",
-                template_value,
-            )
-        }
-        percent_references = set(re.findall(r"%([A-Za-z_][A-Za-z0-9_]*)%", template_value))
-        references = dollar_references | percent_references
-        if is_sensitive_key(name) and not references:
-            errors.append(
-                f"harbor.runtime_env.{name} must reference an environment variable rather than a literal secret"
-            )
+        tokens = list(_RUNTIME_REFERENCE.finditer(template))
+        references = {m[1] or m[3] or m[4] for m in tokens}
+        # Every name between two percent signs, also one that shares a sign with its neighbour: Windows
+        # reads ``%%X%NAME%`` as a literal percent, ``X`` and then ``%NAME%``.
+        references.update(re.findall(r"(?<=%)([A-Za-z_][A-Za-z0-9_]*)(?=%)", template))
+        # A credential comes from the environment only. A default, even an empty one, would let
+        # literal text stand in for it, or pass an empty credential where the variable is unset.
+        if is_sensitive_key(name) and (not references or any(m[2] is not None for m in tokens)):
+            reason = "must reference an environment variable rather than a literal secret"
+            if references:
+                reason = "is a credential, so it takes no ${NAME:-default} fallback"
+            errors.append(f"harbor.runtime_env.{name} {reason}")
             continue
-        owned_references = sorted(
-            reference for reference in references if _is_operator_owned_runtime_name(reference, env_mode=env_mode)
-        )
+        owned_references = sorted(ref for ref in references if _is_operator_owned_runtime_name(ref, env_mode=env_mode))
         if owned_references:
             errors.append(
                 f"harbor.runtime_env.{name} references operator-owned credential(s): " + ", ".join(owned_references)
             )
             continue
-        value = os.path.expandvars(template_value)
+        value = _expand_runtime_template(template)
         if "$" in value:
             errors.append(f"harbor.runtime_env.{name} references an unset environment variable")
         else:
@@ -2981,8 +3024,49 @@ def _resolve_runtime_env(
     return resolved, errors
 
 
+def _credential_values(environment: Mapping[str, str], *, every_value: bool = False) -> set[str]:
+    """Return the credential values that ``environment`` holds, leaving out the allow-list variable.
+
+    ``SKILLEVALUATOR_ALLOWED_MCP_SECRETS`` holds the names of approved credentials, not a credential. Masking a name
+    would also stop the key-shape mask of ``NAME=value`` from matching, which leaves the value readable.
+    ``every_value`` adds every other value of four or more characters, as Harbor's launcher and preflight mask them.
+    """
+    held = {name: value for name, value in environment.items() if name != "SKILLEVALUATOR_ALLOWED_MCP_SECRETS"}
+    values = secret_values_from_environment(held)
+    if every_value:
+        values |= {value for value in held.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
+    return values
+
+
+def _collector_secret_values(configured_runtime_env: Mapping[str, str], *environments: Mapping[str, str]) -> set[str]:
+    """Return the run values that the collector masks in the copies it persists.
+
+    These are the values of the variables that the operator approved by name in
+    ``SKILLEVALUATOR_ALLOWED_MCP_SECRETS`` (as set in the host, so the bare credential counts when a runtime_env
+    entry wraps it in a template, and as a runtime_env entry), and what each of ``environments`` holds under a
+    credential name or as a URL with credentials.
+    """
+    approved_names = McpSecurityPolicy.from_environ().allowed_secrets
+    values = {os.environ[name] for name in approved_names if os.environ.get(name)}
+    values |= {value for name, value in configured_runtime_env.items() if name in approved_names}
+    values = {value for value in values if len(value) >= MIN_EXACT_SECRET_CHARS}  # a flag such as "on" is no credential
+    for environment in environments:
+        values |= _credential_values(environment)
+    return values
+
+
 def _selected_host_environment(names: set[str] | frozenset[str], source: Mapping[str, str]) -> dict[str, str]:
     return {name: source[name] for name in names if source.get(name)}
+
+
+def _harbor_host_environment(env_mode: str) -> dict[str, str]:
+    """Collect the allowed host settings before any provider or runtime credentials."""
+    host_env = os.environ
+    environment = _selected_host_environment(_HARBOR_BASE_ENV_VARS, host_env)
+    environment.update(_selected_host_environment(_env_mode_host_env_vars(env_mode), host_env))
+    for name in _env_mode_host_path_env_vars(env_mode) & environment.keys():
+        environment[name] = _absolute_host_path(environment[name])
+    return environment
 
 
 def _harbor_subprocess_environment(
@@ -2997,10 +3081,7 @@ def _harbor_subprocess_environment(
 ) -> dict[str, str]:
     """Build Harbor's minimal host environment without ambient secrets."""
     host_env = os.environ
-    environment = _selected_host_environment(_HARBOR_BASE_ENV_VARS, host_env)
-    environment.update(_selected_host_environment(_env_mode_host_env_vars(env_mode), host_env))
-    for name in _env_mode_host_path_env_vars(env_mode) & environment.keys():
-        environment[name] = _absolute_host_path(environment[name])
+    environment = _harbor_host_environment(env_mode)
     if provider.provider == "bedrock":
         environment.update(_selected_host_environment(_BEDROCK_HOST_ENV_VARS, host_env))
     is_adc = (
@@ -3487,26 +3568,19 @@ def _is_skill_dir(path: Path) -> bool:
 
 def _workspace_skills(skill_path: Path, values: list[str | Path]) -> list[Path]:
     resolved: list[Path] = []
-    seen: set[Path] = set()
     for raw in values:
-        candidate = Path(raw).expanduser()
-        if not candidate.is_absolute():
-            candidate = skill_path.parent / candidate
-        candidate = candidate.resolve()
-        options = (
-            [candidate]
-            if _is_skill_dir(candidate)
-            else sorted(path for path in candidate.iterdir() if _is_skill_dir(path))
-            if candidate.is_dir()
-            else []
-        )
+        candidate = workspace_include_path(skill_path, raw).resolve()
+        if _is_skill_dir(candidate):
+            options = [candidate]
+        elif candidate.is_dir():
+            options = sorted(path for path in candidate.iterdir() if _is_skill_dir(path))
+        else:
+            options = []
         if not options:
             raise ValueError(f"Included skill path is not a skill or skill directory: {raw}")
-        for option in options:
-            if option != skill_path and option not in seen:
-                resolved.append(option)
-                seen.add(option)
-    return resolved
+        # The same folder, whatever its spelling: a volume that ignores case opens the skill as ../TARGET too.
+        resolved.extend(option for option in options if not option.samefile(skill_path))
+    return list(dict.fromkeys(resolved))
 
 
 def _workspace_skill_name(path: Path) -> str:
@@ -3593,24 +3667,18 @@ def _private_decoy_workspace_snapshot(selected: list[Path], manifest: Mapping[st
         yield snapshots
 
 
-def _limit_staged_cases(
-    task_selectors: list[str],
-    case_id_by_task_selector: Mapping[str, str],
+def _prune_unselected_staged_cases(
+    task_selectors: Sequence[str],
+    selected_selectors: Sequence[str],
     staged_task_paths: Iterable[Path],
-    *,
-    max_cases: int,
-) -> dict[str, Any]:
-    """Remove staged cases after the first ``max_cases`` and describe the selection.
+) -> None:
+    """Delete staged task dirs whose names are selectors the run will not use.
 
-    Harbor discovers local dataset tasks from their directories, so pruning the
-    unselected task directories from every agent's with-skill and baseline
-    datasets limits what runs. This happens before the dataset snapshot and the
-    collector's expected cases are derived, so both describe exactly the cases
-    that ran. The staged ``dataset.toml`` is not read by ``harbor run`` and is
-    left as staged.
+    Paths that are not task selectors are kept. Harbor discovers local dataset
+    tasks from their directories, so this limits what runs. The staged
+    ``dataset.toml`` is not read by ``harbor run`` and is left as staged.
     """
-    selected = task_selectors[:max_cases]
-    skipped = set(task_selectors[max_cases:])
+    skipped = set(task_selectors) - set(selected_selectors)
     for task_path in staged_task_paths:
         if task_path.name not in skipped:
             continue
@@ -3618,13 +3686,109 @@ def _limit_staged_cases(
             shutil.rmtree(task_path)
         else:
             task_path.unlink(missing_ok=True)
-    return {
-        "policy": "first_n",
-        "limit": max_cases,
+
+
+def _select_staged_cases(
+    task_selectors: list[str],
+    case_id_by_task_selector: Mapping[str, str],
+    staged_task_paths: Iterable[Path],
+    selected_selectors: Sequence[str],
+    *,
+    policy: str,
+    source_run: str | Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Keep ``selected_selectors`` and describe the selection.
+
+    Pruning happens before the dataset snapshot and the collector's expected
+    cases are derived, so both describe exactly the cases that ran.
+    """
+    known = set(task_selectors)
+    selected = [selector for selector in selected_selectors if selector in known]
+    _prune_unselected_staged_cases(task_selectors, selected, staged_task_paths)
+    record: dict[str, Any] = {
+        "policy": policy,
         "total": len(task_selectors),
         "selected": len(selected),
         "skipped": len(task_selectors) - len(selected),
         "selected_ids": [case_id_by_task_selector[selector] for selector in selected],
+    }
+    if source_run is not None:
+        record["source_run"] = dict(source_run) if isinstance(source_run, Mapping) else source_run
+    return record
+
+
+def _staged_dataset_digest(run_dir: Path, *, fallback_task_ids: list[str]) -> str | None:
+    """Compute the current staged dataset digest without writing the snapshot file."""
+    try:
+        entries = load_staged_harbor_dataset(run_dir)
+        if getattr(entries, "_report_truncation", None):
+            return None
+        if not entries:
+            entries = [{"id": task_id} for task_id in fallback_task_ids]
+        snapshot = build_dataset_snapshot(entries, evaluator_version=__version__)
+    except (DatasetSnapshotContractError, MemoryError, OSError, RecursionError, TypeError, UnicodeError, ValueError):
+        return None
+    digest = snapshot.get("dataset_digest")
+    return digest if isinstance(digest, str) and digest else None
+
+
+def _rerun_dataset_drift_note(
+    source_expected: Sequence[str],
+    source_digest: str | None,
+    current_ids: Sequence[str],
+    current_digest: str | None,
+    source_selection: tuple[int, int] | None = None,
+) -> str | None:
+    """Summarize dataset drift between a rerun's source run and the current dataset."""
+    notes: list[str] = []
+    if source_selection is not None:
+        selected, total = source_selection
+        noun = "case" if total == 1 else "cases"
+        notes.append(f"source run covered {selected} of {total} {noun}")
+        growth = len(current_ids) - total
+        if growth > 0:
+            noun = "case" if growth == 1 else "cases"
+            notes.append(f"dataset now has {growth} more {noun} than at the source run")
+    elif source_expected:
+        source_set = set(source_expected)
+        added = [case_id for case_id in current_ids if case_id not in source_set]
+        if added:
+            noun = "case" if len(added) == 1 else "cases"
+            verb = "was" if len(added) == 1 else "were"
+            notes.append(f"{len(added)} {noun} added since source run {verb} not part of it")
+    if source_expected:
+        current_set = set(current_ids)
+        removed = [case_id for case_id in source_expected if case_id not in current_set]
+        if removed:
+            noun = "case" if len(removed) == 1 else "cases"
+            notes.append(f"{len(removed)} {noun} removed since source run")
+    if not notes and source_digest and current_digest and current_digest != source_digest:
+        notes.append("dataset digest changed since source run")
+    return "; ".join(notes) if notes else None
+
+
+def _limit_staged_cases(
+    task_selectors: list[str],
+    case_id_by_task_selector: Mapping[str, str],
+    staged_task_paths: Iterable[Path],
+    *,
+    max_cases: int,
+) -> dict[str, Any]:
+    """Remove staged cases after the first ``max_cases`` and describe the selection."""
+    record = _select_staged_cases(
+        task_selectors,
+        case_id_by_task_selector,
+        staged_task_paths,
+        task_selectors[:max_cases],
+        policy="first_n",
+    )
+    return {
+        "policy": record["policy"],
+        "limit": max_cases,
+        "total": record["total"],
+        "selected": record["selected"],
+        "skipped": record["skipped"],
+        "selected_ids": record["selected_ids"],
     }
 
 
@@ -3826,61 +3990,9 @@ def _signal_harbor_process_group(process: subprocess.Popen[bytes], value: signal
         raise
 
 
-def _windows_system_directory() -> Path:
-    """Return the Windows system directory without consulting ambient environment."""
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    get_system_directory = kernel32.GetSystemDirectoryW
-    get_system_directory.argtypes = [wintypes.LPWSTR, wintypes.UINT]
-    get_system_directory.restype = wintypes.UINT
-    buffer = ctypes.create_unicode_buffer(32768)
-    length = get_system_directory(buffer, len(buffer))
-    if length == 0:
-        raise ctypes.WinError(ctypes.get_last_error())
-    if length >= len(buffer):
-        raise OSError("Windows system directory path exceeded the supported length")
-    system_directory = Path(buffer.value)
-    if not system_directory.is_absolute():
-        raise OSError("Windows system directory was not absolute")
-    return system_directory
-
-
 def _verified_windows_taskkill_path() -> Path:
     """Resolve a regular, non-reparse taskkill executable inside System32."""
-    system_directory = _windows_system_directory()
-    if not system_directory.is_absolute():
-        raise OSError("Windows system directory was not absolute")
-    candidate = system_directory / "taskkill.exe"
-    try:
-        system_metadata = system_directory.lstat()
-        candidate_metadata = candidate.lstat()
-        resolved_system_directory = system_directory.resolve(strict=True)
-        resolved_candidate = candidate.resolve(strict=True)
-    except (OSError, RuntimeError) as exc:
-        raise OSError("Windows taskkill executable could not be verified") from exc
-
-    reparse_attribute = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-
-    def is_reparse_point(metadata: os.stat_result) -> bool:
-        return bool(getattr(metadata, "st_file_attributes", 0) & reparse_attribute)
-
-    if (
-        not stat.S_ISDIR(system_metadata.st_mode)
-        or stat.S_ISLNK(system_metadata.st_mode)
-        or is_reparse_point(system_metadata)
-    ):
-        raise OSError("Windows system directory could not be verified")
-    if (
-        not stat.S_ISREG(candidate_metadata.st_mode)
-        or stat.S_ISLNK(candidate_metadata.st_mode)
-        or is_reparse_point(candidate_metadata)
-    ):
-        raise OSError("Windows taskkill executable could not be verified")
-    if resolved_candidate.parent != resolved_system_directory:
-        raise OSError("Windows taskkill executable escaped the system directory")
-    return resolved_candidate
+    return _resolve_verified_windows_taskkill_path(system_directory=_windows_system_directory())
 
 
 def _wait_for_harbor_leader(
@@ -3983,9 +4095,11 @@ def _terminate_harbor_process_tree(
     """Terminate the POSIX process group or Windows task tree and reap Harbor.
 
     On POSIX the group receives SIGTERM, then SIGKILL once the leader exits or
-    ``grace_seconds`` pass, whichever is first; a set ``end_grace`` skips the
-    rest of the grace period. Windows has no SIGTERM that Harbor handles, so
-    its task tree is always stopped with ``taskkill /T /F`` and ``grace_seconds``
+    ``grace_seconds`` pass, whichever is first. A set ``end_grace`` skips the
+    rest of the grace period. So does an interrupt of the wait, such as another
+    Ctrl+C: the group is killed and the interrupt is raised again, without
+    waiting to reap Harbor. Windows has no SIGTERM that Harbor handles, so its
+    task tree is always stopped with ``taskkill /T /F`` and ``grace_seconds``
     does not apply. ``taskkill`` gets up to ``_HARBOR_WINDOWS_TREE_KILL_SECONDS``;
     a set ``end_grace`` stops that wait early, kills ``taskkill`` and fails
     closed, because the tree was then not confirmed stopped. The error says how
@@ -3998,7 +4112,15 @@ def _terminate_harbor_process_tree(
         # trusted boundary; untrusted task execution belongs in an isolated
         # backend rather than SkillEvaluator's experimental local mode.
         _signal_harbor_process_group(process, signal.SIGTERM)
-        _wait_for_harbor_leader(process, grace_seconds, end_grace=end_grace)
+        try:
+            _wait_for_harbor_leader(process, grace_seconds, end_grace=end_grace)
+        except BaseException:
+            # An interrupt of the wait, such as another Ctrl+C, ends the grace
+            # period, so Harbor does not outlive the caller. The interrupt is
+            # what the caller must see, not a failure to signal a dying group.
+            with suppress(OSError):
+                _signal_harbor_process_group(process, signal.SIGKILL)
+            raise
         # Always signal the original group after the grace period. The leader
         # may already have exited while a descendant retained the output pipe.
         _signal_harbor_process_group(process, signal.SIGKILL)
@@ -4060,6 +4182,7 @@ def _run_bounded_harbor_process(
     diagnostic_tail_chars: int,
     secret_values: set[str],
     cancellation: _HarborRunCancellation | None = None,
+    cleanup_grace_seconds: float = _HARBOR_RUN_TERMINATE_SECONDS,
 ) -> _BoundedHarborProcessResult:
     """Run Harbor with bounded merged output and optional cleanup deadline.
 
@@ -4067,6 +4190,11 @@ def _run_bounded_harbor_process(
     process tree, and then raises :class:`_HarborRunCancelledError`. A running
     job gets SIGTERM and up to ``_HARBOR_RUN_CANCEL_GRACE_SECONDS`` to stop its
     environments before the group is killed, unless the cancellation is forced.
+
+    Any other stop (a timeout, an output overrun, an interrupt of the calling
+    thread) sends SIGTERM and kills the group after ``cleanup_grace_seconds``.
+    The default leaves Harbor no time to remove its containers, so a caller
+    with no cancellation of its own passes a longer grace.
     """
     if timeout_seconds is not None and timeout_seconds <= 0:
         raise ValueError("Harbor run timeout must be positive")
@@ -4189,7 +4317,7 @@ def _run_bounded_harbor_process(
             reader_done.wait(min(_HARBOR_RUN_POLL_SECONDS, remaining))
 
         if timed_out or output_exceeded.is_set() or reader_error or stdin_error:
-            _terminate_harbor_process_tree(process)
+            _terminate_harbor_process_tree(process, grace_seconds=cleanup_grace_seconds)
         else:
             process.wait()
         reader.join(timeout=_HARBOR_RUN_REAP_SECONDS)
@@ -4227,7 +4355,7 @@ def _run_bounded_harbor_process(
                         end_grace=cancellation.forced,
                     )
                 else:
-                    _terminate_harbor_process_tree(process)
+                    _terminate_harbor_process_tree(process, grace_seconds=cleanup_grace_seconds)
             except BaseException as exc:
                 cleanup_error = exc
         if not reader_started:
@@ -4316,8 +4444,7 @@ def _run_harbor(
     # Preserve the historical exact-value protection for every selected child
     # value, and additionally protect detached credential URI/proxy userinfo
     # (including percent-decoded and schemeless proxy components).
-    secret_values = {value for value in run_env.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
-    secret_values.update(secret_values_from_environment(run_env))
+    secret_values = _credential_values(run_env, every_value=True)
     command = build_harbor_run_command(
         dataset_path=dataset,
         agent=agent,
@@ -5109,6 +5236,7 @@ def _run_budgeted_variants(
             )
             job_dir = jobs_dir / job_name
             budget.record_usage(_budget_usage(job_dir), model=model, attempt=admission)
+            attempt_passed = ok and _job_passed(job_dir, pass_threshold)
             with result_lock:
                 attempt_job_dirs[variant][(task_index, attempt)] = job_dir
                 if ok:
@@ -5118,14 +5246,16 @@ def _run_budgeted_variants(
                             key[0] == task_index
                             and error.endswith(": Harbor job did not complete successfully: 1 errored")
                             and failed_dir is not None
-                            and harbor_timeout_job_recovered(failed_dir, job_dir)
+                            and harbor_timeout_job_recovered(
+                                failed_dir, job_dir, passed=attempt_passed, allow_transient=stop_on_pass
+                            )
                         ):
                             errors[variant].pop(key)
                 else:
                     errors[variant][(task_index, attempt)] = (
                         f"{agent} {variant}-skill Harbor run failed: {task_name} attempt {attempt}: {detail}"
                     )
-            if ok and _job_passed(job_dir, pass_threshold):
+            if attempt_passed:
                 passed.add(variant)
         return passed
 
@@ -5288,16 +5418,16 @@ def _run_stop_on_pass_variant(
                     (job_dir, f"{agent} {variant}-skill Harbor run failed: {task_name} attempt {attempt}: {detail}")
                 )
                 continue
-            # A recovered timeout matches only an earlier attempt of the same
-            # task, so filtering this case's own errors is enough.
+            # A recovery matches only an earlier attempt of the same task, so this case's own errors suffice.
+            attempt_passed = _job_passed(job_dir, pass_threshold)
             case_errors = [
                 (failed_dir, detail)
                 for failed_dir, detail in case_errors
                 if not detail.endswith(": Harbor job did not complete successfully: 1 errored")
                 or not failed_dir.is_dir()
-                or not harbor_timeout_job_recovered(failed_dir, job_dir)
+                or not harbor_timeout_job_recovered(failed_dir, job_dir, passed=attempt_passed)
             ]
-            if _job_passed(job_dir, pass_threshold):
+            if attempt_passed:
                 break
         return [detail for _, detail in case_errors], case_job_dirs
 
@@ -5728,6 +5858,8 @@ def _run_harbor_eval_impl(
     n_concurrent: int | None = None,
     max_agents: int | None = None,
     max_cases: int | None = None,
+    case_ids: list[str] | None = None,
+    rerun_failed: str | None = None,
     model: str | None = None,
     agent_models: dict[str, str | list[str]] | None = None,
     custom_dockerfile_mode: str | None = None,
@@ -5803,7 +5935,7 @@ def _run_harbor_eval_impl(
         with ExitStack() as snapshot_stack:
             try:
                 snapshot_publication_target = publication_target_from_path(publication_source)
-                evaluator_skill_path = snapshot_stack.enter_context(private_evaluator_skill_snapshot(skill_path))
+                evaluator_skill_path = snapshot_stack.enter_context(checked_run_snapshot(skill_path))
                 snapshot_config, _ = load_evals_config(evaluator_skill_path)
                 snapshot_workspace = snapshot_config.get("skill_workspace", {})
                 if "decoy_manifest" in snapshot_workspace:
@@ -5847,6 +5979,8 @@ def _run_harbor_eval_impl(
 
     try:
         provider = resolve_llm_provider()
+        if provider.provider == "aimlapi":
+            raise ProviderConfigurationError(AIMLAPI_HARBOR_AGENT_ERROR)
         config, config_path = load_evals_config(evaluator_skill_path)
     except (ProviderConfigurationError, EvalsConfigError) as exc:
         reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=str(exc)))
@@ -5869,7 +6003,27 @@ def _run_harbor_eval_impl(
     stop_on_pass = stop_on_pass if stop_on_pass is not None else harbor_config.get("stop_on_pass", False)
     n_concurrent = n_concurrent if n_concurrent is not None else harbor_config.get("n_concurrent", 4)
     max_agents = max_agents if max_agents is not None else harbor_config.get("max_agents", len(agents))
-    max_cases = max_cases if max_cases is not None else harbor_config.get("max_cases")
+    from skillevaluator.tier3.case_selection import (
+        active_case_selection,
+        match_case_ids,
+        read_rerun_source,
+        resolve_retained_run,
+    )
+
+    try:
+        requested_patterns, requested_rerun, max_cases, selection_conflict = active_case_selection(
+            case_ids=case_ids,
+            rerun_failed=rerun_failed,
+            max_cases=max_cases,
+            harbor_cases=harbor_config.get("cases"),
+            harbor_max_cases=harbor_config.get("max_cases"),
+        )
+    except ValueError as exc:
+        reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=str(exc)))
+        return {"error": [str(exc)]}
+    if selection_conflict:
+        reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=selection_conflict))
+        return {"error": [selection_conflict]}
     max_agent_tokens = max_agent_tokens if max_agent_tokens is not None else harbor_config.get("max_agent_tokens")
     max_judge_calls = max_judge_calls if max_judge_calls is not None else harbor_config.get("max_judge_calls")
     max_attempts_total = (
@@ -5975,7 +6129,7 @@ def _run_harbor_eval_impl(
 
     agent_models_config = harbor_config.get("agents", {})
     agent_models = agent_models or {}
-    model_resolution: dict[str, dict[str, str]] = {}
+    model_resolution: dict[str, dict[str, str | None]] = {}
     for agent in agents:
         override = agent_models.get(agent)
         if isinstance(override, list):
@@ -5986,14 +6140,26 @@ def _run_harbor_eval_impl(
             config_agents=agent_models_config,
             provider=provider,
         )
-        model_resolution[agent] = {"agent": agent, "model": selected, "source": source}
+        try:
+            agent_kwargs = _harbor_agent_kwargs(agent, selected, env_mode)
+        except ValueError as exc:
+            reporter.emit(ProgressEvent(stage="model-resolution", state="failed", detail=str(exc)))
+            return {"error": [str(exc)]}
+        model_resolution[agent] = {
+            "agent": agent,
+            "model": selected,
+            "source": source,
+            # None records an agent that runs at its CLI's default effort.
+            "reasoning_effort": agent_kwargs.get("reasoning_effort"),
+        }
 
     provider_env = _provider_environment(provider)
     configured_runtime_env, runtime_errors = _resolve_runtime_env(
         harbor_config.get("runtime_env"),
         env_mode=env_mode,
     )
-    reporter.set_secret_values(secret_values_from_environment(provider_env) | set(configured_runtime_env.values()))
+    runtime_values = {value for value in configured_runtime_env.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
+    reporter.set_secret_values(secret_values_from_environment(provider_env) | runtime_values)
     reporter.emit(ProgressEvent(stage="model-resolution", state="complete", detail="agent models resolved"))
     reporter.start(
         Tier3RunPlan(
@@ -6091,8 +6257,8 @@ def _run_harbor_eval_impl(
     except (EnvironmentBackendError, ValueError) as exc:
         reporter.emit(ProgressEvent(stage="credential-validation", state="failed", detail=str(exc)))
         return {"error": [str(exc)]}
-    runtime_secret_values = set().union(
-        *(secret_values_from_environment(plan.subprocess_env) for plan in runtime_plans.values())
+    runtime_secret_values = _collector_secret_values(
+        configured_runtime_env, *(plan.subprocess_env for plan in runtime_plans.values())
     )
 
     # Probe each exact agent route before reserving output space, building images,
@@ -6170,7 +6336,7 @@ def _run_harbor_eval_impl(
     runtime_secret_values.update(
         selected_provider.api_key for selected_provider, _labels in probe_targets.values() if selected_provider.api_key
     )
-    reporter.set_secret_values(runtime_secret_values)
+    reporter.set_secret_values(_with_json_forms(runtime_secret_values))
 
     with ThreadPoolExecutor(max_workers=min(len(probe_targets), 4)) as probe_pool:
         probe_futures = {
@@ -6425,7 +6591,8 @@ def _run_harbor_eval_impl(
 
     def _persist_pre_execution_failure(errors: list[str]) -> dict[str, Any]:
         """Retain redacted probe provenance for failures after run reservation."""
-        published_errors, error_total = _published_execution_errors(errors)
+        masked_errors = _mask_exact_values(errors, _exact_artifact_values(runtime_secret_values))
+        published_errors, error_total = _published_execution_errors(masked_errors)
         failed_result: dict[str, Any] = {
             "skill_name": publication_name,
             "execution_status": "failed",
@@ -6677,33 +6844,94 @@ def _run_harbor_eval_impl(
         reporter.emit(ProgressEvent(stage=staging_failure_stage, state="failed", detail=str(exc)))
         return _persist_pre_execution_failure([str(exc)])
 
-    if max_cases is not None:
+    if max_cases is not None or requested_patterns is not None or requested_rerun is not None:
         all_task_selectors = expected_task_selectors or []
         all_case_ids = expected_case_id_by_task_selector or {}
+        known_ids = [all_case_ids[selector] for selector in all_task_selectors]
         try:
-            case_selection = _limit_staged_cases(
-                all_task_selectors,
-                all_case_ids,
-                staged_task_paths,
-                max_cases=max_cases,
-            )
-        except OSError as exc:
-            reporter.emit(ProgressEvent(stage="case-selection", state="failed", detail=str(exc)))
-            return _persist_pre_execution_failure([str(exc)])
-        expected_task_selectors = all_task_selectors[:max_cases]
-        expected_case_id_by_task_selector = {selector: all_case_ids[selector] for selector in expected_task_selectors}
-        staged_task_paths = [path for path in staged_task_paths if path.name in expected_case_id_by_task_selector]
-        run_config["case_selection"] = case_selection
-        reporter.emit(
-            ProgressEvent(
-                stage="case-selection",
-                state="complete",
-                detail=(
+            if max_cases is not None:
+                case_selection = _limit_staged_cases(
+                    all_task_selectors,
+                    all_case_ids,
+                    staged_task_paths,
+                    max_cases=max_cases,
+                )
+                selected_selectors = all_task_selectors[:max_cases]
+                detail = (
                     f"running the first {case_selection['selected']} of {case_selection['total']} cases "
                     f"(max_cases={max_cases})"
-                ),
-            )
-        )
+                )
+            elif requested_rerun is not None:
+                source = resolve_retained_run(run_dir.parent, requested_rerun, exclude=run_dir)
+                from skillevaluator.publication_identity import publication_target_name
+
+                source_info = read_rerun_source(
+                    source,
+                    agents,
+                    expected_skill_name=publication_target_name(publication_source) or publication_name,
+                    expected_skill_alias=publication_name,
+                )
+                matched = set(
+                    match_case_ids(
+                        source_info.failed_ids,
+                        known_ids,
+                        unknown_label="failed case id",
+                        literal=True,
+                        unknown_hint="the dataset changed since that run",
+                    )
+                )
+                current_full_digest = (
+                    _staged_dataset_digest(run_dir, fallback_task_ids=known_ids)
+                    if source_info.dataset_digest and source_info.source_selection is None
+                    else None
+                )
+                drift_note = _rerun_dataset_drift_note(
+                    source_info.expected_case_ids,
+                    source_info.dataset_digest,
+                    known_ids,
+                    current_full_digest,
+                    source_info.source_selection,
+                )
+                selected_selectors = [selector for selector in all_task_selectors if all_case_ids[selector] in matched]
+                case_selection = _select_staged_cases(
+                    all_task_selectors,
+                    all_case_ids,
+                    staged_task_paths,
+                    selected_selectors,
+                    policy="rerun_failed",
+                    source_run=source_info.source_run_record(),
+                )
+                detail = (
+                    f"running {case_selection['selected']} of {case_selection['total']} cases "
+                    f"(rerun_failed from {source_info.run_id})"
+                )
+                if drift_note:
+                    detail = f"{detail}; {drift_note}"
+            else:
+                assert requested_patterns is not None
+                matched = set(match_case_ids(requested_patterns, known_ids))
+                selected_selectors = [selector for selector in all_task_selectors if all_case_ids[selector] in matched]
+                case_selection = _select_staged_cases(
+                    all_task_selectors,
+                    all_case_ids,
+                    staged_task_paths,
+                    selected_selectors,
+                    policy="by_id",
+                )
+                detail = f"running {case_selection['selected']} of {case_selection['total']} cases (by_id)"
+        except (OSError, ValueError, RecursionError) as exc:
+            reporter.emit(ProgressEvent(stage="case-selection", state="failed", detail=str(exc)))
+            return _persist_pre_execution_failure([str(exc)])
+        expected_task_selectors = selected_selectors
+        expected_case_id_by_task_selector = {selector: all_case_ids[selector] for selector in expected_task_selectors}
+        staged_task_paths = [path for path in staged_task_paths if path.name in expected_case_id_by_task_selector]
+        for agent_emitted in emitted_tasks.values():
+            for arm_key, arm_paths in list(agent_emitted.items()):
+                agent_emitted[arm_key] = tuple(
+                    path for path in arm_paths if path.name in expected_case_id_by_task_selector
+                )
+        run_config["case_selection"] = case_selection
+        reporter.emit(ProgressEvent(stage="case-selection", state="complete", detail=detail))
 
     if not _runtime_context_is_bound_to_publication_target(
         publication_source,
@@ -6943,12 +7171,12 @@ def _run_harbor_eval_impl(
             )
         )
     errors: list[str] = []
-    started_agents: SimpleQueue[str] = SimpleQueue()
+    # Workers queue each start, then its finish, keyed by submission index: the queue keeps the order they happened in.
+    agent_steps: SimpleQueue[tuple[int, str, bool]] = SimpleQueue()
     # Ctrl+C reaches only this thread; workers observe it through this object.
     cancellation = _HarborRunCancellation()
 
     def _execute_agent(agent: str) -> list[str]:
-        started_agents.put(agent)
         return _run_agent_pair(
             skill_name=skill_path.name,
             agent=agent,
@@ -6987,19 +7215,14 @@ def _run_harbor_eval_impl(
 
     active_agents: set[str] = set()
     unexpected_worker_error: Exception | None = None
+    running_detail = "baseline only" if skip_with_skill else "with-skill" if skip_baseline else "with-skill + baseline"
 
-    def _emit_started_agents() -> None:
-        while True:
-            try:
-                agent = started_agents.get_nowait()
-            except Empty:
-                return
-            active_agents.add(agent)
-            if skip_with_skill:
-                variants = "baseline only"
-            else:
-                variants = "with-skill" if skip_baseline else "with-skill + baseline"
-            reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="running", detail=variants))
+    def _execute_queued(index: int, agent: str) -> list[str]:
+        agent_steps.put((index, agent, False))
+        try:
+            return _execute_agent(agent)
+        finally:
+            agent_steps.put((index, agent, True))
 
     futures: dict[Future[list[str]], str] = {}
 
@@ -7032,16 +7255,21 @@ def _run_harbor_eval_impl(
 
     with ThreadPoolExecutor(max_workers=min(max_agents, len(agents))) as executor:
         try:
-            futures = {executor.submit(_execute_agent, agent): agent for agent in agents}
+            futures = {executor.submit(_execute_queued, index, agent): agent for index, agent in enumerate(agents)}
+            submitted = list(futures)
             pending = set(futures)
             while pending:
-                _emit_started_agents()
-                done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
-                _emit_started_agents()
-                for future in done:
-                    agent = futures[future]
+                wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                for index, agent, finished in [agent_steps.get() for _ in range(agent_steps.qsize())]:
+                    if not finished:
+                        active_agents.add(agent)
+                        reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="running", detail=running_detail))
+                        continue
+                    future = submitted[index]
+                    pending.discard(future)
                     active_agents.discard(agent)
                     try:
+                        # The worker queued its finish as it returned, so this waits at most for the result to be set.
                         agent_errors = future.result()
                     except Exception as exc:
                         reporter.emit(
@@ -7087,6 +7315,13 @@ def _run_harbor_eval_impl(
         _emit_run_finished("failed", "agent execution failed")
         raise unexpected_worker_error
 
+    # The launch errors join the result after the collector returns, so they are masked here with the set it uses.
+    # The errors of a private comparison arm reach the result through the plan.
+    exact_values = _exact_artifact_values(runtime_secret_values)
+    errors = _mask_exact_values(errors, exact_values)
+    if comparison_plan is not None:
+        for arm_errors in comparison_plan.launch_errors.values():
+            arm_errors.update(_mask_exact_values(arm_errors, exact_values))
     reporter.emit(ProgressEvent(stage="collection", state="running"))
     try:
         results = collect_harbor_results(
@@ -7112,6 +7347,7 @@ def _run_harbor_eval_impl(
             grading_mode=grading_mode,
             tolerate_baseline_timeouts=tolerate_baseline_timeouts,
             budget_not_run=active_budget.not_run if active_budget is not None else [],
+            secret_values=runtime_secret_values,
         )
     except Exception:
         reporter.emit(ProgressEvent(stage="collection", state="failed", detail="result collection failed"))
@@ -7355,6 +7591,7 @@ def _finalize_harbor_artifacts(
     run_dir_value: object,
     keep_requested: bool,
     result: dict[str, Any] | None,
+    interrupted: bool = False,
 ) -> None:
     """Finalize transient paths and persist corrected metadata when available."""
     if not run_dir_value:
@@ -7364,6 +7601,11 @@ def _finalize_harbor_artifacts(
         return
     jobs_dir = run_dir / "_harbor-jobs"
     tasks_dir = run_dir / "_harbor-tasks"
+    if interrupted:
+        try:
+            preserve_interrupted_codex_progress(jobs_dir, run_dir / "interrupted-diagnostics")
+        except OSError:
+            logger.debug("Could not preserve Codex progress from interrupted Harbor jobs", exc_info=True)
     hooks = _private_runtime_hooks()
     capture = getattr(hooks, "collect_evidence", None)
     if capture is not None:
@@ -7423,13 +7665,15 @@ def run_harbor_eval(*args: Any, **kwargs: Any) -> dict[str, Any]:
         lifecycle.finish_result(result)
         return result
     except BaseException as exc:
+        interrupted = isinstance(exc, (KeyboardInterrupt, _HarborRunCancelledError))
         _finalize_harbor_artifacts(
             run_dir_value=lifecycle.output_dir,
             keep_requested=bool(kwargs.get("keep_harbor_jobs", False)),
             result=None,
+            interrupted=interrupted,
         )
         try:
-            lifecycle.fail_unfinished(interrupted=isinstance(exc, (KeyboardInterrupt, _HarborRunCancelledError)))
+            lifecycle.fail_unfinished(interrupted=interrupted)
         except BaseException:
             logger.debug("Tier 3 progress terminalization failed", exc_info=True)
         raise

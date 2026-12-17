@@ -61,6 +61,7 @@ from skillevaluator.reporting.terminal_styles import AMBER, FAINT, GREEN, RED, T
 from skillevaluator.reporting.tier2_views import tier2_target_label
 from skillevaluator.subject_wording import reword
 from skillevaluator.tier3.baseline_store import baseline_description
+from skillevaluator.tier3.case_selection import partial_case_selection_line
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.evidence_volume import format_evidence_volume
 from skillevaluator.tier3.version_comparison import version_comparison_lines
@@ -115,12 +116,13 @@ def _rich_incomplete_detail(result: ValidationResult) -> str:
     if result.incomplete_scans:
         return f"{escape_markup(', '.join(result.incomplete_scans))} did not complete"
     agent_eval = result.metadata.get("agent_eval")
-    if (
-        isinstance(agent_eval, dict)
-        and agent_eval.get("execution_status") == "succeeded"
-        and agent_eval.get("verdict") == "inconclusive"
-    ):
-        return reword("Evaluation completed. Skill never activated")
+    if isinstance(agent_eval, dict) and agent_eval.get("execution_status") == "succeeded":
+        if agent_eval.get("verdict") == "inconclusive":
+            return reword("Evaluation completed. Skill never activated")
+        reason = agent_eval.get("verdict_reason")
+        if agent_eval.get("verdict") == "incomplete" and isinstance(reason, str) and reason:
+            # The run budget left planned attempts not run.
+            return _rich_line(reason)
     return "Evidence incomplete"
 
 
@@ -326,7 +328,8 @@ class CLIReporter(ReporterBase):
         if agent_eval:
             self._print_agent_eval_tables(agent_eval, console)
 
-        if result_status(result) == Status.SKIPPED:
+        status = result_status(result)
+        if status == Status.SKIPPED:
             label = (
                 "Live evaluation did not run"
                 if self._is_advisory_agent_eval_skip(result)
@@ -334,12 +337,12 @@ class CLIReporter(ReporterBase):
             )
             console.print(f"[yellow][SKIP] {label}[/yellow]\n")
             self._print_summary_stats(result, console)
-        elif result_status(result) == Status.INCOMPLETE:
+        elif status == Status.INCOMPLETE:
             console.print(f"[yellow][INCOMPLETE] {_rich_incomplete_detail(result)}[/yellow]\n")
             self._print_reference_summary(result, console)
             self._print_summary_stats(result, console)
             self._print_findings(result, console)
-        elif result.passed:
+        elif status == Status.PASSED:
             console.print("[green][PASS] Validation passed[/green]\n")
             self._print_summary_stats(result, console)
             self._print_success_details(result, console)
@@ -349,6 +352,9 @@ class CLIReporter(ReporterBase):
             console.print("[red][FAIL] Validation failed[/red]\n")
             self._print_reference_summary(result, console)
             self._print_summary_stats(result, console)
+            if result.passed:
+                # Stored as passed, but a verdict, a gate or a blocking finding sets another status.
+                self._print_success_details(result, console, ok=False)
             self._print_findings(result, console)
 
     @staticmethod
@@ -357,7 +363,7 @@ class CLIReporter(ReporterBase):
         from skillevaluator.skillspector_references import reference_summary_message
 
         summary = reference_summary_message(result.metadata.get("skillspector_reference_summary"))
-        if summary and not result.passed:
+        if summary and result_status(result) != Status.PASSED:
             console.print(f"  {escape_markup(summary)}", soft_wrap=True, highlight=False)
             console.print()
 
@@ -485,6 +491,17 @@ class CLIReporter(ReporterBase):
         render_declarative_coverage(console, agent_eval.get("agents"))
         if agent_eval.get("baseline"):
             console.print(escape_markup(baseline_description(agent_eval["baseline"])))
+        selection = (
+            agent_eval.get("case_selection")
+            or (agent_eval["summary"].get("case_selection") if isinstance(agent_eval.get("summary"), dict) else None)
+            or (
+                agent_eval["run_config"].get("case_selection")
+                if isinstance(agent_eval.get("run_config"), dict)
+                else None
+            )
+        )
+        if selection_line := partial_case_selection_line(selection):
+            console.print(f"  [yellow]{escape_markup(selection_line)}[/yellow]", soft_wrap=True)
         verdict = agent_eval.get("verdict", "unknown")
         best_agent = agent_eval.get("best_agent")
         multiple_agents = isinstance(agent_eval.get("agents_run"), list) and len(agent_eval["agents_run"]) > 1
@@ -775,14 +792,14 @@ class CLIReporter(ReporterBase):
                 console.print(f"  • Warnings: {s.warnings}")
         console.print()
 
-    def _print_success_details(self, result: ValidationResult, console: Console) -> None:
-        """Print success details."""
+    def _print_success_details(self, result: ValidationResult, console: Console, *, ok: bool = True) -> None:
+        """Print what the checks reported, marked [OK] only when the result's status is PASSED."""
         if not result.success_details:
             # Fall back to legacy messages
             if result.messages:
                 console.print("[dim]Details:[/dim]")
                 for msg in result.messages:
-                    console.print(f"  {escape_markup(str(msg))}")
+                    console.print(f"  {escape_markup(str(msg) if ok else str(msg).removeprefix('[OK] '))}")
             return
 
         console.print("[dim]Details:[/dim]")
@@ -793,8 +810,7 @@ class CLIReporter(ReporterBase):
                 if meta_parts:
                     meta_str = f" ({', '.join(meta_parts)})"
             console.print(
-                "  [green][OK][/green] "
-                f"{escape_markup(str(detail.check_name))}: "
+                ("  [green][OK][/green] " if ok else "  ") + f"{escape_markup(str(detail.check_name))}: "
                 f"{escape_markup(str(detail.message))}{escape_markup(meta_str)}",
                 highlight=False,
             )
@@ -916,7 +932,7 @@ class CLIReporter(ReporterBase):
                     counts.append(f"{s.warnings} warnings")
                 if counts:
                     details += f" ({', '.join(counts)})"
-            elif result.passed:
+            elif outcome in ("passed", "pass"):
                 if result.metadata.get("skipped"):
                     details = "Skipped (see warnings)"
                 elif static_test_evidence:

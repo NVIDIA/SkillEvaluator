@@ -504,12 +504,21 @@ class DependencySecurityValidator(ValidatorBase):
                 else set()
             )
         except (ValueError, TypeError):
+            inventory = None
             returned = set()
         expected = {
             (canonicalize_name(Requirement(pin).name), Version(next(iter(Requirement(pin).specifier)).version))
             for pin in pins
         }
-        if returned != expected:
+        skipped = inventory[1] if inventory is not None else []
+        missing = expected - returned
+        missing_names = {name for name, _ in missing}
+        accounted_for = (
+            returned <= expected
+            and len(missing) == len(missing_names) == len(skipped)
+            and missing_names == set(skipped)
+        )
+        if not accounted_for:
             result.add_warning(f"{req_file.name}: pip-audit did not return evidence for every requested pin")
             result.mark_scan_incomplete("pip-audit")
             result.success_details = [detail for detail in result.success_details if detail.check_name != "pip_audit"]
@@ -591,8 +600,10 @@ class DependencySecurityValidator(ValidatorBase):
             result.add_warning(f"{source}: pip-audit returned a malformed JSON report; scan did not complete")
             result.mark_scan_incomplete("pip-audit")
             return
+        # Only a report that could be read shows that pip-audit ran.
+        result.record_scanner("pip-audit", Tools.pip_audit.version)
 
-        dependencies, skipped_count = report
+        dependencies, skipped = report
 
         vuln_count = 0
         for dep in dependencies:
@@ -613,19 +624,19 @@ class DependencySecurityValidator(ValidatorBase):
                     declared=declared,
                 )
 
-        if skipped_count:
-            result.add_warning(
-                f"{source}: pip-audit skipped {skipped_count} dependency(ies); scan coverage is incomplete"
-            )
-            result.mark_scan_incomplete("pip-audit")
-            return
-
         expected_exit_code = 1 if vuln_count else 0
         if exit_code != expected_exit_code:
             result.add_warning(
                 f"{source}: pip-audit exit code {exit_code} contradicts its JSON report; scan did not complete"
             )
             result.mark_scan_incomplete("pip-audit")
+            return
+
+        if skipped:
+            result.add_warning(
+                f"{source}: pip-audit skipped {len(skipped)} dependency(ies); scan coverage is incomplete"
+            )
+            result.mark_scan_incomplete("pip-audit", reported=True)
             return
 
         status = f"Found {vuln_count} vulnerability(ies)" if vuln_count else "No vulnerabilities found"
@@ -637,8 +648,8 @@ class DependencySecurityValidator(ValidatorBase):
         )
 
     @staticmethod
-    def _validated_pip_audit_report(output: str) -> tuple[list[dict], int] | None:
-        """Return resolved dependencies and skipped count for canonical pip-audit JSON."""
+    def _validated_pip_audit_report(output: str) -> tuple[list[dict], list[str]] | None:
+        """Return resolved dependencies and skipped names for canonical pip-audit JSON."""
         try:
             data = parse_json_output(output)
         except (RecursionError, ValueError):
@@ -653,7 +664,7 @@ class DependencySecurityValidator(ValidatorBase):
             return None
 
         resolved: list[dict] = []
-        skipped_count = 0
+        skipped: list[str] = []
         for dependency in dependencies:
             if not isinstance(dependency, dict):
                 return None
@@ -666,7 +677,7 @@ class DependencySecurityValidator(ValidatorBase):
                 skip_reason = dependency["skip_reason"]
                 if not isinstance(skip_reason, str) or not skip_reason.strip():
                     return None
-                skipped_count += 1
+                skipped.append(canonicalize_name(name))
                 continue
 
             version = dependency.get("version")
@@ -679,7 +690,7 @@ class DependencySecurityValidator(ValidatorBase):
                     return None
             resolved.append(dependency)
 
-        return resolved, skipped_count
+        return resolved, skipped
 
     @staticmethod
     def _valid_pip_audit_vulnerability(vulnerability: object) -> bool:

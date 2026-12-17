@@ -14,20 +14,87 @@ you a run will work before you spend compute. The run workflow itself is
 evaluation framework that executes each Tier 3 trial and provides its Docker,
 local, and cloud environment backends.
 
+## How SkillEvaluator uses Harbor
+
+Harbor works in tasks, trials and jobs. A task is a folder with an instruction,
+a `task.toml`, an `environment/` and `tests/`. A trial is one attempt at one task
+by one agent. A job is one `harbor run` over many trials. SkillEvaluator stages a
+task for each eval case, normally starts one job for each agent and arm
+(with-skill and without-skill), and collects what the jobs leave behind. With
+`--stop-on-pass` or a run budget (`--max-agent-tokens`, `--max-judge-calls`,
+`--max-attempts-total` or `--max-cost-usd`), each attempt runs as its own job
+instead, named with an `-attemptNNN` suffix.
+
+| Harbor provides | SkillEvaluator adds |
+| --- | --- |
+| The trial lifecycle (environment build, agent setup, agent run, verifier), its timeouts, and the queue that runs `--n-concurrent` trials at once | The tasks, built from `evals/evals.json` or taken from your native Harbor tasks, with the skill present in the with-skill arm only |
+| The agent installers, at the CLI versions SkillEvaluator pins | Its secure Docker and local environments and its agent wrappers, which it passes to Harbor with `--env` and `--agent` |
+| Each trial's logs, trajectory and verifier output | The grading code in each task's `tests/`, the scheduling across agents and arms, and the scores and reports built from the collected trials |
+
+One eval case becomes one task folder:
+
+| In the eval case | In the staged task |
+| --- | --- |
+| `prompt` | `instruction.md` |
+| The entry itself, plus the run settings the verifier needs | `tests/entry.json` |
+| Files declared in `files` | `environment/input/`, copied to `/workspace/input/` |
+| The skill, in the with-skill arm only | `environment/skills/<skill-name>/` |
+| Grading | `tests/test.sh`, which runs the grader that `grading.mode` selects and writes `reward.json`: `tests/skill_evaluator/eval.py` for `default`, `tests/skill_evaluator/custom_grader_runner.py` alone for `custom_only`, and `eval.py` followed by the custom grader runner for `default_plus_custom` when the task has a custom grader |
+
+Each run directory holds the staged tasks and Harbor's jobs next to the results.
+Both are deleted when collection finishes unless you pass `--harbor-keep-jobs`,
+which keeps them together:
+
+```text title="Retained with --harbor-keep-jobs"
+evals/results/20260709_141530_12345_a1b2c3d4e5f6/
+  _harbor-tasks/
+    codex/
+      with/
+        dataset.toml
+        case-001/
+          instruction.md
+          task.toml
+          environment/
+          tests/
+      without/
+  _harbor-jobs/
+    my-skill-codex-with/
+      result.json
+      case-001__k3m9x2q/
+        agent/
+        verifier/
+        trial.log
+    my-skill-codex-without/
+```
+
+A trial folder also holds its own `config.json`, `lock.json`, `result.json` and
+`artifacts/`, and an `exception.txt` when the trial failed. With
+`--stop-on-pass` or a run budget, `_harbor-jobs/` also holds each attempt's job,
+such as `my-skill-codex-with-case-001-attempt001/`, and the merged
+`my-skill-codex-with/` names its trial folders after those jobs, such as
+`my-skill-codex-with-case-001-attempt001__case-001__k3m9x2q/`. Open retained jobs
+with `harbor-view`, as in [Debug a run](#debug-a-run). The redacted copies that
+reports read stay in each arm's `trials/` directory, such as
+`codex/with-skill/trials/`, whether or not you keep the jobs; see
+[Reports & Results](/skills/skillevaluator/reports#tier-3-results-on-disk).
+A native Harbor task is copied into the same layout before the run; see
+[Custom Graders & Tasks](/skills/skillevaluator/custom-graders).
+
 ## Supported agents
 
 Pass agents as a comma-separated list with `-a/--agents`. Without that option,
 SkillEvaluator selects the provider-native default: `opencode` for NVIDIA Build,
-`codex` for OpenAI, and `claude-code` for Anthropic. Three agents are supported,
+`codex` for OpenAI and OpenAI-compatible gateways, and `claude-code` for
+Anthropic and Bedrock. Three agents are supported,
 with Hermes and pi available as explicit experimental options:
 
 | Agent | Notes |
 | --- | --- |
 | `claude-code` | Anthropic's Claude Code CLI. `claude` is an accepted alias. Harbor installs Claude Code 2.1.292. Claude 5.5 and later models run with `reasoning_effort=medium`; older models keep Claude Code's default effort. |
-| `codex` | OpenAI's Codex CLI. The OpenAI-provider default. Harbor installs Codex 0.161.0. Runs with `reasoning_effort=high` so scores and cost stay comparable across Harbor releases. |
+| `codex` | OpenAI's Codex CLI. The OpenAI and OpenAI-compatible provider default. Harbor installs Codex 0.161.0. Runs GPT-5 and GPT-6 models, chosen from the model name or, with the `openai-compatible` provider, `SKILL_EVAL_LLM_REASONING_MODEL`, at high effort by default. Set `SKILL_EVAL_CODEX_REASONING_EFFORT` to `low`, `medium` or `high` on the host to choose an effort for both arms. Every other model runs at Codex's default effort, so its Codex results are not comparable with earlier releases. |
 | `opencode` | The OpenCode CLI. Harbor installs OpenCode 1.19.5. |
 | `hermes` | Experimental. Hermes v2026.9.24, Docker with NVIDIA Build only; no OpenRouter fallback. |
-| `pi` | Experimental, available from GitHub source. pi Coding Agent 1.6.0 for local mode and Harbor environments. |
+| `pi` | Experimental, included in PyPI 1.4.0. pi Coding Agent 1.6.0 for local mode and Harbor environments. |
 
 ### Experimental Hermes
 
@@ -95,6 +162,9 @@ Docker and makes real API calls (including grading):
 SKILL_EVAL_HERMES_INTEGRATION=1 python -m pytest -m integration \
   tests/test_hermes_agent.py -k real_hermes
 ```
+
+### Pinned CLI installs
+
 The pinned CLI releases apply wherever Harbor installs the agent: Docker and
 the remote environments. [Local mode](#local-mode) runs the CLI already on your
 machine instead.
@@ -109,6 +179,8 @@ install error rather than a setup timeout. Each retry logs a warning that ends
 with the failed command's output. Claude Code on GKE, and Codex behind an
 OpenAI-compatible gateway, are retried the same way.
 
+### Claude Code execution settings
+
 Claude Code runs with background tasks turned off. Every staged task sets
 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` in its environment, in every env mode,
 so a shell command finishes in the agent's turn or is stopped at Claude Code's
@@ -120,8 +192,9 @@ a trial that has already answered until the agent timeout. Neither
 background tasks back on. If a skill needs a single command to run
 longer, raise Claude Code's default in `evals/config.yml` with
 `harbor.runtime_env: {BASH_DEFAULT_TIMEOUT_MS: "240000"}` (milliseconds), and
-keep it below the trial's agent timeout: 300 seconds times
-`harbor.timeout_multiplier` for generated tasks.
+keep it below the trial's agent timeout: 300 seconds times the timeout
+multiplier (`--timeout-multiplier` or `harbor.timeout_multiplier`) for
+generated tasks.
 
 Claude Code also runs with its refusal model fallback turned off. When the
 model provider's safety classifier stops the selected model, Claude Code
@@ -149,6 +222,8 @@ does `validate --block-on-agent-eval`. On a route that serves the fallback
 model, such as the Anthropic API, the retry used to finish such an attempt,
 and the attempt was scored, so a run that completed before can now fail. See
 [Troubleshooting](/skills/skillevaluator/tier3-live-evaluation#troubleshooting) for what to do.
+
+### Agent names and models
 
 The `claude` alias is canonicalized to `claude-code` everywhere an agent
 name can appear — `-a/--agents`, `--agent-model`, and `harbor.agents` in
@@ -182,8 +257,8 @@ See the two credential roles in [Providers & Credentials](/skills/skillevaluator
 
 ### Experimental pi
 
-The experimental Earendil Works pi Coding Agent is available with a
-[GitHub source install](/skills/skillevaluator/installation#install). Select
+The experimental Earendil Works pi Coding Agent adapter is included in
+[PyPI 1.4.0 with Tier 3 dependencies](/skills/skillevaluator/installation#all-tiers). Select
 `--agents pi` in Docker, [local mode](#local-mode), or a Harbor environment
 such as GKE, Daytona, or E2B. Managed backends have their own prerequisites
 and may require setup for the selected agent. SkillEvaluator pins pi 1.6.0
@@ -285,9 +360,9 @@ Anthropic evaluator with `opencode` also does not support local mode.
 
 SkillEvaluator exposes 27 environment modes: 26 Harbor-native backends,
 including Docker, plus SkillEvaluator's own `local` host-execution mode.
-Docker is the default. On GitHub main, the `tier3` extra installs
+Docker is the default. On PyPI 1.4.0 and GitHub main, the `tier3` extra installs
 `harbor[gke]==0.27.0`, including GKE/ACK dependencies. The matrix shows the
-extras for that source build. With a PyPI install, use the Harbor version
+extras for Harbor 0.27.0. For other releases, use the Harbor version
 pinned by your [SkillEvaluator release](/skills/skillevaluator/installation-options#release-and-source-differences)
 when adding a backend extra.
 
@@ -600,6 +675,43 @@ own container, and both arms of the comparison are staged from the same
 environment definition — the baseline image differs only by not containing
 the skill — so the skill stays the only variable.
 
+### Verify skill setup
+
+Available from the GitHub checkout. Use this option only with a skill you trust.
+It builds or starts a Docker environment and runs commands supplied by the skill,
+which can use the network and declared runtime variables.
+
+```bash title="Check one skill without a model"
+skillevaluator doctor --env-mode docker --skill ./my-skill --verify-setup
+```
+
+The check stages the first selected with-skill case and runs
+`harbor.pre_agent_setup` (alias `setup_commands`) from the evaluation config
+or the native Harbor task's health check. A missing check or failed command
+returns a nonzero exit code. Add `--json` for a machine-readable result.
+The temporary task and job files are removed after the check. On a timeout
+or Ctrl+C, the check waits up to 30 seconds for Harbor to remove the container
+it started. Ctrl+C during that wait ends it and stops Harbor at once, which can
+leave the container behind. On Windows there is no wait: Harbor is stopped at
+once.
+
+For a case generated from `evals.json` with the default Dockerfile, the setup
+check allows 30 minutes to build the image unless you set
+`harbor.timeout_multiplier`. For a custom Dockerfile or a native Harbor task,
+the setup check uses Harbor's build timeout. Harbor defaults to 10 minutes, and
+a native task can set `build_timeout_sec` under `[environment]` in `task.toml`.
+An explicit `harbor.timeout_multiplier` scales Harbor's timeouts. The setup
+check caps the Harbor run at 35 minutes for the default build extension or
+when the multiplier exceeds one. Otherwise the cap is 15 minutes. The overall
+cap can end the setup check before Harbor's build timeout expires. Regular
+evaluations keep their existing timeouts.
+
+A pass confirms setup for the named case. It does not check model credentials,
+run an evaluation agent or grader, or establish that a later shell will use
+the same Python interpreter. Run plain `doctor` separately for provider
+readiness. Keep `--skip-baseline` on actual evaluations that use
+`harbor.pre_agent_setup`.
+
 ### Windows hosts
 
 On native Windows, use Docker Desktop with Linux containers. Keep the Windows
@@ -653,6 +765,15 @@ tool or module that is unavailable makes the case `environment_invalid` and
 UNSCORED, not a skill defect; the report names the missing dependency and fix.
 When an import or executable name differs from its package name, the report
 asks you to install the package that provides it or ship it with the skill.
+
+If `harbor.pre_agent_setup` changes the login shell’s `python` to a virtual
+environment under `$HOME` and `pip` still points outside that environment,
+Docker setup creates a launcher for the selected interpreter’s existing pip
+module or installs pip offline with its bundled `ensurepip`. Environments
+already selected before setup and the system interpreter are left alone.
+The repair is best effort. If it cannot run, for example in an environment
+without bundled pip wheels or one the setup user cannot write, setup still
+passes and bare `pip` keeps installing outside the environment.
 
 When a skill ships its own `evals/environment/Dockerfile`,
 `--custom-dockerfile-mode` decides how it combines with the eval image:
@@ -887,10 +1008,13 @@ directory, `catalog_root` is stored relative to that parent (`.` in the example
 above). Identical clones and relocated collections can reuse the same manifest;
 evaluation checks the sources in the current checkout. An unrelated external
 collection retains an absolute root and must be available at that location.
-The runtime hashes cover everything staging copies from a selected skill,
-including files that git ignores or does not track (such as `.DS_Store` or
-`.pytest_cache/`) and empty folders, so generate a manifest you plan to commit
-from a fresh clone. Of the permission bits, only whether a file is executable
+The runtime projection and decoy hashes omit regular `.DS_Store` and `Thumbs.db`
+files and `.pytest_cache`, `.mypy_cache`, and `.ruff_cache` directories at any
+depth. Unsafe links, hard links, and special nodes with those names are still
+rejected. Other ignored or untracked runtime files and empty folders still
+count, so generate a manifest you plan to commit from a fresh clone. The
+`skill-evaluator-decoy-runtime/3` recipe requires regenerating older manifests;
+publication source hashes keep their existing exclusions. Of the permission bits, only whether a file is executable
 by its owner counts, so clones made under different umasks agree. Windows
 checkouts can differ: Git may convert line endings there, and Python reports
 `.exe`, `.bat`, `.cmd` and `.com` files as executable and other files as not

@@ -80,6 +80,7 @@ from skillevaluator.model_catalog import (
 )
 from skillevaluator.tier3.harbor.progress import redact_progress_detail
 from skillevaluator.tier3.harbor.runner import (
+    _credential_values,
     _harbor_launch_cwd,
     _harbor_launch_environment,
     _nvidia_build_key_handoff,
@@ -883,8 +884,43 @@ def _first_task_name(dataset: Path) -> str | None:
 
 
 def _redact_detail(value: str, environment: Mapping[str, str]) -> str:
-    secret_values = {item for item in environment.values() if len(item) >= 4}
-    return redact_progress_detail(value, secret_values=secret_values)[-2000:]
+    return redact_progress_detail(value, secret_values=_credential_values(environment, every_value=True))[-2000:]
+
+
+def _docker_build_summary(message: str) -> str | None:
+    """Extract a build failure before truncation, without echoing Dockerfile commands."""
+    if not message.startswith("Docker compose command failed for environment "):
+        return None
+    command, separator, output = message.partition(". Return code: ")
+    if not separator or not command.endswith(" build"):
+        return None
+    # BuildKit puts its terminal error after the progress log. Never include
+    # arbitrary build output or the command it quotes in a readiness report.
+    tail = output[-8192:]
+    failure = tail.rsplit("failed to solve: ", 1)[-1]
+    step = re.search(r"did not complete successfully: exit code: ([0-9]{1,3})\b", failure)
+    if step:
+        if "pip._vendor.urllib3.exceptions.ReadTimeoutError:" in tail:
+            return f"Docker image build failed. pip timed out downloading a package (exit code {step[1]})."
+        if "apt-get" in failure and "Failed to fetch " in tail:
+            return f"Docker image build failed. APT could not fetch package data (exit code {step[1]})."
+        return f"Docker image build failed. A Dockerfile step returned exit code {step[1]}."
+    if "Cannot connect to the Docker daemon" in failure or (
+        "rpc error: code = Unavailable" in failure
+        and ("error reading from server: EOF" in failure or "transport is closing" in failure)
+    ):
+        return "Docker image build failed. Check the Docker engine connection with 'docker info' before retrying."
+    # The setup check deletes its build log, so name the causes BuildKit states outright.
+    if "dockerfile parse error" in failure.lower():
+        return "Docker image build failed. The Dockerfile has a syntax error, such as a misspelled instruction."
+    metadata = "failed to resolve source metadata" in failure
+    if metadata and re.search(r"failed to do request|dial tcp|no such host|i/o timeout", failure):
+        # The registry did not answer: DNS, a proxy, a timeout. The image name may be fine.
+        return "Docker image build failed. The registry of a base image could not be reached. Check the network."
+    if metadata or re.search(r"pull access denied|repository does not exist|manifest unknown", failure):
+        # The registry answered and refused: a wrong name or tag, or a login it did not accept.
+        return "Docker image build failed. A base image could not be pulled. Check its name, tag and registry login."
+    return "Docker image build failed. Check the Dockerfile, base image, and build dependencies."
 
 
 def _first_trial_exception_detail(job_dir: Path) -> str:
@@ -914,6 +950,8 @@ def _first_trial_exception_detail(job_dir: Path) -> str:
                 continue
             exception_type = exception_info.get("exception_type")
             exception_message = exception_info.get("exception_message")
+            if isinstance(exception_message, str):
+                exception_message = _docker_build_summary(exception_message) or exception_message
             parts = [
                 part.strip() for part in (exception_type, exception_message) if isinstance(part, str) and part.strip()
             ]
@@ -1161,12 +1199,10 @@ def validate_harbor_agent_only_job_result(
         _has_visible_artifact(agent_dir, root=job_dir) for agent_dir in agent_artifact_dirs
     ):
         return False, (
-            f"Harbor reported a completed agent run but left no agent artifacts under {job_dir}, "
-            "so the results directory is not visible to the Docker daemon. Container writes go to a "
-            "bind mount whose source the daemon resolves on its own machine, so a path outside the "
-            "daemon's shared roots becomes an empty directory there and no reward or agent file ever "
-            "reaches the host. Use a results directory the daemon shares -- colima and Lima mount only "
-            "$HOME by default -- or add this path to the daemon's file sharing configuration."
+            f"Harbor completed the trial, but no usable agent artifacts were found under {job_dir}. "
+            "Check first that the agent started and wrote its logs. If it did, the Docker daemon may not "
+            "share this directory with the host: use a results directory inside the daemon's shared roots "
+            "(colima and Lima mount only $HOME by default) or add this path to its file sharing configuration."
         )
 
     return True, ""

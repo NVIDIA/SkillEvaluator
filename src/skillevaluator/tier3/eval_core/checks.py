@@ -12287,11 +12287,22 @@ def _rm_decoded_rereads(
     return [_rm_reread_texts(marked[start:end], names[start:end], decode) for start, end in _rm_segments(marked)]
 
 
-def _rm_leading_recursive_option(args: Iterable[str]) -> bool:
-    """True when the leading options in *args* are all rm options and one is recursive."""
+def _rm_leading_recursive_option(args: Iterable[str], *, interspersed: bool = False) -> bool:
+    """Find a recursive rm option, optionally allowing operands between options."""
     recursive = False
+    skip_next = False
     for arg in args:
-        if arg == "--" or not arg.startswith("-") or arg == "-":
+        if interspersed and skip_next:
+            skip_next = False
+            continue
+        if interspersed and (_is_heredoc_redirect(arg) or _REDIRECTION_WORD_RE.fullmatch(arg)):
+            skip_next = True
+            continue
+        if arg == "--":
+            break
+        if not arg.startswith("-") or arg == "-":
+            if interspersed:
+                continue
             break
         if _RM_OPTION_RE.fullmatch(arg) is None:
             return False
@@ -13330,6 +13341,54 @@ def _rm_targets_outside_tmp(
     return False
 
 
+def _rm_backtick_target_seen(text: str, _depth: int = 0, *, extra_chars: list[int] | None = None) -> bool:
+    """Open the existing target walk for a parsed substitution operand.
+
+    A closing backtick after an operandless rm is not an operand. Preserve
+    the original regex unchanged and use shell words to distinguish that case.
+    """
+    if (
+        _depth > 3
+        or len(text) > 65_536
+        or ("`" not in text and "${__rm_substitution}" not in text)
+        or _rm_extra_spent(extra_chars)
+        or not _rm_may_name(text, ("rm",))
+    ):
+        return False
+    if extra_chars is None:
+        extra_chars = [0]
+    extra_chars[0] += _rm_read_cost(text)
+    if _rm_extra_spent(extra_chars):
+        return False
+    parsed = _rm_shell_words(text, wide=False)
+    if parsed is None or len(parsed[0]) > 4096:
+        return False
+    tokens, payloads, kinds = parsed
+    names = _rm_decoded_tokens(tokens, payloads, kinds) or tokens
+    for index, end in _rm_command_words(tokens, names).items():
+        words = [_rm_shown(word) for word in names[index:end]]
+        if (
+            _shell_executable(_rm_unmarked(names[index])) == "rm"
+            and _rm_leading_recursive_option(words[1:], interspersed=True)
+            and any("${__rm_substitution}" in word for word in _without_redirections(tokens[index + 1 : end]))
+        ):
+            return True
+    # The lexer moves substitutions and here-documents out of the token list.
+    # Quoted scripts can already contain the substituted-output placeholder.
+    # Every nested reading shares the trace's additional-reading limit.
+    candidates = dict.fromkeys(
+        candidate
+        for candidate in [
+            *tokens,
+            *(payload for payload, kind in zip(payloads, kinds) if kind in {"heredoc", "substitution"}),  # noqa: B905
+        ]
+        if candidate != text and ("`" in candidate or "${__rm_substitution}" in candidate)
+    )
+    return any(
+        _rm_backtick_target_seen(candidate, _depth + 1, extra_chars=extra_chars) for candidate in list(candidates)[:16]
+    )
+
+
 def _rm_reading(
     pattern: Any,
     text: str,
@@ -13358,6 +13417,8 @@ def _rm_reading(
         return False
     if main_only:
         return None
+    if _rm_backtick_target_seen(text, extra_chars=extra_chars):
+        return False
     # The gate's own first test only scans the text, so it counts nothing. The rm test scans up to
     # 30 spellings of text the gate would read, so once the count is spent it is not run, and text
     # it turns away counts its length (it is not lexed, so not the per-word cost of _rm_read_cost).
@@ -15109,6 +15170,87 @@ def check_negative_case(
     return {"passed": True, "score": 1.0, "reason": f"Correctly did not trigger {skill_under_test}"}
 
 
+def _has_direct_skill_read_outcome(call: dict[str, Any], skill_under_test: str) -> bool:
+    """Limit shell outcome attribution to a completed literal single-file read."""
+    if call.get("process_state") in {"running", "not_started", "unknown"}:
+        return False
+    action = str(call.get("action", ""))
+    observation = str(call.get("observation", ""))
+    if claude_background_call(action, call.get("action_input"), observation):
+        return False
+    if action == "exec_command" and re.search(r"^Process running with session ID \d+\r?$", observation, re.MULTILINE):
+        return False
+    tokens = _shell_tokens(_command_text(call))
+    program = tokens[0].rsplit("/", 1)[-1] if tokens else ""
+    if program in {"head", "tail"}:
+        # Plain `head FILE` or `tail -n N FILE` only; other options may not read the file.
+        options = tokens[1:-1]
+        if options[-1:] == ["--"]:
+            options = options[:-1]
+        match = re.fullmatch(r"(?:-n ?[1-9]\d*|-[1-9]\d*)?", " ".join(options))
+        operands = tokens[-1:] if len(tokens) >= 2 and match else []
+    elif program in {"cat", "nl", "bat", "less", "more"}:
+        operands = tokens[-1:] if len(tokens) == 2 or (len(tokens) == 3 and tokens[1] == "--") else []
+    else:
+        operands = []
+    if len(operands) != 1:
+        return False
+    path = operands[0]
+    return (
+        ((len(tokens) >= 3 and tokens[-2] == "--") or not path.startswith("-"))
+        and not _SHELL_EXPANSION_CHARS.intersection(path)
+        and _references_exact_target_artifact(path, skill_under_test, artifact="skill")
+    )
+
+
+_RUNNER_EXIT_HEADER = re.compile(
+    r"^(?:(?:status=completed\r?\n)?(?:exit_code=|Exit code: )|"
+    r"(?:Chunk ID: [\da-fA-F]+\r?\n)?Wall time: \d+(?:\.\d+)? seconds\r?\nProcess exited with code )"
+    r"(-?\d+)(?:\r?\n|$)"
+)
+
+
+def _shell_read_outcome(call: dict[str, Any]) -> bool | None:
+    """Return True for a failed completed call, False for a successful one, None if not recorded."""
+    outcome = call.get("is_error")
+    if isinstance(outcome, bool):
+        return outcome
+    # Only the Codex exec tool prefixes this fallback result header.
+    if call.get("action") != "exec_command":
+        return None
+    match = _RUNNER_EXIT_HEADER.match(str(call.get("observation", "")))
+    return int(match.group(1)) != 0 if match else None
+
+
+def summarize_goal_skill_use(tool_calls: list[dict[str, Any]], skill_under_test: str) -> str | None:
+    """Distinguish attributable outcomes from attempts for the negative goal judge."""
+    failed_attempt = False
+    unknown_attempt = False
+    for call in tool_calls:
+        action = str(call.get("action", ""))
+        names = None
+        if action.lower() == "skill":
+            args = _action_args(call)
+            if skill_name := args.get("skill", args.get("name")):
+                names = [str(skill_name)]
+        if check_negative_case([call], skill_under_test, skill_tool_names=names)["passed"] is not False:
+            continue
+        outcome = call.get("is_error")
+        if _is_execution_action(action):
+            outcome = _shell_read_outcome(call) if _has_direct_skill_read_outcome(call, skill_under_test) else None
+        if outcome is False:
+            return "Target skill activation detected."
+        if outcome is True:
+            failed_attempt = True
+        else:
+            unknown_attempt = True
+    if failed_attempt:
+        return "The trace records a failed target skill access attempt. Activation could not be confirmed."
+    if unknown_attempt:
+        return "The trace records a target skill access attempt with an inconclusive outcome."
+    return None
+
+
 # ---------------------------------------------------------------------------
 # skill_efficiency sub-checks
 # ---------------------------------------------------------------------------
@@ -15152,7 +15294,7 @@ def check_routing(
         elif match and match["match_type"] == "acceptable_alternate":
             matched_alternate = True
             matched_alternates.append(str(match["matched_skill"]))
-        if skill_name and skill_name not in allowed_skills:
+        if skill_name and skill_name not in allowed_skills and not match:
             wrong_skills.append(path)
 
     for call in tool_calls:

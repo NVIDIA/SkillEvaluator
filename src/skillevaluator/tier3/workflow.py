@@ -6,9 +6,12 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
-from collections.abc import Iterator
+import tempfile
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import copy, deepcopy
 from pathlib import Path
 from typing import Any
@@ -128,11 +131,25 @@ def _preflight_options(skill_path: Path, params: dict[str, Any], *, harbor_runti
         raise ValueError("--skip-baseline and --skip-with-skill are mutually exclusive (no arm would run)")
     if params.get("reuse_baseline") and (params.get("skip_baseline") or params.get("skip_with_skill")):
         raise ValueError("--reuse-baseline is mutually exclusive with --skip-baseline and --skip-with-skill")
+    from skillevaluator.tier3.case_selection import active_case_selection
+
+    # Reject conflicting selectors before any paid dataset generation.
+    _patterns, _rerun, _limit, conflict = active_case_selection(
+        case_ids=params.get("case_ids"),
+        rerun_failed=params.get("rerun_failed"),
+        max_cases=params.get("max_cases"),
+    )
+    if conflict:
+        raise ValueError(conflict)
     provider = resolve_llm_provider()
     config, config_path = load_evals_config(skill_path)
     effective = deepcopy(config)
     effective.setdefault("schema_version", 1)
     harbor = effective.setdefault("harbor", {})
+    if params.get("case_ids") or params.get("rerun_failed") or params.get("max_cases") is not None:
+        # A CLI case selector overrides both config selectors, as the runner does.
+        harbor.pop("cases", None)
+        harbor.pop("max_cases", None)
     for name in (
         "n_attempts",
         "pass_threshold",
@@ -190,9 +207,23 @@ def _preflight_options(skill_path: Path, params: dict[str, Any], *, harbor_runti
     else:
         _workspace_skills(params["skill_path"].resolve(), include_values)
 
-    agents = resolve_agents(params["agents"], provider=provider.provider)
+    agents = resolve_agents(params["agents"], provider=provider.provider, harbor_runtime=harbor_runtime)
     if not agents:
         raise ValueError("Select at least one agent with --agents.")
+    if not harbor_runtime and params["agents"] is None:
+        from skillevaluator.tier3.nemo_gym.backend import task_mcp_config_errors
+
+        # The early Gym preflight cannot check transport compatibility before the default agent is resolved.
+        errors = task_mcp_config_errors(
+            skill_path,
+            agents,
+            harbor.get("task_source", "auto"),
+            harbor.get("max_cases"),
+            grading_mode=(effective.get("grading") or {}).get("mode", "default"),
+            pre_agent_setup=harbor.get("pre_agent_setup"),
+        )
+        if errors:
+            raise ValueError("; ".join(errors))
     # The cloned expert callback receives an explicit, canonical selection so
     # preparation, prerequisite checks, progress, and execution cannot diverge.
     params["agents"] = ",".join(agents)
@@ -271,8 +302,9 @@ def nemo_gym_preflight_errors(skill_path: Path, params: dict[str, Any]) -> list[
         nemo_gym_settings_errors,
     )
 
+    agents = parse_agents(params.get("agents"))
     errors = nemo_gym_capability_errors(
-        agents=parse_agents(params["agents"]) if params.get("agents") else [],
+        agents=agents,
         env_mode=params["env_mode"],
         grading_mode=params.get("grading_mode"),
         harbor_keep_jobs=bool(params.get("harbor_keep_jobs")),
@@ -286,6 +318,7 @@ def nemo_gym_preflight_errors(skill_path: Path, params: dict[str, Any]) -> list[
         run_options=params,
     ) + nemo_gym_config_errors(
         skill_path,
+        agents=agents,
         stop_on_pass=params.get("stop_on_pass"),
         timeout_multiplier=params.get("timeout_multiplier"),
         agent_runtime_preflight=params.get("agent_runtime_preflight"),
@@ -308,7 +341,7 @@ def nemo_gym_preflight_errors(skill_path: Path, params: dict[str, Any]) -> list[
         if config_agents is not None and (
             missing := [
                 agent
-                for agent in parse_agents(params["agents"])
+                for agent in agents
                 if not overrides.get(agent) and not (config_agents.get(agent) or {}).get("model")
             ]
         ):
@@ -323,7 +356,7 @@ def nemo_gym_preflight_errors(skill_path: Path, params: dict[str, Any]) -> list[
     gym = nemo_gym_bin()
     if gym is None:
         errors.append("--backend nemo-gym needs the NeMo Gym CLI: set SKILL_EVAL_NEMO_GYM_BIN to its `gym` executable")
-    elif not errors and (cli_error := nemo_gym_cli_error(gym)):
+    elif not errors and (cli_error := nemo_gym_cli_error(gym, agents=agents)):
         errors.append(cli_error)
     return errors
 
@@ -360,11 +393,83 @@ def _prepare_dataset(skill_path: Path, *, source_path: Path, progress: str = "au
         with _source_snapshot(skill_path) as generated_source:
             _validate_existing_scaffold_state(generated_source, generated_source / "evals")
             source, checks = validate_tier3_source(generated_source)
+    _raise_on_source_errors(checks)
+    if not generated:
+        click.echo("Tier 3: reusing the existing evaluation source unchanged.", err=True)
+
+
+def _raise_on_source_errors(checks: list[Any]) -> None:
     errors = [f"{check.path}: {check.message}" for check in checks if check.status in {"error", "missing"}]
     if errors:
         raise ValueError("Invalid Tier 3 evaluation source: " + "; ".join(errors))
-    if not generated:
-        click.echo("Tier 3: reusing the existing evaluation source unchanged.", err=True)
+
+
+_SNAPSHOT_CHECK: ContextVar[Path | None] = ContextVar("tier3_snapshot_check", default=None)
+
+
+def require_valid_tier3_source(source_path: Path) -> None:
+    """Apply the dataset checks of this workflow, before any prompt or task, to a private snapshot like the runner's.
+
+    The snapshot holds only the source the runner selects, so a dataset beside a native task is not checked and an
+    unused ``evals/harbor/`` is never read. Messages name the user's files, not the snapshot's.
+    """
+    from skillevaluator.tier3.harbor.adapter import private_evaluator_skill_snapshot
+
+    if not (source_path / "evals").is_dir():
+        return  # no source: the engine reports it
+    with private_evaluator_skill_snapshot(source_path) as snapshot:
+        _require_valid_snapshot_of(source_path, snapshot)
+
+
+def evaluate_with_snapshot_check(evaluate: Callable[..., Any], options: Any, **kwargs: Any) -> Any:
+    """Call ``evaluate`` so that the Harbor runner applies the same checks to the snapshot it builds tasks from."""
+    token = _SNAPSHOT_CHECK.set(Path(options.skill_path).resolve())
+    try:
+        return evaluate(options, **kwargs)
+    finally:
+        _SNAPSHOT_CHECK.reset(token)
+
+
+@contextmanager
+def checked_run_snapshot(skill_path: Path) -> Iterator[Path]:
+    """Open the runner's private snapshot; inside ``evaluate_with_snapshot_check`` for this skill, check it first."""
+    from skillevaluator.tier3.harbor.adapter import private_evaluator_skill_snapshot
+
+    with private_evaluator_skill_snapshot(skill_path) as snapshot:
+        if _SNAPSHOT_CHECK.get() == Path(skill_path).resolve():
+            _require_valid_snapshot_of(skill_path, snapshot)
+        yield snapshot
+
+
+def _require_valid_snapshot_of(source_path: Path, snapshot: Path) -> None:
+    try:
+        _require_valid_snapshot(snapshot)
+    except ValueError as exc:
+        raise ValueError(str(exc).replace(str(snapshot), str(source_path))) from None
+
+
+def _require_valid_snapshot(snapshot: Path) -> None:
+    from skillevaluator.tier3.commands import _validate_existing_scaffold_state
+    from skillevaluator.tier3.dataset_utils import find_eval_file
+    from skillevaluator.tier3.evals_spec import _validate_dataset_contents, validate_tier3_source
+    from skillevaluator.tier3.harbor.adapter import find_evals_file
+
+    source, checks = validate_tier3_source(snapshot)
+    dataset = find_evals_file(snapshot)
+    if source in {"missing", "evals_json"} and dataset is not None and dataset != find_eval_file(snapshot):
+        checks = []  # evals/dataset.json(l): the checks below find datasets as evals.*, so give them a copy
+        _validate_dataset_contents(dataset, checks, skill_path=snapshot)
+        _raise_on_source_errors(checks)
+        with tempfile.TemporaryDirectory() as copy_root:
+            shutil.copyfile(dataset, Path(copy_root) / f"evals{dataset.suffix}")
+            _validate_existing_scaffold_state(Path(copy_root), Path(copy_root), blank_ok=True)
+        return
+    if source == "missing" or (source == "evals_json" and dataset is None):
+        return  # the engine reports a missing source
+    checks = [check for check in checks if check.message != "Harbor dataset manifest is required."]  # runner writes it
+    _raise_on_source_errors(checks)  # first, so a dataset that does not parse is named
+    if source == "evals_json":
+        _validate_existing_scaffold_state(snapshot, snapshot / "evals", blank_ok=True)
 
 
 def build_tier3_workflow(evaluate_command: click.Command) -> click.Command:

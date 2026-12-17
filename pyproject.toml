@@ -7,7 +7,7 @@ requires = ["setuptools >= 77", "wheel"]
 
 [project]
 name = "skillevaluator"
-version = "1.4.0"
+version = "1.5.0"
 description = "Multi-tier framework for evaluating AI agent skills and plugins with quality gates, security scanning, harness compatibility checks, semantic overlap detection, synthetic evaluation dataset generation, and live agent evaluation that measures how skills affect agent behavior. Includes reusable GitHub Actions and GitLab CI templates, with all-tier evaluation available as an opt-in."
 authors = [{ name = "NVIDIA Corporation" }]
 readme = "README.md"
@@ -157,6 +157,11 @@ Repository = "https://github.com/NVIDIA/SkillEvaluator"
 [project.scripts]
 # Single console script for the consolidated distribution.
 skillevaluator = "skillevaluator.cli:cli"
+
+# Pytest loads this entry point. The plugin stays inert unless
+# --skillevaluator is passed or skillevaluator_paths is set.
+[project.entry-points.pytest11]
+skillevaluator = "skillevaluator.pytest_plugin"
 
 [tool.uv]
 managed = true

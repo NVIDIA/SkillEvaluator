@@ -37,7 +37,8 @@ policy label. Profile names do not control network access or report visibility.
 | `artifact-name` | Keep `skill-evaluator-tier1` for PR comments or the optional hosted publisher |
 | `report-base-url` | Optional own Pages URL, only after hosted publication is configured |
 | `scan-workers` | `4`; skills scanned at once, from 1 to 16. `1` scans one skill at a time |
-| `enforcement-mode` | `strict` (default) blocks on failed verdicts; `advisory` keeps complete policy/score failures non-blocking but still blocks runtime/evidence/incomplete failures |
+| `enforcement-mode` | `strict` (default) blocks on failed verdicts; `advisory` keeps complete policy/score failures non-blocking but still blocks runtime and evidence failures and, unless `incomplete: report` is set, incomplete scans |
+| `incomplete` | `fail` (default) fails the job when a scan is incomplete; `report` keeps an incomplete scan non-blocking and visible when its scanner ran and returned a report, only with `enforcement-mode: advisory`, as described below |
 | `security-baselines` | `false`; explicitly apply reviewed per-skill SkillSpector baselines as described below |
 
 The runtime discovers exact-case `SKILL.md` files, rejects unsafe paths and
@@ -68,8 +69,61 @@ local-path and included requirements that cannot be audited safely are
 reported as incomplete; transitive coverage requires an explicitly pinned
 file. Tier 2/3 and plugin evaluation are outside this workflow.
 Scanner installation and source evaluation happen in the prebuilt Linux image;
-reports are written outside the read-only consumer checkout. Missing scanners,
-incomplete scans and missing or contradictory report evidence fail the job.
+reports are written outside the read-only consumer checkout. Missing scanners
+and missing or contradictory report evidence fail the job in both enforcement
+modes. So do incomplete scans by default.
+
+An advisory caller can set `incomplete: report` to stop an incomplete scan from
+failing the job when its scanner ran and returned a report, for example when
+SkillSpector reports partial analysis of a reference file. The skill does not
+pass: it stays `INCOMPLETE` in `summary.md`, `details.md`, the PR comment and
+the HTML and JSON reports, and `summary.json` keeps `overall_passed: false`, the
+`incomplete_coverage` count and each skill's `incomplete_scans`. When a skill
+both failed and has an incomplete scan, `summary.md`, `details.md`, the PR
+comment and the HTML index state that count as "Incomplete scanner coverage".
+The run adds a workflow warning that names the skills and records
+`incomplete: report` and `incomplete_reported: true` under `enforcement` in
+`summary.json`.
+
+The per-skill JSON lists scanner versions under `scanners` and records gaps
+from validated reports under `reported_incomplete_scans`: a SkillSpector
+`partial` analysis, an error that Bandit or Semgrep lists in its own report
+(most often a file it could not parse), or a pinned package of a requirements
+file that pip-audit reports it skipped. A package skipped in a
+`pyproject.toml` audit still fails the job.
+The job stays green only when every incomplete scanner has validated coverage
+evidence for every one of its incomplete invocations. A scanner that did not
+start, crashed or timed out still fails the job, even if another invocation
+for the same skill returned a report. So do a scanner report that contradicts
+itself or the scanner's exit code, an incomplete LLM stage with `llm: true`,
+a rubric that could not be run for a skill (advisory mode does not apply to
+it, with or without `incomplete: report`), an evaluator error, the scan time
+limit, and missing or contradictory report evidence. Unpinned, URL, local-path and included requirements in
+`requirements*.txt` also fail the job. In `pyproject.toml`, URL and local-path
+dependencies are unsupported, and dependencies that apply to the scanner
+platform must have exact version pins. A report covering the other dependencies
+does not account for these gaps. Diagnostic text never decides this.
+
+With `llm: true`, SkillSpector's LLM analysis runs only after its static scan
+completes. A skill whose static scan is reported as `partial` gets no
+SkillSpector LLM analysis in that run, and its report does not record that the
+analysis was skipped. The job can still be green.
+
+With `upload-sarif` enabled, an incomplete full scan is never published to Code
+Scanning. When the run reported the incomplete scan, the upload is skipped with
+a workflow warning and a line in the step summary, and the job stays green, so
+hosted reports and PR comments are still published. Otherwise the Code Scanning
+step fails, as it does without this option.
+
+`incomplete: report` with `enforcement-mode: strict`, and any value other than
+`fail` or `report`, is rejected as a configuration error before the scan
+starts. The option needs a workflow and scanner image from a release that
+includes it; an older image rejects the flag. Hosted reports and PR comments
+need that release too: set the `uses:` revision and `tools-ref` of the
+publisher and comment workflows to it, because an older publisher rejects a
+green run whose summary records an incomplete scan. The Stable entry point
+`skill-checks-stable.yml` does not forward `incomplete` until the next release.
+The default, `fail`, works with existing images.
 
 The short `summary.md` is the Actions landing view. `details.md`, original
 per-skill JSON, native HTML, SARIF and scanner logs retain detailed evidence in
@@ -224,7 +278,7 @@ reports. No Pages settings, site history branch or report URL are needed.
      the channel includes `comment-skill-checks-stable.yml`.
    - For a versioned scan, copy the comment template from the same bundle as
      your scan workflow. For new setups, use the
-     [1.4.0 comment template](bundles/1.4.0/comment-skill-checks.yml).
+     [1.5.0 comment template](bundles/1.5.0/comment-skill-checks.yml).
      Set its `uses:` and `tools-ref` to the reviewed comment revision and
      `trusted-evaluator-shas` to the approved scanner revision.
 3. After all scan-file edits, run
@@ -445,7 +499,12 @@ apply. A configured LLM run is not proof of Tier 2 or Tier 3 evaluation.
 ## Maintainer release procedure
 
 Follow the [product release checklist](../RELEASING.md) to prepare a reviewed
-candidate, qualify its image, open the pin PR and publish the release.
+candidate, qualify all three images, open the pin PR and publish the release.
+**Full release** and **Build CI image and bundle** run the three publishers
+in parallel. Bundle generation waits for all three public smoke checks and
+writes the Tier 2 and Tier 3 digests with the same source SHA as Tier 1 in
+`ci/stable-images.json`. Review this file and both generated Stable entry
+points together. Validation and publication reuse the reviewed digests.
 
 **Verify Tier 1 image** builds and runs real smoke cases on pull requests,
 pushes to `main` and manual verification runs. Only runs on `main` write
@@ -482,7 +541,7 @@ The smoke checks offline installation compatibility with glibc 2.28, checks
 the advisory missing-credential report, and runs Harbor's oracle agent
 against a synthetic task. For local verification, the selected Docker daemon
 must be able to bind-mount the runner's temporary directory and the output
-directory. To roll out the image after the workflows reach `main`:
+directory. For a standalone runtime qualification outside a product release:
 
 1. Dispatch **Release Tier 3 image** on `main` with the reviewed source SHA.
    The protected publisher builds and smoke-tests that revision. Set the first
@@ -496,11 +555,9 @@ directory. To roll out the image after the workflows reach `main`:
    and their trusted caller blob together. Run an eligible skill evaluation
    and inspect `tier3/ci-tier.json` in the retained artifact for a completed
    paired run with `required: false`.
-4. To carry the qualified Tier 2 and Tier 3 images into the next Stable
-   release, update both digests and their shared tools SHA in
-   `ci/stable-images.json`. Regenerate the checked-in entry points with
-   `python3 ci/stable_channel.py ci/bundles/<current-version>` and include
-   them with the pin update for review.
+4. Standalone builds leave the live Stable tag unchanged. The next product
+   release builds its own images and generates fresh pins. Verify the generated
+   files with `python3 ci/stable_channel.py ci/bundles/<version> --check`.
 
 The `ci-bundle-VERSION` artifact contains the rendered CI files and ZIP, scanner
 inventory, verification receipt, both packaged CLI descriptors and the stable

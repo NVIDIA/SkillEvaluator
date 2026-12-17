@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import pytest
-from test_behavior_evidence import _load_harbor_template_module, _trajectory_with_late_write
+from test_behavior_evidence import _evidence_section, _load_harbor_template_module, _trajectory_with_late_write
 
 from skillevaluator.tier3.eval_core import atif_helpers
 from skillevaluator.tier3.eval_core.atif_helpers import build_conversation_summary
@@ -441,6 +441,22 @@ def test_behavior_bundle_reports_sections_cut_by_their_own_per_entry_caps() -> N
         # diagnostic, not a gate: the answer itself still arrived whole.
         assert bundle["omitted"]["required_complete"] is True
         assert bundle["omitted"]["required_missing"] == []
+
+
+@pytest.mark.parametrize(("name", "deletion_line"), [("Edit", 'new_string: ""'), ("MultiEdit", "edit 1 new_string:")])
+def test_snake_case_deletion_is_distinguished_from_a_missing_replacement(name: str, deletion_line: str) -> None:
+    for replacement, deleted in [
+        ({"new_string": ""}, True),
+        ({"newString": None, "new_string": ""}, True),
+        ({}, False),
+    ]:
+        edit = {"old_string": "original", **replacement}
+        arguments = {"file_path": "/workspace/output/result.txt", **(edit if name == "Edit" else {"edits": [edit]})}
+        traj = {"steps": [{"source": "agent", "tool_calls": [{"function_name": name, "arguments": arguments}]}]}
+        for module in (atif_helpers, _load_harbor_template_module()):
+            bundle = module.build_metric_evidence_bundles(traj, "Remove the text.")["behavior_check"]
+            changes = _evidence_section(bundle["prompt_evidence"], "FILE CHANGES")
+            assert (deletion_line in changes.splitlines()) is deleted
 
 
 def test_behavior_bundle_completeness_follows_the_final_response_limit_env_var(

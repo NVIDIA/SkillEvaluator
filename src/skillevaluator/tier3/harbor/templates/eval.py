@@ -26,8 +26,8 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import importlib.util
-import io
 import ipaddress
 import json
 import logging
@@ -74,6 +74,14 @@ except ImportError:  # pragma: no cover -- older task bundles
 
 
 try:
+    from log_converters import load_unfinished_opencode_turn
+except ImportError:  # pragma: no cover -- older task bundles
+
+    def load_unfinished_opencode_turn(logs_dir):
+        return None, False
+
+
+try:
     import codex_tool_call_normalizer as _tool_normalizer
 except ImportError:  # pragma: no cover -- source-tree import only
     from skillevaluator.tier3.eval_core import codex_tool_call_normalizer as _tool_normalizer
@@ -95,8 +103,10 @@ evidence_ref_identity = _evidence.evidence_ref_identity
 
 try:
     from character_facts import append_character_facts, character_facts_enabled
+    from optional_reference import GOAL_ACCURACY_PROMPT
 except ImportError:  # pragma: no cover -- source-tree import only
     from skillevaluator.tier3.eval_core.character_facts import append_character_facts, character_facts_enabled
+    from skillevaluator.tier3.eval_core.optional_reference import GOAL_ACCURACY_PROMPT
 
 
 _CHECKS_PATH = _SCRIPT_TESTS_DIR / "checks.py"
@@ -746,6 +756,7 @@ _CREDENTIAL_ENV_VARS = (
     "OPENAI_API_KEY",
     "NVIDIA_API_KEY",
     "ANTHROPIC_API_KEY",
+    "AIMLAPI_API_KEY",
     "SKILL_EVAL_LLM_API_KEY",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
@@ -1127,7 +1138,7 @@ def _strict_judge_error_stops(error):
         text = _provider_error_fields(body)
         if text is None:
             text = body[:_STRICT_JUDGE_ERROR_BODY_CHARS]
-    elif isinstance(error, (urllib.error.URLError, OSError)):
+    elif isinstance(error, _TRANSIENT_NETWORK_ERRORS):
         return False
     else:
         response = getattr(error, "response", None)
@@ -1268,7 +1279,7 @@ def _http_error_body(error):
     if isinstance(body, str):
         return body
     try:
-        body = error.read().decode("utf-8", "replace").strip()
+        body = _read_capped_body(error)[:_JUDGE_BODY_MAX_BYTES].decode("utf-8", "replace").strip()
     except Exception:
         body = ""
     with contextlib.suppress(Exception):
@@ -1916,6 +1927,77 @@ def _compute_bounded_retry_delay(retry_after_str, *, attempt, base_delay, max_de
     return sleep_duration
 
 
+# Connection failures, and replies the server cut off: http.client raises IncompleteRead
+# for a body that ends early and BadStatusLine for a status line it cannot read.
+_TRANSIENT_NETWORK_ERRORS = (urllib.error.URLError, OSError, http.client.IncompleteRead, http.client.BadStatusLine)
+# A judge reply is read up to this many bytes. A longer reply fails the judge and a longer error body is cut.
+_JUDGE_BODY_MAX_BYTES = 2 * 1024 * 1024
+_JUDGE_BODY_CHUNK_BYTES = 64 * 1024
+
+
+def _read_capped_body(response, *, stop_at_deadline=False):
+    """Read a response body in chunks and return at most ``_JUDGE_BODY_MAX_BYTES + 1`` bytes.
+
+    The extra byte tells the caller the body was longer. ``read(size)`` ends quietly
+    when a body stops short of its Content-Length, so that case raises IncompleteRead
+    here, as ``read()`` does. With ``stop_at_deadline``, the judge's deadline is checked
+    before each chunk.
+    """
+    body = bytearray()
+    while len(body) <= _JUDGE_BODY_MAX_BYTES:
+        if stop_at_deadline:
+            _remaining_judge_timeout(1.0)  # raises TimeoutError once the deadline has passed
+        chunk = response.read(min(_JUDGE_BODY_CHUNK_BYTES, _JUDGE_BODY_MAX_BYTES + 1 - len(body)))
+        if not chunk:
+            missing = getattr(response, "length", None)
+            if isinstance(missing, int) and missing > 0:
+                raise http.client.IncompleteRead(bytes(body), missing)
+            break
+        body += chunk
+    return bytes(body)
+
+
+# The tail of a reply that stopped inside a literal, a number or a \uXXXX escape. Python reports such a syntax
+# error where the fragment starts, before the end of the text, and a cut can leave only a prefix of the token.
+_CUT_TOKEN_AT_END = re.compile(
+    r"(?:t(?:r(?:ue?)?)?|f(?:a(?:l(?:se?)?)?)?|n(?:u(?:ll?)?)?|-|(?<=\d)(?:\.|[eE][+-]?)|\\u[0-9a-fA-F]{0,4})\Z"
+)
+
+
+class IncompleteJson(http.client.IncompleteRead):
+    """An IncompleteRead for a reply with no declared length whose JSON stops early.
+
+    The text adds the parser's message to IncompleteRead's own, so a gateway that sends such a
+    body every time shows what is wrong with it and not only a dropped connection.
+    """
+
+    def __str__(self):
+        return f"IncompleteRead({len(self.partial)} bytes read): {self.__cause__}"
+
+
+def _reject_cut_off_json(body):
+    """Raise IncompleteRead when *body* is JSON that stops before its document ends.
+
+    This is for a reply whose framing cannot show it was cut. A body with a syntax error
+    before its end is the caller's to parse and report.
+    """
+    try:
+        json.loads(body)
+    except ValueError as error:
+        if isinstance(error, json.JSONDecodeError):
+            token = _CUT_TOKEN_AT_END.search(error.doc, max(0, len(error.doc) - 12))
+            cut_off = (
+                # Only JSON's own whitespace: str.rstrip() also drops NBSP, U+2028 and other characters JSON rejects.
+                error.pos >= len(error.doc.rstrip(" \t\n\r"))
+                or error.msg.startswith("Unterminated string")
+                or (token is not None and error.pos >= token.start() and not error.msg.startswith("Extra data"))
+            )
+        else:
+            cut_off = isinstance(error, UnicodeDecodeError) and error.reason == "unexpected end of data"
+        if cut_off:
+            raise IncompleteJson(body) from error
+
+
 def _urlopen_with_retry(request, timeout=90):
     """Open a URL request with exponential backoff and full jitter on transient failures."""
     retry_config = _resolve_eval_retry_config()
@@ -1925,10 +2007,17 @@ def _urlopen_with_retry(request, timeout=90):
         _spend_strict_judge_request()
         try:
             with urllib.request.urlopen(request, timeout=request_timeout) as response:  # nosec B310
-                return response.read()
+                body = _read_capped_body(response, stop_at_deadline=True)
+                # A met Content-Length or a finished chunked body is complete whatever its text holds.
+                framed = getattr(response, "chunked", False) is True or getattr(response, "length", None) == 0
+            if len(body) > _JUDGE_BODY_MAX_BYTES:
+                raise ValueError(f"LLM judge reply is longer than {_JUDGE_BODY_MAX_BYTES} bytes")
+            if not framed:
+                _reject_cut_off_json(body)
+            return body
         except Exception as error:
             is_http = isinstance(error, urllib.error.HTTPError)
-            is_network = isinstance(error, (urllib.error.URLError, ConnectionError, OSError))
+            is_network = isinstance(error, _TRANSIENT_NETWORK_ERRORS)
             if (
                 attempt >= retry_config.max_retries
                 or (not is_http and not is_network)
@@ -2023,13 +2112,7 @@ def _is_schema_unsupported_http_error(error):
     """Determine whether an HTTP error indicates structured output schema is unsupported."""
     if getattr(error, "code", None) not in {400, 422}:
         return False
-    body_text = ""
-    try:
-        body_bytes = error.read()
-        error.fp = io.BytesIO(body_bytes)
-        body_text = body_bytes.decode("utf-8", "replace")
-    except Exception:
-        pass
+    body_text = _http_error_body(error)  # reads the body once and keeps it for the error text that follows
     error_param = None
     try:
         body = json.loads(body_text)
@@ -2356,11 +2439,18 @@ def _call_openai_compatible(
             response_schema=response_schema if include_schema else None,
             schema_name=schema_name,
         )
-        return urllib.request.Request(
+        request = urllib.request.Request(
             request_url,
             data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {_key}"},
+            headers={"Content-Type": "application/json"},
         )
+        authorization = f"Bearer {_key}"
+        if provider == "aimlapi":
+            # Keep this credential on the first request to the fixed endpoint.
+            request.add_unredirected_header("Authorization", authorization)
+        else:
+            request.add_header("Authorization", authorization)
+        return request
 
     # request_url was validated by _resolve_url() before this request.
     try:
@@ -2474,7 +2564,7 @@ def _strict_judge_failure(error, provider=None):
         return detail, False
     if _is_certificate_failure(error) or _strict_judge_error_stops(error):
         return detail, False
-    if isinstance(error, (urllib.error.URLError, OSError)):
+    if isinstance(error, _TRANSIENT_NETWORK_ERRORS):
         return detail, True
     # Bedrock throttling and service errors (see _call_bedrock), or a model it cannot serve.
     return detail, _classify_bedrock_retry_error(error)[0] or _strict_model_unavailable(error)
@@ -3661,11 +3751,12 @@ SELECTED EVIDENCE (final response + produced artifacts; low-relevance steps may 
 # ── LLM Judge: Goal Accuracy ─────────────────────────────────────────────────
 
 
-def judge_goal_accuracy(question, ground_truth, agent_text, tool_summary=""):
+def judge_goal_accuracy(question, ground_truth, agent_text, tool_summary="", *, negative_case=False):
     if not _has_judge_reference(ground_truth):
         return _judge_not_applicable(_NO_GROUND_TRUTH_REASON)
 
-    if _ragas_goal_accuracy_enabled():
+    # RAGAS infers the goal from the request without our routing rubric.
+    if not negative_case and _ragas_goal_accuracy_enabled():
         try:
             result = _judge_goal_accuracy_ragas(question, ground_truth, agent_text, tool_summary)
             score = result.get("score") if isinstance(result, dict) else None
@@ -3908,26 +3999,9 @@ def _judge_goal_accuracy_ragas(question, ground_truth, agent_text, tool_summary)
 def _judge_goal_accuracy_custom(question, ground_truth, agent_text, tool_summary):
     """Fallback: two-step custom prompt mirroring RAGAS logic, with the same binary score."""
     tool_section = f"\nAGENT'S TOOL CALLS:\n{tool_summary}\n" if str(tool_summary or "").strip() else ""
-    prompt = f"""You are an evaluation judge. Decide whether an AI agent achieved the expected goal.
-
-Step 1: State the user's goal.
-Step 2: State the end state the agent reached.
-Step 3: Decide whether that end state achieves the expected outcome.
-
-USER REQUEST:
-{question}
-
-EXPECTED OUTCOME:
-{ground_truth}
-{tool_section}
-END-STATE EVIDENCE:
-{agent_text}
-
-Respond with ONLY one JSON object with the keys "user_goal", "end_state", "achieved" (true or \
-false) and a one-sentence "reason". Do not include a score: it is 1.0 when achieved and 0.0 otherwise.
-Example of the shape (the values are only an illustration):
-{{"user_goal": "List the open release blockers", "end_state": "Listed two of the three blockers", \
-"achieved": false, "reason": "One blocker from the expected outcome is missing."}}"""
+    prompt = GOAL_ACCURACY_PROMPT.format(
+        question=question, ground_truth=ground_truth, tool_section=tool_section, agent_text=agent_text
+    )
     prompt = append_character_facts(
         prompt, question=question, ground_truth=ground_truth, tool_summary=tool_summary, agent_text=agent_text
     )
@@ -4937,13 +5011,34 @@ def main():
         details["accuracy"] = acc_result
 
         # ── Eval 5: goal_accuracy (RAGAS or custom LLM judge) ────────────
+        summary = ""
+        if should_trigger is False and _has_judge_reference(ground_truth):
+            # Give both arms the same trace evidence even if routing is N/A.
+            summary = "Target skill activation could not be determined from the available trace."
+            if evaluated_skill:
+                routing = details["skill_execution"].get("negative_check")
+                if routing is None or not tool_calls:
+                    routing = check_negative_case(tool_calls, evaluated_skill, skill_tool_names=skill_tools)
+                complete_trace = traj_meta.get("source") == "trajectory.json"
+                goal_tool_calls = tool_calls
+                agent = traj.get("agent")
+                if complete_trace and isinstance(agent, dict) and agent.get("name") == "opencode":
+                    tail, complete_trace = load_unfinished_opencode_turn(ATIF_PATH.parent)
+                    if tail:
+                        goal_tool_calls = [*tool_calls, *extract_tool_calls_as_dicts(tail)]
+                use_summary = _shared_checks.summarize_goal_skill_use(goal_tool_calls, evaluated_skill)
+                if use_summary is not None:
+                    summary = use_summary
+                elif routing["passed"] is True and complete_trace and (tool_calls or _get_final_response(traj)):
+                    summary = "No target skill activation detected in the available trace."
         ga_result = _call_required_judge(
             "goal_accuracy",
             judge_goal_accuracy,
             question,
             ground_truth,
             bundles["goal_accuracy"]["prompt_evidence"],
-            tool_summary="",
+            tool_summary=summary,
+            negative_case=should_trigger is False,
             allow_not_applicable=not _has_judge_reference(ground_truth),
         )
         ga_score = ga_result["score"]

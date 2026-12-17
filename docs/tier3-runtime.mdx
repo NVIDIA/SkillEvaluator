@@ -169,7 +169,7 @@ NeMo Gym guide above.
 ## Harbor compatibility
 
 The `tier3` extra installs Harbor 0.27.0 when you install SkillEvaluator from
-GitHub main. PyPI 1.2.1 uses Harbor 0.25.0. See
+GitHub main. PyPI 1.4.0 uses the same pin. PyPI 1.2.1 uses Harbor 0.25.0. See
 [Release and source differences](/skills/skillevaluator/installation-options#release-and-source-differences).
 The `[all]` extra includes `tier3`. The public `--agents` and `--env-mode`
 options map built-in names and installed adapters to Harbor's unified
@@ -198,13 +198,31 @@ using Harbor 0.27:
   meaning. Disabling `.env` loading needs python-dotenv 1.2.0 or newer, which
   the `tier3` extra requires; with an older release, `doctor` and
   `tier3 evaluate` fail the prerequisite check until you reinstall the extra.
-- Codex runs with `reasoning_effort=high`, the effort Harbor 0.22 used by
-  default, so results stay comparable across Harbor upgrades.
+- Codex runs GPT-5 and GPT-6 models with `reasoning_effort=high` by default.
+  To change both arms for one run, prefix your command with
+  `SKILL_EVAL_CODEX_REASONING_EFFORT=medium`. Accepted values are `low`,
+  `medium` and `high`. A blank value preserves the default. SkillEvaluator
+  identifies eligible models by name, or with the
+  `openai-compatible` provider from `SKILL_EVAL_LLM_REASONING_MODEL` for the
+  deployment in `SKILL_EVAL_LLM_MODEL`.
+  Every other model runs at Codex's default effort, so its Codex results are
+  not comparable with earlier releases.
 - Harbor installs Codex 0.161.0, Claude Code 2.1.292 and OpenCode 1.19.5
   rather than the latest release, so a new CLI release does not change
   results. Claude Code runs Claude 5.5 and later models with
   `reasoning_effort=medium`. Local mode uses your installed CLIs and checks
-  that they are new enough for the model.
+  that they are new enough for the model. `run_config.json` records the
+  pinned effort as `reasoning_effort` in the agent's `agents` entry, next to
+  its model, or `null` for an agent that runs at its CLI's default effort.
+- Baseline reuse, `--compare-to`, `tier3 compare-versions` and `tier3 history`
+  compare the effort with the model, so runs with different efforts, or a
+  pinned and an unpinned run, do not match. A run recorded before the effort
+  was stored has no `reasoning_effort` key and still matches on the rest of
+  the agent's entry when both runs come from the same evaluator version,
+  except when the other run requests low or medium effort for Codex.
+- With the `nv_build` provider in Docker, Kata or local mode, Codex and Claude
+  Code run through the NVIDIA Build compatibility bridge, which does not
+  forward the effort to the model. The recorded value is the CLI's setting.
 - Installed Codex adapters merge existing user and MCP configuration before the
   selected runtime provider and endpoint take precedence over conflicting route
   keys.
@@ -420,6 +438,33 @@ See [retained CI evidence](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci
     matrix. An agent that times out without reporting token usage can trigger
     the warning too; rerun that case with a longer `--timeout-multiplier` to
     tell the two apart.
+  </Accordion>
+  <Accordion title="Codex times out before it writes a trajectory">
+    On Docker and Kata, look for `codex.partial.jsonl` under the arm's
+    `trials/<trial>/` directory or under `steps/<step>/` for a multi-step
+    trial. SkillEvaluator keeps the last 256 recognized progress events it
+    received before interruption. Each record contains elapsed seconds since
+    launch, the event type and, when available, the item type and command exit
+    code. The file omits commands, prompts, responses and tool output. After
+    Ctrl+C, look under the run's `interrupted-diagnostics/` directory for the
+    available timelines. The interrupted run may end before result collection.
+    An incomplete or oversized line can be missing. If no complete events
+    arrived, the file is absent. The timeline does not supply a score or
+    replace a completed trajectory. The trial still reports its timeout.
+  </Accordion>
+  <Accordion title="A trial fails with AgentSetupTimeoutError">
+    Setting up the agent in the environment, such as downloading and installing
+    its CLI, did not finish within 360 seconds (1200 for `hermes`) times
+    `--timeout-multiplier`, so the agent never ran. The failure reads
+    `Agent setup timed out after 360.0 seconds`, with the scaled value when a
+    multiplier is set. The run keeps the failed trial's `trial.log` and
+    `exception.txt` as redacted copies in the arm's `trials/` directory, for
+    example `codex/with-skill/trials/`. Check network access and the package
+    mirror from the environment, then rerun. If it repeats, raise
+    `--timeout-multiplier` to give the setup more time. If installs are slow only
+    when many environments start at once, lower `--n-concurrent` or
+    `--max-agents` so fewer install together. See
+    [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency).
   </Accordion>
   <Accordion title="Results look wrong or a case is hard to diagnose">
     Re-run with `--harbor-keep-jobs` — Harbor artifacts are transient and

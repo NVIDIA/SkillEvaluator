@@ -11,8 +11,12 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
+from skillevaluator.reporting.json_reporter import JSONReporter
 from skillevaluator.utils.tool_runner import Severity, ToolResult, Tools
 from skillevaluator.validators.code_risk import CodeRiskValidator
+from skillevaluator.validators.policy import ValidationPolicy, apply_policy
 
 # =============================================================================
 # TEST DATA
@@ -40,6 +44,34 @@ BANDIT_OUTPUT = json.dumps(
                 "test_name": "hardcoded_password_string",
                 "filename": "/tmp/test/bad.py",
                 "line_number": 9,
+            },
+        ]
+    }
+)
+
+# Bandit's MEDIUM findings for eval() and for requests without a timeout.
+BANDIT_GATE_OUTPUT = json.dumps(
+    {
+        "results": [
+            {
+                "issue_severity": "MEDIUM",
+                "issue_confidence": "HIGH",
+                "issue_cwe": {"id": 78},
+                "issue_text": "Use of possibly insecure function - consider using safer ast.literal_eval.",
+                "test_id": "B307",
+                "test_name": "blacklist",
+                "filename": "scripts/run.py",
+                "line_number": 3,
+            },
+            {
+                "issue_severity": "MEDIUM",
+                "issue_confidence": "LOW",
+                "issue_cwe": {"id": 400},
+                "issue_text": "Call to requests without timeout",
+                "test_id": "B113",
+                "test_name": "request_without_timeout",
+                "filename": "scripts/run.py",
+                "line_number": 7,
             },
         ]
     }
@@ -93,6 +125,47 @@ class TestBanditStructuredFindings:
         assert result.findings[1].file_path == "/tmp/test/bad.py"
         assert result.findings[1].severity == Severity.LOW
         assert result.findings[1].check_name == "B105:hardcoded_password_string"
+
+    @pytest.mark.parametrize(
+        ("lowered", "errors"),
+        [
+            (
+                "BANDIT.B113:request_without_timeout",
+                [
+                    "[BANDIT-MEDIUM] Use of possibly insecure function - consider using safer "
+                    "ast.literal_eval. (CWE-78) in scripts/run.py:3"
+                ],
+            ),
+            ("BANDIT.B307:blacklist", []),
+        ],
+        ids=["other-finding-lowered", "gated-finding-lowered"],
+    )
+    @patch.object(Tools.bandit, "_path", "/usr/bin/bandit")
+    @patch.object(Tools.bandit, "run")
+    def test_policy_override_keeps_bandit_confidence_gate(self, mock_run, tmp_path, lowered, errors):
+        mock_run.return_value = ToolResult(success=True, stdout=BANDIT_GATE_OUTPUT, stderr="", exit_code=1)
+        result = CodeRiskValidator()._run_bandit(tmp_path)
+        assert not result.passed
+        assert [finding.check_name for finding in result.findings if finding.is_blocking] == ["B307:blacklist"]
+
+        apply_policy([result], ValidationPolicy(severity_overrides={lowered: Severity.LOW}))
+
+        assert result.passed is (not errors)
+        assert result.errors == errors
+        assert [finding.metadata.get("fail_on_medium") for finding in result.findings] == [True, None]
+
+    @patch.object(Tools.bandit, "_path", "/usr/bin/bandit")
+    @patch.object(Tools.bandit, "run")
+    def test_json_report_records_bandit_confidence(self, mock_run, tmp_path):
+        mock_run.return_value = ToolResult(success=True, stdout=BANDIT_GATE_OUTPUT, stderr="", exit_code=1)
+        result = CodeRiskValidator()._run_bandit(tmp_path)
+
+        [report] = json.loads(JSONReporter().render_all([result]))["results"]
+
+        assert [finding["metadata"] for finding in report["findings"]] == [
+            {"cwe": 78, "bandit_confidence": "HIGH", "fail_on_medium": True},
+            {"cwe": 400, "bandit_confidence": "LOW"},
+        ]
 
 
 # =============================================================================

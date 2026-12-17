@@ -195,3 +195,59 @@ def test_bundle_gate_examples_parse_with_the_real_command(tmp_path: Path, monkey
         params = context.params
         asks_for_tier_3.append(bool(params["agent_eval"] or params["full"]) or "3" in (params["tiers"] or ""))
     assert any(asks_for_tier_3), "none of the examples asks for Tier 3"
+
+
+def test_tier1_reference_lists_the_packaged_semgrep_rules() -> None:
+    """The code-integrity page names exactly the packaged rules, and reports every match as HIGH."""
+    rules = yaml.safe_load((ROOT / "src" / "skillevaluator" / "config" / "semgrep_rules.yaml").read_text("utf-8"))
+    documented = set(
+        re.findall(r"`(skillevaluator\.(?:python|javascript|bash)\.[a-z-]+)`", _page_text("tier1-reference"))
+    )
+
+    assert documented == {rule["id"] for rule in rules["rules"]}
+    # Semgrep ERROR maps to a HIGH finding, which fails the check.
+    assert {rule["severity"] for rule in rules["rules"]} == {"ERROR"}
+
+
+def test_docs_timeout_table_matches_the_generated_task_budgets(tmp_path: Path) -> None:
+    """The budgets in the Tier 3 run reference are the ones a generated task and Harbor actually use."""
+    import importlib
+
+    from harbor.models.task.config import TaskConfig
+    from tests.conftest import load_harbor_eval_template
+
+    from skillevaluator.tier3.harbor import DOCKER_AGENT_IMPORT_PATHS
+    from skillevaluator.tier3.harbor.adapter import _write_task_toml
+
+    _write_task_toml(tmp_path, {"id": "budget-test", "expected_skill": "demo"}, has_skill=True, runtime_env={})
+    config = TaskConfig.model_validate_toml((tmp_path / "task.toml").read_text(encoding="utf-8"))
+
+    def setup_budget(agent: str) -> float:
+        module_name, _, class_name = DOCKER_AGENT_IMPORT_PATHS[agent].partition(":")
+        return getattr(importlib.import_module(module_name), class_name).DEFAULT_SETUP_TIMEOUT_SEC
+
+    section = _page_text("tier3-run-reference").split("### Timeouts and concurrency", 1)[1].split("### Baseline", 1)[0]
+    rows = {
+        cells[0]: cells[1]
+        for line in section.splitlines()
+        if line.startswith("| ") and not line.startswith(("| Phase", "| ---"))
+        for cells in [[cell.strip() for cell in line.strip("|").split("|")]]
+    }
+    budget = {
+        "Environment build and start": config.environment.build_timeout_sec,
+        "Agent run, for each attempt": config.agent.timeout_sec,
+        "Verifier, which runs all grading": config.verifier.timeout_sec,
+    }
+    for phase, seconds in budget.items():
+        assert rows[phase].startswith(f"{seconds:g} seconds"), (phase, rows[phase])
+    setup_row = rows["Agent setup, such as installing the agent CLI"]
+    assert setup_row == f"{setup_budget('codex'):g} seconds (`hermes`: {setup_budget('hermes'):g})"
+    # Claude Code, OpenCode and pi share Codex's setup budget, so one row covers them.
+    assert {setup_budget(agent) for agent in ("claude-code", "opencode", "pi")} == {setup_budget("codex")}
+
+    # Three judge budgets and the one-minute reserve make up the verifier timeout the grading page describes.
+    judge_budget = load_harbor_eval_template("harbor_template_docs_budget")._JUDGE_WALL_TIME_BUDGET_SEC
+    assert 3 * judge_budget + 60 == config.verifier.timeout_sec
+    grading = " ".join(_page_text("tier3-grading").split())
+    assert f"({judge_budget:g} seconds by default)" in grading
+    assert f"can use {3 * judge_budget:g} seconds" in grading

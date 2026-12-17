@@ -10,12 +10,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.test_tier3_max_cases import _run_engine
 
 import skillevaluator.tier3.harbor.runner as harbor_runner
 from skillevaluator import __version__
 from skillevaluator.tier3.declarative_coverage import COMPACT_CHECK_ROWS_PER_ARM, agent_declarative_checks
 from skillevaluator.tier3.harbor import collector as harbor_collector
 from skillevaluator.tier3.harbor import report_data
+from skillevaluator.tier3.harbor.installed_agents import _CodexProgress
 
 _SNAPSHOT_LIMIT_ERROR = (
     "Dataset snapshot exceeds the 2 MiB, depth-64, or 50,000-node publication limit; "
@@ -28,6 +30,30 @@ def _write_staged_entry(run_dir: Path, task: str, entry: dict[str, object]) -> P
     entry_path.parent.mkdir(parents=True)
     entry_path.write_text(json.dumps(entry, separators=(",", ":")), encoding="utf-8")
     return entry_path
+
+
+def test_interrupt_keeps_recorded_codex_progress_before_cleanup(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    jobs = run / "_harbor-jobs"
+    logs = jobs / "demo-codex-with" / "case-one" / "agent"
+    logs.mkdir(parents=True)
+    progress = _CodexProgress()
+    progress._record('{"type":"turn.started"}')
+    progress.save(logs)
+    expected = (logs / "codex.partial.jsonl").read_text()
+
+    def interrupt(*, progress_reporter):
+        progress_reporter.emit(harbor_runner.ProgressEvent(stage="configuration", state="ready", output_dir=str(run)))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(harbor_runner, "_run_harbor_eval_impl", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        harbor_runner.run_harbor_eval()
+
+    retained = run / "interrupted-diagnostics" / logs.relative_to(jobs) / "codex.partial.jsonl"
+    assert retained.read_text() == expected
+    assert not jobs.exists()
+    assert not (run / "result.json").exists()
 
 
 def test_runner_persists_deduplicated_dataset_truth(tmp_path: Path) -> None:
@@ -827,3 +853,35 @@ def test_result_artifact_reference_rejects_oversize_or_invalid_json(tmp_path: Pa
 
     artifact.write_text("{not-json", encoding="utf-8")
     assert harbor_runner._result_artifact_reference(run_dir, relative) is None
+
+
+@pytest.mark.parametrize(
+    ("claude_model", "claude_effort"), [("anthropic/claude-opus-5-5", "medium"), ("anthropic/claude-opus-4-8", None)]
+)
+@pytest.mark.parametrize("codex_effort", ["", "medium"])
+def test_run_config_records_each_agents_pinned_reasoning_effort(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, claude_model: str, claude_effort: str | None, codex_effort: str
+) -> None:
+    monkeypatch.setenv("SKILL_EVAL_CODEX_REASONING_EFFORT", codex_effort)
+    result, _ = _run_engine(
+        monkeypatch,
+        tmp_path,
+        agents=["codex", "claude-code", "opencode"],
+        agent_models={"codex": "openai/gpt-5.4-mini", "claude-code": claude_model},
+    )
+    run_config = json.loads((Path(result["run_dir"]) / "run_config.json").read_text(encoding="utf-8"))
+    saved = json.loads(Path(result["result_path"]).read_text(encoding="utf-8"))
+
+    assert saved["run_config"]["agents"] == run_config["agents"]
+    assert {agent: entry.get("reasoning_effort") for agent, entry in run_config["agents"].items()} == {
+        "codex": codex_effort or "high",
+        "claude-code": claude_effort,
+        "opencode": None,
+    }
+    assert all("reasoning_effort" in entry for entry in run_config["agents"].values())
+
+
+def test_invalid_codex_effort_fails_before_launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SKILL_EVAL_CODEX_REASONING_EFFORT", "invalid-private-value")
+    result, _ = _run_engine(monkeypatch, tmp_path, agents=["codex"], agent_models={"codex": "gpt-5.4-mini"})
+    assert result == {"error": ["SKILL_EVAL_CODEX_REASONING_EFFORT must be low, medium, or high"]}

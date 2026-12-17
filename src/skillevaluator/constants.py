@@ -184,11 +184,19 @@ SCANNABLE_EXTENSIONS = {".py", ".sh", ".yaml", ".yml", ".json", ".md", ".mdc", "
 # Source languages whose line comments start with "//" and not "#".
 SLASH_COMMENT_EXTENSIONS = frozenset({".c", ".cc", ".cpp", ".cu", ".go", ".java", ".js", ".jsx", ".rs", ".ts", ".tsx"})
 
-# File extensions the PII scan reads: the ones above, those source languages and Ruby.
-PII_SCANNABLE_EXTENSIONS = frozenset(SCANNABLE_EXTENSIONS | SLASH_COMMENT_EXTENSIONS | {".rb"})
+# Delimited data files the PII scan reads, with each file's field delimiter.
+PII_DELIMITED_EXTENSIONS = {".csv": ",", ".tsv": "\t"}
 
-# Line-comment markers of those source languages. A Ruby line that starts with "//" opens a regex, not a comment.
-LINE_COMMENT_PREFIXES = {".rb": ("#",), **dict.fromkeys(SLASH_COMMENT_EXTENSIONS, ("//",))}
+# File extensions the PII scan reads: the ones above, those source languages, Ruby and the delimited data files.
+PII_SCANNABLE_EXTENSIONS = frozenset(
+    SCANNABLE_EXTENSIONS | SLASH_COMMENT_EXTENSIONS | {".rb"} | PII_DELIMITED_EXTENSIONS.keys()
+)
+
+# Line-comment markers of those source languages. A Ruby line that starts with "//" opens a regex, not a comment, and
+# a delimited data file has no comments: a row can start with "#".
+LINE_COMMENT_PREFIXES = (
+    {".rb": ("#",)} | dict.fromkeys(SLASH_COMMENT_EXTENSIONS, ("//",)) | dict.fromkeys(PII_DELIMITED_EXTENSIONS, ())
+)
 
 # Directories to skip at any depth during Tier 1 file-tree walks (scan artifact roots, version snapshots, build caches).
 SCAN_EXCLUDED_DIRS = frozenset(
@@ -316,6 +324,14 @@ CONTENT_DEDUP_MAX_PAIR_COMPARISONS = CONTENT_DEDUP_MAX_CHUNKS * (CONTENT_DEDUP_M
 # (836 chunks at 1,536 dimensions, 724 at 2,048, 591 at 3,072, 512 at 4,096).
 CONTENT_DEDUP_SCALAR_BUDGET_DIMENSION = 1024
 CONTENT_DEDUP_MAX_SCALAR_COMPARISONS = CONTENT_DEDUP_MAX_PAIR_COMPARISONS * CONTENT_DEDUP_SCALAR_BUDGET_DIMENSION
+# Only standalone context scans can opt in. Keep these separate from the
+# defaults, which also bound plugin members and aggregate plugin allowances.
+CONTENT_DEDUP_LARGE_MAX_FILES = 512
+CONTENT_DEDUP_LARGE_MAX_CHUNKS = 2048
+CONTENT_DEDUP_LARGE_MAX_PAIR_COMPARISONS = CONTENT_DEDUP_LARGE_MAX_CHUNKS * (CONTENT_DEDUP_LARGE_MAX_CHUNKS - 1) // 2
+CONTENT_DEDUP_LARGE_MAX_SCALAR_COMPARISONS = (
+    CONTENT_DEDUP_LARGE_MAX_PAIR_COMPARISONS * CONTENT_DEDUP_SCALAR_BUDGET_DIMENSION
+)
 CONTENT_DEDUP_MAX_LLM_CLUSTERS = 50
 
 # Collection-wide similarity budgets are independent of a single skill's file limit.

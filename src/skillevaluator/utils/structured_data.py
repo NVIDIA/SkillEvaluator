@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 from collections.abc import Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from yaml.constructor import ConstructorError
@@ -21,6 +22,9 @@ from yaml.events import (
     ScalarEvent,
 )
 from yaml.nodes import MappingNode, Node, SequenceNode
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 MAX_STRUCTURED_DEPTH = 100
 MAX_STRUCTURED_NODES = 20_000
@@ -240,6 +244,7 @@ def _validate_graph(
     max_nodes: int = MAX_STRUCTURED_NODES,
     max_collection_items: int = MAX_STRUCTURED_COLLECTION_ITEMS,
     max_expanded_chars: int | None = None,
+    max_scalar_chars: int = MAX_STRUCTURED_SCALAR_CHARS,
 ) -> None:
     stack: list[tuple[object, int]] = [(value, 0)]
     visits = 0
@@ -267,8 +272,8 @@ def _validate_graph(
                 raise _limit(f"sequence size exceeds {max_collection_items}")
             stack.extend((item, depth + 1) for item in current)
         elif isinstance(current, (str, bytes, bytearray)):
-            if len(current) > MAX_STRUCTURED_SCALAR_CHARS:
-                raise _limit(f"scalar length exceeds {MAX_STRUCTURED_SCALAR_CHARS}")
+            if len(current) > max_scalar_chars:
+                raise _limit(f"scalar length exceeds {max_scalar_chars}")
             chars += len(current)
         elif isinstance(current, int):
             if current.bit_length() > MAX_STRUCTURED_INT_BITS:
@@ -486,26 +491,58 @@ def load_bounded_json(
     max_tokens: int = MAX_STRUCTURED_NODES,
     max_collection_items: int = MAX_STRUCTURED_COLLECTION_ITEMS,
     max_nodes: int = MAX_STRUCTURED_NODES,
+    max_string_chars: int = MAX_STRUCTURED_SCALAR_CHARS,
+    unique_keys: bool = False,
 ) -> Any:
     """Parse strict JSON and validate its expanded object graph iteratively.
 
     The lexical preflight (:func:`preflight_json_structure`) allows
     ``max_tokens`` tokens; the parsed graph allows ``max_nodes`` values and
-    keys; both allow ``max_collection_items`` items in one array or object. A
-    caller with larger documents (npm lockfiles) raises them. A syntax error
-    names the parser's reason and position, or the rejected constant (``NaN``).
+    keys; both allow ``max_collection_items`` items in one array or object and
+    ``max_string_chars`` characters in one string. A caller with larger
+    documents (npm lockfiles, saved reports) raises them. ``unique_keys``
+    rejects an object that repeats a member name. A syntax error names the
+    parser's reason and position, or the rejected constant (``NaN``).
     """
-    preflight_json_structure(raw, max_tokens=max_tokens, max_collection_items=max_collection_items)
+    preflight_json_structure(
+        raw, max_tokens=max_tokens, max_collection_items=max_collection_items, max_string_chars=max_string_chars
+    )
     try:
-        value = json.loads(raw, parse_constant=_reject_json_constant)
+        value = json.loads(
+            raw,
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=reject_duplicate_object_pairs if unique_keys else None,
+        )
     except StructuredDataSyntaxError:
         raise
     except (RecursionError, OverflowError) as exc:
         raise _limit("JSON parser recursion or numeric range") from exc
     except (json.JSONDecodeError, ValueError) as exc:
         raise StructuredDataSyntaxError(f"Input is not valid JSON: {exc}") from exc
-    _validate_graph(value, max_nodes=max_nodes, max_collection_items=max_collection_items)
+    _validate_graph(
+        value, max_nodes=max_nodes, max_collection_items=max_collection_items, max_scalar_chars=max_string_chars
+    )
     return value
+
+
+def read_bounded_file(path: Path, *, max_bytes: int) -> bytes:
+    """Read a regular file of at most ``max_bytes`` bytes.
+
+    ``stat`` and ``open`` failures raise ``OSError``. A path that is not a
+    regular file, or holds more than ``max_bytes`` bytes, raises ``ValueError``
+    with a short reason. The read itself is bounded, so a file that grows after
+    the ``stat`` check still stops at the cap.
+    """
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("not a regular file")
+    if info.st_size > max_bytes:
+        raise ValueError(f"larger than {max_bytes} bytes")
+    with path.open("rb") as stream:
+        data = stream.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"larger than {max_bytes} bytes")
+    return data
 
 
 def require_bounded_string(

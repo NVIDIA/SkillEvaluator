@@ -137,6 +137,13 @@ def test_help_lists_the_shared_run_options_and_the_bundle_controls_and_omits_the
     # The agent choices come from the skill command's own option, so its current help arrives with it.
     skill_help = CliRunner().invoke(cli, ["tier3", "evaluate", "--help"]).output
     assert "pi is experimental" in outcome.output and "pi is experimental" in skill_help
+    # Hermes and Pi also run on NeMo Gym. Only the commands that take --backend say so, and this one does not.
+    doctor_help = CliRunner().invoke(cli, ["tier3", "doctor", "--help"]).output
+    plugin, skill, doctor = (" ".join(text.split()) for text in (outcome.output, skill_help, doctor_help))
+    agents = "hermes is experimental; pi is experimental). Harbor Hermes requires Docker and NVIDIA Build. "
+    gym = "NeMo Gym uses its configured model endpoint. "
+    assert agents + gym in skill and agents + gym in doctor
+    assert agents + "Default follows the provider" in plugin and "NeMo Gym" not in plugin
 
 
 def test_the_command_is_listed_under_tier3_only():

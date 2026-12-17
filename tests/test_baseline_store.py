@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
@@ -104,6 +105,32 @@ def test_config_identity_reasons(field: str, value: object, reason: str) -> None
     current = copy.deepcopy(old)
     current["config"][field] = value
     assert any(reason in item for item in baseline_store.comparison_mismatches(current, old))
+
+
+@pytest.mark.parametrize(
+    ("old_effort", "new_effort", "matches"),
+    [
+        ("absent", "high", True),  # Recorded before the effort was stored.
+        ("absent", None, True),
+        ("absent", "medium", False),
+        ("low", "absent", False),
+        ("high", "absent", True),  # The same runs compared in the other direction.
+        (None, "absent", True),
+        ("high", "high", True),
+        (None, None, True),
+        ("high", "medium", False),
+        (None, "high", False),  # An agent with no pinned effort does not match a pinned one.
+        ("high", None, False),
+    ],
+)
+def test_an_agent_entry_recorded_before_the_effort_still_matches(
+    old_effort: str | None, new_effort: str | None, matches: bool
+) -> None:
+    old, current = _identity(), _identity()
+    for identity, effort in ((old, old_effort), (current, new_effort)):
+        if effort != "absent":
+            identity["config"]["agents"]["codex"]["reasoning_effort"] = effort
+    assert (baseline_store.comparison_mismatches(current, old) == []) is matches
 
 
 def test_identity_separates_skill_and_ignores_only_operational_settings() -> None:
@@ -439,10 +466,10 @@ def test_active_failed_trials_count_as_started_and_make_usage_unavailable(monkey
     _job(jobs / "demo-codex-without", 0.25)
     extract = collector._extract_trial_failures
 
-    def extract_with_crash(job_dir: Path):
+    def extract_with_crash(job_dir: Path, **kwargs: Any):
         if job_dir.name == "demo-codex-with":
             return [{"trial": "case-002__attempt", "reason": "RuntimeError"}]
-        return extract(job_dir)
+        return extract(job_dir, **kwargs)
 
     monkeypatch.setattr(collector, "_extract_trial_failures", extract_with_crash)
     result = collector.collect_harbor_results(

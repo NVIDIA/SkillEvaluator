@@ -14,6 +14,7 @@ Every file and directory that the SkillEvaluator toolchain recognises inside a s
 
 from __future__ import annotations
 
+import datetime
 import functools
 import logging
 import os
@@ -115,7 +116,7 @@ EVALS_SPEC: list[EntrySpec] = [
         formats=[".yml", ".yaml"],
         validation_notes=[
             "schema_version must be 1.",
-            "Supported harbor keys include task_source (auto|evals_json|native_harbor), custom_dockerfile_mode, base_image_mode, n_attempts, pass_threshold, stop_on_pass, n_concurrent, max_agents, max_cases, timeout_multiplier, agent_runtime_preflight, tolerate_baseline_timeouts, runtime_env, pre_agent_setup, and agents.<name>.model.",
+            "Supported harbor keys include task_source (auto|evals_json|native_harbor), custom_dockerfile_mode, base_image_mode, n_attempts, pass_threshold, stop_on_pass, n_concurrent, max_agents, max_cases, cases, timeout_multiplier, agent_runtime_preflight, tolerate_baseline_timeouts, runtime_env, pre_agent_setup, and agents.<name>.model.",
             "passthrough_env and setup_commands are accepted as compatibility aliases for runtime_env and pre_agent_setup.",
             "Supported skill_workspace keys: mode (isolated|group), include.",
             "Supported grading keys: mode (default|default_plus_custom|custom_only).",
@@ -1052,9 +1053,15 @@ def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
     ``expected_behavior`` and ``assertions`` are judged item by item, so a
     string would be judged character by character. An omitted field, ``null``,
     an empty ``expected_skill`` (a negative case) and an empty list (a case
-    graded by ``checks`` alone) stay valid. Messages name types, never values.
+    graded by ``checks`` alone) stay valid. A blank ``prompt`` or ``question``
+    gives the agent no task. Messages name types, never values.
     """
-    errors: list[str] = []
+    errors: list[str] = [
+        f"{name} must be a non-empty string"
+        + ("." if isinstance(entry[name], str) else f", got {type(entry[name]).__name__}.")
+        for name in ("prompt", "question")
+        if name in entry and not (isinstance(entry[name], str) and entry[name].strip())
+    ]
     expected_skill = entry.get("expected_skill")
     if expected_skill is not None and not isinstance(expected_skill, str):
         errors.append(
@@ -1077,6 +1084,99 @@ def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
     return errors
 
 
+def _as_authored(value: Any) -> tuple[type, Any]:
+    """Key a scalar by its type, and a float or datetime by its repr, where ``==`` would equate
+    ``-0.0`` with ``0.0`` or one instant written at two UTC offsets, and NaN with nothing."""
+    return type(value), repr(value) if isinstance(value, (float, datetime.datetime)) else value
+
+
+def _same_authored_value(left: Any, right: Any) -> bool:
+    """Compare as authored: the same type at every level, so ``true`` and ``1`` differ.
+
+    Mapping keys and ``!!set`` members are matched as typed values, not by position;
+    ``!!omap`` and ``!!pairs`` load as lists of tuples. The walk uses a stack, not
+    recursion, because a JSON dataset can nest deeper than Python's recursion limit.
+    """
+    pending = [(left, right)]
+    while pending:
+        left, right = pending.pop()
+        if type(left) is not type(right):
+            return False
+        if isinstance(left, dict):
+            left_by_key = {_as_authored(key): value for key, value in left.items()}
+            right_by_key = {_as_authored(key): value for key, value in right.items()}
+            if left_by_key.keys() != right_by_key.keys():
+                return False
+            pending.extend((value, right_by_key[key]) for key, value in left_by_key.items())
+        elif isinstance(left, (list, tuple)):
+            if len(left) != len(right):
+                return False
+            pending.extend(zip(left, right, strict=True))
+        elif isinstance(left, set):
+            if set(map(_as_authored, left)) != set(map(_as_authored, right)):
+                return False
+        elif _as_authored(left) != _as_authored(right):
+            return False
+    return True
+
+
+def _dataset_alias_conflict_errors(entry: Mapping[str, Any]) -> list[str]:
+    """Report a case that gives both names of a field different values.
+
+    The agent and the built-in grader get the legacy name (``question``,
+    ``ground_truth``, ``expected_behavior``), while other readers, such as a
+    custom grader, may use the agentskills.io name. Values are compared as
+    authored, as ``migrate-dataset`` compares them, so two different blank
+    values are a conflict too.
+    """
+    return [
+        f"conflicting {authored} and {runtime}; choose one authored value. The run uses {runtime}."
+        for authored, runtime in (
+            ("prompt", "question"),
+            ("expected_output", "ground_truth"),
+            ("assertions", "expected_behavior"),
+        )
+        if authored in entry and runtime in entry and not _same_authored_value(entry[authored], entry[runtime])
+    ]
+
+
+def _nested_routing_conflict(entry: dict[str, Any]) -> bool:
+    """Check one level of extension metadata against the normalized case route."""
+    from .eval_core.checks import resolve_should_trigger
+
+    trigger = resolve_should_trigger(entry)
+    expected_skill = entry.get("expected_skill")
+    if expected_skill is None:
+        expected_skill = ""
+    for key, value in entry.items():
+        # An expected answer may itself be an object describing a route.
+        if key in ("expected_output", "ground_truth") or not isinstance(value, dict):
+            continue
+        if "expected_skill" not in value and "should_trigger" not in value:
+            continue
+        # Compare the effective route after moving the nested fields onto the case.
+        nested_routing = {
+            name: value[name] if name in value else entry[name]
+            for name in ("expected_skill", "should_trigger")
+            if name in value or name in entry
+        }
+        nested_trigger = resolve_should_trigger(nested_routing)
+        if nested_trigger != trigger:
+            return True
+        if trigger and "expected_skill" in value:
+            nested_skill = value["expected_skill"]
+            if nested_skill is None:
+                nested_skill = ""
+            if (
+                not isinstance(nested_skill, str)
+                or not isinstance(expected_skill, str)
+                or bool(nested_skill) != bool(expected_skill)
+                or nested_skill.strip().lower() != expected_skill.strip().lower()
+            ):
+                return True
+    return False
+
+
 def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_path: Path | None = None) -> None:
     """Validate the contents of a dataset file."""
     from .dataset_utils import load_dataset_entries_with_format
@@ -1085,7 +1185,7 @@ def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_
     authored_type_errors: list[list[str]] = []
 
     def inspect_authored_entry(entry: dict[str, Any]) -> None:
-        authored_type_errors.append(_dataset_field_type_errors(entry))
+        authored_type_errors.append(_dataset_field_type_errors(entry) + _dataset_alias_conflict_errors(entry))
 
     try:
         entries, dataset_format = load_dataset_entries_with_format(path, inspect_authored_entry=inspect_authored_entry)
@@ -1158,6 +1258,18 @@ def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_
             )
         for error in authored_type_errors[i]:
             results.append(CheckResult(f"entry {entry_id}", "error", error))
+        if _nested_routing_conflict(entry):
+            results.append(
+                CheckResult(
+                    f"entry {entry_id}",
+                    "warning",
+                    "Nested routing metadata differs from the route used for scoring. "
+                    "Set expected_skill or should_trigger directly on the case. "
+                    "An explicit should_trigger overrides expected_skill. "
+                    "Use should_trigger: false, or omit should_trigger and set expected_skill: null, "
+                    "when the skill should stay inactive.",
+                )
+            )
         for warning in _baseline_fairness_warnings(entry, skill_scripts=skill_scripts, skill_names=skill_names):
             results.append(CheckResult(f"entry {entry_id}", "warning", warning))
         if dataset_format == "legacy" and "expected_script" not in entry and skill_has_scripts:

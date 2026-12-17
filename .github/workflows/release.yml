@@ -9,7 +9,7 @@ on:
         required: true
         type: string
       source_sha:
-        description: Full main SHA of the version PR (image/full release) or bundle PR (validation/publication)
+        description: Full main SHA of the version PR (all images/full release) or bundle PR (validation/publication)
         required: true
         type: string
       phase:
@@ -166,6 +166,8 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
           CANDIDATE_SHA: ${{ needs.preflight.outputs.source_sha }}
           IMAGE_DIGEST: ${{ needs.image.outputs.image_digest }}
+          RELEASE_TIER2_IMAGE: ${{ needs.image.outputs.tier2_image }}
+          RELEASE_TIER3_IMAGE: ${{ needs.image.outputs.tier3_image }}
         run: |
           pr="$(python3 ci/release_pin_pr.py open --version "$VERSION" --source-sha "$CANDIDATE_SHA" \
             --image "$IMAGE_DIGEST" --bundle "$RUNNER_TEMP/ci-bundle")"
@@ -196,6 +198,8 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
           CANDIDATE_SHA: ${{ needs.preflight.outputs.source_sha }}
           IMAGE_DIGEST: ${{ needs.image.outputs.image_digest }}
+          RELEASE_TIER2_IMAGE: ${{ needs.image.outputs.tier2_image }}
+          RELEASE_TIER3_IMAGE: ${{ needs.image.outputs.tier3_image }}
           PR: ${{ needs.bundle-pr.outputs.number }}
         run: |
           source_sha="$(python3 ci/release_pin_pr.py wait --version "$VERSION" --source-sha "$CANDIDATE_SHA" \
@@ -296,7 +300,9 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: release-control
           persist-credentials: false
-      - name: Verify the dated changelog and public GHCR digest
+      - name: Verify rendered release notes, dated changelog and public GHCR digest
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # Run the current check against the reviewed source, which may predate the command.
           python3 ../release-control/ci/github_release.py verify-release-metadata --version "$VERSION" \

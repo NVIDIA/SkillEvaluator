@@ -101,8 +101,10 @@ to `null`, and review its expected output and assertions for that case. See
 [dataset format](/skills/skillevaluator/eval-datasets#dataset-format).
 
 Re-running skips ids already present for the same session. An id collision with
-a different session is an error. The command validates the dataset after
-writing and exits nonzero if validation fails.
+a different session is an error. The command validates the dataset with the new
+cases before writing anything, `--dry-run` included, and writes nothing and exits
+nonzero if validation fails. When every accepted case is already present, it
+validates the existing dataset, so a retry still reports a case that fails.
 
 ## Redaction guarantees and limits
 

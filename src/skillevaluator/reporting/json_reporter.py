@@ -60,6 +60,17 @@ def _json_safe_agent_eval(value: object) -> dict[str, Any]:
     return _json_safe_tier3_payload(value)
 
 
+def _tier2_resource_limits(value: object) -> dict[str, int]:
+    """Keep only the positive integer ceilings recorded by standalone Tier 2 scans."""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        key: limit
+        for key in ("files", "chunks", "pair_comparisons", "scalar_comparisons")
+        if type(limit := value.get(key)) is int and limit > 0
+    }
+
+
 def _json_safe_benchmark_policy(value: object) -> dict[str, bool] | None:
     """Project untrusted per-result policy metadata onto its two typed keys."""
     if not isinstance(value, dict):
@@ -106,6 +117,7 @@ class JSONReporter(ReporterBase):
         expected_skill_name: str | None = None,
         target_path: str | None = None,
         explicit_skill_name: str | None = None,
+        target_kind: str | None = None,
     ) -> None:
         """Initialize JSON reporter.
 
@@ -114,6 +126,7 @@ class JSONReporter(ReporterBase):
             include_timestamp: Whether to include generation timestamp
             expected_skill_name: Publication target name the evidence must bind to
             target_path: Display path or Git remote URL of the validated target
+            target_kind: Whether the local scan target was a file or a directory
             explicit_skill_name: Name of the one skill a single-skill run
                 validated. It names the ``skills`` entry, which is otherwise
                 inferred from finding paths and quality metadata and so falls
@@ -124,6 +137,7 @@ class JSONReporter(ReporterBase):
         self.expected_skill_name = expected_skill_name
         self.target_path = target_path
         self.explicit_skill_name = explicit_skill_name
+        self.target_kind = target_kind
 
     @property
     def name(self) -> str:
@@ -225,6 +239,9 @@ class JSONReporter(ReporterBase):
                 for result, result_summary in zip(results, result_finding_summaries, strict=True)
             ],
         }
+
+        if self.target_kind is not None:
+            data["target_kind"] = self.target_kind
 
         if compatibility := harness_compatibility(results):
             data["harness_compatibility"] = compatibility
@@ -375,6 +392,7 @@ class JSONReporter(ReporterBase):
         if finding_summary is None:
             finding_summary = summarize_findings([result])
         skipped = is_cleanly_skipped(result)
+        reported_scans = result.reported_incomplete_scans
         data: dict[str, Any] = {
             "validator": result.validator_name,
             "description": result.validator_description,
@@ -383,6 +401,7 @@ class JSONReporter(ReporterBase):
             "skipped": skipped,
             "skip_reason": get_skip_reason(result) if skipped else None,
             "incomplete_scans": result.incomplete_scans,
+            **({"reported_incomplete_scans": reported_scans} if reported_scans else {}),
             **({"scanners": result.scanners} if result.scanners else {}),
             "summary": {
                 "files_scanned": result.summary.files_scanned,
@@ -477,6 +496,8 @@ class JSONReporter(ReporterBase):
             data["quality"] = qs
         if "quality_scores_all" in result.metadata:
             data["quality_all"] = result.metadata["quality_scores_all"]
+        if result.metadata.get("quality_unscored"):
+            data["quality_unscored"] = list(result.metadata["quality_unscored"])
 
         # Whether an explicitly requested SkillSpector baseline was applied, so
         # CI can tell an inert baseline from one that matched nothing.
@@ -528,6 +549,8 @@ class JSONReporter(ReporterBase):
         work_limit = result.metadata.get("work_limit")
         if isinstance(work_limit, dict):
             data["work_limit"] = work_limit
+        if resource_limits := _tier2_resource_limits(result.metadata.get("resource_limits")):
+            data["resource_limits"] = resource_limits
         context_budget = result.metadata.get("plugin_context_budget")
         if isinstance(context_budget, dict):
             data["plugin_context_budget"] = context_budget

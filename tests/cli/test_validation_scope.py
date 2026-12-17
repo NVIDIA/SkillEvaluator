@@ -228,7 +228,11 @@ def test_aggregate_member_checks_keep_boundaries_and_unequal_quality_scores(tmp_
     quality = next(result for result in results if "quality_scores_all" in result.metadata)
     expected = [QualityScoreValidator(min_score=0).validate(path).metadata["quality_scores"] for path in members]
     assert expected[0]["overall_score"] != expected[1]["overall_score"]
-    assert quality.metadata["quality_scores_all"] == expected
+    # Each catalog entry is the member's own score plus its path under the scanned root.
+    assert quality.metadata["quality_scores_all"] == [
+        {**own, "collection_skill_path": path.relative_to(collection).as_posix()}
+        for own, path in zip(expected, members, strict=True)
+    ]
     assert quality.metadata["quality_scores"]["overall_score"] == round(
         sum(q["overall_score"] for q in expected) / 2, 1
     )

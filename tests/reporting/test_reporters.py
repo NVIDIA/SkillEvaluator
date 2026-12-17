@@ -537,6 +537,38 @@ class TestJSONReporter:
         assert data["total_validators"] == 2
         assert len(data["results"]) == 2
 
+    def test_catalog_per_skill_scores_survive_a_reload(self, tmp_path: Path) -> None:
+        """A saved catalog report rewritten from JSON keeps the scores report-diff reads."""
+        from skillevaluator.reporting.report_diff import diff_reports
+        from skillevaluator.reporting.retained import RetainedReportError, retained_results
+        from skillevaluator.validators.quality_score import QualityScoreValidator
+
+        for name in ("alpha", "beta"):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: Process {name} files. Use when you need {name}.\n---\n\n# {name}\n",
+                encoding="utf-8",
+            )
+        result = QualityScoreValidator().validate(tmp_path)
+        reporter = JSONReporter(include_timestamp=False)
+        first = json.loads(reporter.render_all([result]))
+        assert "skill_name" not in first["results"][0]["quality"]
+        members = first["results"][0]["quality_all"]
+        assert [item["collection_skill_path"] for item in members] == ["alpha", "beta"]
+
+        restored = retained_results(first)
+        second = json.loads(reporter.render_all(restored))
+
+        assert restored[0].metadata["quality_scores_all"] == first["results"][0]["quality_all"]
+        assert second["results"][0]["quality_all"] == first["results"][0]["quality_all"]
+        skills = diff_reports(first, second).skills
+        assert [skill.name for skill in skills] == ["alpha", "beta"]
+        assert all(skill.base_score is not None and skill.base_score == skill.new_score for skill in skills)
+
+        first["results"][0]["quality_all"] = {"skill_name": "alpha"}
+        with pytest.raises(RetainedReportError, match="quality_all"):
+            retained_results(first)
+
     @staticmethod
     def _clean_schema_result() -> ValidationResult:
         """A single-skill schema result with no finding, as a clean skill gives."""
@@ -1476,7 +1508,7 @@ def test_markdown_reconciliation_table_lists_the_most_severe_findings_first() ->
     critical = next(
         finding
         for finding in (
-            Finding("SECURITY", Severity.CRITICAL, "secret", f"Hard-coded AWS key {index}", "config.py", 4)
+            Finding("SECURITY", Severity.CRITICAL, "secret", f"Hard-coded AWS key {index}", "config  fixture.py", 4)
             for index in range(1000)
         )
         if sum(low.finding_id < finding.finding_id for low in lows) >= 10
@@ -1492,10 +1524,44 @@ def test_markdown_reconciliation_table_lists_the_most_severe_findings_first() ->
     table = markdown.split("## Finding Reconciliation", 1)[1].split("\n\n", 2)[1]
     rows = [line for line in table.splitlines() if line.startswith("| `SEF-")]
     assert len(rows) == 10
-    assert rows[0].startswith(f"| `{critical.finding_id}` | CRITICAL | {critical.message} |")
+    # The critical row is outside the per-validator detail cap, so keep its
+    # source location with the summary row that still displays the finding.
+    assert rows[0].startswith(
+        f"| `{critical.finding_id}` | CRITICAL | {critical.message}<br><code>config  fixture.py:4</code> |"
+    )
     assert "*3 more unique findings*" in table
     # Machine output stays ordered by finding_id.
     assert [group["finding_id"] for group in json_data["finding_groups"]] == finding_ids
+
+
+def test_markdown_reconciliation_table_escapes_an_untrusted_location() -> None:
+    result = ValidationResult(validator_name="SECURITY", validator_description="Security")
+    lows = [
+        Finding("SECURITY", Severity.LOW, "style", f"Low finding {index}", "SKILL.md", index + 1) for index in range(12)
+    ]
+    hostile = "[click here](https://example.com/a) ![x](https://example.com/b) | `c` <b>d</b>  e_f*g.py"
+    # A critical finding past the per-validator cap gets its location in the summary row.
+    critical = next(
+        finding
+        for finding in (
+            Finding("SECURITY", Severity.CRITICAL, "secret", f"Hard-coded AWS key {index}", hostile, 4)
+            for index in range(1000)
+        )
+        if sum(low.finding_id < finding.finding_id for low in lows) >= 10
+    )
+    for finding in [*lows, critical]:
+        result.add_finding(finding)
+
+    markdown = MarkdownReporter(include_timestamp=False).render_all([result])
+
+    table = markdown.split("## Finding Reconciliation", 1)[1].split("\n\n", 2)[1]
+    row = next(line for line in table.splitlines() if line.startswith(f"| `{critical.finding_id}`"))
+    assert len(row.strip("|").split("|")) == 5
+    location = row.split("<br><code>", 1)[1].split("</code>", 1)[0]
+    assert location == (
+        "&#91;click here&#93;(https://example.com/a) !&#91;x&#93;(https://example.com/b) &#124; &#96;c&#96; "
+        "&lt;b&gt;d&lt;/b&gt;  e&#95;f&#42;g.py:4"
+    )
 
 
 def test_message_counts_leave_out_passed_check_lines() -> None:

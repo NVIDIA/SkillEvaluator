@@ -28,7 +28,7 @@ export NVIDIA_API_KEY='nvapi-...'
 export SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b
 ```
 
-Set this model explicitly on SkillEvaluator 1.2.1 because the hosted endpoint
+PyPI 1.4.0 uses this model by default. Set it explicitly on 1.2.1 because the hosted endpoint
 for that release's NVIDIA Build embedding default has retired.
 
   </Tab>
@@ -90,6 +90,8 @@ skillevaluator similarity-check ./skills --type skill \
 The report lists pairs with similar names and descriptions and shows their
 similarity scores.
 Open `reports/tier2-collection/skillevaluator-similarity.html`.
+`skillevaluator validate ./skills` does not run this comparison: it checks each
+skill on its own ([what `validate` runs in Tier 2](/skills/skillevaluator/tier2-reference#inside-validate)).
 
   </Tab>
   <Tab title="Saved catalog">
@@ -141,7 +143,7 @@ An early setup error can stop before a report is written; fix the terminal error
 
 ## Check plugin overlap
 
-Use the [GitHub source option for Tier 2](/skills/skillevaluator/installation#add-tier-2-dependencies)
+Use the [Tier 2 installation](/skills/skillevaluator/installation#add-tier-2-dependencies)
 and the provider setup above. Start with the candidate from
 [Tier 1 plugin validation](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle).
 Place the existing plugin bundles you want to compare in `./plugins`, each
@@ -160,6 +162,10 @@ skillevaluator tier2 dedup-scan ./candidate-plugin --catalog ./plugin-catalog.js
 Open `reports/tier2-plugin/skillevaluator-dedup.html` to review repeated
 content within bundled skills and advisory matches against the catalog.
 For a check confined to the candidate bundle, omit `--catalog`.
+With a catalog, `dedup-scan` reports a description match only from a similarity
+of 0.90. To report weaker matches, run `skillevaluator tier2 similarity-check ./candidate-plugin --catalog ./plugin-catalog.json`,
+whose `--threshold` defaults to `0.75`. Add `--llm` to either command for
+advisory verdicts ([their names and severities](/skills/skillevaluator/tier2-reference#bundle-match-names-and-severities)).
 [Plugin catalog compatibility, data sent to providers, and limits](/skills/skillevaluator/tier2-reference#plugin-deduplication-and-catalogs)
 
 ## Continue from your result

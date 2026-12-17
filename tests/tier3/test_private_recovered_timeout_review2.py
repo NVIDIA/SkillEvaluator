@@ -11,11 +11,11 @@ import pytest
 from skillevaluator.tier3 import plugin_evidence as evidence
 from skillevaluator.tier3.plugin_comparisons import ComparisonOptions, ComparisonRuntime
 from skillevaluator.tier3.plugin_trace_artifacts import TrialTraceArtifacts
-from test_harbor_timeout_recovery import collect, native_attempt
+from test_harbor_timeout_recovery import collect, native_attempt, write_agent_log
 
 
-def _attempt(root, ordinal, *, timeout):
-    job = native_attempt(root, ordinal, timeout=timeout)
+def _attempt(root, ordinal, *, timeout=False, error_type=None, reward=1.0):
+    job = native_attempt(root, ordinal, timeout=timeout, error_type=error_type, reward=reward)
     trial = next(path for path in job.iterdir() if path.is_dir())
     payload = json.loads((trial / "result.json").read_text())
     payload["agent_result"] = {"n_input_tokens": 10, "n_cache_tokens": 2, "n_output_tokens": 3, "cost_usd": 0.25}
@@ -89,3 +89,41 @@ def test_unverified_recovery_stays_failed(tmp_path, mutation):
     stats, _records = _runtime(tmp_path, result)
     assert stats["conditions"]["with_skill"]["execution_status"] == "failed"
     assert "with_skill" not in stats["reliability"]
+
+
+@pytest.mark.parametrize(
+    ("later_rewards", "recovered"),
+    [((1.0,), True), ((0.0, 0.0), False), ((0.0, 1.0), True)],
+    ids=["passes-on-attempt-2", "never-passes", "passes-on-attempt-3"],
+)
+def test_private_statistics_recover_a_transient_failure_only_when_the_case_passes(tmp_path, later_rewards, recovered):
+    attempts = tmp_path / "attempts"
+    failed = _attempt(attempts, 1, error_type="ApiRateLimitError")
+    later = [_attempt(attempts, ordinal, reward=reward) for ordinal, reward in enumerate(later_rewards, start=2)]
+    result = collect(tmp_path, failed, *later)
+    stats, _records = _runtime(tmp_path, result)
+    # The collector and the private statistics agree: a lost attempt of a case that never passes is not recovered.
+    assert (result["agents"]["opencode"]["conditions"]["with_skill"]["execution_status"] == "succeeded") is recovered
+    assert (stats["conditions"]["with_skill"]["execution_status"] == "succeeded") is recovered
+
+
+@pytest.mark.parametrize(
+    ("log", "recovered"),
+    [
+        ("API Error: 429 rate limit exceeded", True),
+        ("AuthenticationError: credentials rejected", False),
+        ('{"type":"error","error":"API Error: 401 authentication_error"}', False),
+    ],
+    ids=["rate-limit", "credentials-rejected", "401-error-event"],
+)
+def test_private_statistics_recover_a_transient_failure_only_when_its_log_names_no_lasting_reason(
+    tmp_path, log, recovered
+):
+    attempts = tmp_path / "attempts"
+    failed = _attempt(attempts, 1, error_type="ApiRateLimitError")
+    later = _attempt(attempts, 2)
+    write_agent_log(failed, "opencode.txt", log)
+    result = collect(tmp_path, failed, later)
+    stats, _records = _runtime(tmp_path, result)
+    assert (result["agents"]["opencode"]["conditions"]["with_skill"]["execution_status"] == "succeeded") is recovered
+    assert (stats["conditions"]["with_skill"]["execution_status"] == "succeeded") is recovered

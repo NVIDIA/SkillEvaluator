@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.request import urlopen
 from zipfile import BadZipFile, ZipFile
@@ -22,14 +23,18 @@ from zipfile import BadZipFile, ZipFile
 try:
     import product_release
     import release_image
+    import stable_channel
 except ModuleNotFoundError:
-    from ci import product_release, release_image
+    from ci import product_release, release_image, stable_channel
 
 REPOSITORY = "NVIDIA/SkillEvaluator"
 API_ROOT = f"repos/{REPOSITORY}"
 GITHUB = f"https://github.com/{REPOSITORY}"
 GITHUB_RAW = f"https://raw.githubusercontent.com/{REPOSITORY}"
 RUN_ATTEMPT = r"([1-9][0-9]*)-([1-9][0-9]*)"
+# v1.5.0 is the only immutable release with Stable pins that predate three-image manifests.
+# Match the published file exactly. Missing image fields alone must never enable this path.
+INHERITED_PINS_MANIFEST_SHA256 = "a335947d585f40453a756c65d25d4e95c201da1c7aa4eae9fd241be604f3aa84"
 SAME_RUN_PHASES = {"Validate and publish", "Full release"}
 STAGING_MARKER = re.compile(rf"<!-- skillevaluator-stage: {RUN_ATTEMPT} -->")
 PENDING = "**Package publication:** Pending PyPI and NVIDIA DevZone verification."
@@ -384,17 +389,24 @@ def acquire_publication(
     return True
 
 
-def verify_public_image(manifest: dict) -> None:
+def verify_public_image(manifest: dict, manifest_sha256: str) -> None:
     image = manifest["image"]
     published = release_image.resolve_digest(image.partition("@")[0], manifest["image_source_commit"])
     if published != image:
         raise ValueError("The official public image revision does not match the reviewed release digest.")
+    source = manifest["source_commit"]
+    if product_release.has_all_tier_pins(source):
+        # Split validation and publication runs must enforce the same contract as a full release.
+        pins = stable_channel.parse_all_tier_pins(product_release.source_file(source, stable_channel.ALL_TIER_PINS))
+        if manifest_sha256 != INHERITED_PINS_MANIFEST_SHA256:
+            stable_channel.check_release_images(manifest, pins)
+        stable_channel.verify_all_tier_images(pins)
 
 
 def verify_local(version: str, source_sha: str, assets: Path) -> dict:
-    product_release.verify_assets(version, source_sha, assets)
+    manifest_sha256 = product_release.verify_assets(version, source_sha, assets)
     manifest = json.loads((assets / product_release.MANIFEST).read_text(encoding="utf-8"))
-    verify_public_image(manifest)
+    verify_public_image(manifest, manifest_sha256)
     return {asset["filename"]: asset for asset in manifest["artifacts"]}
 
 
@@ -406,11 +418,62 @@ def changelog_entry(version: str, source_sha: str) -> str:
     return re.split(r"^## ", changelog[title.end() :], maxsplit=1, flags=re.MULTILINE)[0].strip()
 
 
+class RenderedNotes(HTMLParser):
+    """Inspect the links GitHub will actually render, excluding code examples and comments."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.links: set[str] = set()
+        self.text: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a" and (href := dict(attrs).get("href")):
+            self.links.add(href)
+
+    def handle_data(self, data):
+        self.text.append(data)
+
+
+def render_notes(notes: str) -> RenderedNotes:
+    request = {"mode": "gfm", "context": REPOSITORY, "text": notes}
+    rendered = RenderedNotes()
+    rendered.feed(gh("api", "markdown", "--input", "-", data=json.dumps(request)))
+    rendered.close()
+    return rendered
+
+
 def release_notes(version: str, source_sha: str, assets: Path) -> str:
     changes = changelog_entry(version, source_sha)
     tag = f"v{version}"
     manifest = json.loads((assets / "artifact-manifest.json").read_text(encoding="utf-8"))
     bundle = f"ci/bundles/{version}"
+    path = f"docs/releases/{tag}.md"
+    entry = product_release.git("ls-tree", source_sha, "--", path)
+    if entry:
+        if not entry.startswith(b"100644 blob "):
+            raise ValueError(f"{path} must be a regular file.")
+        notes = product_release.source_file(source_sha, path).decode("utf-8").strip()
+        # The workflow owns the status line and the draft recovery marker.
+        if "**Package publication:**" in notes or "<!-- skillevaluator-stage:" in notes:
+            raise ValueError(f"Remove publication status and staging markers from {path}.")
+        rendered = render_notes(notes)
+        links = rendered.links
+        text = "".join(rendered.text)
+        downloads = {
+            f"https://pypi.org/project/skillevaluator/{version}/",
+            f"{GITHUB}/releases/download/{tag}/skillevaluator-ci-{version}.zip",
+        }
+        for name in ("skill-checks.yml", "gitlab-skill-checks.yml"):
+            suffix = f"{tag}/{bundle}/{name}"
+            if not links.intersection(
+                {f"{GITHUB}/blob/{suffix}", f"{GITHUB_RAW}/{suffix}", f"{GITHUB_RAW}/refs/tags/{suffix}"}
+            ):
+                raise ValueError(f"{path} must link to the official tagged {name}.")
+        if f"SkillEvaluator {tag}" not in text or manifest["image"] not in text or not downloads <= links:
+            raise ValueError(f"{path} must reference this release, its package, CI bundle and verified image.")
+        return f"{notes}\n\n{PENDING}\n"
+
+    # Older releases and releases without a separate summary use the dated changelog.
     return (
         f"{PENDING}\n\n"
         f"[PyPI](https://pypi.org/project/skillevaluator/{version}/) · "
@@ -422,11 +485,11 @@ def release_notes(version: str, source_sha: str, assets: Path) -> str:
 
 
 def verify_release_metadata(version: str, source_sha: str, assets: Path) -> None:
-    manifest, _ = product_release.checked_manifest(version, assets)
+    manifest, manifest_sha256 = product_release.checked_manifest(version, assets)
     if manifest.get("source_commit") != source_sha:
         raise ValueError("The artifact manifest does not match the reviewed source commit.")
-    changelog_entry(version, source_sha)
-    verify_public_image(manifest)
+    release_notes(version, source_sha, assets)
+    verify_public_image(manifest, manifest_sha256)
 
 
 def empty_upload(asset: dict) -> bool:

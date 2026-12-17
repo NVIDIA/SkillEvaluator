@@ -19,6 +19,15 @@ from skillevaluator.tier3.eval_core.declarative_checks import (
 from skillevaluator.tier3.harbor.adapter import _copy_verifier
 from skillevaluator.tier3.harbor.report import _collect_fail_reasons, _collect_pass_reasons
 
+_FIXED_DURATION_PATTERN_WORKER = """
+import sys
+
+# The parent writes the request before reading status messages.
+sys.stdin.read()
+print('["ready"]', flush=True)
+print('["match", null, 0.2]', flush=True)
+"""
+
 
 def _evaluate(check, *, calls=None, response="", roots=None):
     return evaluate_declarative_checks(
@@ -206,11 +215,7 @@ def test_configured_shared_budget_keeps_exhausted_checks_in_the_score(monkeypatc
 
     monkeypatch.setenv("SKILL_EVAL_OUTPUT_PATTERN_TIMEOUT_SEC", "1")
     monkeypatch.setenv("SKILL_EVAL_OUTPUT_PATTERN_BUDGET_SEC", budget)
-    monkeypatch.setattr(
-        declarative_checks,
-        "_PATTERN_WORKER",
-        "print('[\"ready\"]', flush=True)\nprint('[\"match\", null, 0.2]', flush=True)",
-    )
+    monkeypatch.setattr(declarative_checks, "_PATTERN_WORKER", _FIXED_DURATION_PATTERN_WORKER)
     results = evaluate_declarative_checks(
         [{"type": "output_matches", "pattern": "ready"}] * 2,
         tool_calls=[],
@@ -231,11 +236,7 @@ def test_invalid_pattern_limits_use_finite_defaults(monkeypatch, configured):
     monkeypatch.setenv("SKILL_EVAL_OUTPUT_PATTERN_BUDGET_SEC", configured)
     monkeypatch.setattr(declarative_checks, "_PATTERN_TIMEOUT_SECONDS", 0.5)
     monkeypatch.setattr(declarative_checks, "_PATTERN_BUDGET_SECONDS", 0.5)
-    monkeypatch.setattr(
-        declarative_checks,
-        "_PATTERN_WORKER",
-        "print('[\"ready\"]', flush=True)\nprint('[\"match\", null, 0.2]', flush=True)",
-    )
+    monkeypatch.setattr(declarative_checks, "_PATTERN_WORKER", _FIXED_DURATION_PATTERN_WORKER)
     results = evaluate_declarative_checks(
         [{"type": "output_matches", "pattern": "ready"}] * 2,
         tool_calls=[],

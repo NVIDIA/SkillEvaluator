@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import tracemalloc
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 from tests.yaml_alias_fixtures import scalar_alias_fan_yaml
@@ -16,6 +17,7 @@ from skillevaluator.utils.structured_data import (
     load_bounded_json,
     load_bounded_yaml,
     preflight_json_structure,
+    read_bounded_file,
     require_bounded_string,
 )
 
@@ -318,6 +320,29 @@ def test_bounded_json_limit_overrides_apply_to_the_preflight_and_the_parsed_grap
     assert len(load_bounded_json(nested, max_nodes=1_201)) == 600
     with pytest.raises(StructuredDataLimitError, match=r"node or edge count exceeds 1200"):
         load_bounded_json(nested, max_nodes=1_200)
+
+
+def test_bounded_json_string_limit_and_unique_keys_are_opt_in() -> None:
+    long = '["' + "x" * 70_000 + '"]'
+    with pytest.raises(StructuredDataLimitError):
+        load_bounded_json(long)
+    assert load_bounded_json(long, max_string_chars=70_000) == ["x" * 70_000]
+
+    assert load_bounded_json('{"a": 1, "a": 2}') == {"a": 2}
+    with pytest.raises(StructuredDataSyntaxError, match="Duplicate JSON object member"):
+        load_bounded_json('{"a": 1, "a": 2}', unique_keys=True)
+
+
+def test_read_bounded_file_rejects_non_files_and_oversized_files(tmp_path: Path) -> None:
+    path = tmp_path / "report.json"
+    path.write_bytes(b"12345678")
+    assert read_bounded_file(path, max_bytes=8) == b"12345678"
+    with pytest.raises(ValueError, match=r"^larger than 7 bytes$"):
+        read_bounded_file(path, max_bytes=7)
+    with pytest.raises(ValueError, match=r"^not a regular file$"):
+        read_bounded_file(tmp_path, max_bytes=8)
+    with pytest.raises(OSError):
+        read_bounded_file(tmp_path / "missing.json", max_bytes=8)
 
 
 @pytest.mark.parametrize("last_key_wins", [False, True])

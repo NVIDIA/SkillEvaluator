@@ -14,7 +14,6 @@ import json
 import math
 import os
 import re
-import stat
 from collections import Counter
 from dataclasses import dataclass, field
 from itertools import islice
@@ -24,6 +23,7 @@ from typing import Any
 from packaging.version import Version
 
 from skillevaluator.tier3.harbor.resource_usage import agent_execution_seconds
+from skillevaluator.utils.structured_data import read_bounded_file
 
 _USAGE = ("prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens", "duration_seconds", "cost_usd")
 _IDENTITY = ("source", "run_id", "skill", "model", "harness", "features")
@@ -556,13 +556,10 @@ def comparison_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _read_json(path: Path) -> Any:
-    info = path.stat()
-    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_FILE_BYTES:
-        raise ValueError("JSON must be a regular file no larger than 16 MiB")
-    with path.open("rb") as stream:
-        data = stream.read(_MAX_FILE_BYTES + 1)
-    if len(data) > _MAX_FILE_BYTES:
-        raise ValueError("JSON exceeds 16 MiB")
+    try:
+        data = read_bounded_file(path, max_bytes=_MAX_FILE_BYTES)
+    except ValueError as exc:
+        raise ValueError("JSON must be a regular file no larger than 16 MiB") from exc
     return json.loads(data)
 
 

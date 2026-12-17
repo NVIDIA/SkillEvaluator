@@ -4,13 +4,37 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Set `SKILLEVALUATOR_TIER2_LARGE_SKILL=1` to compare up to 512 eligible
+  files and 2,048 chunks in one standalone Tier 2 scan. The default limits
+  remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
+  ceilings.
+
 ### Fixed
 
+- When `validate` cannot stage a plugin because a file or the whole tree is
+  too large, the `Plugin Tree Coverage` finding now names the file and the
+  limit it hit (1 MiB per file or 8 MiB in total), and its fix hint says to
+  make the file smaller, remove it, or validate a copy without it. The check
+  still fails.
+- Tier 1 now uses SkillSpector 2.14.0 for managed scans and new CI images.
+  Older automatically discovered scanners fall back to the managed wheel.
+  Linked Markdown guides can show literal code fences without making the scan
+  incomplete. Tier 1 retains Critical findings even when the risk score is 50
+  or lower and keeps scans that hit runtime or output limits incomplete.
+  Previously passing skills may gain findings for Ruby or Go uploads or
+  bundled settings that disable sandboxing. Version 3 baselines can match
+  `detector_message`. Regenerate exact `--skillspector-baseline` fingerprints
+  after upgrading. Older fingerprints are ignored and reported as
+  `fingerprint_version_mismatch`.
 - `tier3 validate` warns when nested routing metadata disagrees with the
   skill or trigger setting used to score a case.
 - Interrupted Docker and Kata Codex trials retain a bounded timeline of
   progress events in `codex.partial.jsonl` when available. It excludes
   prompts, commands, model text and tool output.
+- The Tier 3 goal judge distinguishes cases that only require avoiding a
+  skill from cases that also require a task result.
 - With `--block-on-agent-eval`, the verdict panel under the compact view names
   a Tier 3 run that could not start, as without an LLM provider, one that
   failed before anything was scored or whose results could not be read, and one
@@ -27,6 +51,9 @@ All notable changes to SkillEvaluator are documented in this file.
   worker's Python was not found or cannot import `nemo_gym`, the worker has no
   task skill staging helper, or the worker does not declare support for that
   agent. It used to name every selected agent with no cause.
+- When access to the output provenance key is denied, the error now explains
+  how to restore access and keep earlier output markers verifiable. A denied
+  read could previously look like a key that changed while it was being read.
 - `skillevaluator tier3 evaluate --backend nemo-gym` reports both a bad
   `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
   in one error, as `skillevaluator tier3` already does, instead of only the
@@ -39,6 +66,10 @@ All notable changes to SkillEvaluator are documented in this file.
   Preambles and paragraphs now count lone carriage returns, and oversized
   Markdown sections, shell functions and shell comment blocks use the same
   line breaks when reporting ranges.
+- When a Tier 3 judge runs out of its time budget, the result summary says
+  how to raise `SKILL_EVAL_LLM_JUDGE_BUDGET_SEC` and size the verifier timeout
+  with `--timeout-multiplier`. The generated-task example uses the default
+  verifier timeout. Native tasks use their configured verifier timeout.
 - Tier 3 routing credits a Read tool read of the expected skill's SKILL.md
   when the folder name differs only in case, such as `PDF-Tools` for
   `pdf-tools`, as it already did for shell reads and the Skill tool. It used
@@ -80,6 +111,18 @@ All notable changes to SkillEvaluator are documented in this file.
   on its own is still identified, and so is the CC0 legal code or summary next
   to another license.
 
+- The PII check no longer reports the SSH login of a Git remote as an email
+  address. `git clone git@github.com:acme/repo.git` in a skill was a HIGH
+  `emails` finding and failed the check. `git@<host>:<path>` is accepted on any
+  host, and `git@github.com`, `git@gitlab.com` and `git@bitbucket.org` also
+  without a path, with a subdomain or with an SSH host alias such as
+  `git@github.com-work`. Other `git@` addresses are still reported. Only the
+  first address on a line is reported, so an email address after a Git remote
+  that used to be hidden is reported now. `tier3 import-traces` keeps such a
+  remote too, instead of writing `[redacted-pii]:acme/repo.git`. A
+  `--pii-waivers` entry for a Git remote now matches no finding, so it is
+  reported as a LOW `stale-pii-waiver` and can be removed.
+
 - `create-eval-dataset` keeps a wrapped `EVAL.md` list item whole in template
   generation: a line indented deeper than the line that began a hint continues
   it, so a long question is no longer cut off as the test prompt, and its second
@@ -119,6 +162,13 @@ All notable changes to SkillEvaluator are documented in this file.
   rejected, so the report used the deterministic dimensions and lost every LLM
   conclusion and recommendation. A reply with more than one JSON object is
   still rejected.
+
+### Documentation
+
+- The GitHub Actions and GitLab CI guides explain how to update pinned CI
+  workflows between releases: copy every pin from one release bundle, or
+  follow the stable channel. Other commits, including the commit a release
+  tag points to, have no verification receipt.
 
 ## 1.5.0 - 2026-12-15
 

@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """New Harbor features must not silently weaken Gym execution controls."""
 
+import contextlib
 import json
+import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -448,23 +451,63 @@ def test_cli_refuses_a_dataset_edited_after_the_early_check(tmp_path: Path, monk
     assert "Evaluator source path must be a directory" in _run_fake_gym(skill, tmp_path)["error"][0]
 
 
-def test_every_arm_runs_the_dataset_the_run_started_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("moment", ["before the copy", "after the copy"])
+def test_source_changed_while_the_snapshot_is_made_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    from skillevaluator.tier3 import workflow
+
+    skill, env_log = _fake_gym_skill(tmp_path, monkeypatch)
+    dataset, snapshot = skill / "evals" / "evals.json", workflow.checked_run_snapshot
+
+    @contextlib.contextmanager
+    def snapshot_and_edit(path: Path) -> Iterator[Path]:
+        edited = dataset.read_text().replace("Add 1+1", "Add 5+5")
+        if moment == "before the copy":
+            dataset.write_text(edited)
+        with snapshot(path) as copy:
+            dataset.write_text(edited)
+            yield copy
+
+    monkeypatch.setattr(workflow, "checked_run_snapshot", snapshot_and_edit)
+    result = _run_fake_gym(skill, tmp_path)
+    assert result == {"error": ["Publication source changed while its private evaluator snapshot was created"]}
+    assert not env_log.exists() and not (tmp_path / "results").exists()
+
+
+@pytest.mark.usefixtures("keep_staged_tasks")
+def test_every_arm_runs_the_evals_folder_the_run_started_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from skillevaluator.tier3.harbor import adapter
     from skillevaluator.tier3.nemo_gym import runner as gym_runner
 
-    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch)
-    dataset, stage = skill / "evals" / "evals.json", gym_runner.stage_for_gym
-    prompts: list[list[str]] = []
+    config = "schema_version: 1\nharbor:\n  base_image_mode: rebuild\n  runtime_env:\n    MODE: first\ngrading:\n  mode: default_plus_custom\n"
+    skill, env_log = _fake_gym_skill(tmp_path, monkeypatch, config=config)
+    run, base_image_datasets = gym_runner._run_on_snapshot, []
 
-    def stage_then_edit(arm_dir: Path, *args, **kwargs) -> None:
-        prompts.append([path.read_text() for path in sorted(arm_dir.rglob("instruction.md"))])
-        stage(arm_dir, *args, **kwargs)
-        dataset.write_text(dataset.read_text().replace("Add 1+1", "Add 5+5"))
+    def replace_evals_then_run(**kwargs) -> dict:
+        # Every value read from the live folder after this differs, or stops the run.
+        shutil.rmtree(skill / "evals")
+        _native_task(skill)
+        (skill / "evals" / "environment").mkdir()
+        (skill / "evals" / "environment" / "mcp_servers.toml").write_text('[[mcp_servers]]\nname="x"\ncommand="x"\n')
+        return run(**kwargs)
 
-    monkeypatch.setattr(gym_runner, "stage_for_gym", stage_then_edit)
+    def fake_base_image(*_args, evaluator_skill_path: Path, **_kwargs) -> str:
+        base_image_datasets.append((evaluator_skill_path / "evals" / "evals.json").is_file())
+        return ""
+
+    monkeypatch.setattr(gym_runner, "_run_on_snapshot", replace_evals_then_run)
+    monkeypatch.setattr(adapter, "build_eval_base_image", fake_base_image)
     entry = Mock(wraps=gym_runner.run_nemo_gym_eval)
     monkeypatch.setattr(gym_runner, "run_nemo_gym_eval", entry)
     result = _run_fake_gym(skill, tmp_path)
     entry.assert_called_once()  # a wrapper around the entry point sees one evaluation
-    assert len(prompts) == 2 and prompts[0] == prompts[1] and "Add 1+1" in prompts[0][0]
-    # The identity is taken before the snapshot, so a source that changed since is reported, not published.
+    assert "error" not in result, result
+    assert base_image_datasets == [True]
+    assert all("MODE" in json.loads(line)["env"] for line in env_log.read_text().splitlines())
+    assert result["run_config"]["grading"]["mode"] == "default_plus_custom"
+    tasks = Path(result["run_dir"]) / "_harbor-tasks" / "codex"
+    for arm in ("with", "without"):
+        assert [path.read_text().count("Add 1+1") for path in sorted((tasks / arm).rglob("instruction.md"))] == [1, 0]
+    # The source changed during the run, so it is reported, not published.
     assert result["publication_target"] is None and result["publication_target_conflict"]["run_start"]

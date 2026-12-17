@@ -118,7 +118,7 @@ All notable changes to SkillEvaluator are documented in this file.
   whole run, as the Harbor backend does. Before, the tasks of each agent and
   arm were built from the live folder in turn, so a dataset edited while the
   run was starting could give the with-skill and baseline arms different
-  cases.
+  cases. A skill that changes while the snapshot is made stops the run.
 
 ## 1.5.0 - 2026-12-15
 

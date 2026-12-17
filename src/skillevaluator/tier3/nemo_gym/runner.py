@@ -841,13 +841,15 @@ def run_nemo_gym_eval(
     from skillevaluator.tier3.harbor.runner import _MISSING_EVALS_DATASET_ERROR
     from skillevaluator.tier3.workflow import checked_run_snapshot
 
-    # Taken before the snapshot, so an edit made while it is copied shows up as a conflict at the end of the run.
+    # Taken before the snapshot and compared right after it, so the run is published only under the source it copied.
     publication_target = publication_target_from_path(skill_path)
     with contextlib.ExitStack() as snapshot_stack:
         try:
             if not os.path.lexists(skill_path / "evals"):
                 raise FileNotFoundError(_MISSING_EVALS_DATASET_ERROR)
             evaluator_skill_path = snapshot_stack.enter_context(checked_run_snapshot(skill_path))
+            if publication_target_from_path(skill_path) != publication_target:
+                raise ValueError("Publication source changed while its private evaluator snapshot was created")
         except (OSError, ValueError) as exc:
             reporter = progress_reporter or NullProgressReporter()
             reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=str(exc)))

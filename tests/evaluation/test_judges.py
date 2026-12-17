@@ -853,6 +853,8 @@ class TestInsightsJudgeNegativeControls:
             (["eval", "eval.x", "x"], ["eval.x"], "Accuracy fell in case eval.x."),
             (["eval", "eval.x", "x"], ["eval", "eval.x"], "Case eval.x fell and case eval held."),
             ([1, 2], ["2"], "Case No.2 accuracy fell."),
+            # Without eval.x in the dataset, eval.x does not name eval, so a claim citing eval is dropped.
+            (["eval", "x"], ["eval"], "Accuracy fell in case eval.x."),
         ],
     )
     def test_parse_does_not_read_a_decimal_as_a_case_id(self, case_ids: list, evidence: list, message: str) -> None:
@@ -862,8 +864,9 @@ class TestInsightsJudgeNegativeControls:
 
         parsed = InsightsJudge().parse_response(response, canonical=canonical)
 
-        assert [sorted(item["evidence_case_ids"]) for item in parsed["conclusions"]] == [sorted(evidence)]
-        assert [sorted(item["evidence_case_ids"]) for item in parsed["recommendations"]] == [sorted(evidence)]
+        kept = [] if "eval.x" in message and "eval.x" not in case_ids else [sorted(evidence)]
+        assert [sorted(item["evidence_case_ids"]) for item in parsed["conclusions"]] == kept
+        assert [sorted(item["evidence_case_ids"]) for item in parsed["recommendations"]] == kept
 
 
 def test_regressed_dimension_reasoning_names_the_weakest_signal() -> None:

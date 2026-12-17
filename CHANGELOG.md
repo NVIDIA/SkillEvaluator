@@ -13,6 +13,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- When `validate` cannot stage a plugin because a file or the whole tree is
+  too large, the `Plugin Tree Coverage` finding now names the file and the
+  limit it hit (1 MiB per file or 8 MiB in total), and its fix hint says to
+  make the file smaller, remove it, or validate a copy without it. The check
+  still fails.
 - Tier 1 now uses SkillSpector 2.14.0 for managed scans and new CI images.
   Older automatically discovered scanners fall back to the managed wheel.
   Linked Markdown guides can show literal code fences without making the scan
@@ -156,6 +161,13 @@ All notable changes to SkillEvaluator are documented in this file.
   never read, so `shell=True` or `pickle.loads` in it passed the check. The
   scripts are found as the PII check finds them and are given to Bandit by
   name, so a skill that ships them can now fail Tier 1.
+
+### Documentation
+
+- The GitHub Actions and GitLab CI guides explain how to update pinned CI
+  workflows between releases: copy every pin from one release bundle, or
+  follow the stable channel. Other commits, including the commit a release
+  tag points to, have no verification receipt.
 
 ## 1.5.0 - 2026-12-15
 

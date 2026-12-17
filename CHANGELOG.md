@@ -160,6 +160,13 @@ All notable changes to SkillEvaluator are documented in this file.
   run was starting could give the with-skill and baseline arms different
   cases. A skill that changes while the snapshot is made stops the run.
 
+### Documentation
+
+- The GitHub Actions and GitLab CI guides explain how to update pinned CI
+  workflows between releases: copy every pin from one release bundle, or
+  follow the stable channel. Other commits, including the commit a release
+  tag points to, have no verification receipt.
+
 ## 1.5.0 - 2026-12-15
 
 ### Skill Validator Demo

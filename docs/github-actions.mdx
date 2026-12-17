@@ -497,6 +497,27 @@ or let the [CLI](/skills/skillevaluator/cli-onboarding) handle it.
     green on failed policy or score verdicts, and with `incomplete: report`
     also on incomplete scans, so do not use them as required merge gates.
   </Accordion>
+  <Accordion title="Can I pin a newer commit between releases?">
+    Not as a verified setup. Wait for the next release bundle, or
+    [follow the stable channel](#follow-the-latest-stable-release) to receive
+    stable releases without editing pins.
+
+    Use the pins from one release bundle together. A bundle pins the reusable
+    workflows and `tools-ref` to one reviewed commit and the scanner image to a
+    digest built from that commit. Its `verification-receipt.json` records the
+    image's source commit and smoke test results. No verification receipt
+    covers any other commit, even one whose workflow files are unchanged; that
+    includes the commit a release tag points to. Even with unchanged workflow
+    files, a different `tools-ref` installs different report tools, and a
+    commit that changes a workflow can also change the options it passes to
+    the image.
+
+    To upgrade, copy every pinned value from a newer bundle in one PR,
+    including `trusted-evaluator-shas`, and keep your own inputs. Without
+    `delegated-evaluator-wrapper`, the publisher and comment workflows reject a
+    scan from an evaluator commit not listed there. Then refresh
+    `trusted-caller-blobs` for the updated scan file.
+  </Accordion>
   <Accordion title="The scan finished, but the comment is missing">
     Confirm setup is on the default branch and the PR is eligible for comments.
     Open **Comment skill checks**, or **Publish skill reports** if using hosting,

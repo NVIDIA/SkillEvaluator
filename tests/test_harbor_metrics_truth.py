@@ -421,6 +421,20 @@ def test_standalone_harbor_metric_set_matches_nested_rewards(tmp_path: Path, rew
     assert artifact["overall"] == overall_score(reward)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("extra", [{"security": 0}, {"security": False}, {"metrics": {"security": {"score": 0}}}])
+def test_standalone_harbor_metric_rejects_mixed_inferred_sets(tmp_path: Path, reverse: bool, extra: dict) -> None:
+    scores = dict.fromkeys(LEGACY_METRICS, 1)
+    rewards = [{**scores, "metric_set_version": LEGACY_METRIC_SET}, {**scores, **extra}]
+    if reverse:
+        rewards.reverse()
+    input_path = tmp_path / "rewards.jsonl"
+    input_path.write_text("".join(json.dumps(row) + "\n" for row in rewards), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="different metric sets"):
+        metric.main(input_path, tmp_path / "metrics.json")
+
+
 def test_standalone_harbor_metric_rejects_invalid_nested_security(tmp_path: Path) -> None:
     reward = {**dict.fromkeys(LEGACY_METRICS, 1), "metrics": {"security": {"score": 1.1}}}
     input_path = tmp_path / "rewards.jsonl"

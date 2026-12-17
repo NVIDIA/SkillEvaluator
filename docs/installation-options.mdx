@@ -61,7 +61,8 @@ package version.
 
 | Installation | Managed SkillSpector | Capabilities and setup |
 | --- | --- | --- |
-| SkillEvaluator 1.5.0 and GitHub main | 2.13.7 | Runs HarnessCheck on plugins inside Tier 1 `validate`. Review the [plugin JSON migration](/skills/skillevaluator/harness-check#migrate-plugin-json) before updating report consumers. |
+| GitHub main | 2.14.0 | Supports version 3 [SkillSpector baselines](/skills/skillevaluator/tier1-reference#audited-skillspector-baselines). Regenerate exact fingerprints when upgrading the scanner. |
+| SkillEvaluator 1.5.0 | 2.13.7 | Runs HarnessCheck on plugins inside Tier 1 `validate`. Review the [plugin JSON migration](/skills/skillevaluator/harness-check#migrate-plugin-json) before updating report consumers. |
 | [PyPI 1.4.0](https://pypi.org/project/skillevaluator/1.4.0/) | 2.13.7 | Includes the [pi adapter](/skills/skillevaluator/agents-and-sandboxes#experimental-pi), [Tier 3 bundle evaluation](/skills/skillevaluator/bundle-evaluation) and the active NVIDIA Build embedding model by default. Use `harness-check` for plugin compatibility. |
 | PyPI 1.2.1 | 2.13.6 | Includes Harness Check and JUnit reports. The experimental NeMo Gym integration uses the Tier 3 extra and its own [runtime setup](/skills/skillevaluator/nemo-gym). Set the [active NVIDIA Build embedding model](/skills/skillevaluator/configuration#embeddings) explicitly for Tier 2. |
 | PyPI 1.2.0 | 2.13.6 | Includes Harness Check and JUnit reports. See the [all-tier CI guide](/skills/skillevaluator/advanced-ci) for differences between committed 1.2.0 and 1.2.1 workflow pins. |
@@ -214,19 +215,20 @@ Missing required scanner evidence is reported as `INCOMPLETE`.
   Tier 1 verifies the SHA-256 checksums of its downloaded scanners. See
   [the version table](#release-and-source-differences) for the SkillSpector pin.
   These versions pin Gitleaks 8.30.0. Starting in 1.0.1,
-  uv is installed with SkillEvaluator. PyPI 1.2.0, 1.2.1, 1.4.0 and GitHub main run
-  managed SkillSpector in a separate Python 3.12 or 3.13 environment. An existing uv
-  on `PATH` takes precedence.
+  uv is installed with SkillEvaluator. Since 1.2.0, managed SkillSpector runs
+  in a separate Python 3.12 or 3.13 environment. An existing uv on `PATH`
+  takes precedence.
 
-  PyPI 1.4.0 and GitHub main accept automatically discovered plain `X.Y.Z` SkillSpector
-  releases 2.13.7 or newer. Otherwise they use the managed pin. An absolute
+  GitHub main accepts automatically discovered SkillSpector releases that report
+  a plain `X.Y.Z` version of 2.14.0 or newer. SkillEvaluator 1.4.0 and 1.5.0
+  accept 2.13.7 or newer. Otherwise each uses its managed pin. An absolute
   executable path in `SKILLEVALUATOR_SKILLSPECTOR_PATH` bypasses automatic
-  selection. The commands below match PyPI 1.4.0 and GitHub main. For older
-  releases, use the SkillSpector tag in the version table.
+  selection. The commands below match GitHub main. For a released version,
+  use the SkillSpector tag in the version table.
 
   ```bash title="Optional scanner installation"
   uv tool install semgrep
-  uv tool install --python 3.13 git+https://github.com/NVIDIA/SkillSpector.git@v2.13.7
+  uv tool install --python 3.13 git+https://github.com/NVIDIA/SkillSpector.git@v2.14.0
   brew install gitleaks
   ```
 

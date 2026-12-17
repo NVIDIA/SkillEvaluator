@@ -1,5 +1,5 @@
 {
-  "tools_ref": "ab8cba09229e6ebbfa1589659a23a49dabf4f028",
-  "tier2_image": "ghcr.io/nvidia/skillevaluator-tier2@sha256:dbbf0f8fa5f00155b3057a1fb96d043ecea4ceecad01af523f04fd8307fa13d3",
-  "tier3_image": "ghcr.io/nvidia/skillevaluator-tier3@sha256:05506126b197aaed79993c1850b9e6f1b58678d7bb95fa49985dd74dc7545a9a"
+  "tools_ref": "29deb79c358789b415f474922db81139fb5b1f3e",
+  "tier2_image": "ghcr.io/nvidia/skillevaluator-tier2@sha256:12bb5ca89de05862daa8034091eabcd3323c3ed1f8f17807e44f842fdadc2df2",
+  "tier3_image": "ghcr.io/nvidia/skillevaluator-tier3@sha256:d65541ab676ab84802658eae586c781aca40c75579a69009c413a3f27871cc00"
 }

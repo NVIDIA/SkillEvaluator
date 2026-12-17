@@ -11,10 +11,13 @@ from zipfile import ZipFile
 
 import pytest
 
+from ci import release_bundle
+
 ROOT = Path(__file__).parents[2]
 SOURCE = "a" * 40
 IMAGE = "ghcr.io/nvidia/skillevaluator-tier1@sha256:" + "b" * 64
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+PAID = {f"tier{t}_image": f"ghcr.io/nvidia/skillevaluator-tier{t}@sha256:" + str(t) * 64 for t in (2, 3)}
 BUILD_RUN = "https://github.com/NVIDIA/SkillEvaluator/actions/runs/123"
 CASES = ("all-pass", "invalid-name", "changed-one", "no-change", "missing-llm-key")
 
@@ -69,6 +72,10 @@ def build(output, receipt, *, version=VERSION):
             SOURCE,
             "--image",
             IMAGE,
+            "--tier2-image",
+            PAID["tier2_image"],
+            "--tier3-image",
+            PAID["tier3_image"],
             "--smoke-receipt",
             str(receipt),
             "--build-run",
@@ -88,12 +95,21 @@ def build(output, receipt, *, version=VERSION):
     )
 
 
-def test_release_bundle_contains_deterministic_pins_and_verified_evidence(qualification, tmp_path):
+def test_release_bundle_contains_deterministic_pins_and_verified_evidence(qualification, tmp_path, monkeypatch):
     output = tmp_path / "new"
     repeated = tmp_path / "again"
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    monkeypatch.setenv("EXPECTED_IMAGE", IMAGE)
+    monkeypatch.setenv("EXPECTED_VERSION", VERSION)
+    verified = []
+    monkeypatch.setattr(release_bundle.stable_channel, "verify_all_tier_images", verified.append)
+    expected = {"tools_ref": SOURCE, **PAID}
     for target in (output, repeated):
-        result = build(target, qualification)
-        assert result.returncode == 0, result.stderr
+        release_bundle.build_bundle(target, VERSION, SOURCE, IMAGE, qualification, BUILD_RUN, **PAID)
+        assert json.loads((target / "ci/stable-images.json").read_bytes()) == expected
+        for relative in release_bundle.stable_channel.ALL_TIER_PATHS.values():
+            assert all(value in (target / relative).read_text() for value in expected.values())
+    assert verified == [expected, expected]
     bundle = output / "ci/bundles" / VERSION
     archive_name = f"skillevaluator-ci-{VERSION}.zip"
     archive = bundle / archive_name
@@ -110,6 +126,7 @@ def test_release_bundle_contains_deterministic_pins_and_verified_evidence(qualif
         if path not in {archive, bundle / "SHA256SUMS.txt"}
     ]
     report = json.loads((bundle / "verification-receipt.json").read_text())
+    assert report["all_tier_pins"] == expected
     assert report["image"] == IMAGE
     assert report["source_revision"] == SOURCE
     assert report["platform"] == {"os": "linux", "architecture": "amd64"}
@@ -170,3 +187,13 @@ def test_release_bundle_rejects_unverified_image_and_version(qualification, tmp_
     result = build(output, qualification, version=version)
     assert result.returncode == 1, result.stderr
     assert not output.exists()
+
+
+@pytest.mark.parametrize("replacement", ["", "ghcr.io/nvidia/skillevaluator-tier2:latest", PAID["tier3_image"]])
+def test_rejects_missing_mutable_or_swapped_digest(qualification, tmp_path, replacement):
+    target = tmp_path / "bad-pins"
+    with pytest.raises(ValueError, match="Tier 2 and Tier 3 digests"):
+        release_bundle.build_bundle(
+            target, VERSION, SOURCE, IMAGE, qualification, BUILD_RUN, **{**PAID, "tier2_image": replacement}
+        )
+    assert not target.exists()

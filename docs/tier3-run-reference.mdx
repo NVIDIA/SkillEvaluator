@@ -683,7 +683,7 @@ following time budgets.
 | Phase | Budget | Error when it runs out |
 | --- | --- | --- |
 | Environment build and start | 600 seconds | `EnvironmentStartTimeoutError` |
-| Skill setup, if configured | 120 seconds | Environment health check fails before the agent starts |
+| Skill setup, if configured | 120 seconds | `Command timed out after 120 seconds` (the message uses the scaled limit) |
 | Agent setup, such as installing the agent CLI | 360 seconds (`hermes`: 1200) | `AgentSetupTimeoutError` |
 | Agent run, for each attempt | 300 seconds | `AgentTimeoutError` |
 | Verifier, which runs all grading | 600 seconds | `VerifierTimeoutError` |

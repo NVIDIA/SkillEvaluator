@@ -188,5 +188,5 @@ credentials as described in
 | `harbor.runtime_env.SERVICE_API_TOKEN controls the host process and is not allowed` | The name looks like a credential and the host has not approved it | Set `SKILLEVALUATOR_ALLOWED_MCP_SECRETS=SERVICE_API_TOKEN` |
 | `harbor.runtime_env.SERVICE_API_TOKEN references an unset environment variable` | The token is not exported in the shell that runs the command | Export `SERVICE_API_TOKEN` there |
 | `harbor.pre_agent_setup/setup_commands cannot run in a paired evaluation; use --skip-baseline for a with-skill-only run` | The command line leaves the baseline on | Add `--skip-baseline` |
-| The environment healthcheck fails before the agent starts | A command failed or setup exceeded its time limit (120 seconds by default) | Run the two setup commands by hand in the image with a valid token |
+| `Command timed out after 120 seconds` during setup, or the environment health check fails before the agent starts | Setup exceeded its time limit (120 seconds by default) or a command failed | Run the two setup commands by hand in the image with a valid token |
 | `service-cli: command not found` in a trajectory | The tool is not in the image, or the Dockerfile is not the one that runs | Check the install line, and that `custom_dockerfile_mode` is `preserve` |

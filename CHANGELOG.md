@@ -163,6 +163,13 @@ All notable changes to SkillEvaluator are documented in this file.
   `1`, which used to work, need `false` or `true` instead. Bundle runs
   (`tier3 evaluate-plugin`, and `validate` on a bundle) do not run this check.
 
+### Documentation
+
+- The GitHub Actions and GitLab CI guides explain how to update pinned CI
+  workflows between releases: copy every pin from one release bundle, or
+  follow the stable channel. Other commits, including the commit a release
+  tag points to, have no verification receipt.
+
 ## 1.5.0 - 2026-12-15
 
 ### Skill Validator Demo

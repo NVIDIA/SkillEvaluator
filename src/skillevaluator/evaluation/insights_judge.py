@@ -474,7 +474,7 @@ def _text_case_ids(text: str, known_case_ids: set[str]) -> set[str]:
     references: set[str] = set()
 
     for case_id in known_case_ids:
-        if re.search(rf"(?<![\w-])(?<!\d\.){re.escape(case_id)}(?![\w-]|\.\d)", text, re.IGNORECASE):
+        if re.search(rf"(?:(?<![\w.-])|(?<=\bNo\.)){re.escape(case_id)}(?![\w-]|\.\d)", text, re.IGNORECASE):
             references.add(case_id)
     return references
 

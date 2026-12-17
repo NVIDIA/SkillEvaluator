@@ -151,8 +151,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - LLM insights no longer drop a conclusion or recommendation that quotes a
   decimal score when case ids are integers. A score such as `0.2` used to count
   as naming case `2`, so a claim citing only case `1` was discarded as
-  ungrounded. Part of a dotted case id such as `v1.2` no longer counts as a
-  separate case either.
+  ungrounded. Part of a dotted case id such as `v1.2` or `eval.2`, and a score
+  written as `.2`, no longer count as a separate case either. A `Case No.2`
+  label still names case `2`.
 
 ## 1.5.0 - 2026-12-15
 

@@ -658,6 +658,9 @@ _WRONG_SKILL_READS = (
         pytest.param(
             _WRONG_SKILL_READS[0], "---\nname: x" + " " * 20_000 + "a" * 180_000 + "\n---\n", 0.0, id="long-name-line"
         ),
+        # The expected name elsewhere in the command, or inside a longer folder name, is not a read of it.
+        (f"cat {_OTHER_SKILL} | grep sandbox-smoke", _OTHER_OBS, 0.0),
+        ("cat /workspace/skills/sandbox-smoke-old/SKILL.md", "---\nname: sandbox-smoke-old\n---\n", 0.0),
         # Activation still gives its documented partial credit for a cited SKILL.md path.
         (_WRONG_SKILL_READS[1], f"{_OTHER_OBS}See ../sandbox-smoke/SKILL.md for smoke tests.\n", 0.75),
     ),

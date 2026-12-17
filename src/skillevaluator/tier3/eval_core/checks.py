@@ -14554,11 +14554,14 @@ def check_activation(
     for call in exec_calls:
         cmd = _command_text(call)
         if _cmd_reads_skill_md(cmd):
-            match = _classify_skill_match(cmd, expected_skill, acceptable_skills, fuzzy=True)
-            if not match:
-                observation = str(call.get("observation", ""))
-                matches = _shell_read_matches(cmd, observation, expected_skill, acceptable_skills)
-                match = next((found for _, found in matches if found), None)
+            observation = str(call.get("observation", ""))
+            matches = _shell_read_matches(cmd, observation, expected_skill, acceptable_skills)
+            match = next((found for _, found in matches if found), None)
+            if not match and any(
+                expanded or not _skill_md_folder(path) for path, expanded in _shell_skill_md_reads(cmd) or [("", True)]
+            ):
+                # Only a path the shell expands may name the skill in the command text alone.
+                match = _classify_skill_match(cmd, expected_skill, acceptable_skills, fuzzy=True)
             if match:
                 score = min(0.75, float(match["score"]))
                 reason = "Read SKILL.md via shell read command"

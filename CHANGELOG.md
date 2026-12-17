@@ -51,6 +51,9 @@ All notable changes to SkillEvaluator are documented in this file.
   worker's Python was not found or cannot import `nemo_gym`, the worker has no
   task skill staging helper, or the worker does not declare support for that
   agent. It used to name every selected agent with no cause.
+- When access to the output provenance key is denied, the error now explains
+  how to restore access and keep earlier output markers verifiable. A denied
+  read could previously look like a key that changed while it was being read.
 - `skillevaluator tier3 evaluate --backend nemo-gym` reports both a bad
   `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
   in one error, as `skillevaluator tier3` already does, instead of only the
@@ -158,6 +161,15 @@ All notable changes to SkillEvaluator are documented in this file.
   snapshot (`checked_run_snapshot`) and stages tasks and evaluator config from it,
   matching Harbor so dataset edits made after the initial check are caught
   instead of reaching staged task instructions.
+
+- `skillevaluator tier3 validate`, `skillevaluator tier3 PATH`,
+  `tier3 evaluate`, the Tier 3 step of `validate` for a skill and CI's dataset
+  preflight report a `should_trigger` that is not `true` or `false` as an
+  error. A truthy value such as the string `"false"` from quoted YAML used to
+  be scored as a positive case, so the dataset summary counted no negative
+  cases, and `null` was scored as a negative case. Datasets that use `0` or
+  `1`, which used to work, need `false` or `true` instead. Bundle runs
+  (`tier3 evaluate-plugin`, and `validate` on a bundle) do not run this check.
 
 ### Documentation
 

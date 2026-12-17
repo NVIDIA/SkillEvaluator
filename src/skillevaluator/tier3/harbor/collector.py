@@ -35,7 +35,7 @@ from skillevaluator.tier3.declarative_coverage import agent_declarative_checks
 from skillevaluator.tier3.eval_core.atif_helpers import extract_tool_calls_as_dicts, get_skill_tool_calls
 from skillevaluator.tier3.eval_core.checks import SECURITY_INSPECTION_INCOMPLETE, check_negative_case
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text
-from skillevaluator.tier3.harbor import baseline_timeouts
+from skillevaluator.tier3.harbor import baseline_timeouts, codex_progress
 from skillevaluator.tier3.harbor.activation import summarize_skill_activation
 from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores
 from skillevaluator.tier3.harbor.metrics import (
@@ -132,12 +132,13 @@ _COLLECTOR_IDENTITY_KEYS = (
     "_trusted_case_identity_unresolved",
 )
 TRIAL_DIAGNOSTIC_ARTIFACTS = ("result.json", "config.json", "exception.txt", "trial.log")
-STEP_VERIFIER_ARTIFACTS = ("test-stdout.txt",)
+STEP_LOG_ARTIFACTS = (("verifier", "test-stdout.txt"), ("agent", codex_progress.FILENAME))
 AGENT_LOG_ARTIFACTS = (
     "trajectory.json",
     "cursor-cli.txt",
     "claude-code.txt",
     "codex.txt",
+    codex_progress.FILENAME,
     "aider.txt",
     "goose.txt",
     "mini-swe-agent.txt",
@@ -1614,6 +1615,18 @@ def _write_redacted_text_copy(
     except UnicodeDecodeError as e:
         logger.debug("Failed to read Harbor artifact %s: %s", src, e)
         return False, {"name": src.name, "reason": "read_failed", "size_bytes": size_bytes}
+    if src.name == codex_progress.FILENAME:
+        normalized = codex_progress.normalize_progress_log(text)
+        if normalized is None:
+            return False, {"name": src.name, "reason": "invalid_progress_log", "size_bytes": size_bytes}
+        try:
+            with SecureRoot(read_root) as secure_root:
+                receipt, _ = secure_root.read_bytes(Path(codex_progress.receipt_name(normalized)), 1)
+            if receipt:
+                raise ValueError("Unexpected Codex progress receipt contents")
+        except (OSError, ValueError):
+            return False, {"name": src.name, "reason": "unverified_progress_log", "size_bytes": size_bytes}
+        text = normalized
     redacted = _redacted_artifact_text(src, text, secret_values)
     if redacted is None:
         return False, {"name": src.name, "reason": "invalid_json", "size_bytes": size_bytes}
@@ -1693,10 +1706,7 @@ def _copy_trial_artifacts(
 
 
 def _copy_step_artifacts(trial_dir: Path, trial_out: Path, *, secret_values: set[str] | None = None) -> list[str]:
-    """Publish each named step's redacted trajectory and verifier output under ``steps/<name>/``.
-
-    A partial episode keeps the steps that ran even when its merged trajectory is incomplete.
-    """
+    """Keep redacted step logs and trajectories even when the merged episode is incomplete."""
     names = _expected_step_trajectory_names(trial_dir)
     if names is None:
         return []
@@ -1723,8 +1733,8 @@ def _copy_step_artifacts(trial_dir: Path, trial_out: Path, *, secret_values: set
                 encoding="utf-8",
             )
             copied.append(f"steps/{name}/trajectory.json")
-        for artifact_name in STEP_VERIFIER_ARTIFACTS:
-            src = trial_dir / "steps" / name / "verifier" / artifact_name
+        for directory, artifact_name in STEP_LOG_ARTIFACTS:
+            src = trial_dir / "steps" / name / directory / artifact_name
             if src.exists() or src.is_symlink():
                 ok, _record = _write_redacted_text_copy(
                     src, step_out / artifact_name, source_root=trial_dir, secret_values=secret_values
@@ -1732,6 +1742,31 @@ def _copy_step_artifacts(trial_dir: Path, trial_out: Path, *, secret_values: set
                 if ok:
                     copied.append(f"steps/{name}/{artifact_name}")
     return copied
+
+
+def preserve_interrupted_codex_progress(jobs_dir: Path, destination: Path) -> None:
+    """Publish recorded timelines from interrupted jobs before discarding transient artifacts."""
+    if _inspect_trial_directory(jobs_dir)[0] != "directory":
+        return
+    for job in jobs_dir.iterdir():
+        if not _safe_trial_path_component(job.name) or _inspect_trial_directory(job)[0] != "directory":
+            continue
+        for trial in job.iterdir():
+            if not _safe_trial_path_component(trial.name) or _inspect_trial_directory(trial)[0] != "directory":
+                continue
+            paths = [Path("agent") / codex_progress.FILENAME]
+            steps = trial / "steps"
+            if _inspect_trial_directory(steps)[0] == "directory":
+                paths.extend(
+                    Path("steps") / step.name / "agent" / codex_progress.FILENAME
+                    for step in steps.iterdir()
+                    if _safe_trial_path_component(step.name) and _inspect_trial_directory(step)[0] == "directory"
+                )
+            for path in paths:
+                if (trial / path).exists():
+                    _write_redacted_text_copy(
+                        trial / path, destination / job.name / trial.name / path, source_root=trial
+                    )
 
 
 def _record_skipped_trajectory(trial_out: Path, reason: str) -> None:

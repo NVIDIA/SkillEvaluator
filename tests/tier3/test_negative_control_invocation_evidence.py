@@ -445,8 +445,82 @@ def test_positive_scoring_ignores_evaluated_skill_and_remains_unchanged() -> Non
     assert baseline["score"] == 1.0
 
 
+@pytest.mark.parametrize(
+    ("command", "observation", "confirmed"),
+    [
+        ("cat {}", "# Read", True),
+        ("cat -- {}", "# Read", True),
+        ("cat --version {}", "cat version", False),
+        ("cat {} && printf done", "# Read", False),
+        ("cat {}", "Process running with session ID 7", False),
+    ],
+)
+def test_negative_goal_summary_requires_an_attributable_shell_result(command, observation, confirmed) -> None:
+    call = {
+        "action": "exec_command",
+        "action_input": {"cmd": command.format("/workspace/skills/trusted-target/SKILL.md")},
+        "observation": observation,
+        "is_error": False,
+    }
+    expected = (
+        "Target skill activation detected."
+        if confirmed
+        else "The trace records a target skill access attempt with an inconclusive outcome."
+    )
+    assert shared_checks.summarize_goal_skill_use([call], "trusted-target") == expected
+
+
+@pytest.mark.parametrize(
+    ("action", "command", "is_error", "observation", "expected"),
+    [
+        ("exec_command", "head {}", False, "# Read", "activation detected"),
+        ("exec_command", "tail -n 20 {}", False, "# Read", "activation detected"),
+        ("exec_command", "head {}", True, "cat: no such file", "failed target skill access attempt"),
+        ("exec_command", "head -c 5 {}", False, "# Rea", "inconclusive"),
+        ("exec_command", "head -- -n 1 {}", True, "# Read", "inconclusive"),
+        ("exec_command", "head {} && printf done", False, "# Read", "inconclusive"),
+        (
+            "exec_command",
+            "cat {}",
+            None,
+            "Wall time: 0.1 seconds\nProcess exited with code 0\nOutput:\n# Read",
+            "activation detected",
+        ),
+        (
+            "exec_command",
+            "cat {}",
+            None,
+            "Wall time: 0.1 seconds\nProcess exited with code 1\nOutput:\nno such file",
+            "failed target skill access attempt",
+        ),
+        ("exec_command", "cat {}", None, "# Read\nProcess exited with code 0", "inconclusive"),
+        ("exec_command", "cat {}", None, "# Read", "inconclusive"),
+        ("Bash", "tail -n 1 {}", False, "Exit code: 1", "activation detected"),
+        ("Bash", "tail -n 1 {}", True, "Exit code: 0", "failed target skill access attempt"),
+        ("Bash", "tail -n 1 {}", None, "Exit code: 1", "inconclusive"),
+        ("bash", "tail -n 1 {}", None, "status=completed\nexit_code=1", "inconclusive"),
+    ],
+)
+def test_negative_goal_summary_reads_viewers_and_codex_exit_headers(
+    action, command, is_error, observation, expected
+) -> None:
+    call = {
+        "action": action,
+        "action_input": {"cmd": command.format("/workspace/skills/trusted-target/SKILL.md")},
+        "observation": observation,
+        "is_error": is_error,
+    }
+    call = {key: value for key, value in call.items() if value is not None}
+    summary = shared_checks.summarize_goal_skill_use([call], "trusted-target")
+    assert expected in summary
+
+
 @pytest.mark.parametrize("include_trusted_identity", (True, False), ids=("trusted", "missing-fail-closed"))
-def test_template_main_scores_standard_negative_fail_closed(tmp_path, monkeypatch, include_trusted_identity) -> None:
+@pytest.mark.parametrize("has_skill", (True, False), ids=("with-skill", "baseline"))
+@pytest.mark.parametrize("read_error", (False, True, None), ids=("success", "failed", "unknown"))
+def test_template_main_scores_standard_negative_fail_closed(
+    tmp_path, monkeypatch, include_trusted_identity, has_skill, read_error
+) -> None:
     entry_path = tmp_path / "entry.json"
     trajectory_path = tmp_path / "trajectory.json"
     reward_json = tmp_path / "reward.json"
@@ -456,6 +530,8 @@ def test_template_main_scores_standard_negative_fail_closed(tmp_path, monkeypatc
         "id": "negative-001",
         "question": "Answer without using the target skill",
         "expected_skill": None,
+        "ground_truth": "Avoid the target skill.",
+        "has_skill": has_skill,
     }
     if include_trusted_identity:
         entry["evaluated_skill"] = "trusted-target"
@@ -474,7 +550,15 @@ def test_template_main_scores_standard_negative_fail_closed(tmp_path, monkeypatc
                                 "arguments": {"file_path": "/workspace/skills/trusted-target/SKILL.md"},
                             }
                         ],
-                        "observation": {"results": [{"source_call_id": "read-1", "content": "# Trusted target"}]},
+                        "observation": {
+                            "results": [
+                                {
+                                    "source_call_id": "read-1",
+                                    "content": "No such file or directory" if read_error else "# Trusted target",
+                                    "extra": {"tool_result_is_error": read_error},
+                                }
+                            ]
+                        },
                     }
                 ]
             }
@@ -491,7 +575,13 @@ def test_template_main_scores_standard_negative_fail_closed(tmp_path, monkeypatc
         return {"score": 1.0}
 
     monkeypatch.setattr(TEMPLATE, "judge_accuracy", passing_judge)
-    monkeypatch.setattr(TEMPLATE, "judge_goal_accuracy", passing_judge)
+    goal_args = {}
+
+    def record_goal(*_args, **kwargs):
+        goal_args.update(kwargs)
+        return {"score": 1.0}
+
+    monkeypatch.setattr(TEMPLATE, "judge_goal_accuracy", record_goal)
     monkeypatch.setattr(TEMPLATE, "judge_behavior_check", passing_judge)
 
     TEMPLATE.main()
@@ -500,17 +590,32 @@ def test_template_main_scores_standard_negative_fail_closed(tmp_path, monkeypatc
     harbor_reward = json.loads(reward_json.read_text(encoding="utf-8"))
     # A negative case gives skill_efficiency nothing to measure, so Harbor's numeric reward leaves it out.
     expected_reward_keys = {*TEMPLATE.DISPLAY_METRICS, "overall"} - {"skill_efficiency"}
+    if not has_skill:
+        expected_reward_keys.remove("skill_execution")
     expected_overall = overall_score(result)
 
     assert result["skill_efficiency"] is None
     assert result["details"]["skill_efficiency"]["status"] == "not_applicable"
-    assert result["skill_execution"] == 0.0
-    if include_trusted_identity:
+    assert result["skill_execution"] == (0.0 if has_skill else None)
+    assert goal_args["negative_case"] is True
+    summaries = {
+        False: "Target skill activation detected.",
+        True: "The trace records a failed target skill access attempt. Activation could not be confirmed.",
+        None: "The trace records a target skill access attempt with an inconclusive outcome.",
+    }
+    assert goal_args["tool_summary"] == (
+        summaries[read_error]
+        if include_trusted_identity
+        else "Target skill activation could not be determined from the available trace."
+    )
+    if not has_skill:
+        assert result["details"]["skill_execution"]["status"] == "not_applicable"
+    elif include_trusted_identity:
         assert result["details"]["skill_execution"]["negative_check"]["score"] == 0.0
     else:
         assert "trusted evaluated_skill" in result["details"]["skill_execution"]["message"]
     assert set(harbor_reward) == expected_reward_keys
     assert all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in harbor_reward.values())
-    assert harbor_reward["skill_execution"] == 0.0
+    assert harbor_reward.get("skill_execution") == (0.0 if has_skill else None)
     assert harbor_reward["overall"] == expected_overall
     assert float(reward_txt.read_text(encoding="utf-8")) == expected_overall

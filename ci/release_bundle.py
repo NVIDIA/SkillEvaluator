@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ruff: noqa: INP001 -- standalone release helper.
 
-"""Generate CI onboarding files from an anonymously smoke-tested Tier 1 image."""
+"""Generate CI onboarding files from three qualified images for one source revision."""
 
 from __future__ import annotations
 
@@ -108,7 +108,17 @@ def _observe_scanners(image: str, version: str, source_sha: str, build_run: str,
     return inventory
 
 
-def build_bundle(output: Path, version: str, source_sha: str, image: str, smoke_path: Path, build_run: str) -> None:
+def build_bundle(
+    output: Path,
+    version: str,
+    source_sha: str,
+    image: str,
+    smoke_path: Path,
+    build_run: str,
+    *,
+    tier2_image: str = "",
+    tier3_image: str = "",
+) -> None:
     if not stable_channel.VERSION.fullmatch(version) or not github_api.COMMIT_SHA.fullmatch(source_sha):
         raise ValueError("A numeric release version and full candidate commit SHA are required.")
     if not stable_channel.OFFICIAL_IMAGE.fullmatch(image) or not RUN_URL.fullmatch(build_run):
@@ -118,11 +128,13 @@ def build_bundle(output: Path, version: str, source_sha: str, image: str, smoke_
     metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     if metadata["project"]["version"] != version:
         raise ValueError("The candidate package version does not match the requested release version.")
-    pins = stable_channel.read_all_tier_pins(ROOT / stable_channel.ALL_TIER_PINS, ROOT / "ci/templates/stable")
-    if pins is not None:
-        stable_channel.verify_all_tier_images(stable_channel.parse_all_tier_pins(pins))
-
     receipt = _verify_receipt(smoke_path, image, source_sha, build_run)
+    pins = None
+    if tier2_image or tier3_image or (ROOT / stable_channel.ALL_TIER_PINS).exists():
+        # The checked-in pins describe the previous release. Never copy them into a new bundle.
+        pins = {"tools_ref": source_sha, "tier2_image": tier2_image, "tier3_image": tier3_image}
+        stable_channel.verify_all_tier_images(stable_channel.parse_all_tier_pins(json.dumps(pins).encode()))
+        receipt["all_tier_pins"] = pins
     inventory = _observe_scanners(image, version, source_sha, build_run, receipt["runtime_observation_sha256"])
     bundle = output / "ci/bundles" / version
     rendered = render_templates.render_templates(bundle, source_sha, image)
@@ -158,7 +170,11 @@ def build_bundle(output: Path, version: str, source_sha: str, image: str, smoke_
     _write_json(installation / "ci-release-all-tiers.json", all_tiers)
 
     paths = stable_channel.STABLE_PATHS | stable_channel.ALL_TIER_PATHS
-    for name, content in stable_channel.render(bundle, all_tier_pins=pins).items():
+    pins_file = output / stable_channel.ALL_TIER_PINS
+    if pins is not None:
+        _write_json(pins_file, pins)
+    pins_data = stable_channel.read_all_tier_pins(pins_file, ROOT / "ci/templates/stable")
+    for name, content in stable_channel.render(bundle, all_tier_pins=pins_data).items():
         target = output / paths[name]
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
@@ -169,12 +185,23 @@ def main() -> None:
     parser.add_argument("--version", required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--image", required=True)
+    parser.add_argument("--tier2-image", required=True)
+    parser.add_argument("--tier3-image", required=True)
     parser.add_argument("--smoke-receipt", type=Path, required=True)
     parser.add_argument("--build-run", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        build_bundle(args.output, args.version, args.source_sha, args.image, args.smoke_receipt, args.build_run)
+        build_bundle(
+            args.output,
+            args.version,
+            args.source_sha,
+            args.image,
+            args.smoke_receipt,
+            args.build_run,
+            tier2_image=args.tier2_image,
+            tier3_image=args.tier3_image,
+        )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"CI release bundle generation failed: {error}\n")
 

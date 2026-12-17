@@ -555,6 +555,7 @@ def test_pii_categories_and_stability():
     assert "someone" not in clean and "/home/root/" not in clean
     assert redact(clean)[0] == clean
     assert redact("user@example.com /Users/{id}/")[0] == "user@example.com /Users/{id}/"
+    assert redact("git clone git@github.com:acme/repo.git")[0] == "git clone git@github.com:acme/repo.git"
 
 
 def test_bare_home_paths_are_redacted_idempotently():

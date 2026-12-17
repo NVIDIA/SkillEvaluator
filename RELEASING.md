@@ -70,18 +70,23 @@ need PRs.
 1. Merge the version-preparation PR described below. Open **SkillEvaluator
    Release → Run workflow** on `main`, choose **Full release**, and enter the
    version and the version-preparation merge SHA.
-2. Approve the image job. The workflow builds or reuses the immutable image,
-   verifies the public digest, generates the bundle and pins, and opens or
-   reuses the bundle PR. Its link appears in the run summary.
+2. Approve the three `release-image` jobs. They build Tier 1, Tier 2 and Tier 3
+   from the same version-preparation commit. Each published image must pass an
+   anonymous pull and smoke test. The workflow then generates the bundle,
+   `ci/stable-images.json` and both Stable entry points. The run summary links
+   to the bundle PR. Check that all three digests match the summary.
 3. Review the PR and qualify the generated GitHub and GitLab configurations.
    Update the bundle catalog and current onboarding links in the PR if needed.
    Merge the PR after the required checks pass. The run waits up to two hours
    for that merge and verifies the exact squash-merge commit on `main`. If the
    wait expires, merge the PR and use **Re-run failed jobs** on the original run.
-   Before the version tag exists, a fresh dispatch can reuse an open or
-   merged bundle PR for the same candidate. If intervening changes require a
-   new image candidate, close the old bundle PR if it is still open and
-   dispatch **Full release** with the new reviewed SHA. The workflow generates
+   A fresh dispatch can reuse an existing bundle PR only if all three digests
+   match. Tier 1 preserves its immutable commit tag on retries. Tier 2 and
+   Tier 3 use run-specific tags and can produce different digests on a fresh
+   build. Prefer **Re-run failed jobs** to retain qualified outputs, or use
+   **Validate and publish** for an already merged bundle. If intervening
+   changes require a new image candidate, close the old bundle PR if it is
+   still open and dispatch **Full release** with the new reviewed SHA. The workflow generates
    a separate branch and PR for that candidate.
 4. Review the validated bundle merge SHA, artifact ID, and manifest checksum
    in the run summary. Follow the GitHub release and Kitmaker approvals from
@@ -110,14 +115,13 @@ manual qualification and recovery.
    into a dated version section. Review the changes and pass required CI before
    merging.
 2. In the release workflow UI, choose **Build CI image and bundle** and enter
-   the version-preparation merge SHA. Approve the `release-image` job. The
-   workflow verifies the official Linux amd64 runtime and anonymously pulls and
-   retests the exact published digest. It retains the scanner inventory and
-   verification receipt.
+   the version-preparation merge SHA. Approve the three `release-image` jobs.
+   This phase runs the same builds and public checks as **Full release**.
+   A failed or missing qualification blocks bundle generation.
 3. Download the `ci-bundle-VERSION` artifact. Commit its versioned files under
    `ci/bundles/VERSION/`, both descriptors under `src/skillevaluator/`, and the
-   generated workflow wrappers under `.github/workflows/` and GitLab stable
-   include under `ci/gitlab/` through a follow-up PR. Update the bundle catalog
+   generated `ci/stable-images.json`, GitHub wrappers under `.github/workflows/`
+   and GitLab includes under `ci/gitlab/` through a follow-up PR. Update the bundle catalog
    and current onboarding links. Test the exact
    generated files in clean GitHub and GitLab consumers for pass/fail,
    all/changed/no-change selection, missing prerequisites, and retained reports.
@@ -263,6 +267,15 @@ the tag. The update fails if GitHub Latest differs, either package index lacks
 the verified artifacts, or another maintainer moves the tag after verification
 starts. GitHub and GitLab consumers following the stable channel pick up the
 approved workflow and image on subsequent runs.
+
+For v1.5.0, the [CI-only refresh](https://github.com/NVIDIA/SkillEvaluator/commit/a810cec6e0b21c2fd91c311afd2320fc1db0624c)
+backports the three files from [#1144](https://github.com/NVIDIA/SkillEvaluator/pull/1144)
+onto the release commit. Consumers following `stable` get the refreshed Tier 2
+and Tier 3 images. The version tag, package, CI archive and Tier 1 image stay
+unchanged. Use `--verify-only v1.5.0` while this is the latest release. The
+check verifies the original release, then checks the backport against the
+reviewed files, the release templates and the public registry. A normal retry
+leaves the refreshed tag in place. Other same-version changes remain blocked.
 
 For the historical `v1.0.1` bootstrap, if it is still GitHub Latest and
 `stable` does not exist, set `STABLE_BOOTSTRAP_SHA` to the full reviewed

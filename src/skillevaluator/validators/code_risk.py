@@ -182,7 +182,9 @@ class CodeRiskValidator(ValidatorBase):
         """Run static analysis on a single skill directory."""
         result = ValidationResult()
 
-        file_counts = self._count_code_files(skill_path)
+        # The scripts are found once, for the count and for Bandit.
+        scripts = self._python_scripts(skill_path.resolve())
+        file_counts = self._count_code_files(skill_path, scripts)
         if not any(file_counts.values()):
             result.add_success(
                 check_name="code_file_discovery",
@@ -197,25 +199,25 @@ class CodeRiskValidator(ValidatorBase):
         )
 
         if file_counts["py"]:
-            result.merge(self._run_bandit(skill_path))
+            result.merge(self._run_bandit(skill_path, scripts))
 
         if self.use_semgrep:
             result.merge(self._run_semgrep(skill_path))
 
         return result
 
-    def _count_code_files(self, skill_path: Path) -> dict[str, int]:
+    def _count_code_files(self, skill_path: Path, scripts: list[str]) -> dict[str, int]:
         """Count code files by type.
 
         Files under Tier 1 artifact directories (``evals/``, ``results/``,
         ``versions/`` and dot-prefixed variants) are excluded so that
         evaluation snapshots do not skew the counts that decide whether
         bandit / semgrep should run. Python files are ``*.py`` and ``*.pyw``
-        files and the files without an extension whose ``#!`` line runs
-        Python.
+        files and the *scripts*, the files without an extension whose ``#!``
+        line runs Python.
         """
         return {
-            "py": len(iter_scannable_files(skill_path, {".py", ".pyw"})) + len(self._python_scripts(skill_path)),
+            "py": len(iter_scannable_files(skill_path, {".py", ".pyw"})) + len(scripts),
             "sh": len(iter_scannable_files(skill_path, {".sh"})),
             "js": len(
                 iter_scannable_files(
@@ -225,8 +227,12 @@ class CodeRiskValidator(ValidatorBase):
             ),
         }
 
-    def _run_bandit(self, skill_path: Path) -> ValidationResult:
-        """Run Bandit security linter on Python code."""
+    def _run_bandit(self, skill_path: Path, scripts: list[str] | None = None) -> ValidationResult:
+        """Run Bandit security linter on Python code.
+
+        *scripts* are the Python scripts that :meth:`_python_scripts` finds
+        below the resolved *skill_path*. They are found here when not given.
+        """
         result = ValidationResult()
 
         if not Tools.bandit.is_available:
@@ -244,7 +250,7 @@ class CodeRiskValidator(ValidatorBase):
                 "Bandit settings and # nosec comments are not applied"
             )
 
-        runs = self._bandit_runs(root)
+        runs = self._bandit_runs(root, self._python_scripts(root) if scripts is None else scripts)
         issues: list[dict] = []
         errors = 0
         complete = True
@@ -308,7 +314,7 @@ class CodeRiskValidator(ValidatorBase):
 
         return result
 
-    def _bandit_runs(self, root: Path) -> list[tuple[list[str], str]]:
+    def _bandit_runs(self, root: Path, scripts: list[str]) -> list[tuple[list[str], str]]:
         """The targets and the ``--exclude`` value of each Bandit run that the scan of *root* takes.
 
         One run over the tree is enough when the exclude patterns hide what
@@ -328,7 +334,6 @@ class CodeRiskValidator(ValidatorBase):
         """
         excludes = self._bandit_excludes(root)
         files = self._bandit_files(root)
-        scripts = self._python_scripts(root)
         by_name = [(batch, "") for batch in self._bandit_batches(sorted(files + scripts))]
         # os.path.isdir is the call Bandit makes. It is False for a path that
         # cannot be read, where Path.is_dir raises.

@@ -59,6 +59,7 @@ from skillevaluator.tier3.harbor.metrics import (
     score_policy_for_metrics,
 )
 from skillevaluator.tier3.harbor.report import _pick_best_agent
+from skillevaluator.tier3.harbor.templates import metric
 
 
 def test_custom_metric_names_filter_credentials_but_keep_explicit_metric_terms() -> None:
@@ -395,6 +396,52 @@ def test_best_agent_selection_respects_historical_policy_scores() -> None:
     }
 
     assert _pick_best_agent(agents) == "historical-winner"
+
+
+@pytest.mark.parametrize(
+    "reward",
+    [
+        {**dict.fromkeys(LEGACY_METRICS, 1), "metrics": {"security": {"score": 0}}},
+        {"metrics": {name: {"score": 0.5} for name in DEFAULT_METRICS}},
+        {"metrics": dict.fromkeys(LEGACY_METRICS, 0.5)},
+        {"metric_set_version": LEGACY_METRIC_SET, **dict.fromkeys(LEGACY_METRICS, 1), "metrics": {"security": 0}},
+    ],
+)
+def test_standalone_harbor_metric_set_matches_nested_rewards(tmp_path: Path, reward: dict) -> None:
+    input_path = tmp_path / "rewards.jsonl"
+    output_path = tmp_path / "metrics.json"
+    input_path.write_text(json.dumps(reward) + "\n", encoding="utf-8")
+
+    metric.main(input_path, output_path)
+
+    artifact = json.loads(output_path.read_text(encoding="utf-8"))
+    metric_set, metrics = metric_set_for_reward(reward)
+    assert artifact["metric_set"] == metric_set
+    assert artifact["score_policy"] == score_policy_for_metrics(metrics)
+    assert artifact["overall"] == overall_score(reward)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("extra", [{"security": 0}, {"security": False}, {"metrics": {"security": {"score": 0}}}])
+def test_standalone_harbor_metric_rejects_mixed_inferred_sets(tmp_path: Path, reverse: bool, extra: dict) -> None:
+    scores = dict.fromkeys(LEGACY_METRICS, 1)
+    rewards = [{**scores, "metric_set_version": LEGACY_METRIC_SET}, {**scores, **extra}]
+    if reverse:
+        rewards.reverse()
+    input_path = tmp_path / "rewards.jsonl"
+    input_path.write_text("".join(json.dumps(row) + "\n" for row in rewards), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="different metric sets"):
+        metric.main(input_path, tmp_path / "metrics.json")
+
+
+def test_standalone_harbor_metric_rejects_invalid_nested_security(tmp_path: Path) -> None:
+    reward = {**dict.fromkeys(LEGACY_METRICS, 1), "metrics": {"security": {"score": 1.1}}}
+    input_path = tmp_path / "rewards.jsonl"
+    input_path.write_text(json.dumps(reward) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Incomplete or invalid security reward"):
+        metric.main(input_path, tmp_path / "metrics.json")
 
 
 def test_standalone_harbor_metric_aggregation_uses_the_canonical_dimension_mean(tmp_path: Path) -> None:

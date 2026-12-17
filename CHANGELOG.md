@@ -46,10 +46,9 @@ All notable changes to SkillEvaluator are documented in this file.
   worker's Python was not found or cannot import `nemo_gym`, the worker has no
   task skill staging helper, or the worker does not declare support for that
   agent. It used to name every selected agent with no cause.
-- Permission denials on the output provenance key identify the configured
-  path. The message points to folder permissions and access control lists on
-  macOS and Linux, and to the folder owner or administrator on Windows.
-  Preserving the existing key keeps earlier output markers verifiable.
+- When access to the output provenance key is denied, the error now explains
+  how to restore access and keep earlier output markers verifiable. A denied
+  read could previously look like a key that changed while it was being read.
 - `skillevaluator tier3 evaluate --backend nemo-gym` reports both a bad
   `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
   in one error, as `skillevaluator tier3` already does, instead of only the

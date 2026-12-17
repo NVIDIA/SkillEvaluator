@@ -23,6 +23,7 @@ from yaml.events import MappingStartEvent, NodeEvent
 from skillevaluator.constants import (
     CONTENT_DEDUP_EXCLUDED_DIRS,
     CONTENT_DEDUP_EXCLUDED_FILES,
+    CONTENT_DEDUP_LARGE_MAX_FILES,
     CONTENT_DEDUP_MAX_DISCOVERED_PATHS,
     CONTENT_DEDUP_MAX_FILE_BYTES,
     CONTENT_DEDUP_MAX_FILES,
@@ -421,8 +422,12 @@ def collect_files(
     skill_root: Path,
     excluded_dirs: Iterable[str] | None = None,
     excluded_files: Iterable[str] | None = None,
+    *,
+    large_skill: bool = False,
 ) -> list[CollectedFile]:
-    """Collect bounded text files through a descriptor-anchored root."""
+    """Collect bounded text files. Only an explicit opt-in raises the file ceiling."""
+    if type(large_skill) is not bool:
+        raise ValueError("large_skill must be a boolean")
     try:
         with _SecureRoot(skill_root) as secure_root:
             return _collect_files_anchored(
@@ -430,6 +435,7 @@ def collect_files(
                 secure_root,
                 excluded_dirs=excluded_dirs,
                 excluded_files=excluded_files,
+                max_files=CONTENT_DEDUP_LARGE_MAX_FILES if large_skill else CONTENT_DEDUP_MAX_FILES,
             )
     except _SecureReadError as exc:
         raise SkillCollectionError(
@@ -443,6 +449,8 @@ def collect_files(
 def _collect_files_anchored(
     skill_root: Path,
     secure_root: _SecureRoot,
+    *,
+    max_files: int,
     excluded_dirs: Iterable[str] | None = None,
     excluded_files: Iterable[str] | None = None,
 ) -> list[CollectedFile]:
@@ -450,6 +458,7 @@ def _collect_files_anchored(
 
     Args:
         skill_root: Path to the skill directory.
+        max_files: Maximum number of eligible files before reading their content.
         excluded_dirs: Directory names to skip at any depth. Defaults to
             :data:`CONTENT_DEDUP_EXCLUDED_DIRS` so that evaluation artifacts
             (``evals/``) and version snapshots (``.versions/``) never feed
@@ -638,13 +647,13 @@ def _collect_files_anchored(
             continue
 
         candidate_count = len(candidates) + 1
-        if candidate_count > CONTENT_DEDUP_MAX_FILES:
+        if candidate_count > max_files:
             raise SkillCollectionError(
                 "file_count_limit",
-                f"Skill contains more than {CONTENT_DEDUP_MAX_FILES} scannable files.",
+                f"Skill contains more than {max_files} scannable files.",
                 rel_path=rel_path,
                 suggestion="Reduce or split the skill content before running Tier 2.",
-                metadata={"actual": candidate_count, "limit": CONTENT_DEDUP_MAX_FILES},
+                metadata={"actual": candidate_count, "limit": max_files},
             )
 
         try:

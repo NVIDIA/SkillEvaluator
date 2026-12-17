@@ -60,6 +60,17 @@ def _json_safe_agent_eval(value: object) -> dict[str, Any]:
     return _json_safe_tier3_payload(value)
 
 
+def _tier2_resource_limits(value: object) -> dict[str, int]:
+    """Keep only the positive integer ceilings recorded by standalone Tier 2 scans."""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        key: limit
+        for key in ("files", "chunks", "pair_comparisons", "scalar_comparisons")
+        if type(limit := value.get(key)) is int and limit > 0
+    }
+
+
 def _json_safe_benchmark_policy(value: object) -> dict[str, bool] | None:
     """Project untrusted per-result policy metadata onto its two typed keys."""
     if not isinstance(value, dict):
@@ -538,6 +549,8 @@ class JSONReporter(ReporterBase):
         work_limit = result.metadata.get("work_limit")
         if isinstance(work_limit, dict):
             data["work_limit"] = work_limit
+        if resource_limits := _tier2_resource_limits(result.metadata.get("resource_limits")):
+            data["resource_limits"] = resource_limits
         context_budget = result.metadata.get("plugin_context_budget")
         if isinstance(context_budget, dict):
             data["plugin_context_budget"] = context_budget

@@ -46,6 +46,17 @@ def _build_steps(job: dict) -> list[dict]:
     return [step for step in job["steps"] if step.get("uses", "").startswith("docker/build-push-action@")]
 
 
+def test_public_builds_use_an_isolated_docker_config():
+    for tier in (1, 2, 3):
+        verify = "publish-tier1-image" if tier == 1 else f"verify-tier{tier}-image"
+        for name, job in ((verify, "verify"), (f"release-tier{tier}-image", "publish")):
+            steps = _workflow(name)["jobs"][job]["steps"]
+            docker_steps = [step for step in steps if step.get("uses", "").startswith("docker/")]
+            assert len(docker_steps) == 2
+            for step in docker_steps:
+                assert step.get("env", {}).get("DOCKER_CONFIG") == "${{ runner.temp }}/build-docker-config"
+
+
 def test_runtime_stage_ships_only_what_scans_run():
     runtime = _stages()["runtime"]
     assert _arguments(runtime, "COPY") == [
@@ -279,5 +290,5 @@ def test_release_builds_once_and_pushes_the_image_it_verified():
     assert steps.index(build) < smoke < release
     assert '--image "$IMAGE:sha-$SOURCE_SHA"' in steps[smoke]["run"]
     assert 'docker push "$IMAGE:sha-$SOURCE_SHA"' in steps[release]["run"]
-    runs = [step.get("run", "") for job in jobs.values() for step in job["steps"]]
+    runs = [step.get("run", "") for job in jobs.values() for step in job.get("steps", [])]
     assert not any("docker build" in run for run in runs)

@@ -3,9 +3,12 @@
 
 """Run-level Tier 3 next steps: grounded, distinct, and honest about weak evidence."""
 
+import io
 import json
 from pathlib import Path
 
+import pytest
+from rich.console import Console
 from tests.reporting.test_case_findings_report import _run
 from tests.test_tier3_case_summary import _agent, _case
 
@@ -16,8 +19,9 @@ from skillevaluator.evaluation.tier3_report import (
     render_agent_eval_html_report,
 )
 from skillevaluator.reporting import MarkdownReporter
+from skillevaluator.tier3.harbor import DEFAULT_LLM_VERIFIER_TIMEOUT_SEC
 from skillevaluator.tier3.next_steps import HYPOTHESIS, LIMITED, SUPPORTED, next_steps
-from skillevaluator.tier3.result_display import render_result
+from skillevaluator.tier3.result_display import render_evaluation_result, render_result
 
 _IDS = ("c1", "c2", "c3", "c4", "c5")
 
@@ -208,6 +212,80 @@ def test_cli_prints_next_steps_after_the_case_summary(tmp_path: Path) -> None:
     assert output.index("How to improve") < output.index("Next steps")
     assert "1. only 2 skill case(s) were evaluated" in output and "[dataset]" in output
     assert "check: With 5 or more skill cases the verdict keeps its direction." in output
+
+
+_JUDGE_BUDGET_STEPS = (
+    "A judge ran out of its time budget. Set SKILL_EVAL_LLM_JUDGE_BUDGET_SEC (seconds per judge, default 180) "
+    "higher in the environment that runs skillevaluator, and raise --timeout-multiplier with it.",
+    "Allow for up to three judges plus verifier overhead. For generated tasks, the starting verifier timeout "
+    "is 600 seconds, so three 300-second budgets plus 60 seconds need --timeout-multiplier 1.6. "
+    "For native Harbor tasks, use the verifier timeout configured for the task when calculating the multiplier. "
+    "Then run the evaluation again.",
+)
+# The incomplete panel with and without per-trial rows, then the two-arm summary in its short and long form.
+_JUDGE_FAILURE_VIEWS = ("incomplete", "run error only", "compact", "verbose")
+
+
+def _judge_failure_words(detail: str, view: str) -> str:
+    """The terminal summary of a run that lost an attempt to its judge: 80 columns as in CI, borders removed."""
+    reason = f"Required judge evaluation failed: accuracy: {detail}"
+    errors = [f"Unscoreable reward in c1__t1: {reason}", "Scored attempt coverage is 3/4"]
+    failed = {"execution_status": "failed", "execution_errors": errors}
+    agent = {
+        **_helps(("c1", "c2")),
+        "execution_status": "failed",
+        "conditions": {
+            "with_skill": failed if view == "incomplete" else {"execution_status": "succeeded"},
+            "without_skill": failed,
+        },
+        "trial_failures": {"without_skill": [{"trial": "c1__t1", "reason": reason}]},
+    }
+    agents = {} if view == "run error only" else {"a": agent}
+    result = {"execution_status": "failed", "execution_errors": errors, "agents": agents}
+    stream = io.StringIO()
+    render_evaluation_result(
+        result, console=Console(file=stream, width=80, color_system=None), verbose=view != "compact"
+    )
+    return " ".join(stream.getvalue().replace("│", " ").split())
+
+
+@pytest.mark.parametrize("view", _JUDGE_FAILURE_VIEWS)
+@pytest.mark.parametrize("wording", ["LLM judge time budget exhausted", "LLM judge time budget exhausted before retry"])
+def test_judge_time_budget_failure_says_how_to_extend_the_budget_and_rerun(wording: str, view: str) -> None:
+    words = _judge_failure_words(f"Required accuracy judge raised TimeoutError: {wording}", view)
+
+    failed = view in {"compact", "verbose"}
+    summary = words[words.index(f"Tier 3 Evaluation: {'FAILED' if failed else 'INCOMPLETE'}") :]
+    assert ("failure detail(s): --verbose or report.html" in summary) is (view == "compact")
+    # The summary above already has a "Next steps" list, so the failed view names these steps by their subject.
+    steps = summary.partition("Judge time budget" if failed else "Next steps")[2]
+    assert [steps.count(step) for step in _JUDGE_BUDGET_STEPS] == [1, 1]
+    assert words.count("Next steps") == (0 if failed else 1)
+
+
+@pytest.mark.parametrize("view", _JUDGE_FAILURE_VIEWS)
+@pytest.mark.parametrize("detail", ["LLM judge error: The read operation timed out", "time budget exhausted"])
+def test_judge_failure_that_is_not_a_time_budget_gets_no_budget_step(detail: str, view: str) -> None:
+    words = _judge_failure_words(detail, view)
+
+    assert "Tier 3 Evaluation:" in words
+    assert not any(text in words for text in ("SKILL_EVAL_LLM_JUDGE_BUDGET_SEC", "Judge time budget", "multiplier"))
+    # The request-timeout step of the incomplete panel is unchanged; it needs the per-trial row.
+    request_timeout_step = "Check the judge provider's availability and retry after resolving the request timeout."
+    assert (request_timeout_step in words) is (view == "incomplete" and "timed out" in detail)
+
+
+def test_judge_time_budget_steps_quote_the_default_budget_and_verifier_timeout(harbor_eval_template_loader) -> None:
+    budget = harbor_eval_template_loader("harbor_template_next_steps_budget")._JUDGE_WALL_TIME_BUDGET_SEC
+
+    assert f"(seconds per judge, default {budget:g})" in _JUDGE_BUDGET_STEPS[0]
+    assert (
+        f"For generated tasks, the starting verifier timeout is {DEFAULT_LLM_VERIFIER_TIMEOUT_SEC:g} seconds"
+        in (_JUDGE_BUDGET_STEPS[1])
+    )
+    assert "three 300-second budgets plus 60 seconds need --timeout-multiplier 1.6" in _JUDGE_BUDGET_STEPS[1]
+    assert "For native Harbor tasks, use the verifier timeout configured for the task" in _JUDGE_BUDGET_STEPS[1]
+    assert (3 * 300 + 60) / DEFAULT_LLM_VERIFIER_TIMEOUT_SEC == 1.6
 
 
 def test_html_insights_owns_full_next_steps_under_case_fixes(tmp_path: Path) -> None:

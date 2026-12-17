@@ -288,7 +288,7 @@ def _managed_scanners(scanners, monkeypatch, tmp_path, *, download_errors=None) 
     # Without an error, the wheel and the binary are already in place and the probes download nothing.
     monkeypatch.setattr(tool_runner, "ensure_skillspector_wheel", lambda: errors.get("SkillSpector"))
     monkeypatch.setattr(tool_runner, "ensure_gitleaks", lambda: errors.get("Gitleaks"))
-    scanners.output["uv"] = "SkillSpector v2.13.7\n"
+    scanners.output["uv"] = "SkillSpector v2.14.0\n"
     tools = {
         "SkillSpector": ExternalTool(
             "skillspector", "skillspector", override_env="SKILLEVALUATOR_SKILLSPECTOR_PATH", managed=True
@@ -305,7 +305,7 @@ def test_tier1_reports_managed_provisioning_without_naming_an_override(scanners,
 
     rows = _rows(tier="1", checks="security,code")
 
-    assert rows["SkillSpector"] == ("pass", "2.13.7 at /env/bin/uv (uv tool run)")
+    assert rows["SkillSpector"] == ("pass", "2.14.0 at /env/bin/uv (uv tool run)")
     assert rows["Gitleaks"] == ("pass", f"8.21.2 at {gitleaks.path} (managed)")
     assert scanners.calls[0][0][:3] == ["/env/bin/uv", "tool", "run"]
     assert scanners.calls[0][0][-2:] == ["skillspector", "--version"]
@@ -317,13 +317,13 @@ def test_tier1_reports_source_selected_during_probe(scanners, monkeypatch) -> No
     def run(*args, **kwargs):
         tool._path = "/doctor-tools/uv"
         tool.resolution_source = "uv tool run"
-        return tool_runner.ToolResult(True, "SkillSpector v2.13.7", "", 0)
+        return tool_runner.ToolResult(True, "SkillSpector v2.14.0", "", 0)
 
     monkeypatch.setattr(tool, "run", run)
 
     assert _rows(tier="1", checks="security")["SkillSpector"] == (
         "pass",
-        "2.13.7 at /doctor-tools/uv (uv tool run)",
+        "2.14.0 at /doctor-tools/uv (uv tool run)",
     )
 
 
@@ -343,7 +343,7 @@ def _validation_scanner_diagnostic(label, path) -> str:
 @pytest.mark.parametrize(
     ("label", "error"),
     [
-        ("SkillSpector", "couldn't download SkillSpector 2.13.7 (connection refused)"),
+        ("SkillSpector", "couldn't download SkillSpector 2.14.0 (connection refused)"),
         ("Gitleaks", "couldn't download Gitleaks 8.30.0 (connection refused)"),
         ("SkillSpector", "SkillSpector install failed: [Errno 13] Permission denied: '/runtime/skillspector'"),
         ("Gitleaks", "Gitleaks install failed: [Errno 13] Permission denied: '/runtime/gitleaks'"),
@@ -371,9 +371,9 @@ def test_tier1_failed_managed_install_names_the_manual_install(scanners, monkeyp
 @pytest.mark.parametrize(
     ("label", "error"),
     [
-        ("SkillSpector", "SkillSpector 2.13.7 download failed checksum verification"),
+        ("SkillSpector", "SkillSpector 2.14.0 download failed checksum verification"),
         ("Gitleaks", "Gitleaks 8.30.0 download failed checksum verification"),
-        ("SkillSpector", "SkillSpector 2.13.7 download exceeded the size limit"),
+        ("SkillSpector", "SkillSpector 2.14.0 download exceeded the size limit"),
         ("Gitleaks", "Gitleaks 8.30.0 download exceeded the size limit"),
     ],
 )

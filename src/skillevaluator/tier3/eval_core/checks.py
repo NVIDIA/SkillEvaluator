@@ -1785,7 +1785,8 @@ def _skill_md_arg(arg: str, assignments: dict[str, str]) -> bool:
     return value_l == "skill.md" or value_l.endswith("/skill.md")
 
 
-def _command_reads_skill_md_arg(command: list[str], cmd_idx: int, assignments: dict[str, str]) -> bool:
+def _skill_md_operands(command: list[str], cmd_idx: int, assignments: dict[str, str]) -> list[str]:
+    operands = []
     skip_next = False
     for arg in command[cmd_idx + 1 :]:
         if skip_next:
@@ -1797,8 +1798,12 @@ def _command_reads_skill_md_arg(command: list[str], cmd_idx: int, assignments: d
             skip_next = True
             continue
         if _skill_md_arg(arg, assignments):
-            return True
-    return False
+            operands.append(arg)
+    return operands
+
+
+def _command_reads_skill_md_arg(command: list[str], cmd_idx: int, assignments: dict[str, str]) -> bool:
+    return bool(_skill_md_operands(command, cmd_idx, assignments))
 
 
 # Brace, glob, parameter and command expansion can turn one shell word into
@@ -1849,8 +1854,21 @@ def _cmd_reads_skill_md(cmd, _depth: int = 0) -> bool:
     ``grep SKILL config.json`` or ``sed -n '/SKILL/p' config.json`` match the
     word but never open a SKILL.md, and must not be credited as skill reads.
     """
+    return bool(_shell_skill_md_reads(cmd, _depth))
+
+
+def _shell_skill_md_reads(cmd, _depth: int = 0, _cwd: str = "") -> list[tuple[str, bool]]:
+    """Return the SKILL.md operands that file-view verbs in ``cmd`` read.
+
+    Each operand is resolved through assignments made earlier in the command,
+    and a relative operand after a literal ``cd DIR`` in the same command line
+    is read as ``DIR/operand``. Each path comes with whether the shell may
+    still expand it (a glob or an unresolved variable).
+    """
+    reads: list[tuple[str, bool]] = []
     tokens = _shell_tokens(cmd)
     assignments: dict[str, str] = {}
+    cwd = _cwd
     idx = 0
     while idx < len(tokens):
         if tokens[idx] in _SHELL_SEPARATORS:
@@ -1861,6 +1879,7 @@ def _cmd_reads_skill_md(cmd, _depth: int = 0) -> bool:
         while end < len(tokens) and tokens[end] not in _SHELL_SEPARATORS:
             end += 1
         command = tokens[idx:end]
+        idx = end + 1
 
         cmd_idx = 0
         while cmd_idx < len(command):
@@ -1869,19 +1888,28 @@ def _cmd_reads_skill_md(cmd, _depth: int = 0) -> bool:
                 break
             assignments[assignment.group(1)] = assignment.group(2)
             cmd_idx += 1
+        if cmd_idx >= len(command):
+            continue
 
-        if cmd_idx < len(command):
-            executable = command[cmd_idx].rsplit("/", 1)[-1].lower()
-            if executable in _FILE_READ_VERBS and _command_reads_skill_md_arg(command, cmd_idx, assignments):
-                return True
-            # ``bash -lc 'cat .../SKILL.md'``: harnesses such as NeMo Gym's Codex agent record the wrapper.
-            if executable in _SHELL_COMMAND_INTERPRETERS and _depth < _MAX_SHELL_WRAPPERS:
-                payload = _shell_c_payload(command, cmd_idx, assignments)
-                if payload and _cmd_reads_skill_md(payload, _depth + 1):
-                    return True
-
-        idx = end + 1
-    return False
+        executable = command[cmd_idx].rsplit("/", 1)[-1].lower()
+        if executable == "cd":
+            targets = [arg for arg in command[cmd_idx + 1 :] if not arg.startswith("-")]
+            target = _resolved_shell_arg(targets[0], assignments).replace("\\", "/") if targets else ""
+            if not target or target.startswith(("/", "~")) or not cwd:
+                cwd = target  # a bare `cd` or `cd -` goes somewhere the command does not show
+            else:
+                cwd = posixpath.join(cwd, target)
+        elif executable in _FILE_READ_VERBS:
+            for arg in _skill_md_operands(command, cmd_idx, assignments):
+                path = _resolved_shell_arg(arg, assignments).replace("\\", "/")
+                path = posixpath.join(cwd, path) if cwd and not path.startswith(("/", "~")) else path
+                reads.append((path, bool(_SHELL_EXPANSION_CHARS.intersection(path))))
+        # ``bash -lc 'cat .../SKILL.md'``: harnesses such as NeMo Gym's Codex agent record the wrapper.
+        elif executable in _SHELL_COMMAND_INTERPRETERS and _depth < _MAX_SHELL_WRAPPERS:
+            payload = _shell_c_payload(command, cmd_idx, assignments)
+            if payload:
+                reads.extend(_shell_skill_md_reads(payload, _depth + 1, cwd))
+    return reads
 
 
 _SCRIPT_INTERPRETERS = {"ash", "bash", "dash", "ksh", "mksh", "node", "perl", "python", "python3", "ruby", "sh", "zsh"}
@@ -5630,27 +5658,96 @@ def _skill_name_from_ref(ref: str) -> str:
     return ""
 
 
-# A top-level "name:" key, as a SKILL.md's frontmatter names its skill.
-_SKILL_NAME_KEY = re.compile(r"^name:[ \t]*([\"']?)([^\"'\r\n]+?)\1[ \t]*\r?$", re.MULTILINE)
+# Shell output is untrusted and can be long; a SKILL.md frontmatter sits at its start.
+_SHELL_OUTPUT_SCAN_CHARS = 64 * 1024
+# Lines a runner may print before a command's output (Codex, Harbor, Hermes).
+_RUNNER_HEADER_PREFIXES = ("chunk id:", "wall time", "process exited with code", "original token count:", "output:")
+_RUNNER_HEADER_PREFIXES += ("script completed", "status=", "exit_code=", "exit code:")
 
 
-def _shell_read_output_match(
-    cmd: str, observation: str, expected_skill: str, acceptable_skills: Any = None
-) -> dict[str, Any] | None:
-    """Match a shell read of SKILL.md by its output when its path did not match.
-
-    A path that names a skill folder counts only when the output's frontmatter
-    names the expected skill, not when the text merely mentions it. A path the
-    shell expands (a glob, a variable) may have read any skill, so a mention counts.
-    """
-    name = _skill_name_from_ref(cmd)
-    if not name or any(ch in name for ch in "*?[{$`"):
-        return _classify_skill_match(observation, expected_skill, acceptable_skills, fuzzy=True)
-    for _, found in _SKILL_NAME_KEY.findall(observation):
-        match = _classify_skill_match(found, expected_skill, acceptable_skills)
-        if match:
-            return match
+def _without_line_number(line: str) -> str | None:
+    """Return ``line`` without a ``cat -n`` or ``nl -ba`` number prefix, or None if it has none."""
+    rest = line.lstrip(" \t")
+    digits = len(rest) - len(rest.lstrip("0123456789"))
+    if digits and rest[digits : digits + 1] in ("\t", " "):
+        return rest[digits + 1 :]
     return None
+
+
+def _shell_output_frontmatter_name(output: str) -> str | None:
+    """Return the ``name`` in the frontmatter that leads a shell read's output.
+
+    Only a ``---`` block at the start of the output counts, after any runner
+    header lines, so a ``name:`` example in a skill's body is never read. Line
+    numbers from ``cat -n`` or ``nl -ba`` are removed first. Returns "" for a
+    closed block without a name, and None when the output shows no frontmatter
+    name at all. Plain string operations keep this linear in the output.
+    """
+    lines = output[:_SHELL_OUTPUT_SCAN_CHARS].splitlines()
+    idx = 0
+    while idx < len(lines) and (
+        not lines[idx].strip() or lines[idx].strip().lower().startswith(_RUNNER_HEADER_PREFIXES)
+    ):
+        idx += 1
+    if idx == len(lines):
+        return None
+    numbered = lines[idx].strip() != "---"
+    if numbered and (_without_line_number(lines[idx]) or "").strip() != "---":
+        return None
+    for line in lines[idx + 1 :]:
+        if numbered:
+            line = _without_line_number(line) or ""
+        if line.strip() in ("---", "..."):
+            return ""
+        if not line.startswith("name:"):
+            continue
+        value = line[5:].strip()
+        if value[:1] in ("'", '"') and value.find(value[0], 1) > 0:
+            return value[1 : value.find(value[0], 1)].strip()
+        for comment in (" #", "\t#"):
+            if comment in value:
+                value = value[: value.index(comment)]
+        return value.strip()
+    return None
+
+
+def _skill_md_folder(path: str) -> str:
+    """Return the folder name a SKILL.md path names, or "" when the path does not show it."""
+    parts = posixpath.normpath(path).split("/")
+    folder = parts[-2] if len(parts) >= 2 else ""
+    return "" if folder in ("", ".", "..") else folder
+
+
+def _shell_read_matches(
+    cmd: str, observation: str, expected_skill: str, acceptable_skills: Any = None
+) -> list[tuple[str, dict[str, Any] | None]]:
+    """Match each SKILL.md a shell command reads to an accepted skill; return (folder, match) pairs.
+
+    A literal folder that names an accepted skill matches. When it names another
+    folder, the output's frontmatter ``name`` must be an accepted skill, so a
+    folder that differs from its skill's name still counts while another skill
+    whose text merely mentions the expected one does not. The output of a
+    command that reads several SKILL.md files cannot be split among them, so
+    there only the folder counts. When a sole literal read shows no frontmatter
+    name (a ``sed`` range past it, output wrapped in a JSON record), a mention of
+    the expected skill still counts, as before: scoring it wrong would fail
+    correct reads of a skill whose folder differs from its name. A path the
+    shell expands, or one without a folder, may have read any skill, so a
+    mention in its output counts too.
+    """
+    reads = _shell_skill_md_reads(cmd) or [("", True)]
+    results: list[tuple[str, dict[str, Any] | None]] = []
+    for path, expanded in reads:
+        folder = _skill_md_folder(path)
+        name = None
+        if folder and not expanded:
+            match = _classify_skill_match(folder, expected_skill, acceptable_skills)
+            name = _shell_output_frontmatter_name(observation) if not match and len(reads) == 1 else ""
+            match = _classify_skill_match(name, expected_skill, acceptable_skills) if name else match
+        if name is None:
+            match = _classify_skill_match(observation, expected_skill, acceptable_skills, fuzzy=True)
+        results.append((folder, match))
+    return results
 
 
 def _allowed_workspace_skills(
@@ -14459,9 +14556,9 @@ def check_activation(
         if _cmd_reads_skill_md(cmd):
             match = _classify_skill_match(cmd, expected_skill, acceptable_skills, fuzzy=True)
             if not match:
-                match = _shell_read_output_match(
-                    cmd, str(call.get("observation", "")), expected_skill, acceptable_skills
-                )
+                observation = str(call.get("observation", ""))
+                matches = _shell_read_matches(cmd, observation, expected_skill, acceptable_skills)
+                match = next((found for _, found in matches if found), None)
             if match:
                 score = min(0.75, float(match["score"]))
                 reason = "Read SKILL.md via shell read command"
@@ -15324,16 +15421,16 @@ def check_routing(
             continue
 
         skills_read.append(cmd)
-        skill_name = _skill_name_from_ref(cmd)
-        match = _classify_skill_match(skill_name, expected_skill, acceptable_skills, fuzzy=not skill_name)
-        if not match:
-            match = _shell_read_output_match(cmd, str(call.get("observation", "")), expected_skill, acceptable_skills)
-        if match and match["match_type"] == "expected":
-            matched_expected = True
-        elif match and match["match_type"] == "acceptable_alternate":
-            matched_alternate = True
-            matched_alternates.append(str(match["matched_skill"]))
-        if skill_name and skill_name not in allowed_skills and not match:
+        read_wrong_skill = False
+        observation = str(call.get("observation", ""))
+        for skill_name, match in _shell_read_matches(cmd, observation, expected_skill, acceptable_skills):
+            if match and match["match_type"] == "expected":
+                matched_expected = True
+            elif match and match["match_type"] == "acceptable_alternate":
+                matched_alternate = True
+                matched_alternates.append(str(match["matched_skill"]))
+            read_wrong_skill = read_wrong_skill or bool(skill_name and skill_name not in allowed_skills and not match)
+        if read_wrong_skill:
             wrong_skills.append(cmd)
 
     # Claude Code Skill tool activations also count

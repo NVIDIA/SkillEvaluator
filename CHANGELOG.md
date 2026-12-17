@@ -149,12 +149,18 @@ All notable changes to SkillEvaluator are documented in this file.
   command. A dataset beside a native task is not checked.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
 
-- Tier 3 routing and activation no longer credit a shell read (`cat`, `sed`,
-  `head`) of another skill's SKILL.md because its text mentions the expected
-  skill, which scored routing 1.0 where the Read tool scored 0. When the path
-  names a skill folder, the output now counts only if its frontmatter `name`
-  is the expected skill. A read whose path the shell expands, such as a glob,
-  still counts by its output.
+- Tier 3 routing, and activation through its SKILL.md path or name match, no
+  longer credit a shell read (`cat`, `sed`, `head`) of another skill's
+  SKILL.md because its text mentions the expected skill. Such a read scored
+  routing 1.0 where the Read tool scored 0. The skill folder now comes from
+  the operand the read verb reads, also when it is quoted, piped, redirected,
+  chained or relative to an earlier `cd`, so these reads of another skill also
+  count as a wrong skill. When that folder is not the expected skill, the
+  output counts only if the `name` in its leading frontmatter is. Output that
+  shows no frontmatter, such as a `sed` range, and a path the shell expands,
+  such as a glob, still count by a mention. Activation still gives its
+  documented partial credit when the output cites the expected skill's
+  SKILL.md.
 
 ## 1.5.0 - 2026-12-15
 

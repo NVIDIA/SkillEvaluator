@@ -16,6 +16,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 reserves `OPENSSL_*` settings for the operator. Harbor evaluations
   check [runtime environment settings](docs/configuration.mdx#blocked-runtime_env-names)
   before backend preflight, including references with Windows variable names.
+- When `validate` cannot stage a plugin because a file or the whole tree is
+  too large, the `Plugin Tree Coverage` finding now names the file and the
+  limit it hit (1 MiB per file or 8 MiB in total), and its fix hint says to
+  make the file smaller, remove it, or validate a copy without it. The check
+  still fails.
 - Tier 1 now uses SkillSpector 2.14.0 for managed scans and new CI images.
   Older automatically discovered scanners fall back to the managed wheel.
   Linked Markdown guides can show literal code fences without making the scan

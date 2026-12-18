@@ -247,6 +247,33 @@ def test_scan_error_names_the_file_bandit_could_not_parse(plain_root: Path, name
     assert error.startswith("Bandit scan error: ") and error.endswith(f" (scripts/{name})")
 
 
+@needs_bandit
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-other-code"])
+def test_python_link_that_leaves_the_skill_is_not_given_to_bandit(
+    plain_root: Path, monkeypatch: pytest.MonkeyPatch, beside: bool
+) -> None:
+    # A .py link whose target is outside the skill is not a file of the
+    # skill, and no other check opens it. Bandit's walk of the tree would,
+    # so each file is passed by name instead. The script next to the link is
+    # still scanned.
+    skill = plain_root / "skills" / "webapp-checks"
+    if beside:
+        _skill(skill)
+    (skill / "scripts").mkdir(parents=True, exist_ok=True)
+    (skill / "SKILL.md").touch()
+    (skill / "scripts" / "deploy").write_text(f"#!/usr/bin/env python3\n{RISKY}", encoding="utf-8")
+    (plain_root / "payload.py").write_text(RISKY, encoding="utf-8")
+    (skill / "scripts" / "linked.py").symlink_to(plain_root / "payload.py")
+    given: list[str] = []
+    run = Tools.bandit.run
+    monkeypatch.setattr(Tools.bandit, "run", lambda args, timeout: given.extend(args) or run(args, timeout=timeout))
+
+    assert _flagged_files(skill) == (LIVE_FILES if beside else set()) | {"scripts/deploy"}
+    assert "-r" not in given
+    assert not any(name.endswith("linked.py") for name in given)
+
+
 CLEAN = ToolResult(success=True, stdout=json.dumps({"results": [], "errors": []}), stderr="", exit_code=0)
 
 

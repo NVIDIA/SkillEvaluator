@@ -25,6 +25,7 @@ from skillevaluator.validators.base import (
     ValidationResult,
     ValidatorBase,
     iter_scannable_files,
+    path_resolves_inside,
     shebang_suffix,
 )
 
@@ -328,16 +329,19 @@ class CodeRiskValidator(ValidatorBase):
         only ``*.py`` and ``*.pyw`` files. Bandit adds its own ``*``
         to an entry that is the path of a directory, and the entry then no
         longer hides what it should. With such an entry every file is passed
-        by name, and Bandit does not walk the tree at all. The same is done
-        when that takes fewer runs than a run over the tree and the runs for
-        the hidden files after it.
+        by name, and Bandit does not walk the tree at all. Bandit's walk also
+        opens a ``*.py`` or ``*.pyw`` link whose target is outside *root*,
+        which the scan does not cover, so with such a link every file is
+        passed by name as well. The same is done when that takes fewer runs
+        than a run over the tree and the runs for the hidden files after it.
         """
         excludes = self._bandit_excludes(root)
-        files = self._bandit_files(root)
+        outside: list[str] = []
+        files = self._bandit_files(root, outside)
         by_name = [(batch, "") for batch in self._bandit_batches(sorted(files + scripts))]
         # os.path.isdir is the call Bandit makes. It is False for a path that
         # cannot be read, where Path.is_dir raises.
-        if any(os.path.isdir(entry) for entry in excludes):  # noqa: PTH112
+        if outside or any(os.path.isdir(entry) for entry in excludes):  # noqa: PTH112
             return by_name
         whole_tree = [(["-r", str(root)], ",".join(excludes))]
         hidden = [file for file in files if any(fnmatch(file, entry) or entry in file for entry in excludes)]
@@ -367,13 +371,15 @@ class CodeRiskValidator(ValidatorBase):
             size += needed
         return batches
 
-    def _bandit_files(self, root: Path) -> list[str]:
+    def _bandit_files(self, root: Path, outside: list[str] | None = None) -> list[str]:
         """The files below *root* that the Bandit scan covers, under the paths Bandit gives them.
 
         Bandit reads the ``*.py`` and ``*.pyw`` files of a tree and does not
         follow a link to a directory. The scan leaves out the artifact
         directories, and the test directories and test files when tests are
-        excluded.
+        excluded. It also leaves out a link whose target is outside *root*
+        or missing, as the other Tier 1 checks do. Such a link is added to
+        *outside*, because Bandit's own walk would open it.
         """
         skipped = self._bandit_directory_names(root)
         files: list[str] = []
@@ -384,7 +390,12 @@ class CodeRiskValidator(ValidatorBase):
                     continue
                 if self.exclude_tests and self._is_test_name(name):
                     continue
-                files.append(str(Path(current, name)))
+                file = Path(current, name)
+                if file.is_symlink() and not path_resolves_inside(file, root):
+                    if outside is not None:
+                        outside.append(str(file))
+                    continue
+                files.append(str(file))
         return sorted(files)
 
     def _python_scripts(self, root: Path) -> list[str]:

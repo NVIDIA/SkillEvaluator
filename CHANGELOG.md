@@ -165,7 +165,8 @@ All notable changes to SkillEvaluator are documented in this file.
   the check. The scripts are found as the PII check finds them and are given
   to Bandit by name, so a skill that ships them can now fail Tier 1. When
   Bandit cannot read or parse a file, such as a script in Python 2, the scan
-  error now names it.
+  error now names it. Bandit is no longer given a `.py` or `.pyw` symlink
+  whose target is outside the skill.
 
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and

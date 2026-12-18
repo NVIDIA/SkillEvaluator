@@ -632,12 +632,16 @@ class TestEvalInputApplicability:
             ("Run `cat eval*/files/case-1/*/*`.", True),
         ],
     )
-    @pytest.mark.parametrize("skill", ["", "sub/"])  # the scanned skill, and a skill inside it
+    @pytest.mark.parametrize("skill", ["", "sub/", None])  # the scanned skill, one inside it, and no skill
     def test_fixture_is_kept_only_when_named_by_its_evals_path(
-        self, tmp_path: Path, fixture: str, guidance: str, kept: bool, skill: str
+        self, tmp_path: Path, fixture: str, guidance: str, kept: bool, skill: str | None
     ) -> None:
-        _write(tmp_path, "SKILL.md")
-        _write(tmp_path, f"{skill}SKILL.md", guidance.format(fixture=fixture))
+        if skill is None:  # a rules folder: its evals/ is not a skill's, so every finding stays
+            skill, kept = "", True
+            _write(tmp_path, "rules/a.mdc", guidance.format(fixture=fixture))
+        else:
+            _write(tmp_path, "SKILL.md")
+            _write(tmp_path, f"{skill}SKILL.md", guidance.format(fixture=fixture))
         fixture = f"{skill}{fixture}"
         _write(tmp_path, fixture)
         components = [{"path": fixture, "executable": fixture.endswith(".sh")}]
@@ -667,6 +671,7 @@ class TestEvalInputApplicability:
     ) -> None:
         always = {"references/c.md", "evals/other/agents/c.md", "lib/evals/files/agents/c.md", "evals/files/lock.txt"}
         always |= {"tools/evals/files/agents/c.md"}  # lib/ and tools/ only look like skills
+        always |= {"evals/files/logo.png"}  # text with an image extension
         fixtures = {
             "evals/files/a.md",
             "evals/files/b.md",
@@ -700,6 +705,8 @@ class TestEvalInputApplicability:
         [
             ("Read evals/files/c/guide.md.", {"evals/files/c/guide.md": "Run docs/run.sh."}, True),
             ("Read evals/files/c/versions/a.md.", {"evals/files/c/versions/a.md": "Run ../docs/run.sh."}, True),
+            ("Read evals/files/c/guide.md.", {"evals/files/c/guide.md": "Read `docs/`."}, True),
+            ("Read evals/files/c/x/guide.md.", {"evals/files/c/x/guide.md": "Run `ls ../`."}, False),
             ("Read evals/notes.md.", {"evals/notes.md": "Run files/c/docs/run.sh."}, True),
             ("Read guide.md.", {"evals/files/c/guide.md": "Run docs/run.sh."}, False),
             ("Read the docs.", {"evals/files/c/skills/x/SKILL.md": "Run ../../docs/run.sh."}, False),

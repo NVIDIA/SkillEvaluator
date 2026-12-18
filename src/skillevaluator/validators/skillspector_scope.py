@@ -420,11 +420,11 @@ def skillspector_file_role(file_path: str, *, executable: bool = False) -> str:
 
 
 def _is_eval_input(file_path: str, root: Path) -> bool:
-    """Whether *file_path*, relative to *root*, is in ``evals/files/`` of *root* or of a skill inside it."""
+    """Whether *file_path*, relative to *root*, is in ``evals/files/`` of a skill: *root* or a folder inside it."""
     folder, found, _fixture = f"/{file_path}".partition("/evals/files/")
-    if not found or not folder:
-        return bool(found)
-    # Only a regular manifest makes a skill; a folder or symlink with that name keeps its findings.
+    if not found:
+        return False
+    # Only a regular manifest makes a skill; a folder or symlink with that name, or none, keeps the findings.
     manifests = (root / folder[1:] / name for name in SKILL_MANIFEST_VARIANTS)
     return any(manifest.is_file() and not manifest.is_symlink() for manifest in manifests)
 
@@ -555,14 +555,14 @@ def scope_skillspector_issues(
     def _role(file_path: str) -> str:
         if file_path not in roles:
             role = skillspector_file_role(file_path, executable=file_path in executable_paths)
-            if _is_eval_input(file_path, scan_root):
-                # A fixture mirrors a user's project, so its folder names and
-                # file type say nothing about this agent.
-                role = EVAL_INPUT_ROLE
             if role == "image_asset" and not _is_verified_image(scan_root / file_path):
                 # The extension that gives the image role is the one an
                 # analysis-evasion finding says is misleading.
                 role = UNVERIFIED_IMAGE_ROLE
+            elif _is_eval_input(file_path, scan_root):
+                # A fixture mirrors a user's project, so its folder names and
+                # file type say nothing about this agent.
+                role = EVAL_INPUT_ROLE
             roles[file_path] = role
         return roles[file_path]
 
@@ -1430,6 +1430,11 @@ def referenced_report_paths(
                 unbounded_directory_variants = unbounded_directory_variants | skill_unbounded
             relative_variants, relative_unbounded = _relative_variants(candidate, control_file.parent)
             variants = variants | relative_variants
+            if candidate in eval_inputs and candidate not in unnamed_inputs:
+                # A file in the skill's own ``evals/`` may name a folder below it, such as ``docs/``.
+                relative_path = Path(os.path.relpath(target_file, control_file.parent)).as_posix()
+                if not relative_path.startswith("../"):
+                    variants = variants | {variant.lower() for variant in _path_variants(relative_path)}
             if candidate in unnamed_inputs:
                 bare_names = {name.lower() for name in _bare_name_variants(candidate)}
                 variants = {variant for variant in variants - bare_names if _EVALS_FOLDER.search(variant)}

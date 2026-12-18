@@ -13,13 +13,16 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- `init-harbor-task` and `init-custom-grader` now report invalid input as an
-  `Error:` line instead of a Python traceback, for example two eval datasets,
-  an `evals/config.yml` that cannot be read or an `evals/` folder they cannot
-  write to, and for `init-harbor-task` an eval dataset that cannot be read, a
-  skill folder without `SKILL.md`, an invalid case id or an invalid dataset
-  entry. A file named in the message is the skill's own, not the temporary
-  copy of `evals/` that the command works in. The exit code stays 1 and
+- `init-harbor-task` and `init-custom-grader` now report invalid input as a
+  single `Error:` line instead of a Python traceback, for example two eval
+  datasets, an `evals/config.yml` that cannot be read or an `evals/` folder
+  they cannot create or write to, and for `init-harbor-task` an eval dataset
+  that cannot be read, a skill folder without `SKILL.md`, an invalid case id
+  or an invalid dataset entry. An existing Harbor case or custom grader without
+  `--force` is reported the same way, on stderr instead of stdout. A file named
+  in the message is the skill's own, not the temporary copy of `evals/` that
+  the command works in, and a line break in user input, such as a config key,
+  is escaped so the message stays on one line. The exit code stays 1 and
   nothing is written. `init-custom-grader` now reads an existing
   `evals/config.yml` the way `init-harbor-task` does, so it also refuses one
   that repeats a key, where it used to exit 0, keep the last value and

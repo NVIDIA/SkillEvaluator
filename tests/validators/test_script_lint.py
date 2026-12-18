@@ -358,8 +358,11 @@ def test_unexpected_parser_failure_is_not_hidden(skill_with_scripts, monkeypatch
         ("if first:\n    if second:\n        pass\nif third:\n    pass\n", 2),
         ("try:\n    with context():\n        pass\nexcept Exception:\n    while condition:\n        pass\n", 2),
         ("async def work():\n    async for item in items:\n        async with item:\n            pass\n", 2),
+        ("if a:\n    pass\nelif b:\n    pass\nelif c:\n    pass\nelif d:\n    pass\nelse:\n    pass\n", 1),
+        ("if a:\n    pass\nelif b:\n    if c:\n        pass\n", 2),
+        ("if a:\n    pass\nelse:\n    if b:\n        pass\n", 2),
     ],
-    ids=["flat", "siblings", "try-branches", "async"],
+    ids=["flat", "siblings", "try-branches", "async", "elif-ladder", "nested-in-elif", "if-inside-else"],
 )
 def test_control_flow_depth_keeps_existing_branch_semantics(source, expected):
     assert _calculate_nesting_depth(ast.parse(source)) == expected

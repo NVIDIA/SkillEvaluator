@@ -54,8 +54,22 @@ def _calculate_nesting_depth(tree: ast.AST) -> int:
             depth += 1
             max_depth = max(max_depth, depth)
         # Expression depth can exceed Python's call stack even when control flow is shallow.
-        pending.extend((child, depth) for child in ast.iter_child_nodes(node))
+        pending.extend((child, depth - 1 if _is_elif(node, child) else depth) for child in ast.iter_child_nodes(node))
     return max_depth
+
+
+def _is_elif(node: ast.AST, child: ast.AST) -> bool:
+    """An ``elif`` is the only ``If`` in its parent's ``orelse``, starting in the parent's column.
+
+    An ``if`` written inside an ``else:`` block is indented, so it starts in a later column and stays nested.
+    """
+    return (
+        isinstance(node, ast.If)
+        and len(node.orelse) == 1
+        and node.orelse[0] is child
+        and isinstance(child, ast.If)
+        and child.col_offset == node.col_offset
+    )
 
 
 def _has_magic_numbers(tree: ast.AST) -> bool:

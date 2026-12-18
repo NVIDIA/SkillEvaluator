@@ -236,20 +236,22 @@ def test_python_is_scanned_whatever_its_file_is_called(
 
 
 @needs_bandit
+@pytest.mark.parametrize("alone", [False, True], ids=["in-its-skill", "selected-by-itself"])
 @pytest.mark.parametrize("name", ["deploy", "deploy.py"])
-def test_scan_error_names_the_file_bandit_could_not_parse(plain_root: Path, name: str) -> None:
+def test_scan_error_names_the_file_bandit_could_not_parse(plain_root: Path, name: str, alone: bool) -> None:
     # Python 2 under a Python #! line is code that Bandit cannot parse. The
-    # scan is incomplete, and the error says which file it was.
+    # scan is incomplete, and the error says which file it was. A file that
+    # was selected by itself is shown by its name.
     skill = plain_root / "skills" / "webapp-checks"
     (skill / "scripts").mkdir(parents=True)
     (skill / "scripts" / name).write_text("#!/usr/bin/python2\nprint 'deploying'\n", encoding="utf-8")
     (skill / "SKILL.md").touch()
 
-    result = CodeRiskValidator(use_semgrep=False).validate(skill)
+    result = CodeRiskValidator(use_semgrep=False).validate(skill / "scripts" / name if alone else skill)
 
     assert result.is_incomplete
     (error,) = result.errors
-    assert error.startswith("Bandit scan error: ") and error.endswith(f" (scripts/{name})")
+    assert error.startswith("Bandit scan error: ") and error.endswith(f" ({name})" if alone else f" (scripts/{name})")
 
 
 @needs_bandit

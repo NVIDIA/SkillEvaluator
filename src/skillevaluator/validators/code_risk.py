@@ -252,6 +252,9 @@ class CodeRiskValidator(ValidatorBase):
             )
 
         runs = self._bandit_runs(root, self._python_scripts(root) if scripts is None else scripts)
+        # A scan error names its file below the skill, or by its own name
+        # when the file was selected by itself.
+        shown_from = root.parent if root.is_file() else root
         issues: list[dict] = []
         errors = 0
         complete = True
@@ -289,7 +292,7 @@ class CodeRiskValidator(ValidatorBase):
                     result,
                     exit_code=tool_result.exit_code,
                     error_limit=_BANDIT_ERROR_LIMIT - errors,
-                    skill_path=root,
+                    skill_path=shown_from,
                 )
                 # A crash can also exit 1. Only a report that could be read
                 # shows that Bandit ran.

@@ -1750,6 +1750,10 @@ def build_metric_evidence_bundles(
 
     bundles: dict[str, dict[str, Any]] = {}
     budgets = _bundle_budgets()
+    # The facts head each bundle, so their room comes out of its budget first.
+    facts_overhead = len(facts_section) + 2 if facts_section else 0
+    acc_budget = max(1, budgets["accuracy"] - facts_overhead)
+    goal_budget = max(1, budgets["goal_accuracy"] - facts_overhead)
 
     acc_sections = [
         (_SECTION_FINAL_RESPONSE, final),
@@ -1757,8 +1761,8 @@ def build_metric_evidence_bundles(
         ("KEY OBSERVATIONS", late_obs[:_BUNDLE_ACCURACY_MAX_OBS]),
     ]
     acc_kept: list[str] = []
-    acc_text, acc_drop, acc_trunc = _assemble(acc_sections, budgets["accuracy"], acc_kept)
-    acc_evidence = _prepend_facts(acc_text or _clip(get_agent_text(traj), budgets["accuracy"]))
+    acc_text, acc_drop, acc_trunc = _assemble(acc_sections, acc_budget, acc_kept)
+    acc_evidence = _prepend_facts(acc_text or _clip(get_agent_text(traj), acc_budget))
     bundles["accuracy"] = {
         "prompt_evidence": acc_evidence,
         "evidence_refs": refs["accuracy"],
@@ -1784,8 +1788,8 @@ def build_metric_evidence_bundles(
         ("RECENT TOOL RESULTS (newest first)", late_obs[:_BUNDLE_GOAL_MAX_OBS]),
     ]
     goal_kept: list[str] = []
-    goal_text, goal_drop, goal_trunc = _assemble(goal_sections, budgets["goal_accuracy"], goal_kept)
-    goal_evidence = _prepend_facts(goal_text or _clip(get_agent_text(traj), budgets["goal_accuracy"]))
+    goal_text, goal_drop, goal_trunc = _assemble(goal_sections, goal_budget, goal_kept)
+    goal_evidence = _prepend_facts(goal_text or _clip(get_agent_text(traj), goal_budget))
     bundles["goal_accuracy"] = {
         "prompt_evidence": goal_evidence,
         "evidence_refs": refs["goal_accuracy"],
@@ -1805,7 +1809,6 @@ def build_metric_evidence_bundles(
         "verified": facts,
     }
 
-    facts_overhead = len(facts_section) + 2 if facts_section else 0
     bc_budget = max(1, budgets["behavior_check"] - facts_overhead)
     bc_text = build_behavior_evidence(traj, question, max_chars=bc_budget)
     # Compare against a rendering with neither limit applied. The budgeted

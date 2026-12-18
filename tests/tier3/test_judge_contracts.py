@@ -1932,14 +1932,16 @@ def test_credential_across_the_cut_of_a_long_tool_result_is_not_saved(tmp_path: 
     assert goal_prompt.count("exit status 0.") == len(results)
 
 
-def _judge_prompts_for_tool_results(verifier: Any, results: list[str]) -> tuple[str, str, str]:
+def _judge_prompts_for_tool_results(
+    verifier: Any, results: list[str], final: str = "I completed the task."
+) -> tuple[str, str, str]:
     """Run the verifier on one tool call per result. Return the accuracy prompt, the goal prompt and the saved file."""
     steps: list[dict[str, Any]] = []
     for index, result in enumerate(results):
         call = {"tool_call_id": f"run-{index}", "function_name": "bash", "arguments": {"command": f"./step-{index}.sh"}}
         observation = {"results": [{"source_call_id": f"run-{index}", "content": result}]}
         steps.append({"source": "agent", "tool_calls": [call], "observation": observation})
-    steps.append({"source": "agent", "message": "I completed the task."})
+    steps.append({"source": "agent", "message": final})
     verifier.ATIF_PATH.write_text(json.dumps({"steps": steps}), encoding="utf-8")
     prompts: list[str] = []
     route = _routed(prompts, accuracy=_ACCURACY_RESPONSE, goal=_GOAL_RESPONSE, behavior=_BEHAVIOR_RESPONSE)
@@ -2094,6 +2096,24 @@ def test_tool_results_kept_beside_dropped_ones_are_masked_before_they_are_cut(tm
         for value in (password, flag_value):
             assert value[:8] not in text
             assert value[-8:] not in text
+
+
+def test_verified_facts_come_out_of_the_accuracy_and_goal_budgets(tmp_path: Path) -> None:
+    # Five and eight of these results leave 26 and 9 characters of the default
+    # budgets, and the verified fact with its blank line takes 55. The fact
+    # goes in first, so each judge gets one result fewer and what it reads
+    # stays inside its budget.
+    entry = {"id": "case-1", "question": "Run the steps.", "ground_truth": "The last step prints `zeta`."}
+    verifier = _stage_verifier(tmp_path, entry)
+    results = [f"step {index:02d}\n" + "log line\n" * 146 + "ok 1/1" for index in range(12)]
+
+    prompts = _judge_prompts_for_tool_results(verifier, results, final="I completed the task. " * 58 + "Done")[:2]
+
+    budgets = verifier._bundle_budgets()
+    for prompt, metric, kept in zip(prompts, ("accuracy", "goal_accuracy"), (4, 7), strict=True):
+        evidence = prompt[prompt.index("VERIFIED FACTS (deterministic):") :].split("\n\nRespond with ONLY", 1)[0]
+        assert evidence.count("ok 1/1") == kept
+        assert len(evidence) <= budgets[metric]
 
 
 @pytest.mark.parametrize(

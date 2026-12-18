@@ -783,29 +783,36 @@ def test_accuracy_and_goal_bundles_keep_the_newest_tool_results_that_fit() -> No
             assert bundles[metric]["omitted"]["incomplete_sections"] == ["tool results", "older tool results"]
 
 
+@pytest.mark.parametrize("ground_truth", ["", "It prints `zeta`."], ids=["no-facts", "one-verified-fact"])
 @pytest.mark.parametrize("over", [0, 1], ids=["fills-the-budget", "one-character-over"])
-def test_partly_kept_tool_results_fill_the_budget_to_the_character(monkeypatch: pytest.MonkeyPatch, over: int) -> None:
+def test_partly_kept_tool_results_fill_the_budget_to_the_character(
+    monkeypatch: pytest.MonkeyPatch, over: int, ground_truth: str
+) -> None:
     # No result is longer than its excerpt, so none is cut. Each budget holds
     # the final response and the three newest results to the character, or is
     # one character short of that and holds two. The section goes in partly
-    # either way, and that alone lists it as incomplete.
+    # either way, and that alone lists it as incomplete. A verified fact heads
+    # the evidence and takes its room from the same budget.
     newest = [f"RESULT_{idx} begins\n" + "log line\n" * 100 + f"RESULT_{idx} ends" for idx in range(3, -1, -1)]
     traj = _tool_result_steps(newest[::-1])
+    facts = "VERIFIED FACTS (deterministic):\n- [NOT OBSERVED] zeta\n\n" if ground_truth else ""
     sections = (
         ("accuracy", "SKILL_EVAL_ACCURACY_BUDGET", "KEY OBSERVATIONS"),
         ("goal_accuracy", "SKILL_EVAL_GOAL_ACCURACY_BUDGET", "RECENT TOOL RESULTS (newest first)"),
     )
 
     def evidence(title: str, count: int) -> str:
-        return f"FINAL RESPONSE\nDone.\n\n{title}\n" + "\n---\n".join(newest[:count])
+        return f"{facts}FINAL RESPONSE\nDone.\n\n{title}\n" + "\n---\n".join(newest[:count])
 
-    for _metric, name, title in sections:
-        monkeypatch.setenv(name, str(len(evidence(title, 3)) - over))
+    budgets = {metric: len(evidence(title, 3)) - over for metric, _name, title in sections}
+    for metric, name, _title in sections:
+        monkeypatch.setenv(name, str(budgets[metric]))
 
     for module in (atif_helpers, _load_harbor_template_module()):
-        bundles = module.build_metric_evidence_bundles(traj, "Run the checks and report.")
+        bundles = module.build_metric_evidence_bundles(traj, "Run the checks and report.", ground_truth=ground_truth)
         for metric, _name, title in sections:
             assert bundles[metric]["prompt_evidence"] == evidence(title, 3 - over)
+            assert len(bundles[metric]["prompt_evidence"]) <= budgets[metric]
             assert bundles[metric]["omitted"]["incomplete_sections"] == ["tool results"]
 
 

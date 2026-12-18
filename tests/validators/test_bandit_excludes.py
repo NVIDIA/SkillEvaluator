@@ -228,6 +228,11 @@ def test_python_is_scanned_whatever_its_file_is_called(
     if not beside:
         # The file is counted, so the skill does not read as having no code.
         assert ("Found 1 Python, 0 Shell, 0 JavaScript/TypeScript files" in result.messages) is scanned
+    if scanned and not beside:
+        # Selected by itself, the file is counted and scanned once as well.
+        alone = CodeRiskValidator(use_semgrep=False).validate(skill / relative)
+        assert "Found 1 Python, 0 Shell, 0 JavaScript/TypeScript files" in alone.messages
+        assert [Path(finding.file_path).name for finding in alone.findings] == [Path(relative).name]
 
 
 @needs_bandit

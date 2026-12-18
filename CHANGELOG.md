@@ -13,6 +13,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `compute_dimensions_deterministic` (also the dimension judge's fallback)
+  no longer reports a dimension as 0.0 and FAIL when the with-skill arm
+  scored none of its evaluators. Such a dimension now has no score, lift or
+  verdict, and keeps its baseline when the baseline arm scored, as in the
+  Tier 3 report.
 - `compute_dimensions_deterministic` now averages each dimension's baseline
   over the baseline's own scored evaluators. It used to divide by the
   with-skill weights, so a baseline missing one source was understated and a

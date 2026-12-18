@@ -243,7 +243,7 @@ def _aggregate_weighted(
     ws_sum = 0.0
     bl_sum = 0.0
     weight_total = 0.0
-    has_baseline = False
+    bl_weight_total = 0.0
     parts: list[str] = []
 
     for eval_name, weight in zip(mapped_evals, weights, strict=True):
@@ -260,10 +260,12 @@ def _aggregate_weighted(
 
         if isinstance(bl, (int, float)):
             bl_sum += bl * weight
-            has_baseline = True
+            bl_weight_total += weight
 
     with_skill = ws_sum / weight_total if weight_total > 0 else 0.0
-    baseline = (bl_sum / weight_total) if (weight_total > 0 and has_baseline) else None
+    # Each arm is a weighted mean over its own scored evaluators. A baseline
+    # is reported only when the with-skill arm has a score to compare it to.
+    baseline = (bl_sum / bl_weight_total) if (weight_total > 0 and bl_weight_total > 0) else None
     return with_skill, baseline, parts
 
 

@@ -904,6 +904,26 @@ def test_regressed_dimension_reasoning_names_the_weakest_signal() -> None:
     assert improved[-1] == "Strongest signal: behavior_check 0.81."
 
 
+@pytest.mark.parametrize(
+    ("with_skill", "baseline", "lift", "expected"),
+    [
+        (0.3958, 0.35, 0.0458, ["Scored 0.396 — FAIL", "(lift +0.046)"]),
+        (0.4999, 0.3, 0.1999, ["Scored 0.4999 — NEUTRAL", "+0.20 lift"]),
+        (0.62, 0.72, -0.0999, ["Scored 0.62 — PASS", "(lift -0.0999)"]),
+        (0.4, 0.5, -0.1, ["Scored 0.40 — NEUTRAL", "-0.10 regression"]),
+        (0.7 - 0.3, 0.35, 0.45 - 0.4, ["Scored 0.40 — FAIL", "(lift +0.05)"]),
+    ],
+    ids=["below-neutral-and-pass-lift", "below-pass", "above-regression", "on-both-lines", "float-noise"],
+)
+def test_dimension_reasoning_never_rounds_a_score_onto_its_threshold(with_skill, baseline, lift, expected) -> None:
+    from skillevaluator.evaluation.dimension_judge import _human_reasoning_bullets
+
+    score_bullet, lift_bullet = _human_reasoning_bullets(with_skill=with_skill, baseline=baseline, lift=lift, parts=[])
+
+    assert score_bullet.startswith(expected[0])
+    assert expected[1] in lift_bullet
+
+
 # Verb modifiers a negator may govern: "without first deleting", "without ever having to delete the case".
 _NEGATION_CHAINS = (
     "",

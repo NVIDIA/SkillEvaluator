@@ -13,6 +13,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Dimension reasoning no longer rounds a score or lift onto the threshold it
+  missed. A 0.3958 Effectiveness score read "Scored 0.40 — FAIL, below the
+  0.40 threshold", and a 0.0458 lift read "roughly flat (lift +0.05)" next to
+  a +0.05 pass line. Such values now get the extra decimals they need
+  ("Scored 0.396", "lift +0.046"). Scores and verdicts are unchanged.
 - `compute_dimensions_deterministic` now averages each dimension's baseline
   over the baseline's own scored evaluators. It used to divide by the
   with-skill weights, so a baseline missing one source was understated and a

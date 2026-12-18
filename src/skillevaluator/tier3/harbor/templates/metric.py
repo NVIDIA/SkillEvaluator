@@ -36,19 +36,22 @@ DEFAULT_SCORE_POLICY = "skill-evaluator-dimension-mean-v1"
 LEGACY_SCORE_POLICY = "skill-evaluator-metric-mean-v1"
 
 
-def _metrics_for_rewards(rewards: list[dict]) -> list[str]:
-    declared = {reward.get("metric_set") for reward in rewards if reward.get("metric_set")}
-    if len(declared) > 1:
-        raise ValueError("Cannot aggregate rewards with different metric sets")
-    if declared == {"skill-evaluator-default-v2"}:
+def _has_metric_field(reward: dict, metric: str) -> bool:
+    metrics = reward.get("metrics")
+    return metric in reward or (isinstance(metrics, dict) and metric in metrics)
+
+
+def _metrics_for_reward(reward: dict) -> list[str]:
+    declared = reward.get("metric_set") or reward.get("metric_set_version")
+    if declared == "skill-evaluator-default-v2":
         return DEFAULT_METRICS
-    if declared == {"skill-evaluator-default-v1"}:
+    if declared == "skill-evaluator-default-v1":
         return LEGACY_METRICS
     if declared:
         raise ValueError("Unsupported reward metric set")
-    if any("security" in reward for reward in rewards):
+    if _has_metric_field(reward, "security"):
         return DEFAULT_METRICS
-    if any(any(m in reward for m in LEGACY_METRICS) for reward in rewards):
+    if any(_has_metric_field(reward, metric) for metric in LEGACY_METRICS):
         return LEGACY_METRICS
     raise ValueError("No supported SkillEvaluator metrics in rewards")
 
@@ -97,7 +100,9 @@ def main(input_path: Path, output_path: Path) -> None:
 
     if not rewards:
         raise ValueError("No rewards to aggregate")
-    metrics = _metrics_for_rewards(rewards)
+    metrics = _metrics_for_reward(rewards[0])
+    if any(_metrics_for_reward(reward) != metrics for reward in rewards[1:]):
+        raise ValueError("Cannot aggregate rewards with different metric sets")
     score_policy = _score_policy_for_rewards(rewards, metrics)
     sums: dict[str, float] = dict.fromkeys(metrics, 0.0)
     counts: dict[str, int] = dict.fromkeys(metrics, 0)

@@ -305,6 +305,15 @@ def compute_dimensions_deterministic(evaluators: dict) -> list[dict]:
     dimension-level with_skill/baseline/lift for the Skill Lift table.
     When baseline is absent (--skip-baseline), baseline and lift are None.
 
+    Each arm is a weighted mean over the evaluators *that arm* scored, with the
+    remaining weights renormalized, and ``lift`` is the difference of those two
+    independently normalized means. It is not a paired comparison: when the arms
+    scored different evaluators, it can differ from the Tier 3 report's Skill
+    Lift, which compares only metrics both arms scored, and can even have the
+    opposite sign. Example: goal_accuracy 0.80 with the skill and 0.60 without,
+    behavior_check 0.00 only with the skill, gives 0.40 vs 0.60 and a lift of
+    -0.20 here, while the report compares the shared goal scores (+0.20).
+
     Each dimension carries:
       - ``reasoning_bullets`` -- a 2-3 entry list rendered as <ul> in the
         HTML report. Bullets focus on score / lift / strongest signal; the

@@ -666,6 +666,7 @@ class TestEvalInputApplicability:
         self, tmp_path: Path, guidance: str, kept: set[str]
     ) -> None:
         always = {"references/c.md", "evals/other/agents/c.md", "lib/evals/files/agents/c.md", "evals/files/lock.txt"}
+        always |= {"tools/evals/files/agents/c.md"}  # lib/ and tools/ only look like skills
         fixtures = {
             "evals/files/a.md",
             "evals/files/b.md",
@@ -682,6 +683,8 @@ class TestEvalInputApplicability:
         _write(tmp_path, "evals/files/a.md", "Then follow b.md.")
         _write(tmp_path, "evals/files/helper.py", "open('../../web/notes.txt')\n")
         _write(tmp_path, "lib/evals/tools/report.py", "open('a.md')\n")
+        (tmp_path / "lib" / "SKILL.md").mkdir()
+        (tmp_path / "tools" / "SKILL.md").symlink_to(tmp_path / "SKILL.md")
         issues = [_issue(path) for path in sorted(always | fixtures) if path != "evals/files/lock.txt"]
         issues.append(_issue("evals/files/lock.txt", rule_id="SC2", category="Supply Chain"))
 

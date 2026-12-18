@@ -51,6 +51,7 @@ from skillevaluator.constants import (
     SCAN_EXCLUDED_DIRS,
     SCAN_EXCLUDED_FILES,
     SCANNABLE_EXTENSIONS,
+    SKILL_MANIFEST_VARIANTS,
     SKILL_NOT_SHIPPED_DIRS,
 )
 from skillevaluator.utils.structured_data import (
@@ -423,7 +424,9 @@ def _is_eval_input(file_path: str, root: Path) -> bool:
     folder, found, _fixture = f"/{file_path}".partition("/evals/files/")
     if not found or not folder:
         return bool(found)
-    return any(file.name.lower() == "skill.md" for file in (root / folder[1:]).iterdir())
+    # Only a regular manifest makes a skill; a folder or symlink with that name keeps its findings.
+    manifests = (root / folder[1:] / name for name in SKILL_MANIFEST_VARIANTS)
+    return any(manifest.is_file() and not manifest.is_symlink() for manifest in manifests)
 
 
 def is_artifact_wide_issue(issue: Mapping[str, object]) -> bool:

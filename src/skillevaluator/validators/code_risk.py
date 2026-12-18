@@ -392,10 +392,14 @@ class CodeRiskValidator(ValidatorBase):
 
         They are found as the PII check finds scripts, outside the directories
         that the scan leaves out, and a link that leaves *root* is not opened.
+        A file named ``.py`` or ``.pyw`` has no extension either. Its name
+        already makes it a Python file, so it is not a script here as well.
         """
         skipped = SCAN_EXCLUDED_DIRS | ({"tests", "test"} if self.exclude_tests else set())
         scripts = iter_scannable_files(root, (), skipped, include_shebang_scripts=True)
-        return sorted(str(path) for path in scripts if shebang_suffix(path) == ".py")
+        return sorted(
+            str(path) for path in scripts if not path.name.endswith((".py", ".pyw")) and shebang_suffix(path) == ".py"
+        )
 
     def _bandit_excludes(self, root: Path) -> list[str]:
         """Patterns for what Bandit skips below *root*.

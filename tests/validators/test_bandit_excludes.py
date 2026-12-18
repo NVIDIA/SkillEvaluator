@@ -187,19 +187,30 @@ def test_skill_passes_when_only_its_test_files_have_findings(plain_root: Path) -
     [
         ("scripts/launch.py", "#!/usr/bin/env python3", True),
         ("scripts/launch.pyw", "", True),
+        ("scripts/.pyw", "#!/usr/bin/env python3", True),
         ("scripts/launch", "#!/usr/bin/env python3", True),
         ("scripts/test_launch", "#!/usr/bin/env python3", True),
         ("tests/launch", "#!/usr/bin/env python3", False),
         ("scripts/launch", "#!/bin/bash", False),
         ("scripts/launch", "", False),
     ],
-    ids=["py", "pyw", "script", "script-named-like-a-test", "script-in-tests", "shell-script", "no-shebang"],
+    ids=[
+        "py",
+        "pyw",
+        "file-named-pyw",
+        "script",
+        "script-named-like-a-test",
+        "script-in-tests",
+        "shell-script",
+        "no-shebang",
+    ],
 )
 def test_python_is_scanned_whatever_its_file_is_called(
     plain_root: Path, relative: str, first_line: str, scanned: bool, beside: bool
 ) -> None:
     # Bandit's walk reads only *.py and *.pyw files. A file without an
-    # extension whose #! line runs Python is scanned too. Test files end in
+    # extension whose #! line runs Python is scanned too, and a file named
+    # .pyw with such a line is still one file. Test files end in
     # .py, so a script named like one is scanned, and one in a tests folder
     # is skipped with the folder. A shell script is not given to Bandit.
     skill = plain_root / "skills" / "webapp-checks"
@@ -424,6 +435,8 @@ def test_python_scripts_are_passed_by_name(mock_run, tmp_path: Path, monkeypatch
     # one that cannot be read are not passed, and a pipe is never opened.
     for relative in ("tests/tool", "evals/tool", "bin/tool.txt", "bin/locked"):
         (skill / relative).write_text(f"{python[0]}\n{RISKY}", encoding="utf-8")
+    # A file named .pyw is a Python file by its name, so it is passed once.
+    (skill / "bin" / ".pyw").write_text(f"{python[0]}\n{RISKY}", encoding="utf-8")
     if hasattr(os, "mkfifo"):
         os.mkfifo(skill / "bin" / "pipe")
     real_open = Path.open
@@ -440,7 +453,8 @@ def test_python_scripts_are_passed_by_name(mock_run, tmp_path: Path, monkeypatch
 
     root = skill.resolve()
     scripts = [str(root / "bin" / f"tool_{index}") for index in range(len(python))]
-    assert _named_files(by_name) == sorted([*(str(root / relative) for relative in LIVE_FILES), *scripts])
+    by_extension = [*(str(root / relative) for relative in LIVE_FILES), str(root / "bin" / ".pyw")]
+    assert _named_files(by_name) == sorted([*by_extension, *scripts])
     # With no room for every name on one command line, the tree is walked
     # with the same exclude option and the scripts follow by name.
     monkeypatch.setattr(code_risk, "_bandit_named_files_bytes", lambda: 1)

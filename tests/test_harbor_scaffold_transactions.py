@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import json
+import os
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -99,16 +101,18 @@ def test_custom_grader_rejects_symlinked_evals_root_without_touching_target(tmp_
 
 
 @pytest.mark.parametrize(
-    ("invalid_name", "invalid_content"),
+    ("invalid_name", "invalid_content", "named_relative"),
     [
-        pytest.param("evals.json", "{not-json", id="malformed-eval-dataset"),
-        pytest.param("config.yml", "harbor: [not-valid\n", id="malformed-eval-config"),
+        pytest.param("evals.json", "{not-json", True, id="malformed-eval-dataset"),
+        pytest.param("config.yml", "harbor: [not-valid\n", False, id="malformed-eval-config"),
+        pytest.param("evals.yaml", "evals: []\n", False, id="second-eval-dataset"),
     ],
 )
 def test_scaffold_rejects_malformed_existing_authored_state_without_with_config(
     tmp_path: Path,
     invalid_name: str,
     invalid_content: str,
+    named_relative: bool,
 ) -> None:
     skill = _skill(tmp_path)
     evals = skill / "evals"
@@ -129,9 +133,116 @@ def test_scaffold_rejects_malformed_existing_authored_state_without_with_config(
 
     result = CliRunner().invoke(cli, ["init-harbor-task", str(skill)])
 
-    assert result.exit_code != 0
+    # An error message and exit 1, not a traceback, naming the skill's file rather than the private copy.
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert result.output.startswith("Error: ")
+    assert "skillevaluator-scaffold-" not in result.output
+    assert (f"Error: evals/{invalid_name}: " if named_relative else str(invalid.resolve())) in result.output
     assert not (evals / "harbor").exists()
     assert {path.name: path.read_bytes() for path in evals.iterdir()} == before
+    if named_relative:  # tier3 PATH runs the same check on a snapshot of the skill
+        with workflow._source_snapshot(skill) as snapshot, pytest.raises(ValueError, match=rf"^evals/{invalid_name}: "):
+            workflow._prepare_dataset(skill, source_path=snapshot)
+
+
+@pytest.mark.parametrize(
+    ("invalid_name", "invalid_content"),
+    [
+        pytest.param("evals.yaml", "evals: []\n", id="second-eval-dataset"),
+        pytest.param("config.yml", "harbor: [not-valid\n", id="malformed-eval-config"),
+        pytest.param("config.yml", "harbor:\n  n_attempts: 2\n  n_attempts: 5\n", id="repeated-config-key"),
+        pytest.param("config.yml", b"harbor:\n  n_attempts: \xff\n", id="config-not-utf-8"),
+        pytest.param("config.yml", "- a\n", id="config-not-a-mapping"),
+    ],
+)
+def test_custom_grader_reports_malformed_authored_state_as_an_error(
+    tmp_path: Path, invalid_name: str, invalid_content: str | bytes
+) -> None:
+    skill = _skill(tmp_path)
+    evals = skill / "evals"
+    evals.mkdir()
+    (evals / "evals.json").write_text("[]", encoding="utf-8")
+    invalid = evals / invalid_name
+    invalid.write_bytes(invalid_content if isinstance(invalid_content, bytes) else invalid_content.encode("utf-8"))
+    before = {path.name: path.read_bytes() for path in evals.iterdir()}
+
+    result = CliRunner().invoke(cli, ["init-custom-grader", str(skill)])
+
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert result.output.startswith("Error: ")
+    assert str(invalid.resolve()) in result.output
+    assert "skillevaluator-custom-grader-" not in result.output
+    assert {path.name: path.read_bytes() for path in evals.iterdir()} == before
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions and a non-root user")
+@pytest.mark.parametrize(
+    ("command", "run"),
+    [
+        (
+            "init-harbor-task",
+            lambda skill: commands.init_harbor_task(
+                skill, force=False, case_id="case-001", mode="custom_only", language="python", with_config=False
+            ),
+        ),
+        (
+            "init-custom-grader",
+            lambda skill: commands.init_custom_grader(
+                skill, mode="default_plus_custom", language="python", force=False, no_config=False
+            ),
+        ),
+    ],
+)
+def test_scaffold_names_the_skill_folder_when_evals_is_read_only(
+    tmp_path: Path, command: str, run: Callable[[Path], int]
+) -> None:
+    skill = _skill(tmp_path)
+    evals = skill / "evals"
+    evals.mkdir()
+    (evals / "evals.json").write_text(
+        json.dumps(
+            {"skill_name": "sample-skill", "evals": [{"id": "case-001", "prompt": "Q", "expected_output": "A"}]}
+        ),
+        encoding="utf-8",
+    )
+    evals.chmod(0o555)
+    try:
+        result = CliRunner().invoke(cli, [command, str(skill)])
+        with pytest.raises(PermissionError) as raised:  # the error keeps its type and a file name, not just text
+            run(skill)
+    finally:
+        evals.chmod(0o755)
+
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert f"Permission denied: '{evals.resolve()}{os.sep}" in result.output
+    assert "skillevaluator-" not in result.output
+    assert raised.value.filename.startswith(f"{evals.resolve()}{os.sep}")
+
+
+@pytest.mark.parametrize(
+    ("command", "function"), [("init-harbor-task", "init_harbor_task"), ("init-custom-grader", "init_custom_grader")]
+)
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(PermissionError(13, "Permission denied", "evals"), id="os-error"),
+        pytest.param(ValueError("bad\x1b[2J name"), id="terminal-control"),
+    ],
+)
+def test_scaffold_commands_print_an_error_and_strip_terminal_controls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, function: str, error: Exception
+) -> None:
+    def fail(*args: object, **kwargs: object) -> int:
+        raise error
+
+    monkeypatch.setattr(commands, function, fail)
+
+    # color=True keeps escape sequences in the output, as a terminal would show them.
+    result = CliRunner().invoke(cli, [command, str(_skill(tmp_path))], color=True)
+
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert result.output.startswith("Error: ")
+    assert "\x1b" not in result.output
 
 
 @pytest.mark.parametrize(

@@ -4922,15 +4922,11 @@ def init_custom_grader(skill_path: Path, mode: str, language: str, force: bool, 
     """Create a BYOG custom grader starter under evals/."""
     from skillevaluator.tier3.commands import init_custom_grader as tier3_init_custom_grader
 
-    raise SystemExit(
-        tier3_init_custom_grader(
-            skill_path,
-            mode=mode,
-            language=language,
-            force=force,
-            no_config=no_config,
-        )
-    )
+    try:
+        exit_code = tier3_init_custom_grader(skill_path, mode=mode, language=language, force=force, no_config=no_config)
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(strip_terminal_controls(str(exc))) from exc
+    raise SystemExit(exit_code)
 
 
 @cli.command("init-harbor-task")
@@ -4956,16 +4952,13 @@ def init_harbor_task(
     """Create a BYOT Harbor starter template under evals/harbor/."""
     from skillevaluator.tier3.commands import init_harbor_task as tier3_init_harbor_task
 
-    raise SystemExit(
-        tier3_init_harbor_task(
-            skill_path,
-            force=force,
-            case_id=case_id,
-            mode=mode,
-            language=language,
-            with_config=with_config,
+    try:
+        exit_code = tier3_init_harbor_task(
+            skill_path, force=force, case_id=case_id, mode=mode, language=language, with_config=with_config
         )
-    )
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(strip_terminal_controls(str(exc))) from exc
+    raise SystemExit(exit_code)
 
 
 @cli.command()

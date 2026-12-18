@@ -6,6 +6,9 @@
 import os
 import re
 import subprocess
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -27,6 +30,32 @@ def make_timestamped_basename(prefix: str, suffix: str = "") -> str:
     stamp = datetime.now(tz=UTC).strftime("%Y%m%d%H%M%S%f")
     # A finer clock alone still collides across processes or repeated clock readings.
     return f"{prefix}-{stamp}-{uuid4().hex[:12]}{suffix}"
+
+
+@contextmanager
+def private_directory(prefix: str, *, shown_as: Path) -> Iterator[Path]:
+    """Yield a private temporary folder; a ValueError or OSError raised inside names ``shown_as`` in its place.
+
+    A command that stages user files in a private copy uses this so that an error points at the
+    user's own file rather than at a copy that is gone by the time the message is read.
+    """
+    with tempfile.TemporaryDirectory(prefix=prefix) as temporary:
+        root = Path(temporary).resolve(strict=True)
+
+        def shown(text: object) -> object:
+            return text.replace(str(root), str(shown_as)) if isinstance(text, str) else text
+
+        try:
+            yield root
+        except ValueError as exc:
+            if shown(str(exc)) == str(exc):
+                raise
+            raise ValueError(shown(str(exc))) from exc
+        except OSError as exc:  # rebuilt from its file name, as str() quotes it (doubling Windows backslashes)
+            if shown(exc.filename) == exc.filename:
+                raise
+            # OSError() picks the subclass for the errno, so a PermissionError stays one.
+            raise OSError(exc.errno, exc.strerror, shown(exc.filename), None, exc.filename2) from exc
 
 
 def _linked_directory_contains_skill(directory: Path) -> bool:

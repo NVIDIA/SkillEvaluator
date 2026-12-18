@@ -13,6 +13,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `compute_dimensions_deterministic` now averages each dimension's baseline
+  over the baseline's own scored evaluators. It used to divide by the
+  with-skill weights, so a baseline missing one source was understated and a
+  with-skill arm missing one could give a baseline above 1.0, which skewed the
+  dimension lift.
 - The standalone Harbor scorer now recognizes nested metrics when inferring
   the metric set. A nested security score of zero could previously be ignored,
   and rewards with all scores under `metrics` could fail to aggregate. Each

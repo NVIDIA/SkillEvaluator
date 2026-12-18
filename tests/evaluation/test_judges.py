@@ -22,6 +22,7 @@ from skillevaluator.evaluation import (
     compute_dimensions,
     compute_dimensions_deterministic,
 )
+from skillevaluator.evaluation.dimension_judge import _aggregate_weighted
 from skillevaluator.evaluation.insights_judge import _weakens_requirements
 from skillevaluator.evaluation.tier3_report import _normalize_trials
 from skillevaluator.tier3.dataset_utils import normalize_dataset_entries
@@ -75,6 +76,56 @@ class TestDimensionJudgeDeterministic:
         dims = {d["id"]: d for d in compute_dimensions_deterministic(evaluators)}
         assert dims["security"]["baseline"] is None
         assert dims["security"]["lift"] is None
+
+    @pytest.mark.parametrize(
+        ("dimension", "evaluators", "expected"),
+        [
+            pytest.param(
+                "effectiveness",
+                {
+                    "goal_accuracy": {"with_skill": 0.8, "baseline": 0.6},
+                    "behavior_check": {"with_skill": 0.8},
+                },
+                (0.8, 0.6, 0.2),
+                id="baseline-missing-one-source",
+            ),
+            pytest.param(
+                "effectiveness",
+                {
+                    "goal_accuracy": {"baseline": 0.8},
+                    "behavior_check": {"with_skill": 0.6, "baseline": 0.6},
+                },
+                (0.6, 0.7, -0.1),
+                id="with-skill-missing-one-source",
+            ),
+            pytest.param(
+                "effectiveness",
+                {
+                    "goal_accuracy": {"with_skill": 0.8, "baseline": 0.4},
+                    "behavior_check": {"with_skill": 0.6, "baseline": 0.2},
+                },
+                (0.7, 0.3, 0.4),
+                id="both-arms-complete",
+            ),
+            pytest.param(
+                "security",
+                {"security": {"baseline": 0.8}},
+                (0.0, None, None),
+                id="with-skill-absent",
+            ),
+        ],
+    )
+    def test_each_arm_is_weighted_over_its_own_sources(self, dimension: str, evaluators: dict, expected: tuple) -> None:
+        dim = {d["id"]: d for d in compute_dimensions_deterministic(evaluators)}[dimension]
+        with_skill, baseline, lift = expected
+        assert dim["with_skill"] == pytest.approx(with_skill)
+        assert dim["baseline"] == (pytest.approx(baseline) if baseline is not None else None)
+        assert dim["lift"] == (pytest.approx(lift) if lift is not None else None)
+
+    def test_zero_weights_yield_no_baseline(self) -> None:
+        scores = {"goal_accuracy": {"with_skill": 0.5, "baseline": 0.5}}
+        with_skill, baseline, _ = _aggregate_weighted(scores, ["goal_accuracy"], [0.0])
+        assert (with_skill, baseline) == (0.0, None)
 
     def test_compute_dimensions_no_llm_uses_deterministic(self, evaluators: dict) -> None:
         dims = compute_dimensions(evaluators, [], 0.1, use_llm=False)

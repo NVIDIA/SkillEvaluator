@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import json
+import os
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -99,16 +101,24 @@ def test_custom_grader_rejects_symlinked_evals_root_without_touching_target(tmp_
 
 
 @pytest.mark.parametrize(
-    ("invalid_name", "invalid_content"),
+    ("invalid_name", "invalid_content", "named_relative"),
     [
-        pytest.param("evals.json", "{not-json", id="malformed-eval-dataset"),
-        pytest.param("config.yml", "harbor: [not-valid\n", id="malformed-eval-config"),
+        pytest.param("evals.json", "{not-json", True, id="malformed-eval-dataset"),
+        pytest.param("config.yml", "harbor: [not-valid\n", False, id="malformed-eval-config"),
+        pytest.param("evals.yaml", "evals: []\n", False, id="second-eval-dataset"),
+        pytest.param(
+            "config.yml",
+            'schema_version: 1\n"bad\\rNAME\\nDETAIL\\u2028MORE\\u2029END": 1\n',
+            False,
+            id="key-with-line-breaks",
+        ),
     ],
 )
 def test_scaffold_rejects_malformed_existing_authored_state_without_with_config(
     tmp_path: Path,
     invalid_name: str,
     invalid_content: str,
+    named_relative: bool,
 ) -> None:
     skill = _skill(tmp_path)
     evals = skill / "evals"
@@ -129,9 +139,147 @@ def test_scaffold_rejects_malformed_existing_authored_state_without_with_config(
 
     result = CliRunner().invoke(cli, ["init-harbor-task", str(skill)])
 
-    assert result.exit_code != 0
+    # An error message and exit 1, not a traceback, naming the skill's file rather than the private copy.
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert result.output.startswith("Error: ") and len(result.output.splitlines()) == 1, result.output
+    assert result.stdout == ""  # the error goes to stderr
+    if "DETAIL" in invalid_content:  # the key's line breaks are escaped, not dropped
+        assert "bad\\rNAME\\nDETAIL\\u2028MORE\\u2029END" in result.output
+    assert "skillevaluator-scaffold-" not in result.output
+    assert (f"Error: evals/{invalid_name}: " if named_relative else str(invalid.resolve())) in result.output
     assert not (evals / "harbor").exists()
     assert {path.name: path.read_bytes() for path in evals.iterdir()} == before
+    if named_relative:  # tier3 PATH runs the same check on a snapshot of the skill
+        with workflow._source_snapshot(skill) as snapshot, pytest.raises(ValueError, match=rf"^evals/{invalid_name}: "):
+            workflow._prepare_dataset(skill, source_path=snapshot)
+
+
+@pytest.mark.parametrize(
+    ("invalid_name", "invalid_content"),
+    [
+        pytest.param("evals.yaml", "evals: []\n", id="second-eval-dataset"),
+        pytest.param("config.yml", "harbor: [not-valid\n", id="malformed-eval-config"),
+        pytest.param("config.yml", "harbor:\n  n_attempts: 2\n  n_attempts: 5\n", id="repeated-config-key"),
+        pytest.param("config.yml", b"harbor:\n  n_attempts: \xff\n", id="config-not-utf-8"),
+        pytest.param("config.yml", "- a\n", id="config-not-a-mapping"),
+        pytest.param("grader.py", "x = 1\n", id="existing-grader"),
+        pytest.param(
+            "config.yml",
+            'schema_version: 1\n"bad\\rNAME\\nDETAIL\\u2028MORE\\u2029END": 1\n',
+            id="key-with-line-breaks",
+        ),
+    ],
+)
+def test_custom_grader_reports_malformed_authored_state_as_an_error(
+    tmp_path: Path, invalid_name: str, invalid_content: str | bytes
+) -> None:
+    skill = _skill(tmp_path)
+    evals = skill / "evals"
+    evals.mkdir()
+    (evals / "evals.json").write_text("[]", encoding="utf-8")
+    invalid = evals / invalid_name
+    invalid.write_bytes(invalid_content if isinstance(invalid_content, bytes) else invalid_content.encode("utf-8"))
+    before = {path.name: path.read_bytes() for path in evals.iterdir()}
+
+    result = CliRunner().invoke(cli, ["init-custom-grader", str(skill)])
+
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert result.output.startswith("Error: ") and len(result.output.splitlines()) == 1, result.output
+    assert result.stdout == ""  # the error goes to stderr
+    if "DETAIL" in str(invalid_content):  # the key's line breaks are escaped, not dropped
+        assert "bad\\rNAME\\nDETAIL\\u2028MORE\\u2029END" in result.output
+    assert str(invalid.resolve()) in result.output
+    assert "skillevaluator-custom-grader-" not in result.output
+    assert {path.name: path.read_bytes() for path in evals.iterdir()} == before
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions and a non-root user")
+@pytest.mark.parametrize(
+    ("command", "run"),
+    [
+        (
+            "init-harbor-task",
+            lambda skill, force: commands.init_harbor_task(
+                skill, force=force, case_id="case-001", mode="custom_only", language="python", with_config=False
+            ),
+        ),
+        (
+            "init-custom-grader",
+            lambda skill, force: commands.init_custom_grader(
+                skill, mode="default_plus_custom", language="python", force=force, no_config=False
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("read_only", ["evals", "skill", "existing-case"])
+def test_scaffold_names_evals_when_it_cannot_be_written(
+    tmp_path: Path, command: str, run: Callable[[Path, bool], int], read_only: str
+) -> None:
+    if read_only == "existing-case" and command != "init-harbor-task":
+        pytest.skip("only init-harbor-task replaces a case folder with --force")
+    skill = _skill(tmp_path)
+    evals = skill / "evals"
+    case = evals / "harbor" / "case-001"
+    if read_only == "evals":
+        evals.mkdir()
+        (evals / "evals.json").write_text(
+            json.dumps(
+                {"skill_name": "sample-skill", "evals": [{"id": "case-001", "prompt": "Q", "expected_output": "A"}]}
+            ),
+            encoding="utf-8",
+        )
+    elif read_only == "existing-case":
+        assert run(skill, False) == 0
+    locked = {"evals": evals, "skill": skill, "existing-case": case}[read_only]
+    force = read_only == "existing-case"  # --force has to remove the read-only case folder's copy
+    locked.chmod(0o555)
+    try:
+        result = CliRunner().invoke(cli, [command, str(skill), *(["--force"] if force else [])])
+        with pytest.raises(PermissionError) as raised:  # the error keeps its type and a file name, not just text
+            run(skill, force)
+    finally:
+        locked.chmod(0o755)
+
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert len(result.output.splitlines()) == 1, result.output
+    assert result.stdout == ""  # the error goes to stderr
+    if read_only == "skill":  # creating evals/ fails, so the message names evals/ itself, not its staging folder
+        assert f"Permission denied: '{evals.resolve()}'" in result.output
+        assert raised.value.filename == str(evals.resolve())
+        assert [path.name for path in skill.iterdir()] == ["SKILL.md"]
+    else:  # the read-only folder itself or an entry in it
+        assert f"Permission denied: '{locked.resolve()}" in result.output
+        assert raised.value.filename.startswith(str(locked.resolve()))
+
+
+@pytest.mark.parametrize(
+    ("command", "function"), [("init-harbor-task", "init_harbor_task"), ("init-custom-grader", "init_custom_grader")]
+)
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(PermissionError(13, "Permission denied", "evals"), id="os-error"),
+        pytest.param(ValueError("bad\x1b[2J name"), id="terminal-control"),
+        pytest.param(ValueError("bad\r\nname"), id="line-breaks"),
+    ],
+)
+def test_scaffold_commands_print_an_error_and_strip_terminal_controls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, function: str, error: Exception
+) -> None:
+    def fail(*args: object, **kwargs: object) -> int:
+        raise error
+
+    monkeypatch.setattr(commands, function, fail)
+
+    # color=True keeps escape sequences in the output, as a terminal would show them.
+    result = CliRunner().invoke(cli, [command, str(_skill(tmp_path))], color=True)
+
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert result.output.startswith("Error: ") and len(result.output.splitlines()) == 1, result.output
+    assert result.stdout == ""  # the error goes to stderr
+    assert "\x1b" not in result.output
+    if "\n" in str(error):
+        assert "bad\\r\\nname" in result.output
 
 
 @pytest.mark.parametrize(
@@ -359,6 +507,13 @@ def test_force_success_removes_stale_case_files_transactionally(tmp_path: Path) 
     )
     sentinel = skill / "evals" / "harbor" / "case-001" / "stale.txt"
     sentinel.write_text("remove", encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["init-harbor-task", str(skill)])  # without --force the case is kept
+
+    assert result.exit_code == 1 and len(result.output.splitlines()) == 1, result.output
+    assert result.stdout == ""  # the error goes to stderr
+    assert result.output.startswith(f"Error: {sentinel.parent.resolve()} already exists. Re-run with --force")
+    assert sentinel.read_text(encoding="utf-8") == "remove"
 
     assert (
         commands.init_harbor_task(

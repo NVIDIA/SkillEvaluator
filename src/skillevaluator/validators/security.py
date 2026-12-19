@@ -73,6 +73,7 @@ from skillevaluator.skillspector_references import (
     REFERENCE_SUMMARY_KEY,
     ReportNormalizer,
     combine_reference_summaries,
+    diagnostic_text,
     index_legacy_reference_reasons,
     issue_diagnostics,
     reference_suggestion,
@@ -4434,12 +4435,17 @@ class SecurityValidator(ValidatorBase):
     def _deduplicate_skillspector_findings(result: ValidationResult) -> None:
         """Deduplicate findings repeated by static and enriched reports."""
         unique = []
-        seen: set[tuple[str, str, int | None, str]] = set()
+        seen: dict[tuple[str, str, int | None, str], Finding] = {}
         for finding in result.findings:
             key = (finding.check_name, finding.file_path, finding.line_number, finding.message)
-            if key not in seen:
-                seen.add(key)
+            existing = seen.get(key)
+            if existing is None:
+                seen[key] = finding
                 unique.append(finding)
+            elif isinstance(existing.metadata, dict) and isinstance(finding.metadata, dict):
+                for field in ("llm_review_outcome", "llm_review_confidence"):
+                    if field in finding.metadata and field not in existing.metadata:
+                        existing.metadata[field] = finding.metadata[field]
         if len(unique) != len(result.findings):
             errors = result.independent_errors()
             warnings = result.independent_warnings()
@@ -6805,7 +6811,7 @@ class SecurityValidator(ValidatorBase):
 
     @staticmethod
     def _build_issue_metadata(issue: dict) -> dict:
-        """Extract optional confidence and intent into a metadata dict."""
+        """Extract optional confidence, intent, and LLM review annotations into a metadata dict."""
         metadata: dict = {}
         sp_confidence = issue.get("confidence")
         if sp_confidence is not None:
@@ -6813,6 +6819,24 @@ class SecurityValidator(ValidatorBase):
         intent = issue.get("intent")
         if intent:
             metadata["intent"] = intent
+        evidence = issue.get("evidence")
+        evidence_dict = evidence if isinstance(evidence, dict) else {}
+        raw_review_outcome = evidence_dict.get("llm_review_outcome")
+        if raw_review_outcome is None:
+            raw_review_outcome = issue.get("llm_review_outcome")
+        review_outcome = diagnostic_text(raw_review_outcome, max_length=64)
+        if review_outcome is not None:
+            metadata["llm_review_outcome"] = review_outcome
+        review_confidence = evidence_dict.get("llm_review_confidence")
+        if review_confidence is None:
+            review_confidence = issue.get("llm_review_confidence")
+        if (
+            not isinstance(review_confidence, bool)
+            and isinstance(review_confidence, (int, float))
+            and math.isfinite(review_confidence)
+            and 0 <= review_confidence <= 1
+        ):
+            metadata["llm_review_confidence"] = review_confidence
         return metadata
 
     @staticmethod

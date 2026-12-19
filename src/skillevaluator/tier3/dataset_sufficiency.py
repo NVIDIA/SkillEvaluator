@@ -37,8 +37,21 @@ def _format_dataset_size_summary(
 
 
 def _half_width_text(half_width: float) -> str:
-    # Round up so a width just over the limit never prints as the limit itself.
-    return f"{math.ceil(round(half_width * 100, 6)) / 100:.2f}"
+    # Only failing widths are printed: round up, and never print the limit itself.
+    limit_hundredths = round(MAX_PASS_RATE_INTERVAL_HALF_WIDTH * 100)
+    return f"{max(math.ceil(round(half_width * 100, 6)), limit_hundredths + 1) / 100:.2f}"
+
+
+def _interval_half_width(interval: object) -> float | None:
+    if not isinstance(interval, dict):
+        return None
+    lower, upper = interval.get("lower"), interval.get("upper")
+    if not all(isinstance(bound, int | float) and not isinstance(bound, bool) for bound in (lower, upper)):
+        return None
+    # Also rejects NaN and infinite bounds.
+    if not 0 <= lower <= upper <= 1:
+        return None
+    return (upper - lower) / 2
 
 
 def generation_coverage_summary(distinct_cases: int, negative_cases: int) -> str:
@@ -97,11 +110,7 @@ def assess_dataset_sufficiency(
             ),
         }
     ]
-    if isinstance(pass_rate_interval, dict):
-        lower, upper = pass_rate_interval.get("lower"), pass_rate_interval.get("upper")
-        half_width = (upper - lower) / 2 if isinstance(lower, int | float) and isinstance(upper, int | float) else None
-    else:
-        half_width = None
+    half_width = _interval_half_width(pass_rate_interval)
     reliability_met = half_width is not None and half_width <= MAX_PASS_RATE_INTERVAL_HALF_WIDTH
     checks.append(
         {

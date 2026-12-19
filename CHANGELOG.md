@@ -16,6 +16,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 reserves `OPENSSL_*` settings for the operator. Harbor evaluations
   check [runtime environment settings](docs/configuration.mdx#blocked-runtime_env-names)
   before backend preflight, including references with Windows variable names.
+- Script lint no longer counts each `elif` as one more level of nesting. A
+  flat `if`/`elif` chain with seven branches used to report `deep_nesting`
+  at depth 7; it is now depth 1. An `if` inside an `else:` block still counts
+  as nested.
 - `compute_dimensions_deterministic` now averages each dimension's baseline
   over the baseline's own scored evaluators. It used to divide by the
   with-skill weights, so a baseline missing one source was understated and a

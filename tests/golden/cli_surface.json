@@ -735,7 +735,8 @@
             {"name": "current", "opts": ["--current"], "param_type": "option", "required": true, "type": "text"},
             {"name": "prior", "opts": ["--prior"], "param_type": "option", "required": true, "type": "text"},
             {"name": "results_dir", "opts": ["--results-dir"], "param_type": "option", "type": "directory"},
-            {"default": "False", "is_flag": true, "name": "as_json", "opts": ["--json"], "param_type": "option", "type": "boolean"}
+            {"default": "False", "is_flag": true, "name": "as_json", "opts": ["--json"], "param_type": "option", "type": "boolean"},
+            {"default": "False", "is_flag": true, "name": "fail_on_regression", "opts": ["--fail-on-regression"], "param_type": "option", "type": "boolean"}
           ]
         },
         "create-eval-dataset": {

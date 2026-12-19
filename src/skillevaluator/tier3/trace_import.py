@@ -44,22 +44,21 @@ _FIELDS = {
 }
 _SCIENTIFIC_LITERAL_PATTERN = re.compile(r"(?<![\w.])[-+]?(?:\d+(?:\.\d*)?|\.\d+)[eE][-+]?\d+")
 _SIGNED_DECIMAL_PATTERN = re.compile(r"(?<![\w.])[+-]\d+\.\d+(?![\w.])")
-_HHMM_OFFSET_PATTERN = re.compile(r"\b\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?P<offset>[+-]\d{4})\b")
 _MAX_TOOL_SUMMARY_CHARS = 250
 
 
 @lru_cache(maxsize=1)
-def _pii_patterns() -> tuple[tuple[str, re.Pattern[str], tuple[str, ...]], ...]:
+def _pii_patterns() -> tuple[tuple[str, re.Pattern[str], tuple[str, ...], int], ...]:
     configured = load_pii_patterns()
     patterns = [
-        (category, re.compile(spec["pattern"]), tuple(spec.get("exceptions", [])))
+        (category, re.compile(spec["pattern"]), tuple(spec.get("exceptions", [])), spec.get("min_digits", 0))
         for category in ("personal_paths", "home_paths", "emails", "phone_numbers", "ssn")
         for spec in configured.get(category, [])
     ]
     patterns.extend(
         (
-            ("home_paths", re.compile(r"/home/(?!<user>)[^/\s\"'<>]+/?"), ()),
-            ("personal_paths", re.compile(r"/Users/(?!(?:<user>|\{[^/{}]+\}))[^/\s\"'<>]+/?"), ()),
+            ("home_paths", re.compile(r"/home/(?!<user>)[^/\s\"'<>]+/?"), (), 0),
+            ("personal_paths", re.compile(r"/Users/(?!(?:<user>|\{[^/{}]+\}))[^/\s\"'<>]+/?"), (), 0),
         )
     )
     return tuple(patterns)
@@ -103,12 +102,13 @@ def redact(value: Any, *, structured: bool = False) -> tuple[Any, dict[str, int]
             return item
         text = redact_sensitive_text(item)
         counts["secrets"] += max(0, text.count("<redacted>") - item.count("<redacted>"))
-        for category, pattern, exceptions in patterns:
+        for category, pattern, exceptions, min_digits in patterns:
 
             def replace(
                 match: re.Match[str],
                 category: str = category,
                 exceptions: tuple[str, ...] = exceptions,
+                min_digits: int = min_digits,
                 text: str = text,
             ) -> str:
                 found = match.group()
@@ -124,6 +124,8 @@ def redact(value: Any, *, structured: bool = False) -> tuple[Any, dict[str, int]
                     replacement = "[redacted-pii]"
                 if found == replacement or any(e in found for e in exceptions):
                     return found
+                if sum(map(str.isdecimal, found)) < min_digits:
+                    return found
                 if category == "phone_numbers":
                     if "\n" in found or "\r" in found:
                         return found
@@ -136,11 +138,6 @@ def redact(value: Any, *, structured: bool = False) -> tuple[Any, dict[str, int]
                     if any(
                         number.start() <= match.start() and match.end() <= number.end()
                         for number in _SIGNED_DECIMAL_PATTERN.finditer(text)
-                    ):
-                        return found
-                    if any(
-                        offset.start("offset") <= match.start() and match.end() <= offset.end("offset")
-                        for offset in _HHMM_OFFSET_PATTERN.finditer(text)
                     ):
                         return found
                 counts["pii"] += 1

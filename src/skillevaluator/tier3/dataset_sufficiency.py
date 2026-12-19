@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import math
+
 MIN_DISTINCT_CASES = 10
 MIN_NEGATIVE_CASES = 1
 MAX_PASS_RATE_INTERVAL_HALF_WIDTH = 0.20
@@ -34,6 +36,11 @@ def _format_dataset_size_summary(
     return f"{summary} (policy {POLICY})"
 
 
+def _half_width_text(half_width: float) -> str:
+    # Round up so a width just over the limit never prints as the limit itself.
+    return f"{math.ceil(round(half_width * 100, 6)) / 100:.2f}"
+
+
 def generation_coverage_summary(distinct_cases: int, negative_cases: int) -> str:
     sufficient = distinct_cases >= MIN_DISTINCT_CASES and negative_cases >= MIN_NEGATIVE_CASES
     status = "sufficient" if sufficient else "provisional"
@@ -48,7 +55,7 @@ def _first_noncoverage_reason(checks: list[dict]) -> str | None:
             half_width = check["observed"]["interval_half_width"]
             if half_width is None:
                 return "pass-rate interval unavailable"
-            return f"pass-rate interval ±{half_width:.2f} is wider than ±{MAX_PASS_RATE_INTERVAL_HALF_WIDTH:.2f}"
+            return f"pass-rate interval ±{_half_width_text(half_width)} is wider than ±{MAX_PASS_RATE_INTERVAL_HALF_WIDTH:.2f}"
         if check["name"] == "lift_comparison":
             if check["reason"] == "baseline not run, so lift has no paired cases":
                 return "baseline not run, so lift has no paired cases"
@@ -107,7 +114,7 @@ def assess_dataset_sufficiency(
                 if reliability_met
                 else "95% Wilson interval is unavailable"
                 if half_width is None
-                else f"95% Wilson interval half-width {half_width:.2f} exceeds {MAX_PASS_RATE_INTERVAL_HALF_WIDTH:.2f}"
+                else f"95% Wilson interval half-width {_half_width_text(half_width)} exceeds {MAX_PASS_RATE_INTERVAL_HALF_WIDTH:.2f}"
             ),
         }
     )

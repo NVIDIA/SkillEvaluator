@@ -18,6 +18,8 @@ Checks performed per .py file in scripts/ or tools/:
 from __future__ import annotations
 
 import ast
+import io
+import tokenize
 from pathlib import Path
 
 from skillevaluator.constants import (
@@ -44,8 +46,9 @@ _NESTING_NODES = (
 )
 
 
-def _calculate_nesting_depth(tree: ast.AST) -> int:
-    """Calculate maximum nesting depth of control flow statements."""
+def _calculate_nesting_depth(tree: ast.AST, source: str) -> int:
+    """Calculate maximum nesting depth of control flow statements in *tree*, parsed from *source*."""
+    elif_starts = _elif_starts(source)
     max_depth = 0
     pending = [(tree, 0)]
     while pending:
@@ -54,8 +57,29 @@ def _calculate_nesting_depth(tree: ast.AST) -> int:
             depth += 1
             max_depth = max(max_depth, depth)
         # Expression depth can exceed Python's call stack even when control flow is shallow.
-        pending.extend((child, depth) for child in ast.iter_child_nodes(node))
+        pending.extend(
+            (child, depth - 1 if _is_elif(node, child, elif_starts) else depth) for child in ast.iter_child_nodes(node)
+        )
     return max_depth
+
+
+def _elif_starts(source: str) -> set[tuple[int, int]]:
+    """Return the (line, column) of every ``elif`` keyword in *source*.
+
+    Only whitespace can precede the keyword on its line, so the column equals the AST's UTF-8 byte offset.
+    """
+    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+    return {token.start for token in tokens if token.type == tokenize.NAME and token.string == "elif"}
+
+
+def _is_elif(node: ast.AST, child: ast.AST, elif_starts: set[tuple[int, int]]) -> bool:
+    """Python stores ``elif`` and an ``if`` alone inside ``else:`` the same way; only the keyword tells them apart."""
+    return (
+        isinstance(node, ast.If)
+        and isinstance(child, ast.If)
+        and node.orelse == [child]
+        and (child.lineno, child.col_offset) in elif_starts
+    )
 
 
 def _has_magic_numbers(tree: ast.AST) -> bool:
@@ -193,8 +217,9 @@ class ScriptLintValidator(ValidatorBase):
             )
             return
 
+        source = content.removeprefix("\ufeff")
         try:
-            tree = ast.parse(content.removeprefix("\ufeff"), filename=script.name)
+            tree = ast.parse(source, filename=script.name)
         except SyntaxError:
             return
         except RecursionError:
@@ -224,7 +249,7 @@ class ScriptLintValidator(ValidatorBase):
                 )
             )
 
-        depth = _calculate_nesting_depth(tree)
+        depth = _calculate_nesting_depth(tree, source)
         if depth > SCRIPT_LINT_MAX_NESTING:
             result.add_finding(
                 Finding(

@@ -171,6 +171,14 @@ All notable changes to SkillEvaluator are documented in this file.
   command. A dataset beside a native task is not checked.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
 
+- The calculator reference skill prints a decimal result of 1e16 or more that
+  was rounded along the way in its shortest round-trip form, such as
+  `Result: 1e+23`. It printed the float's binary value instead, so `1e23` gave
+  `99999999999999991611392` and `12345678901234567890 / 10` gave
+  `1234567890123456768`. A result that is exact, such as `2**64 / 2` or
+  `10**18 / 2`, still prints every digit, and whole-number arithmetic such as
+  `10**23` is unchanged.
+
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and
   arm were built from the live folder in turn, so a dataset edited while the

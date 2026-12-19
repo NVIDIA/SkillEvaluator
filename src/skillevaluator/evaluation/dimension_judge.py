@@ -352,22 +352,26 @@ def compute_dimensions_deterministic(evaluators: dict) -> list[dict]:
     return dimensions
 
 
-def _beside_thresholds(value: float, thresholds: tuple[float, ...], *, sign: bool = False) -> str:
-    """Format *value* to 2 decimals, or up to 4 when 2 would print it on another side of a threshold.
+# Past this many decimals the reasoning names the side of the threshold instead, e.g. "<0.40".
+_MAX_REASONING_DECIMALS = 6
 
-    Comparing at 4 decimals keeps float noise such as ``0.7 - 0.3`` printing as ``0.40``.
+
+def _beside_thresholds(value: float, thresholds: tuple[float, ...], *, sign: bool = False) -> str:
+    """Format *value* to 2 decimals, or more when the printed number would sit on another side of a threshold.
+
+    Each candidate is checked as printed, against the unrounded value, so no intermediate rounding can move it.
     """
+    flag = "+" if sign else ""
 
     def side(number: float, threshold: float) -> int:
         return (number > threshold) - (number < threshold)
 
-    value = round(value, 4)
-    places = 2
-    while places < 4 and any(
-        side(round(value, places), threshold) != side(value, threshold) for threshold in thresholds
-    ):
-        places += 1
-    return f"{value:{'+' if sign else ''}.{places}f}"
+    for places in range(2, _MAX_REASONING_DECIMALS + 1):
+        shown = f"{value:{flag}.{places}f}"
+        if all(side(float(shown), threshold) == side(value, threshold) for threshold in thresholds):
+            return shown
+    nearest = min(thresholds, key=lambda threshold: abs(value - threshold))
+    return f"{'<' if value < nearest else '>'}{nearest:{flag}.2f}"
 
 
 def _human_reasoning_bullets(

@@ -911,7 +911,8 @@ def test_regressed_dimension_reasoning_names_the_weakest_signal() -> None:
         (0.4999, 0.3, 0.1999, ["Scored 0.4999 — NEUTRAL", "+0.20 lift"]),
         (0.62, 0.72, -0.0999, ["Scored 0.62 — PASS", "(lift -0.0999)"]),
         (0.4, 0.5, -0.1, ["Scored 0.40 — NEUTRAL", "-0.10 regression"]),
-        (0.7 - 0.3, 0.35, 0.45 - 0.4, ["Scored 0.40 — FAIL", "(lift +0.05)"]),
+        # Six decimals still print 0.400000 for 0.39999999999999997, so the side is named instead.
+        (0.7 - 0.3, 0.35, 0.45 - 0.4, ["Scored <0.40 — FAIL", "(lift <+0.05)"]),
     ],
     ids=["below-neutral-and-pass-lift", "below-pass", "above-regression", "on-both-lines", "float-noise"],
 )
@@ -922,6 +923,24 @@ def test_dimension_reasoning_never_rounds_a_score_onto_its_threshold(with_skill,
 
     assert score_bullet.startswith(expected[0])
     assert expected[1] in lift_bullet
+
+
+@pytest.mark.parametrize(
+    ("goal_accuracy", "behavior_check", "score", "verdict", "score_text"),
+    [
+        (0.3999, 0.4, 0.4, "FAIL", "Scored 0.39995 — FAIL"),
+        (0.2549, 0.255, 0.25, "FAIL", "Scored 0.25 — FAIL"),
+    ],
+    ids=["miss-hidden-at-four-decimals", "far-from-threshold"],
+)
+def test_dimension_reasoning_formats_the_unrounded_score(goal_accuracy, behavior_check, score, verdict, score_text):
+    evaluators = {"goal_accuracy": {"with_skill": goal_accuracy}, "behavior_check": {"with_skill": behavior_check}}
+
+    effectiveness = {d["id"]: d for d in compute_dimensions_deterministic(evaluators)}["effectiveness"]
+
+    assert effectiveness["score"] == score
+    assert effectiveness["verdict"] == verdict
+    assert effectiveness["reasoning_bullets"][0].startswith(score_text)
 
 
 # Verb modifiers a negator may govern: "without first deleting", "without ever having to delete the case".

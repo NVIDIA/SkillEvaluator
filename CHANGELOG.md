@@ -171,6 +171,17 @@ All notable changes to SkillEvaluator are documented in this file.
   command. A dataset beside a native task is not checked.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
 
+- The `accuracy` and `goal_accuracy` judges get the most recent tool results
+  that fit their evidence budget. Their six and twelve most recent results went
+  in together or not at all, so with the default budgets the judge got none of
+  them once those results averaged more than about 1,320 characters for
+  `accuracy` or 990 for `goal_accuracy`, and at smaller sizes when a long final
+  response or file changes took part of the budget. The goal judge, which
+  decides the attempt, then graded the agent's final response alone, and the
+  `omitted` record said that older tool results were dropped. The most recent
+  results that fit now go in and older ones are dropped first. `truncated`
+  stays `true` and `incomplete_sections` lists `tool results`.
+
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and
   arm were built from the live folder in turn, so a dataset edited while the

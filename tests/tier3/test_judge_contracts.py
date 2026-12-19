@@ -2028,6 +2028,74 @@ def test_cut_off_key_in_short_lines_does_not_reach_the_judges(tmp_path: Path) ->
         assert verifier._PRIVATE_KEY_CLOSING_LINE not in text
 
 
+@pytest.mark.parametrize("failing", [False, True], ids=["suite-passes", "suite-fails"])
+@pytest.mark.parametrize("reads", [7, 2], ids=["seven-long-reads", "two-short-reads"])
+def test_goal_judge_sees_the_suite_run_after_long_tool_results(tmp_path: Path, reads: int, failing: bool) -> None:
+    # The goal judge decides the attempt. Seven long file reads and the suite
+    # run do not all fit its budget, and it got none of them, only the claim
+    # that the suite passes. A judge that wants to see the suite pass failed
+    # the correct attempt, and one that trusts the claim passed the failing one.
+    entry = {"id": "case-1", "question": "Fix the sync and run the suite.", "ground_truth": "The suite passes."}
+    verifier = _stage_verifier(tmp_path, entry)
+    outcome = "1 failed, 59 passed in 2.31s" if failing else "60 passed in 2.27s"
+    source = "\n".join(f"def helper_{line}(items):\n    return [i for i in items if i != {line}]" for line in range(40))
+    tests = [f"tests/test_sync.py::test_case_{case:02d} PASSED" for case in range(60)]
+    results = [source if reads == 7 else source[:300]] * reads + ["\n".join(["collected 60 items", *tests, outcome])]
+    commands = [f"cat sync/part_{index}.py" for index in range(reads)] + ["pytest -v"]
+    steps: list[dict[str, Any]] = []
+    for index, (command, result) in enumerate(zip(commands, results, strict=True)):
+        call = {"tool_call_id": f"call-{index}", "function_name": "bash", "arguments": {"command": command}}
+        observation = {"results": [{"source_call_id": f"call-{index}", "content": result}]}
+        steps.append({"source": "agent", "tool_calls": [call], "observation": observation})
+    steps.append({"source": "agent", "message": "Fixed the sync. I ran the suite and all 60 tests pass."})
+    verifier.ATIF_PATH.write_text(json.dumps({"steps": steps}), encoding="utf-8")
+    goal_prompts: list[str] = []
+
+    def goal(prompt: str, **_kwargs: Any):
+        goal_prompts.append(prompt)
+        evidence = prompt.split("END-STATE EVIDENCE:", 1)[1]
+        if failing:  # A judge that trusts the claim unless it sees a failure.
+            achieved = " failed" not in evidence
+        else:  # A judge that credits only a passing suite run it can see.
+            achieved = " passed in " in evidence and " failed" not in evidence
+        return json.dumps({"user_goal": "g", "end_state": "s", "achieved": achieved, "reason": "r"}), None, {}
+
+    verifier.call_public_llm = lambda _prompt, **_kwargs: (_ACCURACY_RESPONSE, None)
+    verifier._call_public_llm_with_provenance = goal
+
+    verifier.main()
+
+    rich = json.loads(verifier.SKILL_EVALUATOR_REWARD_JSON.read_text(encoding="utf-8"))
+    assert rich["goal_accuracy"] == (0.0 if failing else 1.0)
+    assert outcome in goal_prompts[0]
+    assert rich["details"]["goal_accuracy"]["omitted"]["truncated"] is (reads == 7)
+
+
+def test_tool_results_kept_beside_dropped_ones_are_masked_before_they_are_cut(tmp_path: Path) -> None:
+    # Eight long results do not all fit, so the goal judge gets the newest
+    # seven and the accuracy judge the newest five, each cut to its beginning
+    # and its end. A value that a cut goes through is masked while it is
+    # whole, as it is when every result fits.
+    verifier = _stage_verifier(tmp_path)
+    password, flag_value = "pass-" + "Zx9" * 12, "flag-" + "Jv4" * 12
+    head_end = _cut_point(atif_helpers._BUNDLE_ITEM_CHARS)
+    tail_start = 3000 - (atif_helpers._BUNDLE_ITEM_CHARS - len("\n...[truncated]...\n") - head_end)
+    results = [_tool_result_with(f"step {index} done", at=500) for index in range(6)]
+    results += [
+        _tool_result_with(f"mysql --password {flag_value} --host db", at=tail_start),
+        _tool_result_with(f"export DB_PASSWORD={password}", at=head_end),
+    ]
+
+    accuracy_prompt, goal_prompt, saved_text = _judge_prompts_for_tool_results(verifier, results)
+
+    assert goal_prompt.count("exit status 0.") == 7
+    assert accuracy_prompt.count("exit status 0.") == 5
+    for text in (accuracy_prompt, goal_prompt, saved_text):
+        for value in (password, flag_value):
+            assert value[:8] not in text
+            assert value[-8:] not in text
+
+
 @pytest.mark.parametrize(
     ("result", "masked"),
     [

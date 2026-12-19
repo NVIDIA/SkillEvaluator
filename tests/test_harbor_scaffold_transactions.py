@@ -16,6 +16,7 @@ from tests.changelog_entries import changelog_entry, newer_than_0_9_0
 
 from skillevaluator.cli import cli
 from skillevaluator.tier3 import commands, workflow
+from skillevaluator.tier3.harbor import secure_copy
 from skillevaluator.tier3.harbor.adapter import _write_dataset_toml
 from skillevaluator.tier3.toml_utils import toml_quote
 
@@ -28,6 +29,24 @@ def _skill(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     return skill
+
+
+def _denied(path: Path | str) -> PermissionError:
+    return PermissionError(13, "Permission denied", str(path))
+
+
+def _denial(path: Path) -> str:  # how the CLI shows _denied(path), quoted as OSError quotes a file name
+    return f"[Errno 13] Permission denied: {str(path)!r}"
+
+
+_RUN: dict[str, Callable[[Path, bool], int]] = {  # each command as a Python caller runs it
+    "init-harbor-task": lambda skill, force: commands.init_harbor_task(
+        skill, force=force, case_id="case-001", mode="custom_only", language="python", with_config=False
+    ),
+    "init-custom-grader": lambda skill, force: commands.init_custom_grader(
+        skill, mode="default_plus_custom", language="python", force=force, no_config=False
+    ),
+}
 
 
 def test_harbor_scaffold_verifier_timeout_covers_all_structured_judge_attempts(tmp_path: Path) -> None:
@@ -145,7 +164,7 @@ def test_scaffold_rejects_malformed_existing_authored_state_without_with_config(
     assert result.stdout == ""  # the error goes to stderr
     if "DETAIL" in invalid_content:  # the key's line breaks are escaped, not dropped
         assert "bad\\rNAME\\nDETAIL\\u2028MORE\\u2029END" in result.output
-    assert "skillevaluator-scaffold-" not in result.output
+    assert "skillevaluator-scaffold-" not in result.output.replace(str(skill.resolve()), "<skill>")
     assert (f"Error: evals/{invalid_name}: " if named_relative else str(invalid.resolve())) in result.output
     assert not (evals / "harbor").exists()
     assert {path.name: path.read_bytes() for path in evals.iterdir()} == before
@@ -189,38 +208,32 @@ def test_custom_grader_reports_malformed_authored_state_as_an_error(
     if "DETAIL" in str(invalid_content):  # the key's line breaks are escaped, not dropped
         assert "bad\\rNAME\\nDETAIL\\u2028MORE\\u2029END" in result.output
     assert str(invalid.resolve()) in result.output
-    assert "skillevaluator-custom-grader-" not in result.output
+    assert "skillevaluator-custom-grader-" not in result.output.replace(str(skill.resolve()), "<skill>")
     assert {path.name: path.read_bytes() for path in evals.iterdir()} == before
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions and a non-root user")
-@pytest.mark.parametrize(
-    ("command", "run"),
-    [
-        (
-            "init-harbor-task",
-            lambda skill, force: commands.init_harbor_task(
-                skill, force=force, case_id="case-001", mode="custom_only", language="python", with_config=False
-            ),
-        ),
-        (
-            "init-custom-grader",
-            lambda skill, force: commands.init_custom_grader(
-                skill, mode="default_plus_custom", language="python", force=force, no_config=False
-            ),
-        ),
-    ],
-)
-@pytest.mark.parametrize("read_only", ["evals", "skill", "existing-case"])
+@pytest.mark.parametrize("command", list(_RUN))
+@pytest.mark.parametrize("read_only", ["evals", "skill", "skill-with-evals", "existing-case"])
+@pytest.mark.parametrize("copy_path", ["descriptor", "fallback"])
 def test_scaffold_names_evals_when_it_cannot_be_written(
-    tmp_path: Path, command: str, run: Callable[[Path, bool], int], read_only: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    read_only: str,
+    copy_path: str,
 ) -> None:
+    run = _RUN[command]
     if read_only == "existing-case" and command != "init-harbor-task":
         pytest.skip("only init-harbor-task replaces a case folder with --force")
+    if copy_path == "fallback":  # the copy used where no atomic rename is available
+        monkeypatch.setattr(secure_copy, "_ATOMIC_RENAME", None)
+    elif secure_copy._ATOMIC_RENAME is None or not secure_copy._DESCRIPTOR_BACKEND:
+        pytest.skip("this host has only the fallback copy")
     skill = _skill(tmp_path)
     evals = skill / "evals"
     case = evals / "harbor" / "case-001"
-    if read_only == "evals":
+    if read_only in {"evals", "skill-with-evals"}:
         evals.mkdir()
         (evals / "evals.json").write_text(
             json.dumps(
@@ -230,8 +243,9 @@ def test_scaffold_names_evals_when_it_cannot_be_written(
         )
     elif read_only == "existing-case":
         assert run(skill, False) == 0
-    locked = {"evals": evals, "skill": skill, "existing-case": case}[read_only]
+    locked = {"evals": evals, "skill": skill, "skill-with-evals": skill, "existing-case": case}[read_only]
     force = read_only == "existing-case"  # --force has to remove the read-only case folder's copy
+    before = {path: path.read_bytes() if path.is_file() else None for path in skill.rglob("*")}
     locked.chmod(0o555)
     try:
         result = CliRunner().invoke(cli, [command, str(skill), *(["--force"] if force else [])])
@@ -243,43 +257,126 @@ def test_scaffold_names_evals_when_it_cannot_be_written(
     assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
     assert len(result.output.splitlines()) == 1, result.output
     assert result.stdout == ""  # the error goes to stderr
-    if read_only == "skill":  # creating evals/ fails, so the message names evals/ itself, not its staging folder
-        assert f"Permission denied: '{evals.resolve()}'" in result.output
+    # Nothing was written, and no hidden staging folder is left beside evals/.
+    assert {path: path.read_bytes() if path.is_file() else None for path in skill.rglob("*")} == before
+    # A read-only skill folder: creating evals/ fails, so the message names evals/ itself, not its staging folder.
+    if read_only.startswith("skill"):
+        assert f"Permission denied: {str(evals.resolve())!r}" in result.output  # quoted as OSError quotes it
         assert raised.value.filename == str(evals.resolve())
-        assert [path.name for path in skill.iterdir()] == ["SKILL.md"]
     else:  # the read-only folder itself or an entry in it
-        assert f"Permission denied: '{locked.resolve()}" in result.output
+        assert f"Permission denied: {raised.value.filename!r}" in result.output
         assert raised.value.filename.startswith(str(locked.resolve()))
 
 
+@pytest.mark.parametrize("command", ["init-harbor-task", "init-custom-grader"])
 @pytest.mark.parametrize(
-    ("command", "function"), [("init-harbor-task", "init_harbor_task"), ("init-custom-grader", "init_custom_grader")]
-)
-@pytest.mark.parametrize(
-    "error",
+    ("error", "expected"),
     [
-        pytest.param(PermissionError(13, "Permission denied", "evals"), id="os-error"),
-        pytest.param(ValueError("bad\x1b[2J name"), id="terminal-control"),
-        pytest.param(ValueError("bad\r\nname"), id="line-breaks"),
+        pytest.param(
+            lambda _skill, _root: _denied(Path("evals")), lambda skill: _denial(skill / "evals"), id="relative"
+        ),
+        # The fallback copy's hidden folders beside evals/, and paths inside them, are named as evals/.
+        pytest.param(
+            lambda skill, _root: _denied(skill / ".evals.staging-0a1b"),
+            lambda skill: _denial(skill / "evals"),
+            id="staging-folder",
+        ),
+        pytest.param(
+            lambda skill, _root: _denied(skill / ".evals.staging-0a1b" / "harbor"),
+            lambda skill: _denial(skill / "evals" / "harbor"),
+            id="in-staging",
+        ),
+        pytest.param(
+            lambda skill, _root: _denied(skill / ".evals.rollback-0a1b"),
+            lambda skill: _denial(skill / "evals"),
+            id="rollback-folder",
+        ),
+        pytest.param(  # the fallback's inbound stage beside the private evals/
+            lambda _skill, root: _denied(root / ".evals.staging-0a1b" / "harbor"),
+            lambda skill: _denial(skill / "evals" / "harbor"),
+            id="private-stage",
+        ),
+        pytest.param(
+            lambda skill, _root: PermissionError(
+                1, "Operation not permitted", str(skill / ".evals.staging-0a1b"), None, str(skill / "evals")
+            ),
+            lambda skill: f"[Errno 1] Operation not permitted: {str(skill / 'evals')!r}",
+            id="staging-renamed-onto-evals",
+        ),
+        pytest.param(  # moving evals/ aside to its backup
+            lambda skill, _root: PermissionError(
+                1, "Operation not permitted", str(skill / "evals"), None, str(skill / ".evals.backup-0a1b")
+            ),
+            lambda skill: f"[Errno 1] Operation not permitted: {str(skill / 'evals')!r}",
+            id="backup-as-second-name",
+        ),
+        pytest.param(  # paths in the message text, as secure_copy's own errors give them
+            lambda skill, _root: ValueError(f"{skill / '.evals.staging-0a1b'} not moved: {skill / '.evals.backup-0a'}"),
+            lambda skill: f"{skill / 'evals'} not moved: {skill / 'evals'}",
+            id="paths-in-text",
+        ),
+        pytest.param(  # FileExistsError(path) has no file name, only text
+            lambda _skill, root: FileExistsError(str(root / "evals")),
+            lambda skill: str(skill / "evals"),
+            id="private-path-as-text",
+        ),
+        # Other file names are kept.
+        pytest.param(
+            lambda skill, _root: _denied(skill.parent / ".evals.staging-0a1b"), None, id="staging-name-elsewhere"
+        ),
+        pytest.param(lambda skill, _root: _denied(skill / ".evals.bak"), None, id="similar-hidden-name"),
+        pytest.param(lambda skill, _root: _denied(skill / ".evals.staging-0a1b.txt"), None, id="staging-like-file"),
+        pytest.param(lambda skill, _root: _denied(skill / ".evals.staging-0a1b-old"), None, id="staging-like-folder"),
+        pytest.param(  # a longer path that only ends with the skill's
+            lambda skill, _root: _denied(f"{skill.parent / 'x'}{skill / '.evals.staging-0a1b'}"), None, id="longer-path"
+        ),
+        pytest.param(lambda _skill, _root: OSError(28, "No space left on device"), None, id="no-file-name"),
+        pytest.param(
+            lambda skill, _root: PermissionError(
+                1, "Operation not permitted", str(skill / "evals" / "a"), None, str(skill / "evals" / "b")
+            ),
+            None,
+            id="second-name-kept",
+        ),
+        pytest.param(lambda _skill, _root: ValueError("bad\x1b[2J name"), None, id="terminal-control"),
+        pytest.param(lambda _skill, _root: ValueError("bad\r\nname"), None, id="line-breaks"),
     ],
 )
 def test_scaffold_commands_print_an_error_and_strip_terminal_controls(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, function: str, error: Exception
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    error: Callable[[Path, Path], Exception],
+    expected: Callable[[Path], str] | None,
 ) -> None:
-    def fail(*args: object, **kwargs: object) -> int:
-        raise error
+    (tmp_path / "a[b]+c$(d)").mkdir()  # regex characters in the skill's path
+    skill = _skill(tmp_path / "a[b]+c$(d)").resolve()
+    errors: list[Exception] = []
 
-    monkeypatch.setattr(commands, function, fail)
+    def fail(*args: object, allowed_root: Path, **kwargs: object) -> None:  # publishing evals/ fails
+        errors.append(error(skill, allowed_root))  # allowed_root is the private copy's folder
+        raise errors[-1]
+
+    monkeypatch.setattr(commands, "copytree_secure", fail)
 
     # color=True keeps escape sequences in the output, as a terminal would show them.
-    result = CliRunner().invoke(cli, [command, str(_skill(tmp_path))], color=True)
+    result = CliRunner().invoke(cli, [command, str(skill)], color=True)
 
     assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
     assert result.output.startswith("Error: ") and len(result.output.splitlines()) == 1, result.output
     assert result.stdout == ""  # the error goes to stderr
     assert "\x1b" not in result.output
-    if "\n" in str(error):
+    raised = errors[0]
+    if "\n" in str(raised):
         assert "bad\\r\\nname" in result.output
+    if expected or isinstance(raised, OSError):  # the whole message; names not mapped are kept as they were
+        assert result.output == f"Error: {expected(skill) if expected else raised}\n"
+    with pytest.raises(Exception) as caught:  # a Python caller gets the same exception class and errno
+        _RUN[command](skill, False)
+    assert (type(caught.value), getattr(caught.value, "errno", None)) == (
+        type(errors[-1]),
+        getattr(raised, "errno", None),
+    )
 
 
 @pytest.mark.parametrize(

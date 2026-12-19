@@ -2958,38 +2958,26 @@ def _is_operator_owned_runtime_name(name: str, *, env_mode: str = DEFAULT_ENV_MO
         or is_operator_owned_or_provider_secret(name)
     ):
         return True
-    if not is_sensitive_key(name):
+    if not (is_sensitive_key(name) or is_sensitive_key(normalized)):
         return False
     return name.strip() not in McpSecurityPolicy.from_environ().allowed_secrets
 
 
-# The references a template names. A literal fallback may be empty.
-# Match expandvars' ASCII word boundary for a legacy unbraced reference.
-_RUNTIME_REFERENCE = re.compile(
-    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^${}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)\b|%([A-Za-z_][A-Za-z0-9_]*)%",
-    re.ASCII,
-)
+# Bare names end at the first non-ASCII word character, as in expandvars.
+_RUNTIME_REFERENCE = re.compile(r"\$\{([A-Za-z_]\w*)(?::-([^${}]*))?\}|\$([A-Za-z_]\w*)", re.ASCII)
 
 
-def _expand_runtime_template(template: str) -> str:
-    """Replace each ``${NAME:-default}`` once and expand the text around it as ``os.path.expandvars`` does.
-
-    What a default form gives is not expanded again. The rest keeps the platform's rules, which on Windows
-    cover a name with punctuation such as ``%ProgramFiles(x86)%``, a quoted span and a doubled percent sign.
-    """
+def _expand_runtime_template(template: str, tokens: list[re.Match[str]]) -> str:
+    """Expand only the text between defaults with platform rules. Never expand a substitution twice."""
     parts, end = [], 0
-    for match in _RUNTIME_REFERENCE.finditer(template):
+    for match in tokens:
         if match[2] is not None:
             parts += [os.path.expandvars(template[end : match.start()]), os.environ.get(match[1]) or match[2]]
             end = match.end()
     return "".join(parts) + os.path.expandvars(template[end:])
 
 
-def _resolve_runtime_env(
-    templates: dict[str, str] | None,
-    *,
-    env_mode: str,
-) -> tuple[dict[str, str], list[str]]:
+def _resolve_runtime_env(templates: dict[str, str] | None, *, env_mode: str) -> tuple[dict[str, str], list[str]]:
     resolved: dict[str, str] = {}
     errors: list[str] = []
     for name, raw in (templates or {}).items():
@@ -2998,10 +2986,10 @@ def _resolve_runtime_env(
             errors.append(f"harbor.runtime_env.{name} controls the host process and is not allowed")
             continue
         tokens = list(_RUNTIME_REFERENCE.finditer(template))
-        references = {m[1] or m[3] or m[4] for m in tokens}
-        # Every name between two percent signs, also one that shares a sign with its neighbour: Windows
-        # reads ``%%X%NAME%`` as a literal percent, ``X`` and then ``%NAME%``.
-        references.update(re.findall(r"(?<=%)([A-Za-z_][A-Za-z0-9_]*)(?=%)", template))
+        references = {m[1] or m[3] for m in tokens}
+        # Adjacent names can share a percent sign, as in %%X%NAME%.
+        candidates = set(re.findall(r"(?<=%)[^%]+(?=%)", template))
+        references.update(ref for ref in candidates if ref.isascii() and ref.isidentifier())
         # A credential comes from the environment only. A default, even an empty one, would let
         # literal text stand in for it, or pass an empty credential where the variable is unset.
         if is_sensitive_key(name) and (not references or any(m[2] is not None for m in tokens)):
@@ -3016,7 +3004,18 @@ def _resolve_runtime_env(
                 f"harbor.runtime_env.{name} references operator-owned credential(s): " + ", ".join(owned_references)
             )
             continue
-        value = _expand_runtime_template(template)
+        # expandvars accepts punctuation inside braces and Windows uppercases names on lookup.
+        # Check inner references too, and both bare-name rules (only Windows includes hyphens).
+        # Never echo arbitrary text between delimiters in a diagnostic.
+        for pattern in (r"\$\{([^}]+)\}", r"\$\{([^${}]+)\}", r"\$(\w+)", r"\$([-\w]+)"):
+            candidates.update(re.findall(pattern, template, re.ASCII))
+        if any(
+            ref in os.environ and _is_operator_owned_runtime_name(ref, env_mode=env_mode)
+            for ref in candidates - references
+        ):
+            errors.append(f"harbor.runtime_env.{name} references an operator-owned credential")
+            continue
+        value = _expand_runtime_template(template, tokens)
         if "$" in value:
             errors.append(f"harbor.runtime_env.{name} references an unset environment variable")
         else:
@@ -6124,6 +6123,10 @@ def _run_harbor_eval_impl(
         reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=detail))
         return {"error": [detail]}
 
+    configured_runtime_env, runtime_errors = _resolve_runtime_env(harbor_config.get("runtime_env"), env_mode=env_mode)
+    if runtime_errors:
+        reporter.emit(ProgressEvent(stage="configuration", state="failed", detail="; ".join(runtime_errors)))
+        return {"error": runtime_errors}
     reporter.emit(ProgressEvent(stage="configuration", state="ready", detail="evaluation config validated"))
     reporter.emit(ProgressEvent(stage="model-resolution", state="running"))
 
@@ -6154,10 +6157,6 @@ def _run_harbor_eval_impl(
         }
 
     provider_env = _provider_environment(provider)
-    configured_runtime_env, runtime_errors = _resolve_runtime_env(
-        harbor_config.get("runtime_env"),
-        env_mode=env_mode,
-    )
     runtime_values = {value for value in configured_runtime_env.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
     reporter.set_secret_values(secret_values_from_environment(provider_env) | runtime_values)
     reporter.emit(ProgressEvent(stage="model-resolution", state="complete", detail="agent models resolved"))
@@ -6232,9 +6231,6 @@ def _run_harbor_eval_impl(
     dataset_provenance = _dataset_generation_provenance(evaluator_skill_path) if task_source == "evals_json" else None
 
     reporter.emit(ProgressEvent(stage="credential-validation", state="running"))
-    if runtime_errors:
-        reporter.emit(ProgressEvent(stage="credential-validation", state="failed", detail="; ".join(runtime_errors)))
-        return {"error": runtime_errors}
     try:
         runtime_plans = _resolve_agent_runtime_plan(
             provider=provider,

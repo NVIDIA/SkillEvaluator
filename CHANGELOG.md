@@ -13,6 +13,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 reserves `OPENSSL_*` settings for the operator. Harbor evaluations
+  check [runtime environment settings](docs/configuration.mdx#blocked-runtime_env-names)
+  before backend preflight, including references with Windows variable names.
 - Dimension reasoning no longer rounds a score or lift onto the threshold it
   missed. A 0.3958 Effectiveness score read "Scored 0.40 — FAIL, below the
   0.40 threshold", and a 0.0458 lift read "roughly flat (lift +0.05)" next to

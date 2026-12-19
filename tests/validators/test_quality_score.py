@@ -1265,7 +1265,7 @@ class TestQualityScoreDeterministicContracts:
 
         assert {
             "SKILL.md references README.md (pulls human-facing docs into agent context)",
-            "Deeply nested references in mechanisms.md",
+            "Deeply nested references: mechanisms.md",
         }.issubset(messages)
 
     def test_raw_html_encoded_trailing_space_remains_path_content(self, tmp_path: Path):
@@ -1335,7 +1335,7 @@ class TestQualityScoreDeterministicContracts:
 
         assert not result.passed
         assert result.metadata["quality_scores"]["overall_score"] == 98.5
-        assert "Deeply nested references in mechanisms.md" in [finding.message for finding in result.findings]
+        assert "Deeply nested references: mechanisms.md" in [finding.message for finding in result.findings]
 
     def test_percent_encoded_scheme_does_not_normalize_into_readme_reference(self, tmp_path: Path):
         skill_dir = _write_issue_skill(
@@ -1382,7 +1382,7 @@ class TestQualityScoreDeterministicContracts:
 
         messages = _finding_messages(skill_dir)
 
-        assert "Deeply nested references in mechanisms.md" in messages
+        assert "Deeply nested references: mechanisms.md" in messages
 
     @pytest.mark.parametrize(
         "target",
@@ -1399,7 +1399,7 @@ class TestQualityScoreDeterministicContracts:
 
         messages = _finding_messages(skill_dir)
 
-        assert "Deeply nested references in mechanisms.md" in messages
+        assert "Deeply nested references: mechanisms.md" in messages
 
     @pytest.mark.parametrize(
         "target",
@@ -1439,7 +1439,7 @@ class TestQualityScoreDeterministicContracts:
 
         messages = _finding_messages(skill_dir)
 
-        assert "Deeply nested references in mechanisms.md" in messages
+        assert "Deeply nested references: mechanisms.md" in messages
 
     def test_external_url_with_balanced_parentheses_is_not_nested(self, tmp_path: Path):
         skill_dir = _write_issue_skill(tmp_path)
@@ -1479,7 +1479,7 @@ class TestQualityScoreDeterministicContracts:
 
         messages = _finding_messages(skill_dir)
 
-        assert "Deeply nested references in mechanisms.md" in messages
+        assert "Deeply nested references: mechanisms.md" in messages
 
     def test_instruction_action_verbs_do_not_match_inside_words(self, tmp_path: Path):
         messages = _finding_messages(
@@ -1783,6 +1783,338 @@ class TestEfficiencyTokenBudgetConfig:
         assert "recommended_max_tokens" not in QualityScoreResult(skill_name="test").to_dict()["metrics"]
 
 
+def _write_repetitive_skill(tmp_path: Path, unique_steps: int, repeats: int) -> Path:
+    """Write a skill with 6 + unique_steps + repeats non-empty lines, 5 + unique_steps of them unique.
+
+    The frontmatter fences repeat, so the fixed part has 6 non-empty lines and 5 unique ones.
+    """
+    skill_dir = tmp_path / "repeat-skill"
+    skill_dir.mkdir(parents=True)
+    steps = [f"- Run step {index}" for index in range(unique_steps)] + ["- Run step 0"] * repeats
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: repeat-skill\ndescription: Use for checking repeated lines\n---\n\n"
+        "# Repeat Skill\n\n## Instructions\n\n" + "\n".join(steps) + "\n",
+        encoding="utf-8",
+    )
+    return skill_dir
+
+
+def _repetition_issues(result, text: str = "unique lines, minimum") -> list[dict]:
+    issues = result.metadata["quality_scores"]["dimensions"]["efficiency"]["issues"]
+    return [issue for issue in issues if text in issue["message"]]
+
+
+def _repetition_finding_ids(result, text: str = "unique lines, minimum") -> list[str]:
+    return [finding.finding_id for finding in result.findings if text in finding.message]
+
+
+class TestEfficiencyLineRepetitionConfig:
+    def test_packaged_rule_fires_only_below_70_percent_unique_lines(self, tmp_path: Path):
+        # 7 unique of 10 non-empty lines is exactly 70%; 7 of 11 is below it.
+        at_minimum = _validate_with(_write_repetitive_skill(tmp_path / "at", 2, 2), tmp_path)
+        below = _validate_with(_write_repetitive_skill(tmp_path / "below", 2, 3), tmp_path)
+
+        assert _repetition_issues(at_minimum) == []
+        (issue,) = _repetition_issues(below)
+        assert issue["message"] == "High line repetition detected: 63% unique lines, minimum 70%"
+        assert issue["suggestion"] == "Remove duplicate instructions or use references"
+        assert issue["deduction"] == 10
+        assert issue["severity"] == "info"
+
+    def test_packaged_finding_id_is_pinned(self, tmp_path: Path):
+        # The hard-coded rule gave SEF-854e0cd5d34458e8f046 for this skill. The message now
+        # carries the measured share, so the id changed once when the rule moved into the config.
+        result = _validate_with(_write_repetitive_skill(tmp_path, 2, 3), tmp_path)
+
+        assert _repetition_finding_ids(result) == ["SEF-7d45914201a87a32cb53"]
+
+    def test_measured_share_rounds_down_so_it_never_prints_the_minimum(self, tmp_path: Path):
+        # 39 of 56 lines is 69.64% unique: below 70%, printed as 69%.
+        result = _validate_with(_write_repetitive_skill(tmp_path, 34, 16), tmp_path)
+
+        (issue,) = _repetition_issues(result)
+        assert issue["message"] == "High line repetition detected: 69% unique lines, minimum 70%"
+
+    def test_custom_ratio_moves_the_threshold_in_both_directions(self, tmp_path: Path):
+        config = "efficiency:\n  line_repetition:\n    min_unique_ratio: {}\n"
+        repetitive = _write_repetitive_skill(tmp_path / "a", 2, 3)
+        varied = _write_repetitive_skill(tmp_path / "b", 2, 2)
+
+        lowered = _validate_with(repetitive, tmp_path, config.format(0.5))
+        raised = _validate_with(varied, tmp_path, config.format(0.725))
+
+        assert _repetition_issues(lowered) == []
+        (issue,) = _repetition_issues(raised)
+        assert issue["message"] == "High line repetition detected: 70% unique lines, minimum 72.5%"
+
+    def test_ratio_of_one_flags_any_repeated_line(self, tmp_path: Path):
+        config = "efficiency:\n  line_repetition:\n    min_unique_ratio: 1\n"
+
+        result = _validate_with(_write_repetitive_skill(tmp_path, 2, 0), tmp_path, config)
+
+        (issue,) = _repetition_issues(result)
+        assert issue["message"] == "High line repetition detected: 87% unique lines, minimum 100%"
+
+    def test_custom_points_message_and_suggestion_are_used(self, tmp_path: Path):
+        config = (
+            "efficiency:\n  line_repetition:\n    points: 4\n"
+            "    message: Too many repeated lines\n    suggestion: Say it once\n"
+        )
+        skill_dir = _write_repetitive_skill(tmp_path, 2, 3)
+
+        result = _validate_with(skill_dir, tmp_path, config)
+
+        (issue,) = _repetition_issues(result)
+        assert issue["message"] == "Too many repeated lines: 63% unique lines, minimum 70%"
+        assert issue["suggestion"] == "Say it once"
+        assert issue["deduction"] == 4
+
+    def test_zero_points_turns_the_rule_off_without_changing_other_rules(self, tmp_path: Path):
+        skill_dir = _write_repetitive_skill(tmp_path, 2, 3)
+        default = _validate_with(skill_dir, tmp_path)
+
+        disabled = _validate_with(skill_dir, tmp_path, "efficiency:\n  line_repetition:\n    points: 0\n")
+
+        def other_messages(result) -> list[str]:
+            issues = result.metadata["quality_scores"]["dimensions"]["efficiency"]["issues"]
+            return [issue["message"] for issue in issues if "unique lines" not in issue["message"]]
+
+        assert _repetition_issues(disabled) == []
+        assert other_messages(disabled) == other_messages(default)
+        scores = [r.metadata["quality_scores"]["dimensions"]["efficiency"]["score"] for r in (default, disabled)]
+        assert scores[1] == scores[0] + 10
+
+
+def _write_prose_skill(
+    tmp_path: Path, heading: str = "## Instructions", body: str = "Run the parser on the log file."
+) -> Path:
+    skill_dir = tmp_path / "prose-skill"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: prose-skill\ndescription: Use for parsing application logs\n---\n\n"
+        f"# Prose Skill\n\n{heading}\n\n{body}\n",
+        encoding="utf-8",
+    )
+    return skill_dir
+
+
+def _list_format_issues(result, text: str = "not in list format") -> list[dict]:
+    issues = result.metadata["quality_scores"]["dimensions"]["efficiency"]["issues"]
+    return [issue for issue in issues if text in issue["message"]]
+
+
+def _list_format_finding_ids(result, text: str = "not in list format") -> list[str]:
+    return [finding.finding_id for finding in result.findings if text in finding.message]
+
+
+class TestEfficiencyListFormatConfig:
+    @pytest.mark.parametrize("heading", ["## Instructions", "## Usage", "## Инструкции", "## 使用说明"])
+    def test_packaged_rule_fires_for_prose_and_not_for_a_list(self, tmp_path: Path, heading: str):
+        prose = _validate_with(_write_prose_skill(tmp_path / "prose", heading), tmp_path)
+        listed = _validate_with(_write_prose_skill(tmp_path / "list", heading, "- Run the parser"), tmp_path)
+
+        (issue,) = _list_format_issues(prose)
+        assert issue["message"] == "Instructions not in list format"
+        assert issue["suggestion"] == "Use bullet points or numbered steps for clarity"
+        assert issue["deduction"] == 5
+        assert issue["severity"] == "info"
+        assert _list_format_issues(listed) == []
+
+    @pytest.mark.parametrize("heading", ["## Instructions", "## 使用说明"])
+    def test_packaged_finding_id_matches_the_former_hard_coded_rule(self, tmp_path: Path, heading: str):
+        # Recorded from the hard-coded rule before it moved into the config.
+        result = _validate_with(_write_prose_skill(tmp_path, heading), tmp_path)
+
+        assert _list_format_finding_ids(result) == ["SEF-e31ec0572821fe905e9d"]
+
+    def test_custom_headings_move_the_rule_in_both_directions(self, tmp_path: Path):
+        config = 'efficiency:\n  list_format:\n    headings: ["## Steps"]\n'
+
+        added = _validate_with(_write_prose_skill(tmp_path / "steps", "## Steps"), tmp_path, config)
+        dropped = _validate_with(_write_prose_skill(tmp_path / "instructions"), tmp_path, config)
+
+        assert len(_list_format_issues(added)) == 1
+        assert _list_format_issues(dropped) == []
+
+    def test_custom_action_verb_headings_do_not_change_the_list_format_rule(self, tmp_path: Path):
+        skill_dir = _write_prose_skill(tmp_path)
+        default = _validate_with(skill_dir, tmp_path)
+
+        custom = _validate_with(skill_dir, tmp_path, 'efficiency:\n  action_verbs:\n    headings: ["## Steps"]\n')
+
+        assert _list_format_issues(custom) == _list_format_issues(default)
+        assert _list_format_finding_ids(custom) == ["SEF-e31ec0572821fe905e9d"]
+
+    def test_custom_points_message_and_suggestion_are_used(self, tmp_path: Path):
+        config = (
+            "efficiency:\n  list_format:\n    points: 4\n"
+            "    message: Instructions are prose\n    suggestion: Number the steps\n"
+        )
+
+        result = _validate_with(_write_prose_skill(tmp_path), tmp_path, config)
+
+        (issue,) = _list_format_issues(result, "Instructions are prose")
+        assert issue["message"] == "Instructions are prose"
+        assert issue["suggestion"] == "Number the steps"
+        assert issue["deduction"] == 4
+
+    def test_zero_points_turns_the_rule_off_without_changing_other_rules(self, tmp_path: Path):
+        skill_dir = _write_prose_skill(tmp_path)
+        default = _validate_with(skill_dir, tmp_path)
+
+        disabled = _validate_with(skill_dir, tmp_path, "efficiency:\n  list_format:\n    points: 0\n")
+
+        def other_messages(result) -> list[str]:
+            return [finding.message for finding in result.findings if "not in list format" not in finding.message]
+
+        assert _list_format_issues(disabled) == []
+        assert other_messages(disabled) == other_messages(default)
+        scores = [r.metadata["quality_scores"]["dimensions"]["efficiency"]["score"] for r in (default, disabled)]
+        assert scores[1] == scores[0] + 5
+
+
+def _write_reference_skill(tmp_path: Path, references: dict[str, str]) -> Path:
+    skill_dir = tmp_path / "ref-skill"
+    (skill_dir / "references").mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: ref-skill\ndescription: Use for parsing application logs\n---\n\n"
+        "# Ref Skill\n\n## Instructions\n\n1. Run the skill\n",
+        encoding="utf-8",
+    )
+    for name, text in references.items():
+        (skill_dir / "references" / name).write_text(text, encoding="utf-8")
+    return skill_dir
+
+
+def _efficiency_issues(result, text: str) -> list[dict]:
+    issues = result.metadata["quality_scores"]["dimensions"]["efficiency"]["issues"]
+    return [issue for issue in issues if text in issue["message"]]
+
+
+def _finding_ids(result, text: str) -> list[str]:
+    return [finding.finding_id for finding in result.findings if text in finding.message]
+
+
+_NESTED_NOTES = {"notes.md": "See [details](details.md).\n"}
+
+
+class TestEfficiencyNestedReferencesConfig:
+    def test_packaged_rule_fires_for_a_link_to_another_reference(self, tmp_path: Path):
+        nested = _validate_with(_write_reference_skill(tmp_path / "a", _NESTED_NOTES), tmp_path)
+        back_to_skill = {"notes.md": "See [skill](../SKILL.md).\n"}
+        flat = _validate_with(_write_reference_skill(tmp_path / "b", back_to_skill), tmp_path)
+
+        (issue,) = _efficiency_issues(nested, "nested references")
+        assert issue["message"] == "Deeply nested references: notes.md"
+        assert issue["suggestion"] == "Keep references one level deep from SKILL.md"
+        assert issue["deduction"] == 10
+        assert issue["severity"] == "warning"
+        assert _efficiency_issues(flat, "nested references") == []
+
+    def test_packaged_finding_id_is_pinned(self, tmp_path: Path):
+        # The hard-coded rule gave SEF-9ef14b9cdd07196c4db5 for "Deeply nested references in notes.md".
+        # The message now reads "Deeply nested references: notes.md", so the id changed once.
+        result = _validate_with(_write_reference_skill(tmp_path, _NESTED_NOTES), tmp_path)
+
+        assert _finding_ids(result, "nested references") == ["SEF-c853ed2ac2ec0360c18a"]
+
+    def test_only_the_first_nested_reference_is_reported(self, tmp_path: Path):
+        links = {"a.md": "See [b](b.md).\n", "b.md": "See [a](a.md).\n"}
+
+        result = _validate_with(_write_reference_skill(tmp_path, links), tmp_path)
+
+        assert len(_efficiency_issues(result, "nested references")) == 1
+
+    def test_custom_points_message_and_suggestion_are_used(self, tmp_path: Path):
+        config = (
+            "efficiency:\n  nested_references:\n    points: 4\n"
+            "    message: Reference links onward\n    suggestion: Link from SKILL.md instead\n"
+        )
+        skill_dir = _write_reference_skill(tmp_path, _NESTED_NOTES)
+
+        result = _validate_with(skill_dir, tmp_path, config)
+
+        (issue,) = _efficiency_issues(result, "Reference links onward")
+        assert issue["message"] == "Reference links onward: notes.md"
+        assert issue["suggestion"] == "Link from SKILL.md instead"
+        assert issue["deduction"] == 4
+
+    def test_zero_points_turns_the_rule_off_without_changing_other_rules(self, tmp_path: Path):
+        skill_dir = _write_reference_skill(tmp_path, _NESTED_NOTES)
+        default = _validate_with(skill_dir, tmp_path)
+
+        disabled = _validate_with(skill_dir, tmp_path, "efficiency:\n  nested_references:\n    points: 0\n")
+
+        def other_messages(result) -> list[str]:
+            return [finding.message for finding in result.findings if "nested references" not in finding.message]
+
+        assert _efficiency_issues(disabled, "nested references") == []
+        assert other_messages(disabled) == other_messages(default)
+        scores = [r.metadata["quality_scores"]["dimensions"]["efficiency"]["score"] for r in (default, disabled)]
+        assert scores[1] == scores[0] + 10
+
+
+class TestEfficiencyNonDocReferenceConfig:
+    @pytest.mark.parametrize("suffix", [".py", ".sh", ".json", ".csv", ".yaml", ".yml", ".toml"])
+    def test_packaged_rule_fires_for_each_packaged_suffix(self, tmp_path: Path, suffix: str):
+        result = _validate_with(_write_reference_skill(tmp_path, {f"helper{suffix}": "x\n"}), tmp_path)
+
+        (issue,) = _efficiency_issues(result, "Non-doc file")
+        assert issue["message"] == f"Non-doc file in references/: helper{suffix}"
+        assert issue["suggestion"] == "Code belongs in scripts/, data in assets/. references/ is for .md docs."
+        assert issue["deduction"] == 5
+        assert issue["severity"] == "info"
+
+    @pytest.mark.parametrize("name", ["guide.md", "notes.txt", "helper.PY", "Makefile"])
+    def test_packaged_rule_ignores_other_files_and_other_case(self, tmp_path: Path, name: str):
+        result = _validate_with(_write_reference_skill(tmp_path, {name: "x\n"}), tmp_path)
+
+        assert _efficiency_issues(result, "Non-doc file") == []
+
+    def test_packaged_finding_id_matches_the_former_hard_coded_rule(self, tmp_path: Path):
+        # Recorded from the hard-coded rule before it moved into the config.
+        result = _validate_with(_write_reference_skill(tmp_path, {"helper.py": "print('hi')\n"}), tmp_path)
+
+        assert _finding_ids(result, "Non-doc file") == ["SEF-06bfb4676b9ccbf6e015"]
+
+    def test_custom_suffixes_move_the_rule_in_both_directions(self, tmp_path: Path):
+        config = 'efficiency:\n  non_doc_reference:\n    suffixes: [".ipynb"]\n'
+
+        added = _validate_with(_write_reference_skill(tmp_path / "a", {"demo.ipynb": "{}\n"}), tmp_path, config)
+        dropped = _validate_with(_write_reference_skill(tmp_path / "b", {"helper.py": "x\n"}), tmp_path, config)
+
+        (issue,) = _efficiency_issues(added, "Non-doc file")
+        assert issue["message"] == "Non-doc file in references/: demo.ipynb"
+        assert _efficiency_issues(dropped, "Non-doc file") == []
+
+    def test_custom_points_message_and_suggestion_are_used(self, tmp_path: Path):
+        config = (
+            "efficiency:\n  non_doc_reference:\n    points: 4\n"
+            "    message: Code in references\n    suggestion: Move it to scripts/\n"
+        )
+
+        result = _validate_with(_write_reference_skill(tmp_path, {"helper.py": "x\n"}), tmp_path, config)
+
+        (issue,) = _efficiency_issues(result, "Code in references")
+        assert issue["message"] == "Code in references: helper.py"
+        assert issue["suggestion"] == "Move it to scripts/"
+        assert issue["deduction"] == 4
+
+    def test_zero_points_turns_the_rule_off_without_changing_other_rules(self, tmp_path: Path):
+        skill_dir = _write_reference_skill(tmp_path, {"helper.py": "x\n"})
+        default = _validate_with(skill_dir, tmp_path)
+
+        disabled = _validate_with(skill_dir, tmp_path, "efficiency:\n  non_doc_reference:\n    points: 0\n")
+
+        def other_messages(result) -> list[str]:
+            return [finding.message for finding in result.findings if "Non-doc file" not in finding.message]
+
+        assert _efficiency_issues(disabled, "Non-doc file") == []
+        assert other_messages(disabled) == other_messages(default)
+        scores = [r.metadata["quality_scores"]["dimensions"]["efficiency"]["score"] for r in (default, disabled)]
+        assert scores[1] == scores[0] + 5
+
+
 def _write_described_skill(tmp_path: Path, description: str) -> Path:
     skill_dir = tmp_path / "described-skill"
     skill_dir.mkdir(parents=True)
@@ -1888,6 +2220,90 @@ class TestDiscoverabilityNameTooShortConfig:
             return [issue["message"] for issue in issues if "very short" not in issue["message"]]
 
         assert _name_short_issues(disabled) == []
+        assert other_messages(disabled) == other_messages(default)
+        scores = [r.metadata["quality_scores"]["dimensions"]["discoverability"]["score"] for r in (default, disabled)]
+        assert scores[1] == scores[0] + 10
+
+
+def _name_convention_issues(result, text: str = "not following convention") -> list[dict]:
+    issues = result.metadata["quality_scores"]["dimensions"]["discoverability"]["issues"]
+    return [issue for issue in issues if text in issue["message"]]
+
+
+def _name_convention_finding_ids(result, text: str = "not following convention") -> list[str]:
+    return [finding.finding_id for finding in result.findings if text in finding.message]
+
+
+class TestDiscoverabilityNameConventionConfig:
+    def test_conforming_folder_name_emits_nothing(self, tmp_path: Path):
+        result = _validate_with(_write_named_skill(tmp_path, "my-skill"), tmp_path)
+
+        assert _name_convention_issues(result) == []
+        assert _name_convention_finding_ids(result) == []
+
+    @pytest.mark.parametrize(
+        ("folder", "fires"), [("my_skill", False), ("My_Skill", True), ("1abc", True), ("-x", True)]
+    )
+    def test_packaged_rule_matches_the_fixed_pattern(self, tmp_path: Path, folder: str, fires: bool):
+        result = _validate_with(_write_named_skill(tmp_path, folder), tmp_path)
+
+        if not fires:
+            assert _name_convention_issues(result) == []
+            return
+        (issue,) = _name_convention_issues(result)
+        assert issue["message"] == f"Skill name not following convention: '{folder}'"
+        assert issue["suggestion"] == "Use lowercase with hyphens: my-skill-name"
+        assert issue["deduction"] == 10
+        assert issue["severity"] == "warning"
+
+    @pytest.mark.parametrize(
+        ("folder", "finding_id"),
+        [
+            ("My_Skill", "SEF-60e166207eec7d1a646e"),
+            ("1abc", "SEF-dea1868dbc53a2125f42"),
+            ("-x", "SEF-6f7ceae2642fa2c3583b"),
+        ],
+    )
+    def test_packaged_finding_ids_match_the_former_hard_coded_rule(self, tmp_path: Path, folder: str, finding_id: str):
+        # Recorded from the hard-coded rule before it moved into the config.
+        result = _validate_with(_write_named_skill(tmp_path, folder), tmp_path)
+
+        assert _name_convention_finding_ids(result) == [finding_id]
+
+    def test_the_folder_name_is_checked_not_the_frontmatter_name(self, tmp_path: Path):
+        bad_folder = _validate_with(_write_named_skill(tmp_path / "a", "My_Skill", "my-skill"), tmp_path)
+        good_folder = _validate_with(_write_named_skill(tmp_path / "b", "my-skill", "My_Skill"), tmp_path)
+
+        assert len(_name_convention_issues(bad_folder)) == 1
+        assert _name_convention_issues(good_folder) == []
+
+    def test_custom_points_message_and_suggestion_are_used(self, tmp_path: Path):
+        config = (
+            "discoverability:\n  name_convention:\n    points: 4\n"
+            "    message: Name breaks the pattern\n    suggestion: Rename the folder\n"
+        )
+        skill_dir = _write_named_skill(tmp_path, "My_Skill")
+        default = _validate_with(skill_dir, tmp_path)
+
+        result = _validate_with(skill_dir, tmp_path, config)
+
+        (issue,) = _name_convention_issues(result, "Name breaks the pattern")
+        assert issue["message"] == "Name breaks the pattern: 'My_Skill'"
+        assert issue["suggestion"] == "Rename the folder"
+        assert issue["deduction"] == 4
+        assert _name_convention_finding_ids(result, "Name breaks the pattern") != _name_convention_finding_ids(default)
+
+    def test_zero_points_turns_the_rule_off_without_changing_other_rules(self, tmp_path: Path):
+        skill_dir = _write_named_skill(tmp_path, "My_Skill")
+        default = _validate_with(skill_dir, tmp_path)
+
+        disabled = _validate_with(skill_dir, tmp_path, "discoverability:\n  name_convention:\n    points: 0\n")
+
+        def other_messages(result) -> list[str]:
+            issues = result.metadata["quality_scores"]["dimensions"]["discoverability"]["issues"]
+            return [issue["message"] for issue in issues if "not following convention" not in issue["message"]]
+
+        assert _name_convention_issues(disabled) == []
         assert other_messages(disabled) == other_messages(default)
         scores = [r.metadata["quality_scores"]["dimensions"]["discoverability"]["score"] for r in (default, disabled)]
         assert scores[1] == scores[0] + 10

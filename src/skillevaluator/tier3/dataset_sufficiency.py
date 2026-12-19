@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import math
+
 MIN_DISTINCT_CASES = 10
 MIN_NEGATIVE_CASES = 1
 MAX_PASS_RATE_INTERVAL_HALF_WIDTH = 0.20
@@ -34,6 +36,24 @@ def _format_dataset_size_summary(
     return f"{summary} (policy {POLICY})"
 
 
+def _half_width_text(half_width: float) -> str:
+    # Only failing widths are printed: round up, and never print the limit itself.
+    limit_hundredths = round(MAX_PASS_RATE_INTERVAL_HALF_WIDTH * 100)
+    return f"{max(math.ceil(round(half_width * 100, 6)), limit_hundredths + 1) / 100:.2f}"
+
+
+def _interval_half_width(interval: object) -> float | None:
+    if not isinstance(interval, dict):
+        return None
+    lower, upper = interval.get("lower"), interval.get("upper")
+    if not all(isinstance(bound, int | float) and not isinstance(bound, bool) for bound in (lower, upper)):
+        return None
+    # Also rejects NaN and infinite bounds.
+    if not 0 <= lower <= upper <= 1:
+        return None
+    return (upper - lower) / 2
+
+
 def generation_coverage_summary(distinct_cases: int, negative_cases: int) -> str:
     sufficient = distinct_cases >= MIN_DISTINCT_CASES and negative_cases >= MIN_NEGATIVE_CASES
     status = "sufficient" if sufficient else "provisional"
@@ -48,7 +68,7 @@ def _first_noncoverage_reason(checks: list[dict]) -> str | None:
             half_width = check["observed"]["interval_half_width"]
             if half_width is None:
                 return "pass-rate interval unavailable"
-            return f"pass-rate interval ±{half_width:.2f} is wider than ±{MAX_PASS_RATE_INTERVAL_HALF_WIDTH:.2f}"
+            return f"pass-rate interval ±{_half_width_text(half_width)} is wider than ±{MAX_PASS_RATE_INTERVAL_HALF_WIDTH:.2f}"
         if check["name"] == "lift_comparison":
             if check["reason"] == "baseline not run, so lift has no paired cases":
                 return "baseline not run, so lift has no paired cases"
@@ -90,11 +110,7 @@ def assess_dataset_sufficiency(
             ),
         }
     ]
-    if isinstance(pass_rate_interval, dict):
-        lower, upper = pass_rate_interval.get("lower"), pass_rate_interval.get("upper")
-        half_width = (upper - lower) / 2 if isinstance(lower, int | float) and isinstance(upper, int | float) else None
-    else:
-        half_width = None
+    half_width = _interval_half_width(pass_rate_interval)
     reliability_met = half_width is not None and half_width <= MAX_PASS_RATE_INTERVAL_HALF_WIDTH
     checks.append(
         {
@@ -107,7 +123,7 @@ def assess_dataset_sufficiency(
                 if reliability_met
                 else "95% Wilson interval is unavailable"
                 if half_width is None
-                else f"95% Wilson interval half-width {half_width:.2f} exceeds {MAX_PASS_RATE_INTERVAL_HALF_WIDTH:.2f}"
+                else f"95% Wilson interval half-width {_half_width_text(half_width)} exceeds {MAX_PASS_RATE_INTERVAL_HALF_WIDTH:.2f}"
             ),
         }
     )

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import pytest
+
 from skillevaluator.tier3.dataset_sufficiency import assess_dataset_sufficiency, generation_coverage_summary
 
 
@@ -28,6 +30,36 @@ def test_small_dataset_is_provisional():
     assert result["coverage_summary"] == (
         "Dataset size: provisional — 3 cases (policy needs 10), 0 negative cases (needs 1); "
         "pass-rate interval ±0.40 is wider than ±0.20 (policy dataset-sufficiency-v1)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("upper", "met", "summary_reason", "check_reason"),
+    [
+        pytest.param(
+            0.800000002,
+            False,
+            "; pass-rate interval ±0.21 is wider than ±0.20",
+            "95% Wilson interval half-width 0.21 exceeds 0.20",
+            id="just_over_limit",
+        ),
+        pytest.param(0.8, True, "", "Enough cases for this policy", id="at_limit"),
+    ],
+)
+def test_interval_width_at_the_limit_reads_on_its_side(upper, met, summary_reason, check_reason):
+    result = assess_dataset_sufficiency(
+        distinct_cases=12,
+        negative_cases=2,
+        pass_rate_interval={"lower": 0.4, "upper": upper},
+        paired_cases=12,
+    )
+
+    assert result["checks"][1]["met"] is met
+    assert result["checks"][1]["reason"] == check_reason
+    status = "sufficient" if met else "provisional"
+    assert result["coverage_summary"] == (
+        f"Dataset size: {status} — 12 cases (policy needs 10), 2 negative cases (needs 1)"
+        f"{summary_reason} (policy dataset-sufficiency-v1)"
     )
 
 

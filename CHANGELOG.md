@@ -170,6 +170,12 @@ All notable changes to SkillEvaluator are documented in this file.
   does not parse, and a `tests/grader.py` that does not compile now stop the
   command. A dataset beside a native task is not checked.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
+- LLM insights no longer drop a conclusion or recommendation that quotes a
+  decimal score when case ids are integers. A score such as `0.2` used to count
+  as naming case `2`, so a claim citing only case `1` was discarded as
+  ungrounded. Part of a dotted case id such as `v1.2`, `eval.2` or `eval.x`,
+  and a score written as `.2`, no longer count as a separate case either. A
+  `Case No.2` label still names case `2`.
 
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and

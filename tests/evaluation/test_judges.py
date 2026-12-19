@@ -892,6 +892,33 @@ class TestInsightsJudgeNegativeControls:
         assert parsed[0]["claim_type"] == "general"
         assert parsed[0]["evidence_case_ids"] == ["positive-002", "positive-001"]
 
+    @pytest.mark.parametrize(
+        ("case_ids", "evidence", "message"),
+        [
+            ([1, 2], ["1"], "Case 1 accuracy fell to 0.2 versus a baseline of 0.8."),
+            ([1, 2], ["1"], "Case 1 scored .2."),
+            ([1, 2], ["2"], "Accuracy fell to 0.5 in case 2."),
+            (["v1.2", "2"], ["v1.2"], "Accuracy fell in case v1.2."),
+            (["eval", "eval.2", "2"], ["eval.2"], "Accuracy fell in case eval.2."),
+            (["eval", "eval.2", "2"], ["eval.2", "2"], "Accuracy fell in case eval.2 and case 2."),
+            (["eval", "eval.x", "x"], ["eval.x"], "Accuracy fell in case eval.x."),
+            (["eval", "eval.x", "x"], ["eval", "eval.x"], "Case eval.x fell and case eval held."),
+            ([1, 2], ["2"], "Case No.2 accuracy fell."),
+            # Without eval.x in the dataset, eval.x does not name eval, so a claim citing eval is dropped.
+            (["eval", "x"], ["eval"], "Accuracy fell in case eval.x."),
+        ],
+    )
+    def test_parse_does_not_read_a_decimal_as_a_case_id(self, case_ids: list, evidence: list, message: str) -> None:
+        claim = {"claim_type": "general", "title": "Accuracy", "message": message, "evidence_case_ids": evidence}
+        response = json.dumps({"conclusions": [claim], "recommendations": [claim]})
+        canonical = {"dataset": [{"id": case_id, "expected_skill": "calculator"} for case_id in case_ids]}
+
+        parsed = InsightsJudge().parse_response(response, canonical=canonical)
+
+        kept = [] if "eval.x" in message and "eval.x" not in case_ids else [sorted(evidence)]
+        assert [sorted(item["evidence_case_ids"]) for item in parsed["conclusions"]] == kept
+        assert [sorted(item["evidence_case_ids"]) for item in parsed["recommendations"]] == kept
+
 
 def test_regressed_dimension_reasoning_names_the_weakest_signal() -> None:
     from skillevaluator.evaluation.dimension_judge import _human_reasoning_bullets

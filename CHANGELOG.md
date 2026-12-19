@@ -193,6 +193,10 @@ All notable changes to SkillEvaluator are documented in this file.
   follow the stable channel. Other commits, including the commit a release
   tag points to, have no verification receipt.
 
+- Tier 3 now admits attempts whose projected cost exactly fits `--max-cost-usd`.
+  Adding repeated decimal costs could previously stop a run early, for example
+  after 99 one-cent attempts on a one-dollar budget.
+
 ## 1.5.0 - 2026-12-15
 
 ### Skill Validator Demo

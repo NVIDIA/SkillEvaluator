@@ -1,3 +1,4 @@
+import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -31,6 +32,57 @@ def observe_wait(monkeypatch, budget):
 
     monkeypatch.setattr(budget._condition, "wait", wait)
     return waiting, woke
+
+
+@pytest.mark.parametrize(
+    "cap,rate,completed,requested,fits",
+    [(0.30, 10, 1, 2, True), (1.00, 1, 99, 1, True), (math.nextafter(0.30, 0.0), 10, 1, 2, False)],
+)
+def test_projected_cost_at_decimal_budget_boundary(cap, rate, completed, requested, fits):
+    budget = BudgetController(max_cost_usd=cap, price_book=PriceBook({"model": Price(rate, 0)}))
+    usage = {"input_tokens": 10_000, "output_tokens": 0}
+    for i in range(completed):
+        assert budget.admit_many(unit(str(i), 1))
+        budget.record_usage(usage, model="model")
+
+    attempts = unit("last", requested)
+    assert budget.admit_many(attempts) is fits
+    if fits:
+        for attempt in attempts:
+            budget.record_usage(usage, model="model", attempt=attempt)
+        assert budget.metadata()["used"]["cost_usd"] == cap
+        assert not budget.admit_many(unit("extra", 1))
+    else:
+        assert budget.metadata()["exhausted_basis"] == "estimate"
+
+
+@pytest.mark.parametrize(
+    "price,usage,cap,fits",
+    [
+        (Price(0.10, 0), {"input_tokens": 1_234, "output_tokens": 0}, 0.0002468, True),
+        (
+            Price(0.20, 0.10, 0.05),
+            {"input_tokens": 1_000, "cached_input_tokens": 400, "output_tokens": 250},
+            0.00033,
+            True,
+        ),
+        # A tiny output charge must not round away when the projected cost is compared to the cap.
+        (Price(0.10, 1e-12), {"input_tokens": 1_000_000, "output_tokens": 1}, 0.20, False),
+    ],
+)
+def test_token_prices_stay_decimal_through_admission(price, usage, cap, fits):
+    budget = BudgetController(max_cost_usd=cap, price_book=PriceBook({"model": price}))
+    assert budget.admit_many(unit("first", 1))
+    budget.record_usage(usage, model="model")
+
+    assert budget.admit_many(unit("second", 1)) is fits
+    metadata = budget.metadata()
+    assert isinstance(metadata["used"]["cost_usd"], float)
+    assert isinstance(metadata["reservation"]["estimate_per_attempt"]["cost_usd"], float)
+    if fits:
+        budget.record_usage(usage, model="model")
+        assert budget.metadata()["used"]["cost_usd"] == cap
+        assert not budget.admit_many(unit("third", 1))
 
 
 @pytest.mark.parametrize("dimension", ["agent_tokens", "judge_calls", "cost_usd"])

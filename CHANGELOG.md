@@ -171,6 +171,11 @@ All notable changes to SkillEvaluator are documented in this file.
   command. A dataset beside a native task is not checked.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
 
+- Tier 3 accepts a custom Dockerfile that declares `ARG` instructions before
+  its first `FROM`, as Docker allows. `tier3 validate` reported that the
+  Dockerfile must start with a FROM instruction, generated tasks dropped it for
+  the default image, and native Harbor tasks failed to stage.
+
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and
   arm were built from the live folder in turn, so a dataset edited while the

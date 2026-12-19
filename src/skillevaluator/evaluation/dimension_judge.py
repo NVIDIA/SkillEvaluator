@@ -352,6 +352,28 @@ def compute_dimensions_deterministic(evaluators: dict) -> list[dict]:
     return dimensions
 
 
+# Past this many decimals the reasoning names the side of the threshold instead, e.g. "<0.40".
+_MAX_REASONING_DECIMALS = 6
+
+
+def _beside_thresholds(value: float, thresholds: tuple[float, ...], *, sign: bool = False) -> str:
+    """Format *value* to 2 decimals, or more when the printed number would sit on another side of a threshold.
+
+    Each candidate is checked as printed, against the unrounded value, so no intermediate rounding can move it.
+    """
+    flag = "+" if sign else ""
+
+    def side(number: float, threshold: float) -> int:
+        return (number > threshold) - (number < threshold)
+
+    for places in range(2, _MAX_REASONING_DECIMALS + 1):
+        shown = f"{value:{flag}.{places}f}"
+        if all(side(float(shown), threshold) == side(value, threshold) for threshold in thresholds):
+            return shown
+    nearest = min(thresholds, key=lambda threshold: abs(value - threshold))
+    return f"{'<' if value < nearest else '>'}{nearest:{flag}.2f}"
+
+
 def _human_reasoning_bullets(
     *,
     with_skill: float,
@@ -368,29 +390,34 @@ def _human_reasoning_bullets(
     Bullet 3 -- (optional) the strongest contributing signal among the
     weighted evaluators.
     """
+    score_thresholds = (DIMENSION_VERDICT_NEUTRAL_THRESHOLD, DIMENSION_VERDICT_PASS_THRESHOLD)
+    shown_score = _beside_thresholds(with_skill, score_thresholds)
     if with_skill >= DIMENSION_VERDICT_PASS_THRESHOLD:
         bullet_score = (
-            f"Scored {with_skill:.2f} — PASS, at or above the {DIMENSION_VERDICT_PASS_THRESHOLD:.2f} pass threshold."
+            f"Scored {shown_score} — PASS, at or above the {DIMENSION_VERDICT_PASS_THRESHOLD:.2f} pass threshold."
         )
     elif with_skill >= DIMENSION_VERDICT_NEUTRAL_THRESHOLD:
         bullet_score = (
-            f"Scored {with_skill:.2f} — NEUTRAL, in the "
+            f"Scored {shown_score} — NEUTRAL, in the "
             f"{DIMENSION_VERDICT_NEUTRAL_THRESHOLD:.2f}-"
             f"{DIMENSION_VERDICT_PASS_THRESHOLD:.2f} band; room to harden this dimension."
         )
     else:
         bullet_score = (
-            f"Scored {with_skill:.2f} — FAIL, "
+            f"Scored {shown_score} — FAIL, "
             f"below the {DIMENSION_VERDICT_NEUTRAL_THRESHOLD:.2f} threshold; this dimension is failing."
         )
 
     if lift is not None and baseline is not None:
+        shown_lift = _beside_thresholds(
+            lift, (LIFT_EXPLANATION_FAIL_THRESHOLD, LIFT_EXPLANATION_PASS_THRESHOLD), sign=True
+        )
         if lift >= LIFT_EXPLANATION_PASS_THRESHOLD:
-            bullet_lift = f"+{lift:.2f} lift over baseline {baseline:.2f}."
+            bullet_lift = f"{shown_lift} lift over baseline {baseline:.2f}."
         elif lift <= LIFT_EXPLANATION_FAIL_THRESHOLD:
-            bullet_lift = f"{lift:+.2f} regression versus baseline {baseline:.2f}."
+            bullet_lift = f"{shown_lift} regression versus baseline {baseline:.2f}."
         else:
-            bullet_lift = f"Roughly flat versus baseline {baseline:.2f} (lift {lift:+.2f})."
+            bullet_lift = f"Roughly flat versus baseline {baseline:.2f} (lift {shown_lift})."
     else:
         bullet_lift = "No baseline run available; lift cannot be computed."
 

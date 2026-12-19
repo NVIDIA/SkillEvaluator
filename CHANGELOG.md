@@ -13,6 +13,13 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Dimension reasoning no longer rounds a score or lift onto the threshold it
+  missed. A 0.3958 Effectiveness score read "Scored 0.40 — FAIL, below the
+  0.40 threshold", and a 0.0458 lift read "roughly flat (lift +0.05)" next to
+  a +0.05 pass line. Such values now get the extra decimals they need
+  ("Scored 0.396", "lift +0.046"), up to six, and past that name their side
+  of the line ("Scored <0.40"). Values away from a threshold print as before.
+  Scores and verdicts are unchanged.
 - Script lint no longer counts each `elif` as one more level of nesting. A
   flat `if`/`elif` chain with seven branches used to report `deep_nesting`
   at depth 7; it is now depth 1. An `if` inside an `else:` block still counts

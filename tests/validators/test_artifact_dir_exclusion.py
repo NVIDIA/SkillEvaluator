@@ -671,7 +671,7 @@ class TestEvalInputApplicability:
     ) -> None:
         always = {"references/c.md", "evals/other/agents/c.md", "lib/evals/files/agents/c.md", "evals/files/lock.txt"}
         always |= {"tools/evals/files/agents/c.md"}  # lib/ and tools/ only look like skills
-        always |= {"evals/files/logo.png"}  # text with an image extension
+        always |= {"evals/files/logo.png", "evals/files/scripts/logo.png"}  # text with an image extension
         fixtures = {
             "evals/files/a.md",
             "evals/files/b.md",
@@ -706,7 +706,9 @@ class TestEvalInputApplicability:
             ("Read evals/files/c/guide.md.", {"evals/files/c/guide.md": "Run docs/run.sh."}, True),
             ("Read evals/files/c/versions/a.md.", {"evals/files/c/versions/a.md": "Run ../docs/run.sh."}, True),
             ("Read evals/files/c/guide.md.", {"evals/files/c/guide.md": "Read `docs/`."}, True),
-            ("Read evals/files/c/x/guide.md.", {"evals/files/c/x/guide.md": "Run `ls ../`."}, False),
+            ("Read evals/files/c/x/guide.md.", {"evals/files/c/x/guide.md": "Read `../docs/`."}, True),
+            ("Read evals/files/c/guide.md.", {"evals/files/c/guide.md": "Run `find docs -type f`."}, True),
+            ("Read evals/files/c/x/guide.md.", {"evals/files/c/x/guide.md": "Run `ls ../` or `ls ..`."}, False),
             ("Read evals/notes.md.", {"evals/notes.md": "Run files/c/docs/run.sh."}, True),
             ("Read guide.md.", {"evals/files/c/guide.md": "Run docs/run.sh."}, False),
             ("Read the docs.", {"evals/files/c/skills/x/SKILL.md": "Run ../../docs/run.sh."}, False),

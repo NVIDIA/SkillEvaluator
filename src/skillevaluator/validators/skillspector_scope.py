@@ -555,11 +555,14 @@ def scope_skillspector_issues(
     def _role(file_path: str) -> str:
         if file_path not in roles:
             role = skillspector_file_role(file_path, executable=file_path in executable_paths)
-            if role == "image_asset" and not _is_verified_image(scan_root / file_path):
+            fixture = _is_eval_input(file_path, scan_root)
+            # In a fixture an image extension counts whatever the folder, such as ``scripts/logo.png``.
+            image = role == "image_asset" or (fixture and Path(file_path).suffix.lower() in _IMAGE_EXTENSIONS)
+            if image and not _is_verified_image(scan_root / file_path):
                 # The extension that gives the image role is the one an
                 # analysis-evasion finding says is misleading.
                 role = UNVERIFIED_IMAGE_ROLE
-            elif _is_eval_input(file_path, scan_root):
+            elif fixture:
                 # A fixture mirrors a user's project, so its folder names and
                 # file type say nothing about this agent.
                 role = EVAL_INPUT_ROLE
@@ -1431,10 +1434,11 @@ def referenced_report_paths(
             relative_variants, relative_unbounded = _relative_variants(candidate, control_file.parent)
             variants = variants | relative_variants
             if candidate in eval_inputs and candidate not in unnamed_inputs:
-                # A file in the skill's own ``evals/`` may name a folder below it, such as ``docs/``.
+                # A file in the skill's own ``evals/`` may name a folder relative to itself, such as
+                # ``docs/``, ``../docs/`` or a quoted ``docs``. A bare ``../`` or ``..`` names no folder.
                 relative_path = Path(os.path.relpath(target_file, control_file.parent)).as_posix()
-                if not relative_path.startswith("../"):
-                    variants = variants | {variant.lower() for variant in _path_variants(relative_path)}
+                folders = _path_variants(relative_path) | _quoted_directory_variants(relative_path)
+                variants = variants | {variant.lower() for variant in folders if variant.strip("./`'\"")}
             if candidate in unnamed_inputs:
                 bare_names = {name.lower() for name in _bare_name_variants(candidate)}
                 variants = {variant for variant in variants - bare_names if _EVALS_FOLDER.search(variant)}

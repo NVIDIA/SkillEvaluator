@@ -258,6 +258,47 @@ def test_view_opens_an_existing_report_without_rebuilding(tmp_path: Path, monkey
     assert report.read_text(encoding="utf-8") == "<html>original</html>"
 
 
+@pytest.mark.parametrize(
+    ("interval", "met", "half_width"),
+    [
+        pytest.param({"lower": 0, "upper": 1e308}, None, None, id="overflowing"),
+        pytest.param({"lower": 0, "upper": float("nan")}, None, None, id="nan"),
+        pytest.param({"lower": 0.45, "upper": 0.55}, True, pytest.approx(0.05), id="valid"),
+    ],
+)
+def test_view_rebuilds_report_whatever_saved_interval_it_finds(
+    tmp_path: Path,
+    llm_calls: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    interval: dict[str, float],
+    met: bool | None,
+    half_width: Any,
+) -> None:
+    skill, results_root, run = _completed_run(tmp_path, tier3_feedback=SAVED_FEEDBACK)
+    summary_path = run / "opencode" / "with-skill" / "summary.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    _write_json(summary_path, {**summary, "pass_at_k": {"rate_interval": interval}})
+    payloads: list[dict[str, Any]] = []
+    build_result = tier3_report.agent_eval_result_from_directory
+
+    def build(*args: Any, **kwargs: Any) -> Any:
+        result = build_result(*args, **kwargs)
+        payloads.append(result.metadata["agent_eval"])
+        return result
+
+    monkeypatch.setattr(tier3_report, "agent_eval_result_from_directory", build)
+
+    report = commands.view_results(skill, results_dir=results_root)
+
+    assert report == run / "report.html"
+    assert report.is_file()
+    [payload] = payloads
+    reliability = payload["agents"]["opencode"]["dataset_sufficiency"]["checks"][1]
+    assert reliability["name"] == "pass_rate_reliability"
+    assert reliability["met"] is met
+    assert reliability["observed"]["interval_half_width"] == half_width
+
+
 def test_render_with_saved_feedback_skips_the_judge(tmp_path: Path, llm_calls: list[str]) -> None:
     skill, _results_root, run = _completed_run(tmp_path)
     engine_result = json.loads((run / "result.json").read_text(encoding="utf-8"))

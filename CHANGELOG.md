@@ -11,6 +11,12 @@ All notable changes to SkillEvaluator are documented in this file.
   remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
   ceilings.
 
+- Native `antigravity` trace log conversion (`synthetic_trajectory_from_antigravity_jsonl`)
+  registered in `tier3 import-traces`, reconstructing ATIF trajectories from
+  Antigravity JSONL transcripts with canonical `read`/`bash` tool normalization,
+  parallel tool-call observation matching, JSON-stringified argument and path
+  normalization, and non-blaming handling of system and model `ERROR_MESSAGE` steps.
+
 ### Fixed
 
 - Script lint no longer counts each `elif` as one more level of nesting. A

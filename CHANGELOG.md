@@ -20,6 +20,10 @@ All notable changes to SkillEvaluator are documented in this file.
   ("Scored 0.396", "lift +0.046"), up to six, and past that name their side
   of the line ("Scored <0.40"). Values away from a threshold print as before.
   Scores and verdicts are unchanged.
+- Script lint no longer counts each `elif` as one more level of nesting. A
+  flat `if`/`elif` chain with seven branches used to report `deep_nesting`
+  at depth 7; it is now depth 1. An `if` inside an `else:` block still counts
+  as nested.
 - `compute_dimensions_deterministic` now averages each dimension's baseline
   over the baseline's own scored evaluators. It used to divide by the
   with-skill weights, so a baseline missing one source was understated and a

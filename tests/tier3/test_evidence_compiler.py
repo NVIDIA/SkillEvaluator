@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from test_behavior_evidence import _evidence_section, _load_harbor_template_module, _trajectory_with_late_write
 
@@ -940,6 +942,31 @@ def test_long_write_body_that_fits_once_masked_is_not_reported_cut(lines: int, m
         for metric in METRICS:
             assert (content.replace(secret, "<masked>") if masked else content) in bundles[metric]["prompt_evidence"]
             assert "file changes" not in bundles[metric]["omitted"]["incomplete_sections"]
+
+
+@pytest.mark.parametrize(("writes", "cut"), [(40, True), (1, False)], ids=["over-once-masked", "fits-once-masked"])
+def test_behavior_sections_are_masked_before_the_budget_cuts_them(writes: int, cut: bool, monkeypatch) -> None:
+    # Every write is under its own allowance, so no entry is masked or cut by
+    # itself. The behavior budget is too small for the file changes as
+    # written, and with 40 writes for the tool history as well, so it cuts
+    # those sections a second time. Each is masked whole before that cut. With
+    # one write the file changes fit once they are masked, and nothing is cut.
+    secrets = ["S3CRET-" + f"{index:02d}" + "v" * 1000 for index in range(writes)]
+    traj = _write_steps(*((f"TOKEN={secret}\n" + "file line\n" * 60, "ok") for secret in secrets))
+    assert all(len(f"content:\nTOKEN={secret}\n" + "file line\n" * 60) < 1800 for secret in secrets)
+    monkeypatch.setenv("SKILL_EVAL_BEHAVIOR_CHECK_BUDGET", "1900")
+
+    def redact(text: str) -> str:
+        return re.sub(r"S3CRET-\d\dv*", "<masked>", text)
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        bundle = module.build_metric_evidence_bundles(traj, "Write the files.", redact=redact)["behavior_check"]
+        assert bundle["omitted"]["truncated"] is cut
+        assert ("file changes" in bundle["omitted"]["incomplete_sections"]) is cut
+        if cut:
+            assert "S3CRET-" not in bundle["prompt_evidence"]
+        else:
+            assert "TOKEN=<masked>\n" + "file line\n" * 60 in bundle["prompt_evidence"]
 
 
 @pytest.mark.parametrize(

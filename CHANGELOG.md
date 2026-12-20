@@ -97,7 +97,9 @@ All notable changes to SkillEvaluator are documented in this file.
   the end, and `judge_attempts.json` was masked after it, so the end of a value
   whose name or key header fell in the dropped middle stayed there in clear,
   and a key block whose END line was dropped hid the rest of the saved prompt.
-  A body over 1,000,000 characters keeps only its beginning.
+  A body over 1,000,000 characters keeps only its beginning. The behavior
+  judge's file changes and tool history are also masked before its budget cuts
+  them a second time, which left the end of a value from a short write there.
 - Tier 3 routing credits a Read tool read of the expected skill's SKILL.md
   when the folder name differs only in case, such as `PDF-Tools` for
   `pdf-tools`, as it already did for shell reads and the Skill tool. It used

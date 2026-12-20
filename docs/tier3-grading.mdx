@@ -185,7 +185,9 @@ is a diagnostic and never withholds a score.
   `compact tool history`. Each is compared against its unclipped source, so
   `file changes` and `compact tool history` also appear when a single write
   body or tool result was longer than its own per-entry allowance, not only
-  when the overall budget was exceeded.
+  when the overall budget was exceeded. When the budget cuts `file changes`
+  or `compact tool history`, that section is masked for credentials before
+  the cut, and it is not listed when it fits once masked.
 - `required_complete` and `required_missing` — whether the *required*
   evidence survived. Only `final response` is required: file changes and the
   tool history grow with the run, so any finite budget shortens them on a long

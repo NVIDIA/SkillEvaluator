@@ -2244,6 +2244,37 @@ def test_credential_across_the_cut_of_a_long_write_body_is_not_saved(tmp_path: P
     assert all("I completed the task." in attempt["prompt"] for attempt in _attempts(verifier.VERIFIER_DIR))
 
 
+def test_credential_across_the_behavior_budget_cut_is_not_saved(tmp_path: Path) -> None:
+    # Each write is under its own allowance, so none is masked or cut by
+    # itself. Together they are over the behavior budget, which cuts the file
+    # changes and the tool history a second time, and that cut can start in
+    # the middle of a name or a value. Both sections must be masked before it.
+    verifier = _stage_verifier(tmp_path)
+    steps: list[dict[str, Any]] = []
+    for index in range(30):
+        rows = [f"DB_PASSWORD_{index:02d}_{row:02d}=pass-{index:02d}{row:02d}-" + "Qm8" * 10 for row in range(20)]
+        arguments = {"file_path": f"/workspace/output/env-{index}.txt", "content": "\n".join(rows)}
+        call = {"tool_call_id": f"write-{index}", "function_name": "Write", "arguments": arguments}
+        observation = {"results": [{"source_call_id": f"write-{index}", "content": "File written."}]}
+        steps.append({"source": "agent", "tool_calls": [call], "observation": observation})
+    steps.append({"source": "agent", "message": "I completed the task."})
+    verifier.ATIF_PATH.write_text(json.dumps({"steps": steps}), encoding="utf-8")
+    prompts: list[str] = []
+    route = _routed(prompts, accuracy=_ACCURACY_RESPONSE, goal=_GOAL_RESPONSE, behavior=_BEHAVIOR_RESPONSE)
+    verifier.call_public_llm = route
+    verifier._call_public_llm_with_provenance = lambda prompt, **kwargs: (*route(prompt, **kwargs), {})
+
+    verifier.main()
+
+    saved_text = (verifier.VERIFIER_DIR / "judge_attempts.json").read_text(encoding="utf-8")
+    behavior_prompt = next(prompt for prompt in prompts if "EXPECTED BEHAVIORS" in prompt)
+    assert "...[truncated]..." in behavior_prompt
+    assert "DB_PASSWORD_00_00=<redacted>" in behavior_prompt
+    for text in (saved_text, behavior_prompt):
+        assert "Qm8Qm8" not in text
+    assert all("I completed the task." in attempt["prompt"] for attempt in _attempts(verifier.VERIFIER_DIR))
+
+
 def test_judge_evidence_write_failure_never_changes_the_score(tmp_path: Path, monkeypatch) -> None:
     verifier = _stage_verifier(tmp_path)
     calls: list[str] = []

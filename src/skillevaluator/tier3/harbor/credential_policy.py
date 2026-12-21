@@ -32,6 +32,7 @@ _OPERATOR_SECRET_PREFIXES = (
     "ANTHROPIC_",
     "AWS_",
     "AZURE_OPENAI_",
+    "COMETAPI_",
     "CLAUDE_CODE_",
     "DAYTONA_",
     "E2B_",

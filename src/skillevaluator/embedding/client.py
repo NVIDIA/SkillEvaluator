@@ -190,6 +190,10 @@ class EmbeddingClient:
             from skillevaluator.utils.aimlapi_client import AIMLAPIOpenAI
 
             self._client = AIMLAPIOpenAI(**client_kwargs)
+        elif config.provider == "cometapi":
+            from skillevaluator.utils.cometapi_client import CometAPIOpenAI
+
+            self._client = CometAPIOpenAI(**client_kwargs)
         else:
             self._client = OpenAI(**client_kwargs)
         return self._client

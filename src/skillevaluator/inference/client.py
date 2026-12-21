@@ -861,6 +861,10 @@ class LLMClient:
             from skillevaluator.utils.aimlapi_client import AIMLAPIOpenAI
 
             client = AIMLAPIOpenAI(**client_kwargs)
+        elif config.provider == "cometapi":
+            from skillevaluator.utils.cometapi_client import CometAPIOpenAI
+
+            client = CometAPIOpenAI(**client_kwargs)
         else:
             client = OpenAI(**client_kwargs)
         if (

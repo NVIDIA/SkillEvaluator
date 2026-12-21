@@ -259,6 +259,7 @@ _SKILLSPECTOR_PROVIDER_MAP = {
     "openai": "openai",
     "openai-compatible": "openai",
     "aimlapi": "openai",
+    "cometapi": "openai",
 }
 _SKILLSPECTOR_OPENAI_REGISTRY = Path(__file__).resolve().parents[1] / "config" / "skillspector-openai-model-registry.yaml"
 _SKILLSPECTOR_PROCESS_ENV_NAMES = frozenset(
@@ -1082,7 +1083,7 @@ def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
         provider.model if "SKILL_EVAL_LLM_MODEL" in resolution_env else SKILLSPECTOR_DEFAULT_MODELS[provider.provider]
     )
 
-    if provider.provider in {"nv_build", "openai-compatible", "aimlapi"}:
+    if provider.provider in {"nv_build", "openai-compatible", "aimlapi", "cometapi"}:
         # Only SkillSpector's openai_compatible adapter sends custom headers; it needs an API key.
         prefix = "SKILLSPECTOR_COMPAT" if provider.extra_headers and provider.api_key else "OPENAI"
         if provider.extra_headers and not provider.api_key:

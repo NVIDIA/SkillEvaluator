@@ -39,6 +39,9 @@ _DNS_RESOLVER_SLOT = BoundedSemaphore(1)
 # AI/ML API lists one record per model and endpoint, so chat models are the
 # records whose ``type`` names the Chat Completions endpoint.
 _AIMLAPI_CHAT_ENDPOINT = "openai/chat-completions"
+# CometAPI lists ``supported_endpoint_types`` per model; keep records that
+# advertise an OpenAI chat endpoint (or omit the field).
+_COMETAPI_CHAT_ENDPOINTS = frozenset({"openai", "openai-chat", "chat"})
 _NON_CHAT_MARKERS = (
     "dall-e",
     "embedding",
@@ -394,6 +397,10 @@ def fetch_model_records(config: ProviderConfig, timeout_seconds: float = 15.0) -
                 continue
             if config.provider == "aimlapi" and item.get("type") != _AIMLAPI_CHAT_ENDPOINT:
                 continue
+            if config.provider == "cometapi":
+                endpoints = item.get("supported_endpoint_types")
+                if isinstance(endpoints, list) and endpoints and not _COMETAPI_CHAT_ENDPOINTS.intersection(endpoints):
+                    continue
             model_id = item.get("id")
             if not isinstance(model_id, str):
                 continue
@@ -531,7 +538,7 @@ def _request_settings(config: ProviderConfig) -> tuple[str, dict[str, str]]:
             "bedrock does not expose this HTTP catalog; use skillevaluator doctor --verify-models",
             kind=ModelCatalogFailureKind.UNSUPPORTED,
         )
-    if config.provider not in {"nv_build", "openai", "openai-compatible", "anthropic", "aimlapi"}:
+    if config.provider not in {"nv_build", "openai", "openai-compatible", "anthropic", "aimlapi", "cometapi"}:
         raise ModelCatalogError(
             f"{config.provider} does not expose a supported HTTP model catalog",
             kind=ModelCatalogFailureKind.UNSUPPORTED,

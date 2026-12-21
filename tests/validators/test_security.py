@@ -9755,6 +9755,41 @@ class TestSpdxAndIpFalsePositiveHardening:
     def test_spdx_suppression_retains_directives(self, snippet: str) -> None:
         assert not SecurityValidator._is_spdx_only_hidden_instruction(self._hidden_instruction(snippet))
 
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'docs = "192.0.2.10"\n',
+            'docs = "198.51.100.42"\n',
+            'docs = "203.0.113.7"\n',
+            'netmask = "255.255.255.0"\n',
+            'netmask = "255.255.0.0"\n',
+            'broadcast = "255.255.255.255"\n',
+        ],
+    )
+    def test_documentation_addresses_and_netmasks_are_not_pii(self, tmp_path: Path, line: str) -> None:
+        skill_dir = tmp_path / "reserved-address-skill"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(line, encoding="utf-8")
+
+        result = SecurityValidator().validate_pii_only(skill_dir)
+
+        assert not any(finding.check_name == "ip_addresses" for finding in result.findings)
+
+    def test_documentation_exclusions_do_not_hide_public_addresses(self, tmp_path: Path) -> None:
+        skill_dir = tmp_path / "mixed-address-skill"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            'docs = "192.0.2.10"\npublic_dns = "8.8.8.8"\nmask = "255.255.255.0"\n',
+            encoding="utf-8",
+        )
+
+        result = SecurityValidator().validate_pii_only(skill_dir)
+
+        assert any(
+            finding.check_name == "ip_addresses" and finding.metadata.get("matched_value") == "8.8.8.8"
+            for finding in result.findings
+        )
+
     def test_four_component_release_versions_are_not_pii(self, tmp_path: Path) -> None:
         skill_dir = tmp_path / "release-version-skill"
         skill_dir.mkdir()

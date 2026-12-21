@@ -16,6 +16,12 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 reserves `OPENSSL_*` settings for the operator. Harbor evaluations
   check [runtime environment settings](docs/configuration.mdx#blocked-runtime_env-names)
   before backend preflight, including references with Windows variable names.
+- Script lint no longer reports `magic_numbers` for a number assigned to an
+  UPPER_CASE name at module or class level, such as `TIMEOUT = 30`, including
+  one under an `if`, `try`, `with` or loop block at that level. The finding
+  suggests extracting magic numbers to named constants, but doing so kept the
+  finding. A raw number elsewhere, including an UPPER_CASE assignment inside a
+  function or an expression that uses the constant, is still reported.
 - Dimension reasoning no longer rounds a score or lift onto the threshold it
   missed. A 0.3958 Effectiveness score read "Scored 0.40 — FAIL, below the
   0.40 threshold", and a 0.0458 lift read "roughly flat (lift +0.05)" next to

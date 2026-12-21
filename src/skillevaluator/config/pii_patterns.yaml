@@ -115,7 +115,7 @@ ssn:
     suggestion: "Remove SSN immediately - use placeholder like XXX-XX-XXXX if needed"
 
 # IP addresses (excluding RFC1918 private ranges, localhost, link-local, 0.x,
-# RFC 5737 documentation ranges, and netmask/broadcast addresses)
+# RFC 5737 documentation ranges, and 255.255.x.x netmask/broadcast addresses)
 ip_addresses:
   - pattern: '\b(?!10\.|172\.1[6-9]\.|172\.2[0-9]\.|172\.3[01]\.|192\.168\.|127\.|169\.254\.|0\.|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.|255\.255\.)\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b'
     severity: medium

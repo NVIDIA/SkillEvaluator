@@ -709,6 +709,14 @@ class TestEvalInputApplicability:
             ("Read evals/files/c/x/guide.md.", {"evals/files/c/x/guide.md": "Read `../docs/`."}, True),
             ("Read evals/files/c/guide.md.", {"evals/files/c/guide.md": "Run `find docs -type f`."}, True),
             ("Read evals/files/c/x/guide.md.", {"evals/files/c/x/guide.md": "Run `ls ../` or `ls ..`."}, False),
+            ("Run evals/files/c/a.sh.", {"evals/files/c/a.sh": 'cd "$(dirname "$0")"\nfind docs -type f\n'}, True),
+            ("Run evals/files/c/a.sh.", {"evals/files/c/a.sh": 'cd "$(dirname "$0")"\nfind docs/ -type f\n'}, True),
+            ("Read the docs.", {"evals/files/c/a.sh": "find docs -type f\n"}, False),  # nothing runs a.sh
+            ("Run evals/files/d/a.sh.", {"evals/files/d/a.sh": "find docs -type f\n"}, False),  # other case
+            ("Run evals/files/c/x/a.sh.", {"evals/files/c/x/a.sh": "ls ..\n"}, False),
+            ("Read evals/files/c/a.md.", {"evals/files/c/a.md": "Read the docs first."}, False),  # prose
+            ("Run evals/a.sh.", {"evals/a.sh": "find files -type f\n"}, True),
+            ("Run evals/a.sh.", {"evals/a.sh": "find files/ -type f\n"}, True),
             ("Read evals/notes.md.", {"evals/notes.md": "Run files/c/docs/run.sh."}, True),
             ("Read guide.md.", {"evals/files/c/guide.md": "Run docs/run.sh."}, False),
             ("Read the docs.", {"evals/files/c/skills/x/SKILL.md": "Run ../../docs/run.sh."}, False),

@@ -1438,6 +1438,8 @@ def referenced_report_paths(
                 # ``docs/``, ``../docs/`` or a quoted ``docs``. A bare ``../`` or ``..`` names no folder.
                 relative_path = Path(os.path.relpath(target_file, control_file.parent)).as_posix()
                 folders = _path_variants(relative_path) | _quoted_directory_variants(relative_path)
+                if source_is_code:
+                    folders |= _top_level_directory_names(relative_path)
                 variants = variants | {variant.lower() for variant in folders if variant.strip("./`'\"")}
             if candidate in unnamed_inputs:
                 bare_names = {name.lower() for name in _bare_name_variants(candidate)}

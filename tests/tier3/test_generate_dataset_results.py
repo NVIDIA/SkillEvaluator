@@ -356,7 +356,7 @@ def test_plain_refine_keeps_generated_cases_when_collection_is_unavailable(tmp_p
 def test_main_invalid_skill_raises_domain_error_without_printing(tmp_path, capsys):
     from skillevaluator.evaluation import DatasetGenerationError
 
-    with pytest.raises(DatasetGenerationError, match=rf"{tmp_path} does not contain a SKILL\.md"):
+    with pytest.raises(DatasetGenerationError, match=rf"{re.escape(str(tmp_path))} does not contain a SKILL\.md"):
         generate_dataset.main([str(tmp_path)])
 
     assert capsys.readouterr() == ("", "")

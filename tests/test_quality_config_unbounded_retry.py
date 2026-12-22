@@ -3,6 +3,7 @@
 
 """Configuration of the opt-in unbounded-retry quality rule (issue #1037)."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -178,7 +179,7 @@ def test_overlay_accepts_fractional_points_and_custom_text(tmp_path: Path) -> No
 def test_invalid_rule_values_are_rejected(tmp_path: Path, body: str, match: str) -> None:
     config_path = _write_config(tmp_path, "error_handling:\n  unbounded_retry:\n" + body)
 
-    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+    with pytest.raises(QualityConfigError, match=rf"^{re.escape(str(tmp_path))}.*{match}"):
         load_quality_config(config_path)
 
 

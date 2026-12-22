@@ -16,7 +16,8 @@ import logging
 import os
 import re
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from functools import lru_cache
 from typing import Any
 
 if __package__:
@@ -361,11 +362,26 @@ def _append_section_with_budget(
     max_chars: int,
     *,
     section_limit: int | None = None,
+    redact: Callable[[str], str] | None = None,
+    masked: list[str] | None = None,
 ) -> int:
+    """Add *body* under *title*, cut to the budget, and return what is left of *max_chars*.
+
+    ``redact`` masks a body that is over its share before it is cut, and the
+    title is added to *masked*. A body whose title is already in *masked* is
+    masked even when it fits, so a rendering made to compare against masks
+    what the judge's rendering masked.
+    """
     budget = max_chars if section_limit is None else min(max_chars, section_limit)
-    if budget <= len(title) + 2 or not body.strip():
+    text = body.strip()
+    if budget <= len(title) + 2 or not text:
         return max_chars
-    section = f"{title}\n{_truncate_for_behavior(body.strip(), budget - len(title) - 2)}"
+    room = budget - len(title) - 2
+    if redact is not None and masked is not None and (len(text) > room or title in masked):
+        text = redact(text)
+        if title not in masked:
+            masked.append(title)
+    section = f"{title}\n{_truncate_for_behavior(text, room)}"
     if not section.strip():
         return max_chars
     parts.append(section)
@@ -470,7 +486,9 @@ def _tool_name_looks_like_write(fn_lower: str) -> bool:
     return any(candidate in _BEHAVIOR_WRITE_TOOLS for candidate in candidates)
 
 
-def _collect_file_change_evidence(traj: dict[str, Any], *, full: bool = False) -> list[str]:
+def _collect_file_change_evidence(
+    traj: dict[str, Any], *, full: bool = False, redact: Callable[[str], str] | None = None
+) -> list[str]:
     """Render one entry per write the agent made.
 
     Each write body and tool result is clipped to a per-entry allowance, and a
@@ -478,9 +496,24 @@ def _collect_file_change_evidence(traj: dict[str, Any], *, full: bool = False) -
     entries with those limits lifted, which is what the completeness
     accounting compares against so a body this function shortened is not
     reported as having reached the judge.
+
+    ``redact`` masks a body or result that is over its allowance before it is
+    cut, as ``_late_observation_excerpts`` masks a tool result, and one over
+    ``_BUNDLE_ITEM_MASK_CHARS`` keeps its beginning only, masked. The full
+    rendering masks the same texts without cutting them, so the two still
+    match when masking alone brought a text within its allowance.
     """
-    body_limit = 10**9 if full else 1800
-    observation_limit = 10**9 if full else 500
+
+    def excerpt(text: str, allowance: int) -> str:
+        limit = 10**9 if full else allowance
+        if redact is not None and len(text) > allowance:
+            if len(text) > _BUNDLE_ITEM_MASK_CHARS:
+                return text if full else f"{redact(text[:_BUNDLE_ITEM_MASK_CHARS])[:limit]} …[clipped]"
+            masked = redact(text)
+            # Masking also trims the text, so one with nothing to mask is cut as it was written.
+            text = text if masked == text.strip() else masked
+        return _truncate_for_behavior(text, limit)
+
     changes: list[str] = []
     for step in traj.get("steps", []):
         if step.get("source") != "agent":
@@ -512,9 +545,9 @@ def _collect_file_change_evidence(traj: dict[str, Any], *, full: bool = False) -
             if file_path:
                 entry_parts.append(f"Path: {file_path}")
             if body:
-                entry_parts.append(_truncate_for_behavior(body, body_limit))
+                entry_parts.append(excerpt(body, 1800))
             if obs:
-                entry_parts.append(f"Tool returned: {_truncate_for_behavior(obs, observation_limit)}")
+                entry_parts.append(f"Tool returned: {excerpt(obs, 500)}")
             changes.append("\n".join(entry_parts))
     return changes
 
@@ -524,13 +557,22 @@ def build_behavior_evidence(
     question: str,
     max_chars: int | None = None,
     final_response_limit: int | None = None,
+    *,
+    redact: Callable[[str], str] | None = None,
+    masked: list[str] | None = None,
 ) -> str:
     """Build compact, behavior-check-specific evidence from an ATIF trajectory.
 
     Behavior checks often ask whether the agent produced or changed artifacts.
     Put final output and write/edit evidence before exploratory reads so a
-    fixed-size judge prompt does not miss late file creation.
+    fixed-size judge prompt does not miss late file creation. ``redact`` masks
+    a long write body or tool result of a file change before it is cut. The
+    budget can cut the file changes and the tool history again, and each is
+    masked whole before that cut. *masked* gets the titles of the sections
+    masked that way, and a section already named in it is masked as well.
     """
+    if masked is None:
+        masked = []
     effective_final_limit = (
         _behavior_final_response_limit() if final_response_limit is None else max(1, int(final_response_limit))
     )
@@ -548,7 +590,7 @@ def build_behavior_evidence(
     parts: list[str] = []
     remaining = max_chars
 
-    file_changes = "\n\n".join(_collect_file_change_evidence(traj))
+    file_changes = "\n\n".join(_collect_file_change_evidence(traj, redact=redact))
     final = get_final_response(traj)
     history = build_conversation_summary(traj, question)
     user_request_limit = _behavior_user_request_limit()
@@ -583,6 +625,8 @@ def build_behavior_evidence(
             file_changes,
             remaining,
             section_limit=file_section_limit,
+            redact=redact,
+            masked=masked,
         )
 
     if final:
@@ -612,7 +656,9 @@ def build_behavior_evidence(
         section_limit=user_request_limit,
     )
 
-    remaining = _append_section_with_budget(parts, _SECTION_COMPACT_TOOL_HISTORY, history, remaining)
+    remaining = _append_section_with_budget(
+        parts, _SECTION_COMPACT_TOOL_HISTORY, history, remaining, redact=redact, masked=masked
+    )
 
     return "\n\n".join(parts)[:max_chars]
 
@@ -929,9 +975,9 @@ def attach_metric_evidence_refs(
 # ---------------------------------------------------------------------------
 
 _BUNDLE_ITEM_CHARS = 1500  # per-item excerpt for the judge prompt (refs use 300)
-# The longest tool result that is masked whole before its excerpt is cut. The
-# masking finds a credential by how it starts (its name, the first line of a
-# key block), so the end of a longer result cannot be masked on its own.
+# The longest tool result or write body that is masked whole before it is cut.
+# The masking finds a credential by how it starts (its name, the first line of
+# a key block), so the end of a longer text cannot be masked on its own.
 _BUNDLE_ITEM_MASK_CHARS = 1_000_000
 _DEFAULT_ACCURACY_BUDGET = 8000
 _DEFAULT_GOAL_ACCURACY_BUDGET = 12000
@@ -1483,6 +1529,9 @@ def _behavior_evidence_completeness(
     traj: dict[str, Any],
     question: str,
     evidence: str,
+    *,
+    redact: Callable[[str], str] | None = None,
+    masked: Collection[str] = (),
 ) -> tuple[bool, list[str], list[str]]:
     """Report which behavior evidence sections reached the judge whole.
 
@@ -1493,18 +1542,22 @@ def _behavior_evidence_completeness(
     per-entry allowances clip write bodies and tool results before any budget
     applies, and comparing against those clipped renderings reported a section
     complete while thousands of characters of a written file had been dropped.
+    File changes are masked with *redact* as the evidence was, and so is a
+    section named in *masked*, which the evidence holds masked whole.
     Returns ``(required_complete, required_missing, incomplete_sections)``.
     """
     sources = {
         _SECTION_FINAL_RESPONSE: get_final_response(traj),
         _SECTION_USER_REQUEST: question,
-        _SECTION_FILE_CHANGES: "\n\n".join(_collect_file_change_evidence(traj, full=True)),
+        _SECTION_FILE_CHANGES: "\n\n".join(_collect_file_change_evidence(traj, full=True, redact=redact)),
         _SECTION_COMPACT_TOOL_HISTORY: build_conversation_summary(traj, question, full=True),
     }
     required_missing: list[str] = []
     incomplete: list[str] = []
     for section, label in _BEHAVIOR_SECTION_LABELS:
         source = str(sources.get(section) or "")
+        if redact is not None and section in masked and len(source) <= _BUNDLE_ITEM_MASK_CHARS:
+            source = redact(source.strip())
         if not source.strip() or _source_reaches_judge(source, evidence):
             continue
         incomplete.append(label)
@@ -1692,12 +1745,16 @@ def build_metric_evidence_bundles(
     blob: it is relevance-/recency-selected, always includes the final response,
     and records what it dropped (never silent). Deterministic verified facts are
     prepended at the top when any checkable tokens are found. ``redact`` masks
-    a tool result that is longer than its excerpt before it is cut; the
-    verifier passes the masking it applies to saved judge evidence, which for
-    a tool result ends a key block that has no END line where its data ends.
+    a tool result or write body that is longer than its excerpt before it is
+    cut; the verifier passes the masking it applies to saved judge evidence,
+    which for such a text ends a key block that has no END line where its data
+    ends.
     """
     if not isinstance(expected_behavior, list):
         expected_behavior = []
+    if redact is not None:
+        # Each rendering below masks the same long texts, so each is masked once.
+        redact = lru_cache(maxsize=None)(redact)
     refs = build_metric_evidence_refs(traj, question, ground_truth=ground_truth, expected_behavior=expected_behavior)
 
     # Compute verified facts once; prepend the same section to all metrics
@@ -1705,8 +1762,8 @@ def build_metric_evidence_bundles(
     facts_section = _build_verified_facts_section(facts)
 
     final = get_final_response(traj)
-    file_changes = "\n\n".join(_collect_file_change_evidence(traj))
-    file_changes_shortened = file_changes != "\n\n".join(_collect_file_change_evidence(traj, full=True))
+    file_changes = "\n\n".join(_collect_file_change_evidence(traj, redact=redact))
+    file_changes_shortened = file_changes != "\n\n".join(_collect_file_change_evidence(traj, full=True, redact=redact))
     result_count = len(_late_observation_excerpts(traj, 10**9))
     results_cut: list[bool] = []
     late_obs = _late_observation_excerpts(
@@ -1783,14 +1840,20 @@ def build_metric_evidence_bundles(
 
     facts_overhead = len(facts_section) + 2 if facts_section else 0
     bc_budget = max(1, budgets["behavior_check"] - facts_overhead)
-    bc_text = build_behavior_evidence(traj, question, max_chars=bc_budget)
+    # A section the budget cuts again is masked whole first and named in
+    # bc_masked. The renderings below mask the same sections, so one that fits
+    # once it is masked is not reported as cut.
+    bc_masked: list[str] = []
+    bc_text = build_behavior_evidence(traj, question, max_chars=bc_budget, redact=redact, masked=bc_masked)
     # Compare against a rendering with neither limit applied. The budgeted
     # rendering also caps the final-response section at its own limit
     # (independent of max_chars), so comparing two budget renderings shares
     # that cap and misses content the cap dropped from the middle of a long
     # final answer: the bundle then reported truncated=False for evidence
     # that was not complete.
-    bc_full = build_behavior_evidence(traj, question, max_chars=10**9, final_response_limit=10**9)
+    bc_full = build_behavior_evidence(
+        traj, question, max_chars=10**9, final_response_limit=10**9, redact=redact, masked=bc_masked
+    )
     bc_causes: list[str] = []
     if bc_full != bc_text:
         # An unlimited-budget rendering with the usual final-response cap
@@ -1801,7 +1864,11 @@ def build_metric_evidence_bundles(
         # judge, whole in the compact history or split between the history
         # and the end of that section (see _final_answer_reaches_judge). Name
         # every cause that applied so users know which settings to raise.
-        bc_capped = build_behavior_evidence(traj, question, max_chars=10**9) if final else bc_full
+        bc_capped = (
+            build_behavior_evidence(traj, question, max_chars=10**9, redact=redact, masked=bc_masked)
+            if final
+            else bc_full
+        )
         if bc_text != bc_capped:
             bc_causes.append("behavior evidence shortened to fit SKILL_EVAL_BEHAVIOR_CHECK_BUDGET")
         if bc_capped != bc_full and not _final_answer_reaches_judge(final, bc_capped):
@@ -1812,7 +1879,9 @@ def build_metric_evidence_bundles(
     # ``truncated`` says only that something was dropped, which on a long run
     # is ordinary. Completeness says whether the evidence the judge must read
     # survived, so the judge can refuse to score an evidence-loss artifact.
-    bc_required_ok, bc_required_missing, bc_incomplete = _behavior_evidence_completeness(traj, question, bc_evidence)
+    bc_required_ok, bc_required_missing, bc_incomplete = _behavior_evidence_completeness(
+        traj, question, bc_evidence, redact=redact, masked=bc_masked
+    )
     # Whether the gap matters is a separate question from whether there is
     # one. When the deterministic facts above already settle every expected
     # behavior, the judge's answer does not rest on the text the limits cut.

@@ -164,11 +164,11 @@ in [Judge evidence budgets](/skills/skillevaluator/environment-variables#judge-e
 Budgets are not the only limit on `accuracy` and `goal_accuracy`. A tool
 result longer than 1,500 characters keeps its beginning and its end and loses
 the middle, a long write body is shortened the same way, and each judge reads
-only its most recent tool results. A long tool result is masked for
-credentials before it is cut, and it is not cut when it fits once masked. A
-private key header with no END line is masked with the key data after it,
-and the lines after that data are kept. A result over 1,000,000 characters
-keeps only its beginning. Raising a budget lifts none of these limits, and
+only its most recent tool results. A long tool result or write body is masked
+for credentials before it is cut, and it is not cut when it fits once masked.
+A private key header with no END line is masked with the key data after it,
+and the lines after that data are kept. A result or body over 1,000,000
+characters keeps only its beginning. Raising a budget lifts none of these limits, and
 `truncated` stays `false` when they are the only cut. Both judges' `omitted`
 records therefore carry
 `incomplete_sections` as well, naming each section whose complete source did
@@ -185,7 +185,9 @@ is a diagnostic and never withholds a score.
   `compact tool history`. Each is compared against its unclipped source, so
   `file changes` and `compact tool history` also appear when a single write
   body or tool result was longer than its own per-entry allowance, not only
-  when the overall budget was exceeded.
+  when the overall budget was exceeded. When the budget cuts `file changes`
+  or `compact tool history`, that section is masked for credentials before
+  the cut, and it is not listed when it fits once masked.
 - `required_complete` and `required_missing` — whether the *required*
   evidence survived. Only `final response` is required: file changes and the
   tool history grow with the run, so any finite budget shortens them on a long

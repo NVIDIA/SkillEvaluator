@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from test_behavior_evidence import _evidence_section, _load_harbor_template_module, _trajectory_with_late_write
 
@@ -866,6 +868,105 @@ def test_accuracy_and_goal_bundles_report_a_write_body_cut_to_its_allowance() ->
             assert "MIDDLE_MARK" not in bundle["prompt_evidence"]
             assert bundle["omitted"]["truncated"] is False
             assert bundle["omitted"]["incomplete_sections"] == ["file changes"]
+
+
+def _write_steps(*writes: tuple[str, str]) -> dict:
+    steps: list[dict] = []
+    for idx, (content, result) in enumerate(writes):
+        arguments = {"file_path": f"/workspace/output/file-{idx}.txt", "content": content}
+        call = {"tool_call_id": f"write-{idx}", "function_name": "Write", "arguments": arguments}
+        observation = {"results": [{"source_call_id": f"write-{idx}", "content": result}]}
+        steps.append({"source": "agent", "tool_calls": [call], "observation": observation})
+    steps.append({"source": "agent", "message": "Done, wrote the files."})
+    return {"steps": steps}
+
+
+@pytest.mark.parametrize("length", [3000, 60_000], ids=["over-the-allowance", "far-over-the-allowance"])
+def test_long_write_body_is_masked_before_it_is_cut(length: int) -> None:
+    # A long write body keeps its beginning and its end, and so does the long
+    # result of a write. A value that a cut would go through is masked while it
+    # is still whole: where the kept beginning of the body ends, where its kept
+    # end starts and where the kept end of the result starts. A body that fits
+    # its allowance is left as it is, because it reaches the saved evidence
+    # whole and is masked there.
+    first, second, third = "S3CRET-" + "v" * 40, "T0KEN-" + "w" * 40, "K3Y-" + "x" * 40
+    outcome = "end of the written file"
+    marker = "\n...[truncated]...\n"
+    head, result_head = (1800 - len(marker)) * 2 // 3, (500 - len(marker)) * 2 // 3
+    tail, result_tail = 1800 - len(marker) - head, 500 - len(marker) - result_head
+    beginning = "a" * (head - 20 - len("content:\n")) + first
+    ending = second + "c" * (tail - len(second) + 20 - len(outcome) - 1) + "\n" + outcome
+    content = beginning + "b" * (length - len(beginning) - len(ending)) + ending
+    result = "d" * (3000 - result_tail - 20) + third + "e" * (result_tail + 20 - len(third))
+    traj = _write_steps((content, result), (f"short file with {first}", "ok"))
+    masked: list[str] = []
+
+    def redact(text: str) -> str:
+        masked.append(text)
+        return text.replace(first, "<masked>").replace(second, "<masked>").replace(third, "<masked>")
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        masked.clear()
+        bundles = module.build_metric_evidence_bundles(traj, "Write the files.", redact=redact)
+        for metric in METRICS:
+            evidence = bundles[metric]["prompt_evidence"]
+            assert "a" + first[:8] not in evidence
+            assert "w" * 8 not in evidence
+            assert "x" * 8 not in evidence
+            assert f"short file with {first}" in evidence
+            assert outcome in evidence
+            assert "file changes" in bundles[metric]["omitted"]["incomplete_sections"]
+        assert masked == [f"content:\n{content}", result]
+    # The masking also trims a text. A long body with nothing to mask is cut
+    # the way it is without masking, last line break included.
+    plain = _write_steps(("file line\n" * 400, "ok"))
+    built = atif_helpers.build_metric_evidence_bundles(plain, "Write the files.", redact=str.strip)
+    assert built == atif_helpers.build_metric_evidence_bundles(plain, "Write the files.")
+
+
+@pytest.mark.parametrize(("lines", "masked"), [(150, True), (100, False)], ids=["fits-once-masked", "fits-as-written"])
+def test_long_write_body_that_fits_once_masked_is_not_reported_cut(lines: int, masked: bool) -> None:
+    # The body is over its allowance as the agent wrote it and under it once
+    # the value in it is masked, so the judges read all of what is left. A
+    # body that fits as written reaches them as it is.
+    secret = "S3CRET-" + "v" * 400
+    content = f"first line\n{secret}\n" + "file line\n" * lines + "end of file."
+    assert (len(f"content:\n{content}") > 1800) is masked
+    assert len(f"content:\n{content}") - len(secret) < 1800
+    traj = _write_steps((content, "ok"))
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        bundles = module.build_metric_evidence_bundles(
+            traj, "Write the files.", redact=lambda text: text.replace(secret, "<masked>")
+        )
+        for metric in METRICS:
+            assert (content.replace(secret, "<masked>") if masked else content) in bundles[metric]["prompt_evidence"]
+            assert "file changes" not in bundles[metric]["omitted"]["incomplete_sections"]
+
+
+@pytest.mark.parametrize(("writes", "cut"), [(40, True), (1, False)], ids=["over-once-masked", "fits-once-masked"])
+def test_behavior_sections_are_masked_before_the_budget_cuts_them(writes: int, cut: bool, monkeypatch) -> None:
+    # Every write is under its own allowance, so no entry is masked or cut by
+    # itself. The behavior budget is too small for the file changes as
+    # written, and with 40 writes for the tool history as well, so it cuts
+    # those sections a second time. Each is masked whole before that cut. With
+    # one write the file changes fit once they are masked, and nothing is cut.
+    secrets = ["S3CRET-" + f"{index:02d}" + "v" * 1000 for index in range(writes)]
+    traj = _write_steps(*((f"TOKEN={secret}\n" + "file line\n" * 60, "ok") for secret in secrets))
+    assert all(len(f"content:\nTOKEN={secret}\n" + "file line\n" * 60) < 1800 for secret in secrets)
+    monkeypatch.setenv("SKILL_EVAL_BEHAVIOR_CHECK_BUDGET", "1900")
+
+    def redact(text: str) -> str:
+        return re.sub(r"S3CRET-\d\dv*", "<masked>", text)
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        bundle = module.build_metric_evidence_bundles(traj, "Write the files.", redact=redact)["behavior_check"]
+        assert bundle["omitted"]["truncated"] is cut
+        assert ("file changes" in bundle["omitted"]["incomplete_sections"]) is cut
+        if cut:
+            assert "S3CRET-" not in bundle["prompt_evidence"]
+        else:
+            assert "TOKEN=<masked>\n" + "file line\n" * 60 in bundle["prompt_evidence"]
 
 
 @pytest.mark.parametrize(

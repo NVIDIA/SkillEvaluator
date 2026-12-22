@@ -13,6 +13,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Script lint no longer reports `magic_numbers` for a named constant whose
+  value is built only from numbers, such as `SECONDS_PER_DAY = 24 * 60 * 60`,
+  `RETRY_DELAYS = (1, 2, 4)` or `WIDTH, HEIGHT = 800, 600`. Only a single
+  number counted as a named constant, so writing a constant this way still
+  got the finding. A value that uses a name or a call, such as
+  `TIMEOUT * 60` or `bytearray(4096)`, is still reported.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

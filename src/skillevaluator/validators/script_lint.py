@@ -40,7 +40,9 @@ _NESTING_NODES = (
     ast.For,
     ast.While,
     ast.Try,
+    ast.TryStar,
     ast.With,
+    ast.Match,
     ast.AsyncFor,
     ast.AsyncWith,
 )

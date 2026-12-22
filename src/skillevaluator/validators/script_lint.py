@@ -92,10 +92,34 @@ def _nested_bodies(stmt: ast.stmt) -> list[list[ast.stmt]]:
     return [block for block in blocks if isinstance(block, list)]
 
 
+# Nodes a constant expression is built from: literals, arithmetic and literal containers.
+_CONSTANT_EXPRESSION_NODES = (
+    ast.Constant,
+    ast.UnaryOp,
+    ast.BinOp,
+    ast.Tuple,
+    ast.List,
+    ast.Set,
+    ast.Dict,
+    ast.operator,
+    ast.unaryop,
+    ast.expr_context,
+)
+
+
+def _is_upper_target(target: ast.expr) -> bool:
+    """Whether *target* is an UPPER_CASE name, or a tuple or list of them (``WIDTH, HEIGHT = 800, 600``)."""
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return bool(target.elts) and all(_is_upper_target(element) for element in target.elts)
+    return isinstance(target, ast.Name) and target.id.isupper()
+
+
 def _named_constant_values(tree: ast.AST) -> set[int]:
     """Return the ids of numbers assigned to UPPER_CASE names at module or class level.
 
-    Assignments under ``if``, ``try``, ``with`` or loop blocks at that level count too; function bodies do not.
+    The value may be a constant expression such as ``24 * 60 * 60`` or ``(1, 2, 4)``; a value
+    with a name, call or other expression in it does not count. Assignments under ``if``,
+    ``try``, ``with`` or loop blocks at that level count too; function bodies do not.
     """
     named: set[int] = set()
     bodies = [tree.body] if isinstance(tree, ast.Module) else []
@@ -108,12 +132,11 @@ def _named_constant_values(tree: ast.AST) -> set[int]:
                 targets, value = [stmt.target], stmt.value
             else:
                 continue
-            if not all(isinstance(t, ast.Name) and t.id.isupper() for t in targets):
+            if not all(_is_upper_target(t) for t in targets):
                 continue
-            if isinstance(value, ast.UnaryOp) and isinstance(value.op, (ast.USub, ast.UAdd)):
-                value = value.operand
-            if isinstance(value, ast.Constant):
-                named.add(id(value))
+            nodes = list(ast.walk(value))
+            if all(isinstance(node, _CONSTANT_EXPRESSION_NODES) for node in nodes):
+                named.update(id(node) for node in nodes if isinstance(node, ast.Constant))
     return named
 
 

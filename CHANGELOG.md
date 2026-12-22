@@ -201,6 +201,20 @@ All notable changes to SkillEvaluator are documented in this file.
   command. A dataset beside a native task is not checked.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
 
+- Tier 3 routing, and activation through its SKILL.md path or name match, no
+  longer credit a shell read (`cat`, `sed`, `head`) of another skill's
+  SKILL.md because its text mentions the expected skill. Such a read scored
+  routing 1.0 where the Read tool scored 0. The skill folder now comes from
+  the operand the read verb reads, also when it is quoted, piped, redirected,
+  chained or relative to an earlier `cd`, so these reads of another skill also
+  count as a wrong skill. When that folder is not the expected skill, the
+  output counts only if the root `name` in its leading frontmatter is, and
+  that name identifies a read without a folder, such as `cat ./SKILL.md`.
+  Output that shows no frontmatter, such as a `sed` range, and a path whose
+  skill folder the shell expands, such as a glob, still count by a mention.
+  Activation still gives its documented partial credit when the output cites
+  the expected skill's SKILL.md.
+
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and
   arm were built from the live folder in turn, so a dataset edited while the

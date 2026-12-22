@@ -190,21 +190,36 @@ def test_check_routing_detects_wrong_skill_via_file_path():
     assert "wrong skill" in result["reason"].lower()
 
 
-def test_check_routing_accepts_alternate_skill_with_partial_credit():
-    tool_calls = [
-        {
-            "action": "Read",
-            "action_input": {"file_path": "/workspace/skills/http-client/SKILL.md"},
-            "observation": "...",
-        }
-    ]
-
-    result = check_routing(tool_calls, "api-caller", acceptable_skills=["http-client"])
+@pytest.mark.parametrize(
+    ("expected", "alternate", "call"),
+    (
+        (
+            "api-caller",
+            "http-client",
+            {"action": "Read", "action_input": {"file_path": "/workspace/skills/http-client/SKILL.md"}},
+        ),
+        # Expanding only the parent keeps the literal folder, so the expected name inside it is not a match.
+        *(
+            (
+                "pdf-tools",
+                "pdf-tools-legacy",
+                {
+                    "action": "exec_command",
+                    "action_input": {"cmd": f"cat {parent}/pdf-tools-legacy/SKILL.md"},
+                    "observation": "---\nname: pdf-tools-legacy\n---\n",
+                },
+            )
+            for parent in ("$HOME", "/root")
+        ),
+    ),
+)
+def test_check_routing_accepts_alternate_skill_with_partial_credit(expected: str, alternate: str, call: dict):
+    result = check_routing([{"observation": "...", **call}], expected, acceptable_skills=[alternate])
 
     assert result["passed"] is True
     assert result["score"] == 0.75
     assert "acceptable alternate" in result["reason"]
-    assert result["details"]["matched_alternates"] == ["http-client"]
+    assert result["details"]["matched_alternates"] == [alternate]
 
 
 def test_check_routing_still_fails_unlisted_alternate_skill():
@@ -223,16 +238,28 @@ def test_check_routing_still_fails_unlisted_alternate_skill():
     assert "wrong skill" in result["reason"].lower()
 
 
-def test_check_routing_detects_multiple_reads_one_correct_one_wrong():
-    tool_calls = [
-        {
-            "action": "Read",
-            "action_input": {"file_path": "/workspace/skills/api-caller/SKILL.md"},
-            "observation": "...",
-        },
+@pytest.mark.parametrize(
+    "wrong_read",
+    (
         {
             "action": "Read",
             "action_input": {"file_path": "/workspace/skills/calculator/SKILL.md"},
+            "observation": "...",
+        },
+        # A read without a folder is named by the frontmatter its output declares.
+        {
+            "action": "exec_command",
+            "action_input": {"cmd": "cat ./SKILL.md"},
+            "observation": "---\nname: calculator\n---\n",
+        },
+    ),
+)
+def test_check_routing_detects_multiple_reads_one_correct_one_wrong(wrong_read: dict):
+    tool_calls = [
+        wrong_read,
+        {
+            "action": "Read",
+            "action_input": {"file_path": "/workspace/skills/api-caller/SKILL.md"},
             "observation": "...",
         },
     ]
@@ -283,20 +310,48 @@ def test_check_routing_ignores_non_skill_md_reads():
     assert result["passed"] is True
 
 
-def test_check_routing_recognizes_codex_exec_command_cat_skill_md_with_frontmatter_name():
-    tool_calls = [
-        {
-            "action": "exec_command",
-            "action_input": {"cmd": "cat /tmp/agent-home/.agents/skills/sandbox-smoke-skill/SKILL.md"},
-            "observation": "---\nname: sandbox-smoke\n---\n# Sandbox Smoke Skill\n",
-        }
-    ]
+_SMOKE_DIR = "/tmp/agent-home/.agents/skills/sandbox-smoke-skill"
+_TWO_SKILLS_OBS = "---\nname: other-skill\n---\n# Other\n---\nname: sandbox-smoke\n---\n"
+
+
+@pytest.mark.parametrize(
+    ("cmd", "observation"),
+    (
+        (f"cat {_SMOKE_DIR}/SKILL.md", "---\nname: sandbox-smoke\n---\n# Sandbox Smoke Skill\n"),
+        # The folder differs from the frontmatter name: an inline comment and line numbers are not part of it.
+        (f"cat {_SMOKE_DIR}/SKILL.md", "---\nname: sandbox-smoke # canonical\n---\n"),
+        (f"cat -n {_SMOKE_DIR}/SKILL.md", "     1\t---\n     2\tname: sandbox-smoke\n     3\t---\n"),
+        (f"nl -ba {_SMOKE_DIR}/SKILL.md", "     1\t---\n     2\tname: 'sandbox-smoke'\n     3\t---\n"),
+        # A quoted key is still the root name; output cut off inside the block still shows it.
+        (f"cat {_SMOKE_DIR}/SKILL.md", '---\n"name": sandbox-smoke\ndescription: Smoke checks\n---\n'),
+        (f"sed -n '1,2p' {_SMOKE_DIR}/SKILL.md", "---\nname: sandbox-smoke\n"),
+        # Without a folder, the frontmatter name identifies the skill, and a mention counts when none shows.
+        ("cat ./SKILL.md", "---\nname: sandbox-smoke\n---\n"),
+        ("sed -n '6,40p' SKILL.md", "Run the sandbox-smoke checks.\n"),
+        # One file read in chunks is still one file, also when spelled with "./".
+        (
+            f"sed -n '1,3p' {_SMOKE_DIR}/SKILL.md && sed -n '4,20p' {_SMOKE_DIR}/SKILL.md",
+            "---\nname: sandbox-smoke\n---\n",
+        ),
+        ("sed -n '1,3p' smoke/SKILL.md && sed -n '4,20p' ./smoke/SKILL.md", "---\nname: sandbox-smoke\n---\n"),
+        # Output without frontmatter is matched by mention, as before.
+        (f"sed -n '6,40p' {_SMOKE_DIR}/SKILL.md", "# Sandbox Smoke Skill\nRun the sandbox-smoke checks.\n"),
+        # A path the shell expands may have read any skill, so a mention in the output counts.
+        ("sed -n '5,40p' /workspace/skills/*/SKILL.md", "Run the sandbox-smoke checks.\n"),
+        ("sed -n '1,40p' /workspace/skills/*/SKILL.md", _TWO_SKILLS_OBS),
+        ("cat $SKILL_DIR/SKILL.md", _TWO_SKILLS_OBS),
+        ("cat $HOME/sandbox-*/SKILL.md", "---\nname: sandbox-smoke\n---\n"),
+    ),
+)
+def test_check_routing_recognizes_codex_exec_command_cat_skill_md_with_frontmatter_name(cmd: str, observation: str):
+    tool_calls = [{"action": "exec_command", "action_input": {"cmd": cmd}, "observation": observation}]
 
     result = check_routing(tool_calls, "sandbox-smoke")
 
     assert result["passed"] is True
     assert result["score"] == 1.0
     assert "correctly routed" in result["reason"].lower()
+    assert check_activation(tool_calls, "sandbox-smoke")["score"] == 0.75
 
 
 def test_check_workflow_order_explains_checked_evidence_when_missing():
@@ -616,18 +671,53 @@ def test_routing_codex_var_path_read():
     assert result["passed"] is True
 
 
-def test_routing_rejects_wrong_skill_sed():
+_OTHER_SKILL = "/workspace/skills/other-skill/SKILL.md"
+_OTHER_OBS = "---\nname: other-skill\n---\n"
+_WRONG_SKILL_READS = (
+    f"sed -n '1,50p' {_OTHER_SKILL}",
+    f'cat "{_OTHER_SKILL}"',
+    f"cat {_OTHER_SKILL} | head -50",
+    f"cat {_OTHER_SKILL} 2>/dev/null",
+    f"cat {_OTHER_SKILL} && echo done",
+    "cd /workspace/skills/other-skill && cat SKILL.md",
+)
+
+
+@pytest.mark.parametrize(
+    ("cmd", "observation", "activation"),
+    (
+        *((cmd, _OTHER_OBS, 0.0) for cmd in _WRONG_SKILL_READS),
+        # A wrong skill that only mentions the expected one gets no credit.
+        *(
+            (cmd, f"{_OTHER_OBS}For smoke tests use the sandbox-smoke skill instead.\n", 0.0)
+            for cmd in _WRONG_SKILL_READS
+        ),
+        # Only the leading frontmatter names the skill, not a YAML example in the body.
+        (_WRONG_SKILL_READS[0], f"{_OTHER_OBS}Example:\n---\nname: sandbox-smoke\n---\n", 0.0),
+        # A name nested in a flow mapping is not the root name.
+        (_WRONG_SKILL_READS[1], "---\nmetadata: {\nname: sandbox-smoke\n}\nname: other-skill\n---\n", 0.0),
+        # Without a folder the declared name decides; a glob in the folder is decided by the output.
+        ("cat ./SKILL.md", _OTHER_OBS, 0.0),
+        ("cat /workspace/skills/other-*/SKILL.md", _OTHER_OBS, 0.0),
+        # A long name line with a run of spaces is read in linear time.
+        pytest.param(
+            _WRONG_SKILL_READS[0], "---\nname: x" + " " * 20_000 + "a" * 180_000 + "\n---\n", 0.0, id="long-name-line"
+        ),
+        # The expected name elsewhere in the command, or inside a longer folder name, is not a read of it.
+        (f"cat {_OTHER_SKILL} | grep sandbox-smoke", _OTHER_OBS, 0.0),
+        ("cat /workspace/skills/sandbox-smoke-old/SKILL.md", "---\nname: sandbox-smoke-old\n---\n", 0.0),
+        # Activation still gives its documented partial credit for a cited SKILL.md path.
+        (_WRONG_SKILL_READS[1], f"{_OTHER_OBS}See ../sandbox-smoke/SKILL.md for smoke tests.\n", 0.75),
+    ),
+)
+def test_routing_rejects_wrong_skill_sed(cmd: str, observation: str, activation: float):
     """Broadening read-verb detection must not weaken wrong-skill detection."""
-    tool_calls = [
-        {
-            "action": "exec_command",
-            "action_input": {"cmd": "sed -n '1,50p' /workspace/skills/other-skill/SKILL.md"},
-            "observation": "---\nname: other-skill\n---\n",
-        }
-    ]
+    tool_calls = [{"action": "exec_command", "action_input": {"cmd": cmd}, "observation": observation}]
     result = check_routing(tool_calls, "sandbox-smoke")
     assert result["passed"] is False
     assert "wrong skill" in result["reason"].lower()
+    assert result["details"]["wrong_skills"] == [cmd]
+    assert check_activation(tool_calls, "sandbox-smoke")["score"] == activation
 
 
 def test_routing_rejects_dir_listing():

@@ -477,7 +477,7 @@ def test_template_behavior_judge_max_tokens_matches_eval_core_constant():
 # runs against aimlapi (``tier3 validate-grader``, ``--backend nemo-gym``): the
 # runner always passes SKILL_EVAL_LLM_MODEL and the fixed endpoint through
 # ``_provider_environment``, so the template never falls back to a default.
-_NON_TIER3_JUDGE_PROVIDERS = frozenset({"aimlapi"})
+_NON_TIER3_JUDGE_PROVIDERS = frozenset({"aimlapi", "cometapi"})
 _TIER3_JUDGE_CHAT_DEFAULTS = {
     provider: model
     for provider, model in provider_config.CHAT_DEFAULT_MODELS.items()
@@ -508,6 +508,21 @@ def test_template_aimlapi_authorization_is_only_for_the_initial_request(judge_en
     (request,) = requests
     assert request.full_url == f"{provider_config.AIMLAPI_BASE_URL}/chat/completions"
     assert request.get_header("Authorization") == "Bearer aimlapi-test-key"
+    assert "Authorization" not in request.headers
+
+
+def test_template_cometapi_authorization_is_only_for_the_initial_request(judge_env):
+    judge_env.setenv("SKILL_EVAL_LLM_PROVIDER", "cometapi")
+    judge_env.setenv("SKILL_EVAL_LLM_MODEL", provider_config.CHAT_DEFAULT_COMETAPI)
+    judge_env.setenv("SKILL_EVAL_LLM_BASE_URL", provider_config.COMETAPI_BASE_URL)
+    judge_env.setenv("SKILL_EVAL_LLM_API_KEY", "cometapi-test-key")
+    requests = _replay(judge_env, [{"choices": [{"message": {"content": "Done"}}]}])
+
+    assert eval_template.call_public_llm("prompt") == ("Done", None)
+
+    (request,) = requests
+    assert request.full_url == f"{provider_config.COMETAPI_BASE_URL}/chat/completions"
+    assert request.get_header("Authorization") == "Bearer cometapi-test-key"
     assert "Authorization" not in request.headers
 
 

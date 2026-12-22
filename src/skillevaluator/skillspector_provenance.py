@@ -86,9 +86,10 @@ SKILLSPECTOR_CLI_PROVIDER_IDS = frozenset({"claude_cli", "opencode_cli"})
 # configuration, which SkillSpector's own adapter label cannot: ``nv_build``
 # uses the Build registry with OpenAI-compatible transport.
 # ``openai-compatible`` runs as ``openai_compatible`` when both extra headers and
-# an API key are configured. Otherwise it runs as ``openai``, as ``aimlapi`` does.
+# an API key are configured. Otherwise it runs as ``openai``, as ``aimlapi``
+# and ``cometapi`` do.
 SKILLSPECTOR_PROVIDER_IDS = (
-    frozenset({"aimlapi", "anthropic", "bedrock", "nv_build", "openai", "openai-compatible"})
+    frozenset({"aimlapi", "anthropic", "bedrock", "cometapi", "nv_build", "openai", "openai-compatible"})
     | SKILLSPECTOR_CLI_PROVIDER_IDS
 )
 SKILLSPECTOR_LLM_PROVENANCE_MIN_SEED = -(1 << 63)

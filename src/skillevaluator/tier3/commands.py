@@ -64,6 +64,7 @@ from skillevaluator.tier3.harbor.progress import (
 )
 from skillevaluator.tier3.harbor.runner import (
     AIMLAPI_HARBOR_AGENT_ERROR,
+    COMETAPI_HARBOR_AGENT_ERROR,
     _check_prerequisites,
     _harbor_bin,
     _harbor_launch_cwd,
@@ -381,10 +382,12 @@ def resolve_agents(raw_agents: str | None, *, provider: str, harbor_runtime: boo
     """Resolve an explicit agent list or choose the provider's native default."""
     if provider == "aimlapi" and harbor_runtime:
         raise ValueError(AIMLAPI_HARBOR_AGENT_ERROR)
+    if provider == "cometapi" and harbor_runtime:
+        raise ValueError(COMETAPI_HARBOR_AGENT_ERROR)
     if raw_agents is not None:
         return parse_agents(raw_agents)
-    if provider == "aimlapi":
-        raise ValueError("No automatic NeMo Gym agent is configured for provider 'aimlapi'. Select one with --agents.")
+    if provider in {"aimlapi", "cometapi"}:
+        raise ValueError(f"No automatic NeMo Gym agent is configured for provider '{provider}'. Select one with --agents.")
     try:
         return [_DEFAULT_AGENT_BY_PROVIDER[provider]]
     except KeyError as exc:

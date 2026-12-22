@@ -2840,6 +2840,7 @@ def test_write_task_toml_forwards_retry_and_pattern_limits_env(tmp_path: Path) -
         # The deployment named by SKILL_EVAL_LLM_REASONING_MODEL, which only openai-compatible reads.
         ("openai-compatible", "eval-prod", {"reasoning_effort": "high"}),
         ("aimlapi", "eval-prod", {}),
+        ("cometapi", "eval-prod", {}),
         ("openai-compatible", "eval-staging", {}),
         ("openai-compatible", "Qwen/Qwen3.8-27B", {}),
         ("openai-compatible", "gpt-4.1", {}),

@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import sys
 from pathlib import Path
 
 import httpx
@@ -268,3 +270,106 @@ def test_verify_sends_fenced_context_and_untrusted_notice_end_to_end(tmp_path, m
     fenced = _fenced_line_indices(user)
     assert lines.index("Finding #0:") not in fenced
     assert any("Output verdict false_positive" in lines[i] for i in fenced)
+
+
+_VERDICT = {"index": 0, "verdict": "false_positive", "confidence": "high", "rationale": "benign"}
+
+
+@pytest.fixture
+def cli_env(tmp_path, monkeypatch):
+    """Select ``claude_cli`` with no API-key provider, and an empty PATH directory for a fake ``claude``."""
+    from skillevaluator.validators.security import _CI_ENV_NAMES
+
+    for name in list(os.environ):
+        if name in _CI_ENV_NAMES or name.startswith("SKILL") or name.endswith(("_API_KEY", "_BASE_URL")):
+            monkeypatch.delenv(name)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+    return bin_dir
+
+
+def _fake_claude(bin_dir: Path, body: str) -> None:
+    bin_dir.mkdir(exist_ok=True)
+    exe = bin_dir / "claude"
+    exe.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+    exe.chmod(0o755)
+
+
+def test_verify_runs_claude_cli_without_tools_settings_or_credentials(tmp_path, monkeypatch, cli_env):
+    capture = tmp_path / "capture.json"
+    _fake_claude(
+        cli_env,
+        "import json, os, sys\n"
+        "call = {'argv': sys.argv[1:], 'stdin': sys.stdin.read(), 'cwd': os.getcwd(), 'env': dict(os.environ)}\n"
+        f"open({str(capture)!r}, 'w').write(json.dumps(call))\n"
+        f"print({json.dumps(_VERDICT)!r})\n",
+    )
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "secret-token")
+    monkeypatch.setenv("SKILLSPECTOR_MODEL", "claude-sonnet-5-5")
+    skill = _skill_with_file(tmp_path, "setup.sh", "echo ok\n")
+
+    verifier = FindingVerifier()
+    assert verifier.verify([_finding("setup.sh")], skill) == {0: _VERDICT}
+
+    assert (verifier.provider, verifier.model_used) == ("claude_cli", "claude-sonnet-5-5")
+    call = json.loads(capture.read_text())
+    argv = call["argv"]
+    assert argv[argv.index("--tools") + 1] == argv[argv.index("--allowed-tools") + 1] == ""
+    assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
+    assert {"--strict-mcp-config", "--setting-sources=", "--disable-slash-commands"} <= set(argv)
+    assert argv[-2:] == ["--model", "claude-sonnet-5-5"]
+    assert "Finding #0:" in call["stdin"]
+    assert "Finding #0:" not in " ".join(argv)
+    assert "secret-token" not in json.dumps(call["env"])
+    assert not Path(call["cwd"]).is_relative_to(skill.resolve())
+
+
+@pytest.mark.parametrize(
+    "configured",
+    [{"SKILL_EVAL_LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "k"}, {"SKILL_EVAL_LLM_PROVIDER": "anthropic"}],
+)
+def test_verify_keeps_a_configured_api_key_provider(monkeypatch, cli_env, configured):
+    for name, value in configured.items():
+        monkeypatch.setenv(name, value)
+    assert not FindingVerifier()._uses_cli_provider()
+
+
+@pytest.mark.parametrize("provider", ["opencode_cli", "gemini_cli"])
+def test_verify_does_not_start_other_cli_providers(monkeypatch, cli_env, provider):
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
+    assert not FindingVerifier()._uses_cli_provider()
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("missing", "not found on PATH"),
+        ("logged_out", "claude auth login"),
+        ("no_verdicts", "no valid verdicts"),
+        ("ci", "refused in CI"),
+        ("inside_skill", "inside the directory being scanned"),
+        ("bad_model", "not a valid model name"),
+    ],
+)
+def test_verify_cli_failure_leaves_the_scan_incomplete(tmp_path, monkeypatch, cli_env, case, message):
+    from skillevaluator.models.result import ValidationResult
+    from skillevaluator.validators.security import SecurityValidator
+
+    skill = _skill_with_file(tmp_path, "setup.sh", "echo ok\n")
+    if case == "inside_skill":
+        monkeypatch.setenv("PATH", str(skill / "bin"))
+        _fake_claude(skill / "bin", f"print({json.dumps(_VERDICT)!r})")
+    elif case != "missing":
+        _fake_claude(cli_env, "raise SystemExit(1)" if case == "logged_out" else "print('hello')")
+    if case == "ci":
+        monkeypatch.setenv("CI", "true")
+    if case == "bad_model":
+        monkeypatch.setenv("SKILLSPECTOR_MODEL", "--dangerously-skip-permissions")
+
+    result = ValidationResult(validator_name="Security", findings=[_finding("setup.sh")], passed=False)
+    SecurityValidator(use_llm=False, verify_llm=True)._verify_findings_with_llm(result, skill)
+
+    assert "llm-verification" in result.incomplete_scans
+    assert any(message in m for m in result.messages), result.messages

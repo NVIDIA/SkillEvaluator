@@ -76,7 +76,7 @@ _BLOCKED_COMMAND_ENV_NAMES = frozenset(
         "_JAVA_OPTIONS",
     }
 )
-_BLOCKED_COMMAND_ENV_PREFIXES = ("DYLD_", "LD_", "PYTHON")
+_BLOCKED_COMMAND_ENV_PREFIXES = ("DYLD_", "LD_", "OPENSSL_", "PYTHON")
 # Harbor transports Claude Code prompts through an uppercased UUID-named
 # variable; keep that contract narrow so unrelated Harbor controls stay private.
 _HARBOR_INSTRUCTION_ENV_RE = re.compile(r"HARBOR_(?:INSTRUCTION|CLAUDE_CODE_INSTRUCTION_[0-9A-F]{32})")

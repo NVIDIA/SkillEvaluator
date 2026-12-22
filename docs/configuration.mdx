@@ -408,12 +408,14 @@ and [MCP server examples](/skills/skillevaluator/mcp-servers).
 
 ### Blocked `runtime_env` names
 
-Names that control the launcher, credentials, or dynamic runtime are rejected:
+Harbor evaluations reject names that control the launcher, credentials, or
+dynamic runtime before backend preflight. This applies to both variable names
+and references in values, including Windows-style `%NAME%` references.
 
 | Blocked group | Examples |
 | --- | --- |
 | Operator-owned agent credentials | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `NVIDIA_API_KEY`, `CLAUDE_CODE_USE_BEDROCK` — as names or as `${...}` references in values |
-| Host path and loader control | `PATH`, `PATHEXT`, `LD_*`, `DYLD_*`, `PYTHON*` |
+| Host path and loader control | `PATH`, `PATHEXT`, `LD_*`, `DYLD_*`, `OPENSSL_*`, `PYTHON*` |
 | Container and backend selection | `DOCKER_*`, `COMPOSE_*`, `HARBOR_*`, plus each Harbor backend's own credential variables |
 | AWS credential chain | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_PROFILE`, `AWS_ROLE_ARN`, and the rest of the `AWS_*` credential-chain variables |
 | Network and TLS control | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `SSLKEYLOGFILE`, `SSH_AUTH_SOCK` |

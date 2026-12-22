@@ -201,6 +201,17 @@ All notable changes to SkillEvaluator are documented in this file.
   command. A dataset beside a native task is not checked.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
 
+- The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
+  without an extension whose `#!` line names Python, such as
+  `#!/usr/bin/env python3`. A skill whose only Python was in such a file was
+  reported as having no code files, and a script without an extension next to
+  a `.py` file was never read, so `shell=True` or `pickle.loads` in it passed
+  the check. The scripts are found as the PII check finds them and are given
+  to Bandit by name, so a skill that ships them can now fail Tier 1. When
+  Bandit cannot read or parse a file, such as a script in Python 2, the scan
+  error now names it. Bandit is no longer given a `.py` or `.pyw` symlink
+  whose target is outside the skill.
+
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and
   arm were built from the live folder in turn, so a dataset edited while the

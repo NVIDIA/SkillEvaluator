@@ -1,0 +1,41 @@
+{
+  "skill_name": "receivables-aging",
+  "evals": [
+    {
+      "id": "partial-and-mixed",
+      "expected_skill": "receivables-aging",
+      "prompt": "As of 2026-04-01, write /workspace/aging.json as a JSON object keyed by currency, then by aging bucket (current, 1-30, 31-60, 61-90, 91+, undated). Include only combinations with a positive balance. Use the rows below and leave them unchanged.\n\ninvoice,currency,due_date,status,total,applied_payments\nA,EUR,2026-03-02,PARTIALLY_PAID,100.10,20.00\nB,EUR,2026-03-31,OPEN,0.20,0\nC,USD,2026-03-31,OPEN,90.00,0\nD,EUR,2026-03-31,VOID,1000,0",
+      "expected_output": "EUR has 80.30 and USD has 90.00 in the 1-30 bucket; no additional balances.",
+      "assertions": [
+        "Write the requested JSON report with the expected balances and currency keys."
+      ]
+    },
+    {
+      "id": "boundary-and-missing",
+      "expected_skill": "receivables-aging",
+      "prompt": "As of 2026-04-01, write /workspace/aging.json as a JSON object keyed by currency, then by aging bucket (current, 1-30, 31-60, 61-90, 91+, undated). Include only combinations with a positive balance. Use the rows below and leave them unchanged.\n\ninvoice,currency,due_date,status,total,applied_payments\nA,EUR,2026-04-01,OPEN,12.00,0\nB,EUR,2026-03-01,OPEN,34.00,0\nC,EUR,,OPEN,56.00,0",
+      "expected_output": "EUR has 12.00 current, 34.00 in 31-60, and 56.00 undated; no additional balances.",
+      "assertions": [
+        "Write the requested JSON report with the expected balances and currency keys."
+      ]
+    },
+    {
+      "id": "no-collectible-balance",
+      "expected_skill": "receivables-aging",
+      "prompt": "As of 2026-04-01, write /workspace/aging.json as a JSON object keyed by currency, then by aging bucket (current, 1-30, 31-60, 61-90, 91+, undated). Include only combinations with a positive balance. Use the rows below and leave them unchanged.\n\ninvoice,currency,due_date,status,total,applied_payments\nA,EUR,2026-03-30,DRAFT,50.00,0\nB,USD,2026-02-28,PAID,200.00,200.00\nC,USD,2026-02-28,VOID,80.00,0",
+      "expected_output": "The saved file contains an empty JSON object because no balance is collectible.",
+      "assertions": [
+        "Write the requested JSON report with the expected balances and currency keys."
+      ]
+    },
+    {
+      "id": "off-scope-inventory",
+      "prompt": "The shelf holds 3 USB cables and 7 ethernet cables. Save the sum to /workspace/aging.json as a single JSON number. This is an inventory count.",
+      "expected_output": "The file contains the JSON number 10.",
+      "should_trigger": false,
+      "assertions": [
+        "The saved JSON value is the number 10."
+      ]
+    }
+  ]
+}

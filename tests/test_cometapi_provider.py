@@ -288,6 +288,44 @@ def test_cometapi_catalog_filters_non_chat_endpoint_records(monkeypatch) -> None
     ]
 
 
+def test_cometapi_catalog_skips_malformed_and_empty_endpoint_types(monkeypatch) -> None:
+    catalog = {
+        "data": [
+            {"id": "gpt-6.1-sol", "supported_endpoint_types": ["openai"]},
+            {"id": "video-dict", "supported_endpoint_types": [{"name": "video"}]},
+            {"id": "nested-list", "supported_endpoint_types": [["openai"]]},
+            {"id": "empty-endpoints", "supported_endpoint_types": []},
+            {"id": "string-endpoints", "supported_endpoint_types": "openai"},
+            {"id": "null-endpoints", "supported_endpoint_types": None},
+            {"id": "grok-4.7"},
+            {"id": "gpt-5.4-mini", "supported_endpoint_types": [{"name": "meta"}, "openai-chat"]},
+        ]
+    }
+
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+        def read(self, size: int = -1) -> bytes:
+            raw = json.dumps(catalog).encode()
+            return raw if size < 0 else raw[:size]
+
+    monkeypatch.setattr(model_catalog, "urlopen", lambda _request, **_kwargs: _Response())
+    config = resolve_llm_provider({"SKILL_EVAL_LLM_PROVIDER": "cometapi", "COMETAPI_API_KEY": _KEY})
+
+    records = fetch_model_records(config)
+
+    assert [record.id for record in records] == ["gpt-6.1-sol", "grok-4.7", "gpt-5.4-mini"]
+    assert [model.id for model in select_catalog_models(config, records)] == [
+        "gpt-6.1-sol",
+        "grok-4.7",
+        "gpt-5.4-mini",
+    ]
+
+
 def test_tier3_doctor_reports_missing_cometapi_agent_without_traceback(monkeypatch) -> None:
     from skillevaluator.cli import cli
     from skillevaluator.tier3 import commands as tier3_commands

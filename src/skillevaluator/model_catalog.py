@@ -397,9 +397,11 @@ def fetch_model_records(config: ProviderConfig, timeout_seconds: float = 15.0) -
                 continue
             if config.provider == "aimlapi" and item.get("type") != _AIMLAPI_CHAT_ENDPOINT:
                 continue
-            if config.provider == "cometapi":
-                endpoints = item.get("supported_endpoint_types")
-                if isinstance(endpoints, list) and endpoints and not _COMETAPI_CHAT_ENDPOINTS.intersection(endpoints):
+            if config.provider == "cometapi" and "supported_endpoint_types" in item:
+                endpoints = item["supported_endpoint_types"]
+                if not isinstance(endpoints, list) or not any(
+                    isinstance(t, str) and t in _COMETAPI_CHAT_ENDPOINTS for t in endpoints
+                ):
                     continue
             model_id = item.get("id")
             if not isinstance(model_id, str):

@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import re
 from pathlib import Path
 
 import pytest
@@ -434,7 +435,7 @@ def test_custom_error_handling_overlays_packaged_rules_key_by_key(tmp_path: Path
 def test_quality_config_rejects_invalid_error_handling(tmp_path: Path, body: str, match: str) -> None:
     config_path = _write_config(tmp_path, body)
 
-    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+    with pytest.raises(QualityConfigError, match=rf"^{re.escape(str(tmp_path))}.*{match}"):
         load_quality_config(config_path)
 
 
@@ -654,7 +655,7 @@ def test_custom_file_without_efficiency_keeps_the_packaged_token_budget(tmp_path
 def test_quality_config_rejects_invalid_efficiency(tmp_path: Path, body: str, match: str) -> None:
     config_path = _write_config(tmp_path, body)
 
-    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+    with pytest.raises(QualityConfigError, match=rf"^{re.escape(str(tmp_path))}.*{match}"):
         load_quality_config(config_path)
 
 
@@ -848,7 +849,7 @@ def test_custom_file_with_only_a_description_minimum_keeps_every_other_packaged_
 def test_quality_config_rejects_invalid_discoverability(tmp_path: Path, body: str, match: str) -> None:
     config_path = _write_config(tmp_path, body)
 
-    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+    with pytest.raises(QualityConfigError, match=rf"^{re.escape(str(tmp_path))}.*{match}"):
         load_quality_config(config_path)
 
 
@@ -957,7 +958,7 @@ def test_reserved_terms_are_stored_without_surrounding_whitespace(tmp_path: Path
 def test_quality_config_rejects_invalid_correctness(tmp_path: Path, body: str, match: str) -> None:
     config_path = _write_config(tmp_path, body)
 
-    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+    with pytest.raises(QualityConfigError, match=rf"^{re.escape(str(tmp_path))}.*{match}"):
         load_quality_config(config_path)
 
 
@@ -1168,5 +1169,5 @@ def test_reference_name_terms_reject_casefolded_canonical_duplicates(tmp_path: P
 def test_quality_config_rejects_invalid_word_list_rules(tmp_path: Path, body: str, match: str) -> None:
     config_path = _write_config(tmp_path, body)
 
-    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+    with pytest.raises(QualityConfigError, match=rf"^{re.escape(str(tmp_path))}.*{match}"):
         load_quality_config(config_path)

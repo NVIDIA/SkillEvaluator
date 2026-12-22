@@ -310,11 +310,10 @@ def _cases_for_result(
     result: ValidationResult,
     workspace_root: Path | None,
     scan_root: Path | None,
-    target: str = "",
+    classname: str,
+    used: dict[str, int],
 ) -> list[_Case]:
     validator = _xml_text(result.validator_name) or "check"
-    classname = _qualified(target, validator)
-    used: dict[str, int] = {}
     # A skip that run status reports as failed (a blocking gate that did not run)
     # falls through to the gate_failure case below rather than a <skipped> case.
     if is_cleanly_skipped(result) and result_status(result) == Status.SKIPPED:
@@ -518,10 +517,14 @@ class JUnitReporter(ReporterBase):
         total_failures = 0
         total_errors = 0
         total_skipped = 0
+        names_by_suite: dict[str, dict[str, int]] = {}
         for result in results:
-            cases = _cases_for_result(result, self.workspace_root, self.scan_root, self.target_identity)
+            suite_name = _qualified(self.target_identity, _xml_text(result.validator_name) or "check")
+            cases = _cases_for_result(
+                result, self.workspace_root, self.scan_root, suite_name, names_by_suite.setdefault(suite_name, {})
+            )
             suite = ET.SubElement(testsuites, "testsuite")
-            suite.set("name", _qualified(self.target_identity, _xml_text(result.validator_name) or "check"))
+            suite.set("name", suite_name)
             failures = sum(1 for case in cases if case.failed)
             errors = sum(1 for case in cases if case.errored)
             skipped = sum(1 for case in cases if case.skipped)

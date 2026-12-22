@@ -497,6 +497,8 @@ All formats from one run share the same basename. Existing
 
 `-r junit` writes one XML file for CI test-report consumers such as GitLab
 merge-request test reports, Jenkins, Azure Pipelines, CircleCI, and Buildkite.
+Repeated case names within a classname receive numeric suffixes across all
+check groups in the same document. A new report starts a fresh set of names.
 
 | JUnit element | SkillEvaluator source |
 | --- | --- |

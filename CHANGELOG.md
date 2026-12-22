@@ -13,6 +13,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- JUnit reports keep distinct case names when multiple check groups share a validator name.
+
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

@@ -3886,7 +3886,6 @@ def test_summarize_tier2_labels_scan_errors_as_errors_not_duplicates() -> None:
     assert "scan failed" in texts
     assert "duplicates found" not in texts
     assert "error" in labels and "duplicate" not in labels
-
     assert "more than 4096 paths" in texts
 
 

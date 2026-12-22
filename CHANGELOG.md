@@ -13,6 +13,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Script lint's `deep_nesting` check now counts `match` statements and
+  `try`/`except*` blocks as nesting levels, as it does `if` and a plain
+  `try`. Code nested inside them was measured one level too shallow per
+  block, so a script past the depth limit could pass without a finding.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

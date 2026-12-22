@@ -3914,3 +3914,45 @@ def test_summarize_tier2_labels_structured_scan_failures_as_errors(check_name: s
     assert "scan failed" in texts
     assert "duplicates found" not in texts
     assert "error" in labels and "duplicate" not in labels
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_exit"),
+    [
+        ("passed", 0),
+        ("incomplete_only", 3),
+        ("incomplete_with_scanner_error", 3),
+        ("incomplete_and_finding", 1),
+        ("finding_only", 1),
+        ("incomplete_and_gate_failure", 1),
+    ],
+)
+def test_security_scan_distinguishes_incomplete_from_findings_exit_code(
+    mode: str,
+    expected_exit: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from skillevaluator import cli as cli_module
+    from skillevaluator.models.result import Finding, Severity, ValidationResult
+
+    scan = ValidationResult(validator_name="Security Scan")
+    if "incomplete" in mode:
+        scan.mark_scan_incomplete("skillspector-llm")
+    if mode == "incomplete_with_scanner_error":
+        scan.add_error("Bandit did not return valid JSON; scan did not complete")
+    if "finding" in mode:
+        scan.add_finding(
+            Finding(
+                category="SECURITY",
+                severity=Severity.HIGH,
+                check_name="unsafe_exec",
+                message="Disallowed command execution.",
+                file_path="SKILL.md",
+            )
+        )
+    if mode == "incomplete_and_gate_failure":
+        scan.metadata["gate_failures"] = ["security gate failed"]
+
+    monkeypatch.setattr(cli_module, "run_security_scan", lambda *_args, **_kwargs: [scan])
+    outcome = CliRunner().invoke(cli, ["security-scan", str(FIXTURE), "--report", "cli"])
+    assert outcome.exit_code == expected_exit, outcome.output

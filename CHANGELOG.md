@@ -13,6 +13,44 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `init-harbor-task` and `init-custom-grader` now report invalid input as a
+  single `Error:` line instead of a Python traceback, for example two eval
+  datasets, an `evals/config.yml` that cannot be read or an `evals/` folder
+  they cannot create or write to, and for `init-harbor-task` an eval dataset
+  that cannot be read, a skill folder without `SKILL.md`, an invalid case id
+  or an invalid dataset entry. An existing Harbor case or custom grader without
+  `--force` is reported the same way, on stderr instead of stdout. A file named
+  in the message is the skill's own, not the temporary copy of `evals/` that
+  the command works in, and a line break in user input, such as a config key,
+  is escaped so the message stays on one line. The exit code stays 1 and
+  nothing is written. `init-custom-grader` now reads an existing
+  `evals/config.yml` the way `init-harbor-task` does, so it also refuses one
+  that repeats a key, where it used to exit 0, keep the last value and
+  rewrite the file without the other. Remove one of the two keys; `tier3 PATH`
+  already refused such a file. When the eval dataset cannot be parsed,
+  `init-harbor-task`, `tier3 PATH` and `tier3 interact` now start the message
+  with its name, such as `evals/evals.json:`.
+- Script lint no longer reports `magic_numbers` for a number assigned to an
+  UPPER_CASE name at module or class level, such as `TIMEOUT = 30`, including
+  one under an `if`, `try`, `with` or loop block at that level. The finding
+  suggests extracting magic numbers to named constants, but doing so kept the
+  finding. A raw number elsewhere, including an UPPER_CASE assignment inside a
+  function or an expression that uses the constant, is still reported.
+- Tier 1 quality failures now show extra decimals when a score such as
+  69.975 would round up to the required 70. If six decimals still hide the
+  difference, the message says the score fell short before rounding. Scores,
+  grades and pass/fail decisions are unchanged.
+- Dimension reasoning no longer rounds a score or lift onto the threshold it
+  missed. A 0.3958 Effectiveness score read "Scored 0.40 — FAIL, below the
+  0.40 threshold", and a 0.0458 lift read "roughly flat (lift +0.05)" next to
+  a +0.05 pass line. Such values now get the extra decimals they need
+  ("Scored 0.396", "lift +0.046"), up to six, and past that name their side
+  of the line ("Scored <0.40"). Values away from a threshold print as before.
+  Scores and verdicts are unchanged.
+- Script lint no longer counts each `elif` as one more level of nesting. A
+  flat `if`/`elif` chain with seven branches used to report `deep_nesting`
+  at depth 7; it is now depth 1. An `if` inside an `else:` block still counts
+  as nested.
 - `compute_dimensions_deterministic` now averages each dimension's baseline
   over the baseline's own scored evaluators. It used to divide by the
   with-skill weights, so a baseline missing one source was understated and a

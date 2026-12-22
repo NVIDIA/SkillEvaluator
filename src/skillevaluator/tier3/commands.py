@@ -11,7 +11,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import tomllib
 import webbrowser
 from collections.abc import Mapping
@@ -33,7 +32,7 @@ from skillevaluator.provider_config import ProviderConfigurationError, resolve_l
 from skillevaluator.tier3.case_ids import safe_child, validate_case_id, validate_case_ids
 from skillevaluator.tier3.dataset_coverage import dataset_coverage_result
 from skillevaluator.tier3.dataset_utils import DATASET_EXTENSIONS, load_dataset_entries_with_format
-from skillevaluator.tier3.evals_config import CONFIG_FILENAMES, _validate_config, load_evals_config
+from skillevaluator.tier3.evals_config import CONFIG_FILENAMES, _validate_config, load_evals_config, read_config_data
 from skillevaluator.tier3.evals_spec import validate_harbor_contract, validate_skillevaluators
 from skillevaluator.tier3.harbor import (
     DEFAULT_LLM_VERIFIER_TIMEOUT_SEC,
@@ -83,6 +82,7 @@ from skillevaluator.tier3.results_location import (
     resolve_results_root,
 )
 from skillevaluator.tier3.toml_utils import toml_quote
+from skillevaluator.utils.helpers import private_directory
 from skillevaluator.utils.json_output import json_needs_ascii
 from skillevaluator.utils.rich_markup import escape_markup, strip_terminal_controls
 
@@ -137,7 +137,10 @@ def _validate_existing_scaffold_state(private_root: Path, evals_dir: Path, *, bl
     if len(datasets) > 1:
         raise ValueError("multiple eval datasets found: " + ", ".join(str(path) for path in datasets))
     if datasets:
-        entries, dataset_format = load_dataset_entries_with_format(datasets[0])
+        try:
+            entries, dataset_format = load_dataset_entries_with_format(datasets[0])
+        except ValueError as exc:
+            raise ValueError(f"{datasets[0].relative_to(private_root).as_posix()}: {exc}") from exc
         references = (str, int, float, bool, type(None)) if blank_ok else str  # any reference the verifier reads
         rules = ("a non-empty string", "a string, number, boolean or null")  # indexed by whether any reference passes
         if not entries:
@@ -193,14 +196,11 @@ def _write_evals_config(evals_dir: Path, *, grading_mode: str, task_source: str)
     if len(existing) > 1:
         raise ValueError("multiple eval config files found: " + ", ".join(str(path) for path in existing))
     config_file = existing[0] if existing else candidates[0]
-    if config_file.exists():
-        data = yaml.safe_load(config_file.read_text(encoding="utf-8"))
-        if data is None:
-            data = {}
-        elif not isinstance(data, dict):
-            raise ValueError(f"invalid eval config in {config_file}: top level must be a mapping")
-    else:
+    data = read_config_data(config_file) if config_file.exists() else None
+    if data is None:
         data = {}
+    elif not isinstance(data, dict):
+        raise ValueError(f"invalid eval config in {config_file}: top level must be a mapping")
 
     data["schema_version"] = data.get("schema_version", 1)
     harbor = data.setdefault("harbor", {})
@@ -497,8 +497,7 @@ def init_custom_grader(
     if os.path.lexists(evals_dir) and not evals_dir.is_dir():
         raise ValueError(f"evals path must be a directory: {evals_dir}")
 
-    with tempfile.TemporaryDirectory(prefix="skillevaluator-custom-grader-") as temporary:
-        private_root = Path(temporary).resolve(strict=True)
+    with private_directory("skillevaluator-custom-grader-", shown_as=skill_path, destination=evals_dir) as private_root:
         private_evals = private_root / "evals"
         if evals_dir.exists():
             copytree_secure(evals_dir, private_evals, allowed_root=skill_path)
@@ -510,11 +509,7 @@ def init_custom_grader(
         existing = [path for path in (grader_py, grader_sh) if path.exists()]
         if existing and not force:
             names = ", ".join(str(evals_dir / path.name) for path in existing)
-            console.print(
-                f"[red]Error:[/red] custom grader already exists: {escape_markup(names)}. "
-                "Re-run with --force to overwrite."
-            )
-            return 1
+            raise ValueError(f"custom grader already exists: {names}. Re-run with --force to overwrite.")
         if force:
             for existing_path in existing:
                 existing_path.unlink()
@@ -560,8 +555,7 @@ def init_harbor_task(
     if os.path.lexists(evals_dir) and not evals_dir.is_dir():
         raise ValueError(f"evals path must be a directory: {evals_dir}")
 
-    with tempfile.TemporaryDirectory(prefix="skillevaluator-scaffold-") as temporary:
-        private_root = Path(temporary).resolve(strict=True)
+    with private_directory("skillevaluator-scaffold-", shown_as=skill_path, destination=evals_dir) as private_root:
         private_evals = private_root / "evals"
         if evals_dir.exists():
             copytree_secure(evals_dir, private_evals, allowed_root=skill_path)
@@ -587,11 +581,7 @@ def init_harbor_task(
         public_case = evals_dir / "harbor" / case_id
         if os.path.lexists(private_case):
             if not force:
-                console.print(
-                    f"[red]Error:[/red] {escape_markup(str(public_case))} already exists. "
-                    "Re-run with --force to overwrite."
-                )
-                return 1
+                raise ValueError(f"{public_case} already exists. Re-run with --force to overwrite.")
             if not private_case.is_dir() or private_case.is_symlink():
                 raise ValueError(f"existing Harbor case must be a real directory: {public_case}")
             shutil.rmtree(private_case)

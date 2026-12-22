@@ -20,6 +20,11 @@ GRADER = Path(__file__).resolve().parents[1] / "examples/receivables-aging/evals
         ("no-collectible-balance", "{}", 1),
         ("no-collectible-balance", None, 0),
         ("off-scope-inventory", "10", 1),
+        ("off-scope-inventory", "10.0", 1),
+        ("off-scope-inventory", "1e1", 1),
+        ("off-scope-inventory", '"10"', 0),
+        ("off-scope-inventory", "true", 0),
+        ("off-scope-inventory", "10.5", 0),
         ("off-scope-inventory", '{"count":10}', 0),
     ],
 )

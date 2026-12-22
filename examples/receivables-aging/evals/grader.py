@@ -18,7 +18,9 @@ def read_report(path, *, inventory_case):
     try:
         value = json.loads(path.read_text(), parse_float=Decimal)
         if inventory_case:
-            return value if type(value) is int else None
+            is_int = isinstance(value, int) and not isinstance(value, bool)
+            is_decimal = isinstance(value, Decimal) and value.is_finite()
+            return value if is_int or is_decimal else None
         if not isinstance(value, dict):
             return None
         amounts = {

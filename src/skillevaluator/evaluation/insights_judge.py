@@ -473,8 +473,14 @@ def _claim_text(item: dict) -> str | None:
 def _text_case_ids(text: str, known_case_ids: set[str]) -> set[str]:
     references: set[str] = set()
 
-    for case_id in known_case_ids:
-        if re.search(rf"(?<![\w-]){re.escape(case_id)}(?![\w-])", text, re.IGNORECASE):
+    # Longer ids first: a complete dotted id such as eval.x is blanked out once
+    # matched, so its parts eval and x cannot also match inside it. An id
+    # followed by a dot and a letter or digit is part of a longer id, known or
+    # not, while a sentence-ending period still ends one.
+    for case_id in sorted(known_case_ids, key=len, reverse=True):
+        pattern = rf"(?:(?<![\w.-])|(?<=\bNo\.)){re.escape(case_id)}(?![\w-]|\.\w)"
+        text, count = re.subn(pattern, lambda match: " " * len(match.group()), text, flags=re.IGNORECASE)
+        if count:
             references.add(case_id)
     return references
 

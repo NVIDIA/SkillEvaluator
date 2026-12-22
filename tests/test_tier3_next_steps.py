@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 from tests.reporting.test_case_findings_report import _run
-from tests.test_tier3_case_summary import _agent, _case
+from tests.test_tier3_case_summary import _agent, _case, _reward, _trial
 
 from skillevaluator.evaluation.tier3_report import (
     _validation_result_from_payload,
@@ -19,11 +19,13 @@ from skillevaluator.evaluation.tier3_report import (
     render_agent_eval_html_report,
 )
 from skillevaluator.reporting import MarkdownReporter
+from skillevaluator.tier3.case_summary import _env_errors, what_to_fix
 from skillevaluator.tier3.harbor import DEFAULT_LLM_VERIFIER_TIMEOUT_SEC
 from skillevaluator.tier3.next_steps import HYPOTHESIS, LIMITED, SUPPORTED, next_steps
 from skillevaluator.tier3.result_display import render_evaluation_result, render_result
 
 _IDS = ("c1", "c2", "c3", "c4", "c5")
+_SKILL_MD = Path(__file__).resolve().parents[1] / "skills" / "skillevaluator" / "SKILL.md"
 
 
 def _dataset(run: Path, *, negative: bool = True, ids: tuple[str, ...] = _IDS) -> None:
@@ -212,6 +214,73 @@ def test_cli_prints_next_steps_after_the_case_summary(tmp_path: Path) -> None:
     assert output.index("How to improve") < output.index("Next steps")
     assert "1. only 2 skill case(s) were evaluated" in output and "[dataset]" in output
     assert "check: With 5 or more skill cases the verdict keeps its direction." in output
+
+
+_JQ = "bash: line 1: jq: command not found\n"
+
+
+@pytest.mark.parametrize(
+    ("observation", "errors"),
+    [
+        (_JQ, ["jq: command not found"]),
+        (f"Exit code: 127\n{_JQ}", ["jq: command not found"]),
+        ({"exit_code": 127, "output": _JQ}, ["jq: command not found"]),
+        (json.dumps({"exit_code": 127, "output": _JQ}), ["jq: command not found"]),
+        (json.dumps({"exit_code": 127, "output": _JQ}, separators=(",", ":")), ["jq: command not found"]),
+        ("zsh: command not found: jq", ["command not found: jq"]),
+        (
+            "Traceback (most recent call last):\n  import pypdf\nModuleNotFoundError: No module named 'pypdf'\n",
+            ["No module named 'pypdf'"],
+        ),
+        ("E   ModuleNotFoundError: No module named 'pypdf'", ["No module named 'pypdf'"]),
+        ("/usr/local/bin/python3: No module named pypdf", ["No module named pypdf"]),
+        ("pydicom not available: No module named 'pydicom'", ["No module named 'pydicom'"]),
+        (json.dumps({"exit_code": 1, "output": f"ok\n\t{_JQ}"}), ["jq: command not found"]),
+        ("\x1b[31m/bin/bash: line 1: jq: command not found\x1b[0m", ["jq: command not found"]),
+        ("\tError: pdftotext is not installed", ["pdftotext is not installed"]),
+        (
+            "FileNotFoundError: [Errno 2] No such file or directory: 'in.pdf'",
+            ["[Errno 2] No such file or directory: 'in.pdf'"],
+        ),
+        ("| `skillevaluator: command not found` | CLI not installed or not on `PATH` |", []),
+        ("If you see `jq: command not found` or `No module named 'harbor'`, install it.", []),
+        ('If you see "jq: command not found", install jq.', []),
+        ("00273| | `skillevaluator: command not found` | CLI not installed or not on `PATH` |", []),
+    ],
+)
+def test_sandbox_errors_are_read_only_from_the_start_of_output_lines(
+    tmp_path: Path, observation: object, errors: list[str]
+) -> None:
+    steps = [{"source": "user", "observation": _JQ}, {"source": "agent", "observation": observation}]
+    (tmp_path / "trajectory.json").write_text(json.dumps({"steps": steps}), encoding="utf-8")
+
+    assert _env_errors(tmp_path, tmp_path) == errors
+
+
+@pytest.mark.parametrize(
+    ("command_output", "kind", "what"),
+    [
+        ("", "skill", "the answer omitted the exit codes"),
+        (f"Exit code: 127\n{_JQ}", "environment", "tool/dependency errors in the sandbox: jq: command not found"),
+    ],
+)
+def test_error_text_in_a_skill_md_the_agent_read_is_not_a_sandbox_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command_output: str, kind: str, what: str
+) -> None:
+    from skillevaluator.tier3.eval_core import llm_judge
+
+    skill_md = _SKILL_MD.read_text(encoding="utf-8")
+    assert "| `skillevaluator: command not found` |" in skill_md and "`No module named 'harbor'`" in skill_md
+    _trial(tmp_path, "a", "t0", _reward(True, "the answer omitted the exit codes"), skill_md + command_output)
+    prompts: list[str] = []
+    monkeypatch.setattr(llm_judge, "call_public_llm", lambda prompt, **_: prompts.append(prompt) or (None, "offline"))
+
+    [fix] = what_to_fix({"agents": {"a": _agent({"c1": _case(False)}, {})}}, run_dir=tmp_path)
+
+    assert (fix["kind"], fix["what"], fix["fallback_reason"]) == (kind, what, "llm_unavailable_or_invalid")
+    files = ("scripts/requirements.txt", "scripts/apt-packages.txt", "evals/environment/Dockerfile")
+    assert len(prompts) == 1 and all(name in prompts[0] for name in files)
+    assert kind != "environment" or all(name in fix["action"] for name in files)
 
 
 _JUDGE_BUDGET_STEPS = (

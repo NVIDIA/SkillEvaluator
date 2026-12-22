@@ -8958,7 +8958,7 @@ class TestFalsePositivePrevention:
     def test_phone_scientific_notation_matrix_not_flagged(self, tmp_path: Path):
         """The exponent of a scientific-notation value is not an international phone prefix."""
         (tmp_path / "matrix.txt").write_text(
-            "1.000000e+00 0.000000e+00 0.000000e+00 1.234567e-01\n+1.000000e+00 -2.500000E+03\n",
+            "1.000000e+10 0.000000e+00 0.000000e+00 1.234567e-01\n+1.000000e+10 2.500000E+03\n",
             encoding="utf-8",
         )
 
@@ -8969,7 +8969,7 @@ class TestFalsePositivePrevention:
     def test_phone_after_scientific_notation_still_flagged(self, tmp_path: Path):
         """Dropping a candidate inside a scientific literal keeps a real phone later on the line."""
         (tmp_path / "notes.txt").write_text(
-            "scale 1.000000e+00 0.000000e+00, support +44 20 7946 0958\n",
+            "scale 1.000000e+10 0.000000e+00, support +44 20 7946 0958\n",
             encoding="utf-8",
         )
 

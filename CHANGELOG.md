@@ -167,6 +167,20 @@ All notable changes to SkillEvaluator are documented in this file.
   `--pii-waivers` entry for a Git remote now matches no finding, so it is
   reported as a LOW `stale-pii-waiver` and can be removed.
 
+- The PII check no longer reports a short signed number as an international phone
+  number. Four digits after a `+` were enough, so a percentage such as
+  `+49.53%`, a count such as `+1700`, a UTC offset such as `+0530` and a code
+  point such as `U+2014` were MEDIUM `phone_numbers` findings. A phone number
+  now needs a country calling code, which never starts with 0, and at least
+  seven digits with that code, as in `+683 4002`. A trunk prefix or a `/` after
+  the area code does not end the number early, so `+33 (0)6 12 34 56 78` and
+  `+49 30/1234567` are still reported. This applies in every scanned
+  file, also to `+3477` and `+1.2345` in a `.csv` or `.tsv`. Only the first phone
+  number on a line is reported, so one that such a value used to hide is
+  reported now. `tier3 import-traces` keeps these values too, instead of writing
+  `[redacted-pii]`. A `--pii-waivers` entry for one now matches no finding, so it
+  is reported as a LOW `stale-pii-waiver` and can be removed.
+
 - `create-eval-dataset` keeps a wrapped `EVAL.md` list item whole in template
   generation: a line indented deeper than the line that began a hint continues
   it, so a long question is no longer cut off as the test prompt, and its second

@@ -11,6 +11,12 @@ All notable changes to SkillEvaluator are documented in this file.
   remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
   ceilings.
 
+- `tier3 compare-versions --fail-on-regression` exits with status `1` after
+  printing the human table or `--json` output when the comparison reports
+  `regression: true`. Default behavior without `--fail-on-regression` remains
+  exit `0` for available comparisons, and unavailable comparisons continue to
+  exit `1`.
+
 ### Fixed
 
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a

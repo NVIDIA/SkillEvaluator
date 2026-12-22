@@ -13,6 +13,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The dataset sufficiency check no longer says "pass-rate interval ±0.20 is
+  wider than ±0.20". A failing half-width is now rounded up and always prints
+  above the 0.20 limit, so a half-width of 0.200000001 reads ±0.21. A saved pass-rate interval with
+  bounds that are not numbers between 0 and 1 (for example NaN or 1e308) now
+  marks pass-rate reliability as unavailable instead of stopping
+  `skillevaluator view` from rebuilding the report.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

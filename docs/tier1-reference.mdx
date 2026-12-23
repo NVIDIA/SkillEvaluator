@@ -1011,7 +1011,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | --- | --- | --- | --- | --- |
     | `discoverability` | `trigger_words` | The description contains none of the `terms` | `10` | `terms`, such as `use`, `when`, `используй`, `когда`, `使用`, `当需要` |
     | `discoverability` | `vague_words` | The description contains one of the `terms` | `15` | `terms`, such as `something`, `various`, `что-то`, `разное`, `一些`, `各种` |
-    | `discoverability` | `person_phrases` | The description contains one of the `terms` | `15` | `terms`, such as `i can`, `you should`, `your` |
+    | `discoverability` | `person_phrases` | The description contains one of the `terms` outside quoted text, so a quoted user request such as `"fix my build"` does not count | `15` | `terms`, such as `i can`, `you should`, `your` |
     | `discoverability` | `broad_description` | The description is longer than `longer_than` characters, contains one of the `terms` and none of the `negatives` | `5` | `terms`, such as `data`, `files`; `negatives`, such as `not for`, `do not use`; `longer_than`, packaged `100` |
     | `discoverability` | `purpose_heading` | `SKILL.md` contains none of the `headings` | `5` | Single ATX `headings` matched as exact text anywhere in the file, such as `## Purpose`, `## Назначение`, `## 目的`, and `## 概述` |
     | `efficiency` | `action_verbs` | The nonempty body under the first matching heading in configuration order contains none of the `terms` | `15` | `headings`, such as `## Instructions`, `## Использование`, `## 使用说明`, and `terms`, such as `run`, `запусти`, `运行` |
@@ -1070,7 +1070,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | Discoverability | `description_short` | 20 | The plugin description is missing or shorter than 20 characters |
     | Discoverability | `description_long` | 5 | The plugin description is longer than 200 characters |
     | Discoverability | `description_vague` | 15 | The plugin description contains a vague word such as `various` or `things` |
-    | Discoverability | `description_person` | 15 | The plugin description uses first or second person, such as `you can` |
+    | Discoverability | `description_person` | 15 | The plugin description uses first or second person outside quoted text, such as `you can` |
     | Discoverability | `component_description_missing` | 10 each, at most 30 | A command or agent has no `description` in its frontmatter or its `commands` map entry |
     | Discoverability | `readme_missing` | 10 | The plugin root has no README file |
     | Reliability | `hook_timeout_missing` | 5 | A command hook sets no `timeout` |

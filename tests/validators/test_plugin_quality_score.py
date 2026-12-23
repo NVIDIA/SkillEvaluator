@@ -353,6 +353,11 @@ def test_each_rule_deducts_its_points_once_from_its_dimension(tmp_path, changes,
     assert block["error_rules"] == ([rule] if severity == "error" else [])
 
 
+def test_person_rule_ignores_a_quoted_user_request(tmp_path):
+    manifest = {**MANIFEST, "description": 'Formats files when the user says "format my code".'}
+    assert fired(score(plugin(tmp_path, **{CLAUDE: manifest}))) == {}
+
+
 def test_every_configured_rule_has_a_rule_test():
     assert {case[1] for case in RULE_CASES} == {rule for rules in PLUGIN_RULE_SECTIONS.values() for rule in rules}
 

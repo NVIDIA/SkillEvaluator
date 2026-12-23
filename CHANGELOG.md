@@ -13,6 +13,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The quality score no longer reports "Description uses first/second person" for
+  words inside quotation marks. A description such as `Use when the user says
+  "configure my build"` quotes a user request but lost 15 Discoverability
+  points. The same words outside quotation marks are still reported. The plugin
+  quality score follows the same rule.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

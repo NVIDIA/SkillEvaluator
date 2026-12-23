@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from skillevaluator.tier3.dataset_utils import load_dataset_entries
+from skillevaluator.tier3.dataset_utils import load_dataset_entries, parse_dataset_text
 from skillevaluator.utils.structured_data import StructuredDataSyntaxError
 
 
@@ -64,6 +64,29 @@ print(json.dumps(load_dataset_entries(Path(sys.argv[1])), ensure_ascii=True))
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == [entry]
+
+
+@pytest.mark.parametrize("suffix", [".json", ".jsonl", ".yaml", ".yml"])
+def test_utf8_bom_dataset_loads(tmp_path: Path, suffix: str) -> None:
+    entry = {
+        "id": "bom-001",
+        "question": "Count the words.",
+        "ground_truth": "ok",
+        "expected_behavior": ["reads the prompt"],
+    }
+    content = (
+        yaml.safe_dump([entry], allow_unicode=True)
+        if suffix in {".yaml", ".yml"}
+        else json.dumps(entry if suffix == ".jsonl" else [entry], ensure_ascii=False)
+    )
+    dataset_path = tmp_path / f"evals{suffix}"
+    dataset_path.write_bytes(b"\xef\xbb\xbf" + (content + "\n").encode("utf-8"))
+
+    loaded = load_dataset_entries(dataset_path)
+    assert loaded[0]["id"] == "bom-001"
+    assert loaded[0]["question"] == "Count the words."
+    parsed = parse_dataset_text("\ufeff" + content + "\n", suffix)
+    assert parsed[0]["id"] == "bom-001"
 
 
 @pytest.mark.parametrize("suffix", [".json", ".jsonl", ".yaml", ".yml"])

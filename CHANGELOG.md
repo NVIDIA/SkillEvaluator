@@ -13,6 +13,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 reads an eval dataset that starts with a UTF-8 byte order mark.
+  `json.loads` rejects the mark, so `tier3 validate`, dataset loading and
+  `tier3 migrate-dataset` failed with `Unexpected UTF-8 BOM` for a JSON or
+  JSONL file saved that way. YAML datasets already loaded.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

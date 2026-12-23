@@ -103,6 +103,8 @@ _ARGUMENT_CHOICE_RE = re.compile(r"\S+|\"[^\"]*\"|'[^']*'")
 # space-delimited ``->``, ``=>`` or ``>=`` (``<old> -> <new>``, ``<n> >= <m>``), or ``>``
 # or ``>=`` before a number after a space or bracket (``<n> > 0``, ``<count> (>0)``).
 _ARGUMENT_ARROW_OR_COMPARISON_RE = re.compile(r"(?<!\S)(?:->|=>|>=)(?!\S)|(?<![^\s(\[])>=? ?\d+(?:\.\d+)?(?![^\s)\],])")
+# A straight quote after a digit is an inch mark, not the start of a quotation.
+_QUOTED_TEXT_RE = re.compile(r'(?<!\d)"[^"]*"|“[^”]*”|«[^»]*»|「[^」]*」')
 _URL_EDGE_C0_OR_SPACE_RE = re.compile(r"^[\x00-\x20]+|[\x00-\x20]+$")
 
 
@@ -220,6 +222,11 @@ def _contains_any_term(text: str, terms: Iterable[str], *, flexible_spacing: boo
     if not patterns:
         return False
     return re.search("|".join(patterns), normalize("NFC", text), re.IGNORECASE) is not None
+
+
+def _without_quoted_text(text: str) -> str:
+    """Empty each quotation, such as the user request in ``Use when the user says "fix my build"``."""
+    return _QUOTED_TEXT_RE.sub('""', text)
 
 
 def _terms_regex(terms: Iterable[str]) -> re.Pattern[str]:
@@ -877,7 +884,9 @@ class QualityScoreValidator(ValidatorBase):
             rules = self.quality_config["discoverability"]
             self._deduct_unless_any_term(dim, desc, rules["trigger_words"], "info")
             self._deduct_if_any_term(dim, desc, rules["vague_words"], "warning")
-            self._deduct_if_any_term(dim, desc, rules["person_phrases"], "warning", flexible_spacing=False)
+            self._deduct_if_any_term(
+                dim, _without_quoted_text(desc), rules["person_phrases"], "warning", flexible_spacing=False
+            )
 
             # Broad description without negative triggers (M1)
             broad = rules["broad_description"]

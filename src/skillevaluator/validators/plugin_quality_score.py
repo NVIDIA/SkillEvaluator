@@ -31,7 +31,11 @@ from skillevaluator.plugin_dependency_records import claude_marketplace_for
 from skillevaluator.plugin_formats import manifest_identity
 from skillevaluator.plugin_quality_config import load_plugin_quality_config_with_provenance
 from skillevaluator.utils.secure_fs import SecurePathError
-from skillevaluator.validators.quality_score import _contains_any_term, _contains_canonical_heading
+from skillevaluator.validators.quality_score import (
+    _contains_any_term,
+    _contains_canonical_heading,
+    _without_quoted_text,
+)
 from skillevaluator.validators.url_policy import report_text
 
 if TYPE_CHECKING:
@@ -205,7 +209,8 @@ class PluginQualityScorer:
             )
         if _contains_any_term(description, rules["description_vague"]["terms"]):
             self._deduct(result, "description_vague")
-        if _contains_any_term(description, rules["description_person"]["terms"], flexible_spacing=False):
+        person_terms = rules["description_person"]["terms"]
+        if _contains_any_term(_without_quoted_text(description), person_terms, flexible_spacing=False):
             self._deduct(result, "description_person")
 
     def _component_rules(self, result: PluginQualityScoreResult, inventory: PluginInventory) -> None:

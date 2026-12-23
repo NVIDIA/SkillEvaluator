@@ -200,6 +200,7 @@ def parse_dataset_text(text: str, suffix: str) -> Any:
     ``StructuredDataError``, which subclasses it.
     """
     suffix = suffix.casefold()
+    text = text.removeprefix("\ufeff")
     try:
         if suffix == ".jsonl":
             # Records end at LF, CRLF or CR only, as when a file is read line by line. ``splitlines``

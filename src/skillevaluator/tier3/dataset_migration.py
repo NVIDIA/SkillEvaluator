@@ -55,7 +55,7 @@ _MigrationLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
 
 
 def _read_source(source: Path) -> Any:
-    text = source.read_text(encoding="utf-8")
+    text = source.read_text(encoding="utf-8").removeprefix("\ufeff")
     try:
         if source.suffix.lower() == ".jsonl":
             return [json.loads(line, object_pairs_hook=_unique_mapping) for line in text.splitlines() if line.strip()]

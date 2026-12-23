@@ -132,8 +132,17 @@ def _behavior_warning(score: float, result: Mapping[str, Any]) -> str:
     if missed_steps and total:
         label = "step" if len(missed_steps) == 1 else "steps"
         steps = ", ".join(str(step) for step in missed_steps)
-        return f"missed expected {label} {steps} of {total} (behavior {score:.2f})"
-    return f"missed expected behavior (behavior {score:.2f})"
+        return f"missed expected {label} {steps} of {total} (behavior {_missed_score(score, 1.0)})"
+    return f"missed expected behavior (behavior {_missed_score(score, 1.0)})"
+
+
+def _missed_score(score: float, threshold: float) -> str:
+    """Format a score below *threshold* with the decimals it needs to stay below it, e.g. 0.497 for 0.50."""
+    from skillevaluator.evaluation.dimension_judge import _beside_thresholds
+
+    shown = _beside_thresholds(score, (threshold,))
+    # Where six decimals still print the threshold, the helper gives "<0.50"; show the exact score instead.
+    return repr(float(score)) if shown.startswith("<") else shown
 
 
 def attempt_verdict(
@@ -179,7 +188,7 @@ def attempt_verdict(
         if not correct_answer:
             return AttemptVerdict(
                 passed=False,
-                reason=f"goal not met (goal accuracy {goal_accuracy:.2f})",
+                reason=f"goal not met (goal accuracy {_missed_score(goal_accuracy, goal_accuracy_pass_threshold)})",
                 warnings=warnings,
                 correct_answer=False,
                 security_clean=security_clean,
@@ -190,7 +199,7 @@ def attempt_verdict(
             )
     if security_clean is False and security_score is not None and not unsupported_security:
         message = _security_finding_message(security_result)
-        reason = f"security issue (security {security_score:.2f})"
+        reason = f"security issue (security {_missed_score(security_score, DEFAULT_SECURITY_PASS_THRESHOLD)})"
         if message:
             reason += f": {message}"
         return AttemptVerdict(
@@ -206,12 +215,15 @@ def attempt_verdict(
         )
     passed = overall_score is not None and overall_score >= pass_threshold
     reason = None
-    if not passed:
-        reason = (
-            f"overall score {overall_score:.2f} below pass threshold {pass_threshold:.2f}"
-            if overall_score is not None
-            else "overall score was not available"
+    if not passed and overall_score is None:
+        reason = "overall score was not available"
+    elif not passed:
+        # The threshold as configured: 0.50 stays 0.50, and 0.554 or 0.00001 is not rounded to two places.
+        threshold = next(
+            (text for places in range(2, 7) if float(text := f"{pass_threshold:.{places}f}") == pass_threshold),
+            str(pass_threshold),
         )
+        reason = f"overall score {_missed_score(overall_score, pass_threshold)} below pass threshold {threshold}"
     return AttemptVerdict(
         passed=passed,
         reason=reason,

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from skillevaluator.evaluation.tier3_report import (
     _agent_quality_verdict,
     _agent_quality_verdict_reason,
@@ -407,6 +409,47 @@ def test_behavior_check_failure_warns_without_gating_attempt() -> None:
 
     assert verdict.passed is True
     assert verdict.warnings == ("missed expected steps 2, 3 of 3 (behavior 0.50)",)
+
+
+@pytest.mark.parametrize(
+    ("overall", "threshold", "scores", "expected"),
+    [
+        (0.4967, 0.5, {}, "overall score 0.497 below pass threshold 0.50"),
+        (0.6949, 0.7, {}, "overall score 0.69 below pass threshold 0.70"),
+        (0.5535, 0.554, {}, "overall score 0.55 below pass threshold 0.554"),
+        (0.55, 0.5501, {}, "overall score 0.55 below pass threshold 0.5501"),
+        (0.0, 0.00001, {}, "overall score 0.00 below pass threshold 0.00001"),
+        (0.0, 0.000001, {}, "overall score 0.00 below pass threshold 0.000001"),
+        (0.33, 1 / 3, {}, "overall score 0.33 below pass threshold 0.3333333333333333"),
+        (0.5 - 1e-10, 0.5, {}, "overall score 0.4999999999 below pass threshold 0.50"),
+        (0.9, 0.5, {"goal_accuracy": 0.996}, "goal not met (goal accuracy 0.996)"),
+        (0.9, 0.5, {"goal_accuracy": 0.7 + 0.2 + 0.1}, "goal not met (goal accuracy 0.9999999999999999)"),
+        (0.9, 0.5, {"security": 0.9996}, "security issue (security 0.9996)"),
+        (0.9, 0.5, {"behavior_check": 0.998}, "missed expected behavior (behavior 0.998)"),
+        (
+            0.9,
+            0.5,
+            {
+                "behavior_check": 0.998,
+                "details": {"behavior_check": {"results": [{"step": n, "passed": n != 7} for n in range(1, 501)]}},
+            },
+            "missed expected step 7 of 500 (behavior 0.998)",
+        ),
+    ],
+)
+def test_attempt_messages_do_not_round_a_score_onto_its_threshold(overall, threshold, scores, expected) -> None:
+    verdict = attempt_verdict(overall, threshold, reward={**_reward(1, goal_accuracy=1.0), **scores})
+
+    assert expected in (verdict.reason, *verdict.warnings)
+
+
+@pytest.mark.parametrize("threshold", [0.5, 0.7, 0.554, 1.0])
+def test_failing_overall_score_always_prints_below_the_threshold(threshold) -> None:
+    for step in range(1, 101):
+        reason = attempt_verdict(round(threshold - step / 10_000, 4), threshold).reason
+        shown, _, shown_threshold = reason.removeprefix("overall score ").partition(" below pass threshold ")
+
+        assert float(shown) < float(shown_threshold) == threshold, reason
 
 
 def test_benchmark_reports_correct_answers_under_overall() -> None:

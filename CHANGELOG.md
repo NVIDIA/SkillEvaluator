@@ -10,6 +10,12 @@ All notable changes to SkillEvaluator are documented in this file.
   files and 2,048 chunks in one standalone Tier 2 scan. The default limits
   remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
   ceilings.
+- `--llm-verify` can run on a local `claude` login. With
+  `SKILLSPECTOR_PROVIDER=claude_cli` and no API-key provider configured, it
+  uses the same login as `--llm`; a configured provider is used instead. The
+  CLI starts with no tools, MCP servers or settings, and is refused in CI. A
+  missing, logged-out or failing CLI leaves the scan incomplete.
+  `opencode_cli` still needs an API-key provider for `--llm-verify`.
 
 ### Fixed
 

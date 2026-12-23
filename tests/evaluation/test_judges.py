@@ -110,7 +110,7 @@ class TestDimensionJudgeDeterministic:
             pytest.param(
                 "security",
                 {"security": {"baseline": 0.8}},
-                (0.0, None, None),
+                (None, 0.8, None),
                 id="with-skill-absent",
             ),
         ],
@@ -118,14 +118,54 @@ class TestDimensionJudgeDeterministic:
     def test_each_arm_is_weighted_over_its_own_sources(self, dimension: str, evaluators: dict, expected: tuple) -> None:
         dim = {d["id"]: d for d in compute_dimensions_deterministic(evaluators)}[dimension]
         with_skill, baseline, lift = expected
-        assert dim["with_skill"] == pytest.approx(with_skill)
+        assert dim["with_skill"] == (pytest.approx(with_skill) if with_skill is not None else None)
         assert dim["baseline"] == (pytest.approx(baseline) if baseline is not None else None)
         assert dim["lift"] == (pytest.approx(lift) if lift is not None else None)
 
     def test_zero_weights_yield_no_baseline(self) -> None:
         scores = {"goal_accuracy": {"with_skill": 0.5, "baseline": 0.5}}
         with_skill, baseline, _ = _aggregate_weighted(scores, ["goal_accuracy"], [0.0])
-        assert (with_skill, baseline) == (0.0, None)
+        assert (with_skill, baseline) == (None, None)
+
+    def test_unscored_with_skill_arm_has_no_score_or_verdict(self) -> None:
+        # Effectiveness = goal_accuracy (0.5) + behavior_check (0.5). Only the
+        # baseline arm scored: (0.8 * 0.5 + 0.6 * 0.5) / 1.0 = 0.70.
+        evaluators = {
+            "goal_accuracy": {"with_skill": None, "baseline": 0.8},
+            "behavior_check": {"with_skill": "error", "baseline": 0.6},
+        }
+        dim = {d["id"]: d for d in compute_dimensions_deterministic(evaluators)}["effectiveness"]
+        assert dim["score"] is None
+        assert dim["with_skill"] is None
+        assert dim["verdict"] is None
+        assert dim["lift"] is None
+        assert dim["baseline"] == pytest.approx(0.70)
+        assert dim["reasoning_bullets"] == [
+            "With-skill score unavailable; no verdict was computed.",
+            "Baseline score 0.70; lift cannot be computed without a with-skill score.",
+        ]
+        assert "FAIL" not in dim["explanation"]
+
+    def test_dimension_unscored_in_both_arms_has_no_score_or_verdict(self) -> None:
+        dims = {d["id"]: d for d in compute_dimensions_deterministic({"security": {"with_skill": 0.9}})}
+        assert len(dims) == len(DIMENSION_MAPPING)
+        correctness = dims["correctness"]
+        assert [correctness[key] for key in ("score", "baseline", "lift", "verdict")] == [None] * 4
+        assert correctness["reasoning_bullets"] == [
+            "With-skill score unavailable; no verdict was computed.",
+            "No baseline run available; lift cannot be computed.",
+        ]
+        # The scored dimension in the same payload is unchanged: 0.90, PASS.
+        assert (dims["security"]["score"], dims["security"]["verdict"]) == (pytest.approx(0.9), "PASS")
+
+    def test_low_but_scored_with_skill_arm_still_fails(self) -> None:
+        # Must stay a FAIL: a real 0.0 is a score, not a missing one.
+        dims = {
+            d["id"]: d for d in compute_dimensions_deterministic({"accuracy": {"with_skill": 0.0, "baseline": 0.5}})
+        }
+        correctness = dims["correctness"]
+        assert (correctness["score"], correctness["verdict"]) == (0.0, "FAIL")
+        assert correctness["lift"] == pytest.approx(-0.5)
 
     def test_compute_dimensions_no_llm_uses_deterministic(self, evaluators: dict) -> None:
         dims = compute_dimensions(evaluators, [], 0.1, use_llm=False)

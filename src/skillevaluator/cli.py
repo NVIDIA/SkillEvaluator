@@ -103,7 +103,7 @@ from skillevaluator.utils.helpers import resolve_git_root
 from skillevaluator.utils.json_output import json_needs_ascii
 from skillevaluator.utils.path_security import canonicalize_trusted_root_alias, resolve_repo_context_root
 from skillevaluator.utils.redaction import redact_printable_text
-from skillevaluator.utils.rich_markup import escape_markup, strip_terminal_controls
+from skillevaluator.utils.rich_markup import escape_markup, single_line_text, strip_terminal_controls
 from skillevaluator.utils.tier2_paths import (
     is_link_or_reparse,
     paths_refer_to_same_location,
@@ -4920,12 +4920,6 @@ def create_dataset(
         raise click.ClickException(str(exc)) from exc
 
 
-def _one_line_error(exc: Exception) -> str:
-    """Error text for one terminal line: controls stripped, and line breaks from user input escaped."""
-    breaks = {"\r": "\\r", "\n": "\\n", "\u2028": "\\u2028", "\u2029": "\\u2029"}
-    return strip_terminal_controls(str(exc)).translate(str.maketrans(breaks))
-
-
 @cli.command("init-custom-grader")
 @_skill_argument
 @click.option("--mode", type=CUSTOM_GRADING_MODE_CHOICE, default="default_plus_custom", show_default=True)
@@ -4941,7 +4935,7 @@ def init_custom_grader(skill_path: Path, mode: str, language: str, force: bool, 
     try:
         exit_code = tier3_init_custom_grader(skill_path, mode=mode, language=language, force=force, no_config=no_config)
     except (ValueError, OSError) as exc:
-        raise click.ClickException(_one_line_error(exc)) from exc
+        raise click.ClickException(single_line_text(str(exc))) from exc
     raise SystemExit(exit_code)
 
 
@@ -4973,7 +4967,7 @@ def init_harbor_task(
             skill_path, force=force, case_id=case_id, mode=mode, language=language, with_config=with_config
         )
     except (ValueError, OSError) as exc:
-        raise click.ClickException(_one_line_error(exc)) from exc
+        raise click.ClickException(single_line_text(str(exc))) from exc
     raise SystemExit(exit_code)
 
 

@@ -70,11 +70,12 @@ def _reject_legacy_datasets(skill_path: Path) -> None:
 def _report_source_paths(source_path: Path, snapshot: Path) -> Iterator[None]:
     """Name the authored files in validation errors from a private evaluator snapshot."""
     from skillevaluator.tier3.evals_config import EvalsConfigError
+    from skillevaluator.utils.rich_markup import single_line_text
 
     try:
         yield
     except (ValueError, click.UsageError) as exc:
-        message = str(exc).replace(str(snapshot), str(source_path))
+        message = str(exc).replace(str(snapshot), single_line_text(str(source_path)))
         if message == str(exc):
             raise
         if isinstance(exc, click.UsageError):

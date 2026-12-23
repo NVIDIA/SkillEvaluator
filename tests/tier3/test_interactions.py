@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -572,6 +573,31 @@ def test_interact_names_the_invalid_eval_source_file(tmp_path, monkeypatch, file
     assert reason in result.stderr
     assert path.read_text(encoding="utf-8") == body
     assert not calls
+
+
+@pytest.mark.parametrize(
+    ("parent", "display"),
+    [
+        ("a\u2028b\u2029c", r"a\u2028b\u2029c"),
+        pytest.param("a\rb\nc", r"a\rb\nc", marks=pytest.mark.skipif(os.name == "nt", reason="Windows forbids CR/LF")),
+    ],
+    ids=["unicode-separators", "cr-lf"],
+)
+@pytest.mark.parametrize("interact", [False, True], ids=["direct", "interact"])
+def test_tier3_escapes_line_breaks_in_source_paths(tmp_path, parent, display, interact):
+    source = _source(tmp_path / parent, "harbor: [\n")
+    args = ["tier3", str(source)]
+    if interact:
+        skills = [_skill(tmp_path, name) for name in ("a", "b")]
+        args = ["tier3", "interact", *map(str, skills), "--eval-source", str(source)]
+
+    env = {"SKILL_EVAL_LLM_PROVIDER": "nv_build", "NVIDIA_API_KEY": "test-key-never-sent"}
+    result = CliRunner().invoke(cli, args, env=env)
+
+    assert result.exit_code == (2 if interact else 1), result.output
+    assert "invalid YAML" in result.stderr
+    expected = str((source / "evals" / "config.yml").resolve()).replace(parent, display)
+    assert f"Error: {expected}:" in result.stderr
 
 
 @pytest.mark.parametrize(

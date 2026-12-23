@@ -13,6 +13,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 1 dependency vulnerability audits now strip a leading UTF-8 byte order
+  mark when reading `requirements*.txt` files, matching `pip` and Tier 1
+  hygiene checks. A BOM-prefixed requirements file no longer drops the first
+  line's pin or marks `pip-audit` incomplete when line 1 starts with a pin,
+  blank line, or comment.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

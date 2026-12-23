@@ -67,6 +67,24 @@ def _reject_legacy_datasets(skill_path: Path) -> None:
 
 
 @contextmanager
+def _report_source_paths(source_path: Path, snapshot: Path) -> Iterator[None]:
+    """Name the authored files in validation errors from a private evaluator snapshot."""
+    from skillevaluator.tier3.evals_config import EvalsConfigError
+
+    try:
+        yield
+    except (ValueError, click.UsageError) as exc:
+        message = str(exc).replace(str(snapshot), str(source_path))
+        if message == str(exc):
+            raise
+        if isinstance(exc, click.UsageError):
+            raise click.UsageError(message, ctx=exc.ctx) from None
+        if isinstance(exc, EvalsConfigError):
+            raise EvalsConfigError(message) from None
+        raise ValueError(message) from None
+
+
+@contextmanager
 def _source_snapshot(skill_path: Path) -> Iterator[Path]:
     """Read authored evaluator inputs only through the engine's secure snapshot."""
     from skillevaluator.tier3.dataset_utils import DATASET_EXTENSIONS
@@ -89,7 +107,7 @@ def _source_snapshot(skill_path: Path) -> Iterator[Path]:
         present = [path for name in names if (path := evals_dir / name).exists() or path.is_symlink()]
         if len(present) > 1:
             raise ValueError(f"multiple eval {label} found: " + ", ".join(str(path) for path in present))
-    with private_evaluator_skill_snapshot(skill_path) as snapshot:
+    with private_evaluator_skill_snapshot(skill_path) as snapshot, _report_source_paths(skill_path, snapshot):
         yield snapshot
 
 
@@ -417,8 +435,8 @@ def require_valid_tier3_source(source_path: Path) -> None:
 
     if not (source_path / "evals").is_dir():
         return  # no source: the engine reports it
-    with private_evaluator_skill_snapshot(source_path) as snapshot:
-        _require_valid_snapshot_of(source_path, snapshot)
+    with private_evaluator_skill_snapshot(source_path) as snapshot, _report_source_paths(source_path, snapshot):
+        _require_valid_snapshot(snapshot)
 
 
 def evaluate_with_snapshot_check(evaluate: Callable[..., Any], options: Any, **kwargs: Any) -> Any:
@@ -437,15 +455,9 @@ def checked_run_snapshot(skill_path: Path) -> Iterator[Path]:
 
     with private_evaluator_skill_snapshot(skill_path) as snapshot:
         if _SNAPSHOT_CHECK.get() == Path(skill_path).resolve():
-            _require_valid_snapshot_of(skill_path, snapshot)
+            with _report_source_paths(skill_path, snapshot):
+                _require_valid_snapshot(snapshot)
         yield snapshot
-
-
-def _require_valid_snapshot_of(source_path: Path, snapshot: Path) -> None:
-    try:
-        _require_valid_snapshot(snapshot)
-    except ValueError as exc:
-        raise ValueError(str(exc).replace(str(snapshot), str(source_path))) from None
 
 
 def _require_valid_snapshot(snapshot: Path) -> None:

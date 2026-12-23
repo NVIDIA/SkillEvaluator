@@ -554,6 +554,27 @@ def test_checks_original_provenance_key_location_before_snapshot(monkeypatch, tm
 
 
 @pytest.mark.parametrize(
+    ("filename", "body", "reason"),
+    [("evals.json", "[]", "eval dataset is empty"), ("config.yml", "harbor: [\n", "invalid YAML")],
+)
+def test_interact_names_the_invalid_eval_source_file(tmp_path, monkeypatch, filename, body, reason):
+    source = _source(tmp_path)
+    path = source / "evals" / filename
+    path.write_text(body, encoding="utf-8")
+    skills = [_skill(tmp_path, name) for name in ("a", "b")]
+    calls = _fake_engine(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["tier3", "interact", *map(str, skills), "--eval-source", str(source)])
+
+    assert result.exit_code == 2, result.output
+    assert str(path.resolve()) in result.stderr
+    assert "skillevaluator-evals-snapshot-" not in result.stderr.replace(str(source.resolve()), "<source>")
+    assert reason in result.stderr
+    assert path.read_text(encoding="utf-8") == body
+    assert not calls
+
+
+@pytest.mark.parametrize(
     "invalid",
     [
         "one_skill",

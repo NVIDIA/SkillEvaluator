@@ -321,7 +321,7 @@ def run_interaction(
     )
     from skillevaluator.tier3.harbor.runner import _reserve_run_dir
     from skillevaluator.tier3.results_location import ENV_RESULTS_DIR
-    from skillevaluator.tier3.workflow import _validate_skill_root
+    from skillevaluator.tier3.workflow import _report_source_paths, _validate_skill_root
 
     if execution_order not in {"sequential", "interleaved"}:
         raise ValueError("execution_order must be sequential or interleaved")
@@ -356,7 +356,8 @@ def run_interaction(
         private_evaluator_skill_snapshot(source) as evaluator,
         tempfile.TemporaryDirectory(prefix="skillevaluator-interaction-") as directory,
     ):
-        _validate_source(evaluator, metric)
+        with _report_source_paths(source, evaluator):
+            _validate_source(evaluator, metric)
         case_entries = None
         if execution_order == "interleaved":
             from skillevaluator.tier3.interaction_schedule import interleaved_entries, validate_interleaved_budgets

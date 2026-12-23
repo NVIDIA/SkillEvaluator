@@ -245,16 +245,28 @@ def test_reuse_baseline_conflicts_before_autopilot_generation(skill, configured,
     assert not configured
 
 
-def test_invalid_configuration_does_not_generate(skill, configured, monkeypatch):
+@pytest.mark.parametrize(
+    ("body", "reason", "options", "exit_code"),
+    [
+        ("schema_version: 1\nharbor:\n  n_attempts: -1\n", "n_attempts", [], 1),
+        ("harbor: [\n", "invalid YAML", [], 1),
+        ("harbor: [\n", "invalid YAML", ["--backend", "nemo-gym"], 2),
+    ],
+    ids=["invalid-attempts", "invalid-yaml", "invalid-yaml-nemo-gym"],
+)
+def test_invalid_configuration_does_not_generate(skill, configured, monkeypatch, body, reason, options, exit_code):
     (skill / "evals").mkdir()
     config = skill / "evals" / "config.yml"
-    config.write_text("schema_version: 1\nharbor:\n  n_attempts: -1\n")
+    config.write_text(body)
     monkeypatch.setattr(
         EvaluationService, "create_autopilot_dataset", lambda *_args, **_kwargs: pytest.fail("must preflight")
     )
-    result = CliRunner().invoke(_command(), [str(skill), "--progress", "off"])
-    assert result.exit_code != 0
-    assert "n_attempts" in result.output
+    result = CliRunner().invoke(_command(), [str(skill), *options, "--progress", "off"])
+    assert result.exit_code == exit_code, result.output
+    assert str(config.resolve()) in result.stderr
+    assert "skillevaluator-evals-snapshot-" not in result.stderr.replace(str(skill.resolve()), "<skill>")
+    assert reason in result.stderr
+    assert config.read_text() == body
     assert not (skill / "evals" / "evals.json").exists()
     assert not configured
 
@@ -334,14 +346,28 @@ def test_multiple_datasets_are_rejected_unchanged(skill, configured):
     assert not configured
 
 
-def test_invalid_generated_dataset_is_not_evaluated(skill, configured, monkeypatch):
+@pytest.mark.parametrize(
+    ("generated", "body"),
+    [(False, "[]"), (True, "[]"), (True, '{"evals": []}')],
+    ids=["existing-empty", "generated-empty", "generated-missing-skill-name"],
+)
+def test_invalid_dataset_is_not_evaluated(skill, configured, monkeypatch, generated, body):
     def generate(_self, path, **_kwargs):
-        _dataset(path).write_text('{"evals": []}')
+        assert generated
+        _dataset(path).write_text(body)
 
+    if not generated:
+        _dataset(skill).write_text(body)
     monkeypatch.setattr(EvaluationService, "create_autopilot_dataset", generate)
     result = CliRunner().invoke(_command(), [str(skill), "--progress", "off"])
-    assert result.exit_code != 0
-    assert "empty" in result.output
+    dataset = skill / "evals" / "evals.json"
+    assert result.exit_code == 1, result.output
+    if body == "[]":
+        assert f"eval dataset is empty: {dataset.resolve()}" in result.stderr
+    else:
+        assert "evals/evals.json: agentskills dataset requires a non-empty top-level skill_name" in result.stderr
+    assert "skillevaluator-evals-snapshot-" not in result.stderr.replace(str(skill.resolve()), "<skill>")
+    assert dataset.read_text() == body
     assert not configured
 
 

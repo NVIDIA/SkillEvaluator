@@ -442,6 +442,32 @@ license: MIT
         assert result.metadata.get("license") == "MIT"
         assert result.metadata.get("license_status") == "allowed"
 
+    @pytest.mark.parametrize("empty_value", ["", "~", '""'], ids=["blank", "null", "empty-string"])
+    @pytest.mark.parametrize(
+        ("filename", "text", "license_id", "passed"),
+        [
+            ("LICENSE", MIT_LICENSE_TEXT, "MIT", True),
+            ("run.py", "# SPDX-License-Identifier: GPL-3.0-only\n", "GPL-3.0-only", False),
+        ],
+        ids=["license-file", "blocked-spdx-header"],
+    )
+    def test_empty_frontmatter_license_does_not_hide_other_evidence(
+        self, tmp_path: Path, empty_value: str, filename: str, text: str, license_id: str, passed: bool
+    ):
+        """An empty ``license:`` field declares nothing, as if the field were left out."""
+        skill_dir = tmp_path / "empty-license-field"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: empty-license-field\ndescription: Empty license field\nlicense: {empty_value}\n---\n"
+        )
+        (skill_dir / filename).write_text(text)
+
+        result = LicenseValidator(strict_mode=True).validate(skill_dir)
+
+        assert result.passed is passed
+        assert result.metadata.get("license") == license_id
+        assert result.metadata.get("license_status") == ("allowed" if passed else "blocked")
+
     def test_gpl_license_file_without_frontmatter_is_blocked(self, skill_with_gpl_license: Path):
         """LICENSE-only GPL remains blocked when frontmatter has no license field."""
         result = LicenseValidator().validate(skill_with_gpl_license)

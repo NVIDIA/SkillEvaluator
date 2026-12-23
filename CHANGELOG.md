@@ -159,6 +159,11 @@ All notable changes to SkillEvaluator are documented in this file.
   on its own is still identified, and so is the CC0 legal code or summary next
   to another license.
 
+- The Tier 1 license check treats an empty `license:` field in the frontmatter
+  as a missing one. It used to read the blank field as a license named `None`,
+  so a skill with an MIT `LICENSE` file was sent to manual review and one with a
+  blocked `GPL-3.0-only` SPDX header in its scripts passed.
+
 - The PII check no longer reports the SSH login of a Git remote as an email
   address. `git clone git@github.com:acme/repo.git` in a skill was a HIGH
   `emails` finding and failed the check. `git@<host>:<path>` is accepted on any

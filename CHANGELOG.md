@@ -13,6 +13,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The PII check now reports a password in a `mongodb+srv://` or `rediss://`
+  URL, in a URL that names a driver, such as `postgresql+psycopg2://`, and in
+  a Redis URL without a user name, so a skill with such a password that
+  passed before now fails. It no longer reports a database URL whose
+  password is only a variable, such as `$DB_PASSWORD`, `${DB_PASSWORD}`,
+  `{password}` or `<password>`, which failed the skill as a CRITICAL. A
+  password that is partly literal, such as `${DB_PASSWORD:-secret}`, is still
+  reported.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

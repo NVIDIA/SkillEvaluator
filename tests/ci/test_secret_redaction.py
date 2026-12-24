@@ -270,8 +270,8 @@ def test_redacted_html_does_not_keep_ids_hashed_from_the_credential(tmp_path):
 
 
 def _database_url_line() -> str:
-    # Synthetic driver-qualified URL; the PII collector does not name its password.
-    return 'DATABASE_URL = "postgresql+psycopg2://admin:' + "hunter" + '22@db.example.net/app"'
+    # Synthetic Unix-socket URL without a host; the PII collector does not name its password.
+    return 'DATABASE_URL = "postgresql+psycopg2://admin:' + "hunter" + '22@/app?host=/run/db"'
 
 
 def test_ids_are_refreshed_when_only_database_userinfo_is_masked(tmp_path, monkeypatch):
@@ -305,7 +305,7 @@ def test_ids_are_refreshed_when_only_database_userinfo_is_masked(tmp_path, monke
     assert "admin:hunter" not in shared
     assert quoted.occurrence_id not in shared
     document = json.loads(shared)
-    assert "[REDACTED]@db.example.net" in document["results"][0]["findings"][0]["line_content"]
+    assert "[REDACTED]@/app" in document["results"][0]["findings"][0]["line_content"]
     _assert_finding_ids_match_text(document)
 
     # A retained report from an older run still quotes the URL with the IDs

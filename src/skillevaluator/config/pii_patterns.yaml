@@ -122,9 +122,11 @@ ip_addresses:
     description: Non-RFC1918 IP address
     suggestion: "Use private IP (10.x.x.x, 192.168.x.x) or placeholder like 0.0.0.0"
 
-# Database connection strings (CRITICAL - common in config files)
+# Database connection strings (CRITICAL - common in config files), with an optional driver such as mongodb+srv or
+# postgresql+psycopg2. A password that is only a variable is not reported: $NAME, ${name}, {name}, {{ name }},
+# ${{ secrets.NAME }}, {quote(name)}, {environ['NAME']}, {getenv('NAME')} or <name>. One with a literal part is.
 database_credentials:
-  - pattern: '(postgres|postgresql|mysql|mariadb|mongodb|redis)://[^:]+:[^@]+@[^/\s]+'
+  - pattern: '(postgres|postgresql|mysql|mariadb|mongodb|rediss?)(?:\+\w+)?://[^:]*:(?!(?:\$(?-i:[A-Z_][A-Z0-9_]*)|\$?\{\{?\s*[a-z_][\w.]*(?:\[["'']\w+["'']\]|\((?:[\w.]+|["''](?-i:[A-Z][A-Z0-9_]*)["''])\))?\s*\}?\}|<[\w -]+>)@)[^@]+@[^/\s]+'
     severity: critical
     description: Database connection string with credentials
     suggestion: "Use environment variable like $DATABASE_URL or config file reference"

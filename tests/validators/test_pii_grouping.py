@@ -186,6 +186,48 @@ class TestPiiGroupingByValue:
         rule.write_text("Respond briefly and use the configured contact directory.\n", encoding="utf-8")
         assert SecurityValidator().validate_pii_only(rule).passed
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            *(
+                f"{scheme}://svc:hunter2@db.internal/app"
+                for scheme in ("mongodb+srv", "postgresql+psycopg2", "postgresql+asyncpg", "mysql+pymysql", "rediss")
+            ),
+            "redis://:hunter2@cache.internal:6379/0",
+            # A literal beside, inside or instead of a variable is still a password.
+            "postgresql://$DB_USER:hunter2@db.internal/app",
+            "postgresql://svc:${DB_PASSWORD:-hunter2}@db.internal/app",
+            "postgresql://svc:${PREFIX}hunter2@db.internal/app",
+            "postgresql://svc:$ecret-hunter2@db.internal/app",
+            "postgresql://svc:{hunter2@db.internal/app",
+            "postgresql://$DB_USER:$DB_PASSWORD@a/app postgresql://svc:hunter2@b/app",
+        ],
+    )
+    def test_database_url_with_a_password_is_reported(self, tmp_path, url):
+        (tmp_path / "SKILL.md").write_text(f"Connect with {url}\n", encoding="utf-8")
+        result = SecurityValidator().validate_pii_only(tmp_path)
+        assert not result.passed
+        assert "database_credentials" in {f.check_name for f in result.findings}
+
+    @pytest.mark.parametrize(
+        "password",
+        [
+            "$DB_PASSWORD",
+            "${DB_PASSWORD}",
+            "${process.env.DB_PASSWORD}",
+            "${{ secrets.DB_PASSWORD }}",
+            "{{ db_password }}",
+            "{password}",
+            "{quote_plus(cfg.password)}",
+            "{os.environ['DB_PASSWORD']}",
+            '{os.getenv("DB_PASSWORD")}',
+            "<your-password>",
+        ],
+    )
+    def test_database_url_whose_password_is_a_variable_is_clean(self, tmp_path, password):
+        (tmp_path / "SKILL.md").write_text(f"Use postgresql://app:{password}@db.internal/app\n", encoding="utf-8")
+        assert SecurityValidator().validate_pii_only(tmp_path).passed
+
     def test_mdc_headings_and_slash_lines_are_scanned_like_markdown(self, tmp_path):
         rule = tmp_path / "escalation.mdc"
         rule.write_text(

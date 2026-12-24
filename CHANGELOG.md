@@ -13,6 +13,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Context deduplication reads Python scripts that start with a UTF-8 byte order
+  mark. It skipped them without a message at the default log level, so repeated
+  docstrings were never compared. It also missed a Markdown heading directly
+  after the mark.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

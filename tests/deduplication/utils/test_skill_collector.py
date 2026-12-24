@@ -113,6 +113,11 @@ class TestCollectFiles:
         result = collect_files(skill_root)
         assert "---" in result[0].content
 
+    @pytest.mark.parametrize("name", ["script.py", "notes.md"])
+    def test_drops_utf8_bom_from_content(self, skill_root: Path, name: str) -> None:
+        (skill_root / name).write_text("# Deploy\n", encoding="utf-8-sig", newline="\n")
+        assert [f.content for f in collect_files(skill_root)] == ["# Deploy\n"]
+
     def test_returns_sorted_list(self, skill_root: Path) -> None:
         (skill_root / "z_last.md").write_text("# Z")
         (skill_root / "a_first.md").write_text("# A")

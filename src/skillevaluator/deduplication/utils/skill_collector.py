@@ -700,7 +700,7 @@ def _collect_files_anchored(
                 metadata={"actual_bytes": actual_total_bytes, "limit_bytes": CONTENT_DEDUP_MAX_TOTAL_BYTES},
             )
         try:
-            raw_text = raw_bytes.decode("utf-8")
+            raw_text = raw_bytes.decode("utf-8-sig")
         except UnicodeDecodeError as e:
             raise SkillCollectionError(
                 "invalid_text_encoding",

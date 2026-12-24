@@ -160,7 +160,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 accepts a custom Dockerfile that declares `ARG` instructions before
   its first `FROM`, as Docker allows. `tier3 validate` reported that the
   Dockerfile must start with a FROM instruction, generated tasks dropped it for
-  the default image, and native Harbor tasks failed to stage.
+  the default image, and native Harbor tasks failed to stage. A continued
+  `ARG`, including one continued with the Dockerfile's active escape
+  character, is still refused, and a later `FROM` that names an earlier stage
+  through a global `ARG` keeps that stage's `USER`.
 
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and

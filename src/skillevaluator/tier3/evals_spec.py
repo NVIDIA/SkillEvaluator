@@ -242,7 +242,7 @@ grading:
         formats=["Dockerfile"],
         validation_notes=[
             "Must be <= 20KB.",
-            "First non-comment line must start with FROM.",
+            "The first instruction must be FROM; ARG instructions may come before it, each on one line.",
             "If absent, auto-generated from scripts/requirements.txt + scripts/apt-packages.txt.",
             "Build context is environment/ — COPY paths must be relative to it "
             "(e.g. COPY skills/ not COPY environment/skills/).",
@@ -1303,6 +1303,21 @@ def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_
             pass
 
 
+def dockerfile_starts_with_from(content: str) -> bool:
+    """Return whether the first instruction is FROM, allowing complete one-line ARG instructions before it."""
+    escape = "\\"
+    for raw_line in content.splitlines():
+        directive = re.match(r"^\s*#\s*escape\s*=\s*([`\\])\s*$", raw_line, flags=re.IGNORECASE)
+        if directive:
+            escape = directive.group(1)
+            break
+        if raw_line.strip() and not raw_line.lstrip().startswith("#"):
+            break
+    complete_arg = re.compile(rf"(?i)ARG\s(?!.*<<).*[^{re.escape(escape)}]$")
+    lines = [ln.strip() for ln in content.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    return next((ln for ln in lines if not complete_arg.match(ln)), "").upper().startswith("FROM")
+
+
 def _run_file_checks(target: Path, spec: EntrySpec, results: list[CheckResult]) -> None:
     """Run spec-specific validation on an existing file."""
     if spec.rel_path in ("evals/grader.py", "evals/grader.sh"):
@@ -1320,8 +1335,7 @@ def _run_file_checks(target: Path, spec: EntrySpec, results: list[CheckResult]) 
             )
         else:
             content = target.read_text(encoding="utf-8")
-            lines = [ln.strip() for ln in content.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-            if not next((ln for ln in lines if not re.match(r"(?i)ARG\s.*[^\\`]$", ln)), "").upper().startswith("FROM"):
+            if not dockerfile_starts_with_from(content):
                 results.append(
                     CheckResult(
                         spec.rel_path,

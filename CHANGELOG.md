@@ -11,6 +11,14 @@ All notable changes to SkillEvaluator are documented in this file.
   remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
   ceilings.
 
+- Add `discoverability.name_convention` to the `--quality-config` file. It sets
+  `points`, `message` and `suggestion` for the check that a skill's folder name
+  starts with a lowercase letter and has only lowercase letters, digits, hyphens
+  and underscores. The pattern stays in code, and `points: 0` turns the rule off.
+  Scores, deductions, severities and `finding_id`s do not change, because the
+  packaged message and suggestion are the same. The packaged `quality_config`
+  digest changes once. A custom file keeps its digest.
+
 ### Fixed
 
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a

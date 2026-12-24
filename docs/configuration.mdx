@@ -243,6 +243,23 @@ Use the `openai-compatible` provider for a gateway that supports OpenAI Chat Com
 
     Tier 3 agents keep their own defaults, which are not in the AI/ML API catalog, so name the Codex model with `--agent-model`. Use the exact IDs from the [AI/ML API chat model card](https://aimlapi.com/models/openai-gpt-6-1-sol) and the [embeddings API reference](https://docs.aimlapi.com/api-references/embedding-models/openai/text-embedding-3-small). Check the vendor's Chat Completions support before choosing another chat model.
   </Tab>
+  <Tab title="MartLLM" language="martllm">
+    ```bash title="MartLLM through openai-compatible"
+    unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \
+      SKILL_EVAL_EMBEDDING_API_KEY SKILL_EVAL_LLM_EXTRA_HEADERS \
+      OPENAI_ORG_ID OPENAI_PROJECT_ID
+    export SKILL_EVAL_LLM_PROVIDER=openai-compatible
+    export SKILL_EVAL_LLM_BASE_URL=https://api.martllm.com/v1
+    export SKILL_EVAL_LLM_API_KEY='your-martllm-key'
+    export SKILL_EVAL_LLM_MODEL=deepseek/deepseek-v4-flash
+    export SKILL_EVAL_EMBEDDING_MODEL=qwen/qwen3-embedding-8b
+    skillevaluator tier3 ./my-skill --agent-model codex=deepseek/deepseek-v4-flash
+    ```
+
+    MartLLM serves Chat Completions, the Responses API that Codex calls, and embeddings on the same base URL and key. Model IDs carry the maker prefix; `skillevaluator models` lists the chat models from the catalog. See the [chat model page](https://martllm.com/models/deepseek/deepseek-v4-flash?ref=agent:skillevaluator), the [embedding model page](https://martllm.com/models/qwen/qwen3-embedding-8b?ref=agent:skillevaluator), and the [embeddings guide](https://martllm.com/docs/embeddings?ref=agent:skillevaluator). Check that another chat model supports structured output before choosing it.
+
+    For Claude Code, use the separate custom endpoint route below: the Anthropic Messages endpoint is `https://api.martllm.com` without `/v1`, so set `ANTHROPIC_BASE_URL=https://api.martllm.com` and `ANTHROPIC_API_KEY` to the same key, and pass `--agent-model claude-code=MODEL` with a Claude model ID that the endpoint serves. See the [Claude Code guide](https://martllm.com/docs/claude-code?ref=agent:skillevaluator).
+  </Tab>
   <Tab title="Self-hosted or other gateway" language="gateway">
     ```bash title="Generic OpenAI-compatible gateway"
     unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \

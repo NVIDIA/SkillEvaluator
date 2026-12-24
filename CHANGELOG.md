@@ -13,6 +13,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The `unicode` check no longer reports the flag emoji of England, Scotland and
+  Wales as hidden text. Unicode spells these three flags with Tag characters, so
+  one flag in a skill failed Tier 1 with a CRITICAL `ascii_smuggling_payload`
+  finding such as `'gbeng'`. Any other text in Tag characters is still reported,
+  including text placed inside, before or after a flag.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

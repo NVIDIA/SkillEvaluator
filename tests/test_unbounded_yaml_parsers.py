@@ -27,7 +27,6 @@ _ALLOWED = {
     "validators/pii_waivers.py": "re-parses with the structured_data loader for an error position after the bounded read",
     "tier3/evals_config.py": "re-parses with the structured_data loader for an error position after the bounded read",
     "tier3/dataset_migration.py": "the author runs it on their own dataset; its loader rejects repeated keys",
-    "tier3/commands.py": "reads the user's own --config file",
     "tier3/harbor/kubeconfig.py": "reads the user's own kubeconfig",
     "tier3/harbor/secure_docker_environment.py": "reads the output of `docker compose config`, which has no anchors",
     "ci_onboarding.py": "reads workflow files of the repository being onboarded, in an interactive command",

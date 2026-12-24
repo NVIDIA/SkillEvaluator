@@ -475,6 +475,8 @@ skillevaluator security-scan ./my-skill
 
 Plus the standard report options. A folder of skills gets one merged report, laid out as for [`pii-scan`](#pii-scan).
 
+Exit codes: `0` when all checks pass, `1` when blocking findings or gate failures fail the scan (including when a stage was also incomplete), and `3` when no blocking findings or gate failures occurred but at least one scan stage ended in `incomplete_scans`.
+
 ## draft-hook-waivers
 
 ```bash title="Generate a hook waiver draft"
@@ -737,7 +739,7 @@ skillevaluator tier3 evaluate ./my-skill --agents codex --env-mode docker
 ```
 
 <Note>
-Use `skillevaluator tier3 PATH` for the complete workflow with automatic missing-source generation. `tier3 evaluate` retains explicit execution and opt-in `--autopilot`. Both refuse an existing dataset that fails the workflow's dataset checks before any task is generated; `tier3 evaluate` checks the source the run selects before any prompt, and on the Harbor backend again in the snapshot the runner builds tasks from (`--backend nemo-gym` gets only the first check). It checks the whole dataset even when `--case`, `--max-cases` or `--rerun-failed` runs part of it, requires a native task to pass `tier3 validate --harbor-contract` apart from a missing `dataset.toml`, and still runs a case whose `expected_output` is blank, a number, a boolean or `null`; a blank or `null` one leaves goal accuracy unavailable. The old top-level spelling `skillevaluator evaluate` still works for existing scripts but does not appear in `--help`.
+Use `skillevaluator tier3 PATH` for the complete workflow with automatic missing-source generation. `tier3 evaluate` retains explicit execution and opt-in `--autopilot`. Both refuse an existing dataset that fails the workflow's dataset checks before any task is generated; `tier3 evaluate` checks the source the run selects before any prompt, and again in the snapshot the runner builds tasks from. It checks the whole dataset even when `--case`, `--max-cases` or `--rerun-failed` runs part of it, requires a native task to pass `tier3 validate --harbor-contract` apart from a missing `dataset.toml`, and still runs a case whose `expected_output` is blank, a number, a boolean or `null`; a blank or `null` one leaves goal accuracy unavailable. The old top-level spelling `skillevaluator evaluate` still works for existing scripts but does not appear in `--help`.
 </Note>
 
 | Flag | Default | Effect |

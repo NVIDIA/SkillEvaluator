@@ -2587,12 +2587,10 @@ def _validate_custom_dockerfile(path: Path) -> str | None:
         return f"Cannot read Dockerfile: {e}"
     if path.stat().st_size > 20_000:
         return "Dockerfile exceeds 20KB limit"
-    lines = [ln.strip() for ln in content.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    if not lines or not lines[0].upper().startswith("FROM"):
+    from skillevaluator.tier3.evals_spec import dockerfile_starts_with_from
+    if not dockerfile_starts_with_from(content):
         return "Dockerfile must start with a FROM instruction"
     return None
-
-
 _DOCKER_HEREDOC_RE = re.compile(
     r"<<(?P<strip>-?)(?:(?P<quote>['\"])(?P<quoted>[^'\"\s]+)(?P=quote)|(?P<bare>[^\s'\"<>]+))(?=\s|$)"
 )
@@ -2628,7 +2626,6 @@ def _dockerfile_heredocs(line: str) -> list[tuple[str, bool]]:
                 continue
         index += 1
     return heredocs
-
 
 def _dockerfile_logical_lines_from_content(content: str, *, source: str = "Dockerfile") -> list[str]:
     """Return Dockerfile instructions after applying its escape directive."""
@@ -2670,15 +2667,14 @@ def _dockerfile_logical_lines_from_content(content: str, *, source: str = "Docke
         raise ValueError(f"Cannot safely parse unterminated Dockerfile heredoc in {source}")
     return logical_lines
 
-
 def _dockerfile_logical_lines(path: Path) -> list[str]:
     return _dockerfile_logical_lines_from_content(path.read_text(encoding="utf-8"), source=str(path))
-
 
 def _dockerfile_final_explicit_user(content: str) -> str | None:
     """Return the statically known USER inherited by the final stage."""
     user: str | None = None
     stage_users: dict[str, str | None] = {}
+    global_args: dict[str, str | None] = {}
     current_stage_name: str | None = None
     current_stage_index = -1
 
@@ -2694,7 +2690,11 @@ def _dockerfile_final_explicit_user(content: str) -> str | None:
         if not parts:
             continue
         instruction = parts[0].upper()
-        if instruction == "FROM" and len(parts) == 2:
+        if instruction == "ARG" and current_stage_index < 0 and len(parts) == 2:
+            name, separator, value = parts[1].partition("=")
+            if separator:
+                global_args[name.strip()] = value.strip().strip("\"'")
+        elif instruction == "FROM" and len(parts) == 2:
             _save_current_stage()
             try:
                 from_parts = shlex.split(parts[1])
@@ -2706,13 +2706,13 @@ def _dockerfile_final_explicit_user(content: str) -> str | None:
                 (non_options[index + 1] for index, value in enumerate(non_options[:-1]) if value.upper() == "AS"),
                 None,
             )
-            user = stage_users.get(base.casefold())
+            resolved, unresolved = _resolve_docker_source_variables(base, global_args)
+            user = stage_users.get((base if unresolved else resolved).casefold())
             current_stage_index += 1
             current_stage_name = alias
         elif instruction == "USER" and len(parts) == 2:
             user = parts[1].strip()
     return user
-
 
 def _replace_single_from_image(content: str, base_image: str) -> tuple[str, str]:
     """Replace one Dockerfile stage image while preserving options and its alias."""

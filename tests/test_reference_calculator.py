@@ -87,6 +87,10 @@ def test_documented_examples_and_exact_powers_are_unchanged(expression: str, exp
         ("1e16", "Result: 10000000000000000"),
         ("9007199254740992.0", "Result: 9007199254740992"),
         ("10**23", "Result: 100000000000000000000000"),
+        ("0x8000000000000000 / 1", "Result: 9223372036854775808"),
+        ("1e20 + 0e-10000000", "Result: 1e+20"),
+        ("(1 + 1e-300) ** 100000 * 1e20", "Result: 1e+20"),
+        ("4**0.5 * 1e20", "Result: 2e+20"),
     ],
 )
 def test_large_float_results_print_only_the_digits_they_hold(expression: str, expected: str) -> None:
@@ -94,6 +98,14 @@ def test_large_float_results_print_only_the_digits_they_hold(expression: str, ex
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == expected
+
+
+def test_long_sum_does_not_fail_the_exact_check() -> None:
+    result = _calc("1e16" + "+2" * 993)
+
+    assert result.returncode == 0, result.stderr
+    assert "RecursionError" not in result.stderr
+    assert result.stdout.strip() == "Result: 1.0000000000001986e+16"
 
 
 @pytest.mark.parametrize(

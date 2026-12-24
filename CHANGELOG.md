@@ -161,9 +161,11 @@ All notable changes to SkillEvaluator are documented in this file.
   was rounded along the way in its shortest round-trip form, such as
   `Result: 1e+23`. It printed the float's binary value instead, so `1e23` gave
   `99999999999999991611392` and `12345678901234567890 / 10` gave
-  `1234567890123456768`. A result that is exact, such as `2**64 / 2` or
-  `10**18 / 2`, still prints every digit, and whole-number arithmetic such as
-  `10**23` is unchanged.
+  `1234567890123456768`. A result that is exact, such as `2**64 / 2`,
+  `0x8000000000000000 / 1` or `10**18 / 2`, still prints every digit, and
+  whole-number arithmetic such as `10**23` is unchanged. A long sum or a
+  literal with a huge exponent still prints a result instead of failing or
+  hanging while the exact value is checked.
 
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and

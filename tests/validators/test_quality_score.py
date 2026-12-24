@@ -1910,7 +1910,16 @@ class TestDiscoverabilityNameConventionConfig:
         assert _name_convention_finding_ids(result) == []
 
     @pytest.mark.parametrize(
-        ("folder", "fires"), [("my_skill", False), ("My_Skill", True), ("1abc", True), ("-x", True)]
+        ("folder", "fires"),
+        [
+            ("my_skill", False),
+            ("skill2", False),
+            ("My_Skill", True),
+            ("1abc", True),
+            ("-x", True),
+            ("my.skill", True),
+            ("mySkill", True),
+        ],
     )
     def test_packaged_rule_matches_the_fixed_pattern(self, tmp_path: Path, folder: str, fires: bool):
         result = _validate_with(_write_named_skill(tmp_path, folder), tmp_path)

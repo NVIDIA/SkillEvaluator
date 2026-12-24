@@ -852,7 +852,7 @@ def test_custom_file_with_only_a_description_minimum_keeps_every_other_packaged_
         ("discoverability:\n  name_too_short:\n    points: -5\n", r"\.points must be a non-negative"),
         ("discoverability:\n  name_convention: 10\n", r"discoverability\.name_convention must be a mapping"),
         (
-            "discoverability:\n  name_convention:\n    pattern: '^[a-z]+$'\n",
+            "discoverability:\n  name_convention:\n    pattern: '^[a-z]+'\n",
             r"unknown key\(s\) in discoverability\.name_convention: pattern "
             r"\(allowed: message, points, suggestion\)",
         ),

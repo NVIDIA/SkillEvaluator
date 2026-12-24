@@ -578,6 +578,41 @@ def test_operations_with_null_summary_content_or_required_are_listed(operation: 
     assert {key: operations[1].get(key) for key in expected} == expected
 
 
+def test_swagger2_parameter_types_come_from_the_parameter() -> None:
+    parser = _load_script("parse_openapi")
+    spec = {
+        "swagger": "2.0",
+        "info": {"title": "Pets", "version": "1"},
+        "paths": {
+            "/pet/{petId}": {
+                "get": {
+                    "operationId": "getPetById",
+                    "parameters": [
+                        {
+                            "name": "petId",
+                            "in": "path",
+                            "required": True,
+                            "type": "integer",
+                            "description": "ID of pet",
+                        },
+                        {"name": "verbose", "in": "query", "type": "boolean"},
+                        {"name": "tags", "in": "query", "type": "array", "items": {"type": "string"}},
+                    ],
+                    "responses": {"200": {"description": "OK"}},
+                },
+            },
+        },
+    }
+
+    parameters = parser.parse_spec(spec)["operations"][0]["parameters"]
+
+    assert parameters == [
+        {"name": "petId", "in": "path", "required": True, "type": "integer", "description": "ID of pet"},
+        {"name": "verbose", "in": "query", "required": False, "type": "boolean", "description": ""},
+        {"name": "tags", "in": "query", "required": False, "type": "array", "description": ""},
+    ]
+
+
 @pytest.mark.parametrize("script", ["call_api", "parse_openapi"])
 def test_scripts_share_one_url_scheme_check(script: str) -> None:
     module = _load_script(script)

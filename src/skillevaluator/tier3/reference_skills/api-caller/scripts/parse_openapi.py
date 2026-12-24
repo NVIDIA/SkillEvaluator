@@ -45,7 +45,11 @@ def parse_parameters(params: list) -> list:
         if isinstance(schema, bool):
             param_info["schema"] = schema
         elif isinstance(schema, dict):
-            param_info["type"] = schema.get("type", "string")
+            # OpenAPI 3 puts type under schema; Swagger 2.0 puts it on the parameter.
+            schema_type = schema.get("type")
+            if schema_type is None:
+                schema_type = p.get("type", "string")
+            param_info["type"] = schema_type
         else:
             param_info["type"] = "string"
         param_info["description"] = description[:100] if isinstance(description, str) else ""

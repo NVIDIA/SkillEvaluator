@@ -47,6 +47,8 @@ REQUEST_HEADER_TIMEOUT_SECONDS = 10.0
 BACKEND_CONNECT_TIMEOUT_SECONDS = 120.0
 MAX_WORKERS = 16
 MAX_REQUESTS_PER_BRIDGE = 256
+# Chat finish reasons for a reply that is not whole: (Responses incomplete reason, Messages stop reason).
+_CUT_OFF_REASONS = {"length": ("max_output_tokens", "max_tokens"), "content_filter": ("content_filter", "refusal")}
 MAX_SECRET_FILE_BYTES = 16_384
 IN_PROCESS_START_TIMEOUT_SECONDS = 5.0
 MAX_CHAT_TOOL_NAME_LENGTH = 64
@@ -1204,7 +1206,7 @@ def chat_completion_to_responses_events(
     namespace_tools: dict[str, _NamespaceToolTarget] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield terminal Responses API events for one non-streaming Chat Completion."""
-    response_id, model, content, tool_calls = _chat_completion_parts(payload)
+    response_id, model, content, tool_calls, cut_off = _chat_completion_parts(payload)
     output: list[dict[str, Any]] = []
     events: list[dict[str, Any]] = [
         {
@@ -1305,11 +1307,15 @@ def chat_completion_to_responses_events(
             ]
         )
 
+    status = "incomplete" if cut_off else "completed"
+    if cut_off and output and "status" in output[-1]:
+        output[-1]["status"] = status
     events.append(
         {
-            "type": "response.completed",
+            "type": f"response.{status}",
             "response": {
-                **_responses_response(response_id, model, "completed", output),
+                **_responses_response(response_id, model, status, output),
+                "incomplete_details": {"reason": cut_off[0]} if cut_off else None,
                 "usage": _chat_usage(payload, anthropic=False),
             },
         }
@@ -1322,7 +1328,7 @@ def chat_completion_to_anthropic_events(
     payload: Any, tool_names: dict[str, str] | None = None
 ) -> Iterator[dict[str, Any]]:
     """Yield terminal Anthropic Messages stream events for one Chat Completion."""
-    response_id, model, content, tool_calls = _chat_completion_parts(payload)
+    response_id, model, content, tool_calls, cut_off = _chat_completion_parts(payload)
     normalized_tool_calls = _anthropic_tool_calls(tool_calls)
     yield {
         "type": "message_start",
@@ -1360,9 +1366,10 @@ def chat_completion_to_anthropic_events(
         yield {"type": "content_block_stop", "index": index}
         index += 1
 
+    stop_reason = "tool_use" if normalized_tool_calls else "end_turn"
     yield {
         "type": "message_delta",
-        "delta": {"stop_reason": "tool_use" if normalized_tool_calls else "end_turn", "stop_sequence": None},
+        "delta": {"stop_reason": cut_off[1] if cut_off else stop_reason, "stop_sequence": None},
         "usage": _chat_usage(payload, anthropic=True),
     }
     yield {"type": "message_stop"}
@@ -1871,7 +1878,7 @@ def _copy_tool_strict(source: dict[str, Any], destination: dict[str, Any]) -> No
     destination["strict"] = source["strict"]
 
 
-def _chat_completion_parts(payload: Any) -> tuple[str, str, str, list[dict[str, Any]]]:
+def _chat_completion_parts(payload: Any) -> tuple[str, str, str, list[dict[str, Any]], tuple[str, str] | None]:
     completion = _require_object(payload)
     choices = _require_list(completion.get("choices"), "choices")
     if not choices or not isinstance(choices[0], dict):
@@ -1892,7 +1899,9 @@ def _chat_completion_parts(payload: Any) -> tuple[str, str, str, list[dict[str, 
     tool_calls = _require_list(raw_tool_calls, "tool_calls")
     for tool_call in tool_calls:
         _validate_chat_tool_call(tool_call)
-    return response_id, model, content, tool_calls
+    finish_reason = choices[0].get("finish_reason")
+    cut_off = _CUT_OFF_REASONS.get(finish_reason) if isinstance(finish_reason, str) else None
+    return response_id, model, content, tool_calls, cut_off
 
 
 def _anthropic_tool_calls(tool_calls: list[dict[str, Any]]) -> list[tuple[dict[str, Any], dict[str, Any]]]:

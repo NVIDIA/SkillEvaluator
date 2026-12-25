@@ -264,6 +264,8 @@ class HygieneValidator(ValidatorBase):
             message=f"Auditing {req_file.name}",
         )
         pkg_pattern = re.compile(r"^([a-zA-Z0-9][a-zA-Z0-9._-]*)")
+        # A bare archive or VCS URL is a direct reference without a package name.
+        bare_url_pattern = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
         banned_normalized = {re.sub(r"[-_.]+", "-", p.lower()) for p in BANNED_PACKAGES}
 
         for line_num, line in enumerate(lines, 1):
@@ -272,7 +274,7 @@ class HygieneValidator(ValidatorBase):
                 continue
 
             match = pkg_pattern.match(line)
-            if not match:
+            if not match or bare_url_pattern.match(line):
                 continue
 
             pkg_name = match.group(1).lower()

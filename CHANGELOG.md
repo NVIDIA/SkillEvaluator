@@ -13,6 +13,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The requirements audit no longer warns `Unpinned: https` or `Unpinned: git` for
+  a line that is only an archive or VCS URL. It treats the line as a direct
+  reference, as it already does for `name @ URL`.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

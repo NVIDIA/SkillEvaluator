@@ -219,6 +219,11 @@ All notable changes to SkillEvaluator are documented in this file.
   cases, and `null` was scored as a negative case. Datasets that use `0` or
   `1`, which used to work, need `false` or `true` instead. Bundle runs
   (`tier3 evaluate-plugin`, and `validate` on a bundle) do not run this check.
+- The Tier 1 license check now identifies a `LICENSE` file that is the MIT-0,
+  0BSD or Zlib text. All three are allowed licenses, but a 0BSD or Zlib file was
+  rejected as unidentified and an MIT-0 file was read as MIT, which conflicted
+  with `license: MIT-0` in `SKILL.md`. An MIT-0 file next to `license: MIT` is
+  now reported as a conflict; change the field to `MIT-0`.
 
 ### Documentation
 

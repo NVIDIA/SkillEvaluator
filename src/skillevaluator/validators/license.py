@@ -51,10 +51,17 @@ _CC_SITE_FOOTER_PATTERN = re.compile(
     ),
     re.IGNORECASE,
 )
+# "(c)" needs a year, because it can also be the letter of a clause
+_COPYRIGHT_LINE_PATTERN = re.compile(r"\W*(?:copyright\b|©|\(c\)\W*(?:\d{4}|year)\b)", re.IGNORECASE)
 # Parser states where a license name or "(" comes next, and states where the
 # expression may end or continue with AND, OR or ")".
 _EXPRESSION_OPERAND_STATES = frozenset({"start", "(", "AND", "OR"})
 _EXPRESSION_COMPLETE_STATES = frozenset({"license", "exception", ")"})
+
+
+def _words(text: str) -> list[str]:
+    """Return the words of a text without case, punctuation or line breaks."""
+    return re.findall(r"\w+", text.casefold())
 
 
 def _strip_spdx_capture(raw: str, line_prefix: str = "") -> str:
@@ -207,6 +214,7 @@ class LicenseValidator(ValidatorBase):
         - allowed_licenses: Permissive licenses that pass validation
         - blocked_licenses: Restrictive licenses that fail validation
         - allowed_license_exceptions: SPDX exceptions allowed after WITH
+        - license_texts: Whole texts of short licenses
         - license_patterns: Patterns to detect licenses from file content
         - proprietary_indicators: Strings indicating proprietary licensing
     """
@@ -412,6 +420,8 @@ class LicenseValidator(ValidatorBase):
         ``required_beside_others`` patterns apply only when another license matches
         too, where a short notice names the license of some of the files.
         """
+        if license_id := self._identify_whole_text(content):
+            return [{"license_id": license_id, "confidence": "high"}]
         content = _CC_SITE_FOOTER_PATTERN.sub("", content)
         content_upper = content.upper()
         matches: list[dict] = []
@@ -438,6 +448,20 @@ class LicenseValidator(ValidatorBase):
                 )
             ]
         return matches
+
+    def _identify_whole_text(self, content: str) -> str | None:
+        """Return the license whose text is the whole file, below a title and copyright lines."""
+        lines = content.splitlines()
+        for license_id, license_text in self.config.get("license_texts", {}).items():
+            title = set(_words(license_text["title"]))
+            start = 0
+            while start < len(lines) and (
+                title.issuperset(_words(lines[start])) or _COPYRIGHT_LINE_PATTERN.match(lines[start])
+            ):
+                start += 1
+            if _words("\n".join(lines[start:])) == _words(license_text["text"]):
+                return license_id
+        return None
 
     def _identify_license_from_content(self, content: str) -> dict | None:
         """Match LICENSE content against known patterns."""

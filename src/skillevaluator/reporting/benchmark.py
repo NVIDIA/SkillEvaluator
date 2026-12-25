@@ -62,7 +62,7 @@ from skillevaluator.reporting.declarative_coverage import (
     declarative_coverage_groups,
 )
 from skillevaluator.reporting.run_status import resolve_run_status
-from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION, pass_at_k_summary
+from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION, format_pass_threshold, pass_at_k_summary
 from skillevaluator.reporting.tier3_coverage import IncompleteArm, incomplete_arms
 from skillevaluator.reporting.tier3_scope import (
     completed_agent_result,
@@ -1045,8 +1045,8 @@ class BenchmarkReporter(ReporterBase):
         )
         if attempt_threshold is not None:
             lines.append(
-                f"- The {attempt_threshold:.0%} attempt pass threshold is a separate per-task gate; "
-                "it is not the dimension pass threshold."
+                f"- The {format_pass_threshold(attempt_threshold, percent=True)} attempt pass threshold "
+                "is a separate per-task gate; it is not the dimension pass threshold."
             )
 
         lines.extend(

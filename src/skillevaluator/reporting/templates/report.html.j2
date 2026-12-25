@@ -2614,6 +2614,7 @@
         {% set t3_dim_hints = tier3.dimension_hints or {} %}
         {% set t3_attempt_policy = tier3.attempt_policy or {} %}
         {% set t3_max_attempts = (t3_attempt_policy.max_attempts or 1) | int %}
+        {% set t3_pass_threshold = t3_attempt_policy.pass_threshold if t3_attempt_policy.pass_threshold is not none else 0.5 %}
         {% set t3_dataset = tier3.dataset or [] %}
         {% set t3_provenance = tier3.provenance or {} %}
         {% set t3_budget = tier3.budget or {} %}
@@ -3057,7 +3058,7 @@
                 <summary>Pass@{{ t3_max_attempts }} (supporting reliability)</summary>
                 <div class="t3-details-body">
                 <p style="color:var(--text-secondary);font-size:0.85rem;margin:0 0 0.75rem;">
-                    Pass@{{ t3_max_attempts }} is the share of cases with a passing attempt; an attempt passes at {% if t3_attempt_policy.pass_threshold is not none %}Overall ≥ {{ "%.2f" | format(t3_attempt_policy.pass_threshold) }}{% else %}the configured Overall threshold{% endif %} when no required goal or security check fails. This is supporting reliability; a positive pass-rate difference shows better observed repeatability on these evaluated cases.
+                    Pass@{{ t3_max_attempts }} is the share of cases with a passing attempt; an attempt passes at {% if t3_attempt_policy.pass_threshold is not none %}Overall ≥ {{ t3_pass_threshold | format_pass_threshold }}{% else %}the configured Overall threshold{% endif %} when no required goal or security check fails. This is supporting reliability; a positive pass-rate difference shows better observed repeatability on these evaluated cases.
                 </p>
                 <div class="table-scroll" tabindex="0" role="region" aria-label="Pass at K summary table">
                 {% macro t3_attempts_passed(branch) %}
@@ -3288,7 +3289,6 @@
             {% endif %}
 
             {# ----- Attempt Details: SkillEvaluator-style per-case attempt-score breakdown ----- #}
-            {% set t3_pass_threshold = (t3_attempt_policy.pass_threshold if t3_attempt_policy.pass_threshold is not none else 0.5) | float %}
             {% set t3_verdict_policy = tier3.get('verdict_policy') or {} %}
             {% set t3_attempt_rows = [] %}
             {% if t3_agents %}
@@ -3327,7 +3327,7 @@
                 <p class="t3-section-hint">
                     Each row is one eval case for one agent under one condition. Attempt Scores
                     lists the scored attempts {% if t3_recovered_rows.any %}and any recovered {{ 'failed attempts' if t3_recovered_rows.transient else 'timeouts' }}{% else %}only{% endif %}; a score at or above
-                    {{ "%.2f" | format(t3_pass_threshold) }} counts as passed for Pass@{{ t3_max_attempts }}
+                    {{ t3_pass_threshold | format_pass_threshold }} counts as passed for Pass@{{ t3_max_attempts }}
                     when scored goal accuracy is at least
                     {{ "%.2f" | format(t3_verdict_policy.get('goal_accuracy_pass_threshold', 1.0)) }}
                     and scored security is at least
@@ -4155,7 +4155,7 @@
             {% if tier3.attempt_policy and (t3_max_attempts > 1 or t3_attempt_policy.stop_on_pass) %}
             <div class="t3-section t3-collapsed" id="tier3-attempt-policy">
                 <strong>Attempt Policy:</strong> max attempts {{ t3_max_attempts }},
-                pass threshold &ge; {{ "%.2f" | format(t3_attempt_policy.pass_threshold or 0.5) }},
+                pass threshold &ge; {{ t3_pass_threshold | format_pass_threshold }},
                 stop-on-pass {{ 'enabled' if t3_attempt_policy.stop_on_pass else 'disabled' }}.
             </div>
             {% endif %}

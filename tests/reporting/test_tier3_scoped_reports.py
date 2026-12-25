@@ -76,6 +76,29 @@ def test_scoped_reports_show_completed_agent_and_signed_lift(baseline, lift):
     assert assessment.status != "pass"
 
 
+@pytest.mark.parametrize(
+    "threshold,score_text,percent_text",
+    [(0.5, "0.50", "50%"), (0.625, "0.625", "62.5%"), (0.554, "0.554", "55.4%"), (0.0, "0.00", "0%")],
+)
+def test_reports_preserve_attempt_pass_threshold(threshold, score_text, percent_text):
+    result = result_with_completed_peer(peer_failed=False)
+    payload = result.metadata["agent_eval"]
+    payload["attempt_policy"].update(max_attempts=2, stop_on_pass=True, pass_threshold=threshold)
+    payload["verdict_policy"]["attempt_pass_threshold"] = threshold
+    payload["trials"] = [{"agent": "opencode", "trial_id": "case-a__1", "overall": 0.8}]
+    case = {"passed": True, "attempts_used": 1, "attempts": [{"attempt": 1, "score": 0.8, "passed": True}]}
+    payload["pass_at_k"]["with_skill"] = {"k": 2, "rate": 1.0, "cases": {"case-a": case}}
+    payload["agents"]["opencode"]["pass_at_k"] = payload["pass_at_k"]
+
+    html = HTMLReporter(report_scope="tier3").render(result)
+    benchmark = BenchmarkReporter(report_scope="tier3").render(result)
+    for report in (html, benchmark):
+        assert f"attempt passes at Overall ≥ {score_text} when" in report
+    assert f"{score_text} counts as passed for Pass@2" in html
+    assert f"pass threshold &ge; {score_text}," in html
+    assert f"The {percent_text} attempt pass threshold" in benchmark
+
+
 @pytest.mark.parametrize("peer_failed,quality_failed", [(True, True), (False, False)])
 def test_benchmark_headline_matches_completed_agent_row(peer_failed, quality_failed):
     result = result_with_completed_peer(peer_failed=peer_failed)

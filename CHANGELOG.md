@@ -13,6 +13,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 reports now show the configured attempt pass threshold in full.
+  For example, `0.625` appears as `0.625` in pass@k and `62.5%` in the
+  benchmark notes. The HTML Attempt Policy panel also preserves a threshold of zero.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

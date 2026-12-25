@@ -13,6 +13,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The NVIDIA Build bridge now reports a reply that hit the output-token limit or
+  a content filter as cut off (`max_tokens` or `refusal` on Messages,
+  `response.incomplete` on Responses) instead of as a finished answer.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

@@ -2352,9 +2352,23 @@ def test_anthropic_forced_tool_choice_requires_a_declared_executable_tool(tool_c
         )
 
 
-def test_build_tool_call_emits_completed_responses_events() -> None:
-    events = list(chat_completion_to_responses_events(CHAT_TOOL_RESPONSE))
+@pytest.mark.parametrize(
+    ("finish_reason", "stop_reason", "incomplete_reason"),
+    [
+        ("tool_calls", "tool_use", None),
+        (None, "tool_use", None),
+        ("length", "max_tokens", "max_output_tokens"),
+        ("content_filter", "refusal", "content_filter"),
+    ],
+)
+def test_build_finish_reason_reaches_both_protocols(
+    finish_reason: str | None, stop_reason: str, incomplete_reason: str | None
+) -> None:
+    choice = {**CHAT_TOOL_RESPONSE["choices"][0], "finish_reason": finish_reason}
+    completion = {**CHAT_TOOL_RESPONSE, "choices": [choice]}
+    status = "incomplete" if incomplete_reason else "completed"
 
+    events = list(chat_completion_to_responses_events(completion))
     function_call = next(event["item"] for event in events if event["type"] == "response.output_item.done")
     assert function_call == {
         "type": "function_call",
@@ -2362,9 +2376,13 @@ def test_build_tool_call_emits_completed_responses_events() -> None:
         "call_id": "call-1",
         "name": "get_weather",
         "arguments": '{"city":"Paris"}',
-        "status": "completed",
+        "status": status,
     }
-    assert events[-1]["type"] == "response.completed"
+    assert events[-1]["type"] == f"response.{status}"
+    assert events[-1]["response"]["status"] == status
+    details = events[-1]["response"]["incomplete_details"]
+    assert details == ({"reason": incomplete_reason} if incomplete_reason else None)
+    assert list(chat_completion_to_anthropic_events(completion))[-2]["delta"]["stop_reason"] == stop_reason
 
 
 def test_build_custom_tool_call_emits_schema_valid_responses_events() -> None:

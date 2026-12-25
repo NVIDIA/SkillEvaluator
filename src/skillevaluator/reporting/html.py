@@ -110,6 +110,7 @@ from skillevaluator.reporting.presentation import (
     success_is_not_applicable,
 )
 from skillevaluator.reporting.run_status import Status, result_status, result_tier
+from skillevaluator.reporting.summary_copy import format_attempt_score, format_pass_threshold
 from skillevaluator.reporting.telemetry_view import build_telemetry_view
 from skillevaluator.reporting.tier2_views import is_catalog_setup_record, tier2_scope_views, tier2_target_label
 from skillevaluator.reporting.tier3_scope import (
@@ -1480,14 +1481,7 @@ def _sanitize_tier3_display_payload(value: dict[str, Any]) -> dict[str, Any]:
             attempt_policy.pop("max_attempts", None)
         else:
             attempt_policy["max_attempts"] = max_attempts
-    if "pass_threshold" in attempt_policy:
-        threshold = _finite_number(attempt_policy.get("pass_threshold"), minimum=0.0, maximum=1.0)
-        if threshold is None:
-            attempt_policy["pass_threshold"] = None
-        else:
-            attempt_policy["pass_threshold"] = threshold
-    else:
-        attempt_policy["pass_threshold"] = None
+    attempt_policy["pass_threshold"] = _finite_number(attempt_policy.get("pass_threshold"), minimum=0.0, maximum=1.0)
     if "stop_on_pass" in attempt_policy:
         attempt_policy["stop_on_pass"] = attempt_policy.get("stop_on_pass") is True
     payload["attempt_policy"] = attempt_policy
@@ -2288,6 +2282,8 @@ class HTMLReporter(ReporterBase):
         environment.filters["tier2_target_label"] = tier2_target_label
         environment.filters["adaptive_percent"] = _adaptive_percent
         environment.filters["adaptive_interval_percent"] = _adaptive_interval_percent
+        environment.filters["format_attempt_score"] = format_attempt_score
+        environment.filters["format_pass_threshold"] = format_pass_threshold
         environment.filters["skip_reason"] = get_skip_reason
         environment.filters["not_applicable_reason"] = _tier3_not_applicable_reason
         environment.filters["tier3_backend_label"] = _tier3_backend_label

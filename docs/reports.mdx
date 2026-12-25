@@ -1233,7 +1233,7 @@ score, not its rounded terminal display.
 | Advisory finding severity | Per-metric `ok` ≥ 0.80, `warning` ≥ 0.40 and below 0.80, `critical` below 0.40 |
 | [Dimension bands](#the-five-dimensions) | PASS ≥ 0.50, NEUTRAL ≥ 0.40 and below 0.50, FAIL below 0.40 |
 | Terminal score colors | Green ≥ 0.80, amber ≥ 0.60, red below 0.60 |
-| [Attempt pass threshold](#passk) | Overall attempt score ≥ 0.50 by default; configurable with `--pass-threshold` |
+| [Attempt pass threshold](#passk) | Overall attempt score ≥ `--pass-threshold` (default 0.50). Reports preserve the exact threshold, including zero. HTML Attempt Details keeps extra digits when a score and the threshold round to the same two decimals. |
 | [Overall verdict](#skill-lift) | Combines the five dimensions across successful agents, not finding labels |
 | [Skill Lift bands](#skill-lift) | Diagnostic difference between arms, not an absolute metric score |
 

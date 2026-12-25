@@ -47,6 +47,10 @@ All notable changes to SkillEvaluator are documented in this file.
   ("Scored 0.396", "lift +0.046"), up to six, and past that name their side
   of the line ("Scored <0.40"). Values away from a threshold print as before.
   Scores and verdicts are unchanged.
+- Tier 3 reports preserve the configured attempt pass threshold, including
+  zero. A cutoff of `0.625` appears as `0.625` in pass@k and `62.5%` in the
+  benchmark notes. HTML Attempt Details now distinguishes `0.6249 FAIL`
+  from `0.625 PASS` at that cutoff.
 - Script lint no longer counts each `elif` as one more level of nesting. A
   flat `if`/`elif` chain with seven branches used to report `deep_nesting`
   at depth 7; it is now depth 1. An `if` inside an `else:` block still counts

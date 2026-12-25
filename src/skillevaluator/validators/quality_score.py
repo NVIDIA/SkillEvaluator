@@ -925,7 +925,8 @@ class QualityScoreValidator(ValidatorBase):
 
         # Type-aware code quality
         if qs.skill_type in ("script-based", "hybrid"):
-            scripts = self._executable_files(skill_path, patterns=PYTHON_SCRIPT_PATTERNS)
+            python_files = self._executable_files(skill_path, patterns=PYTHON_SCRIPT_PATTERNS)
+            scripts = [py for py in python_files if py.name != "__init__.py"]
             self._check_code_error_handling(dim, scripts, error_handling["scripts"])
         elif qs.skill_type == "lib-based":
             lib_dir = QualityScoreValidator.find_lib_module(skill_path)

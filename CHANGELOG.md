@@ -30,6 +30,11 @@ All notable changes to SkillEvaluator are documented in this file.
   already refused such a file. When the eval dataset cannot be parsed,
   `init-harbor-task`, `tier3 PATH` and `tier3 interact` now start the message
   with its name, such as `evals/evals.json:`.
+- Tier 1 no longer treats a package's `__init__.py` in `scripts/` or `tools/`
+  as a command-line script. An empty one used to get three script lint findings
+  (`flat_script`, `missing_shebang` and `no_input_validation`) and lose 5
+  Reliability points with "Scripts may lack error handling: __init__.py".
+  Script lint still checks it for deep nesting and magic numbers.
 - Script lint no longer reports `magic_numbers` for a number assigned to an
   UPPER_CASE name at module or class level, such as `TIMEOUT = 30`, including
   one under an `if`, `try`, `with` or loop block at that level. The finding

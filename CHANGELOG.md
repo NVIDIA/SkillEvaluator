@@ -30,6 +30,13 @@ All notable changes to SkillEvaluator are documented in this file.
   already refused such a file. When the eval dataset cannot be parsed,
   `init-harbor-task`, `tier3 PATH` and `tier3 interact` now start the message
   with its name, such as `evals/evals.json:`.
+- The Tier 1 license check identifies a BSD 2-Clause or 3-Clause license file
+  that never says "BSD", as the license template has no title. Such a file used
+  to fail as `License 'Proprietary' is not allowed` when it said "All rights
+  reserved", and as a license file that could not be identified otherwise. A
+  file with anything added between the permission and the disclaimer, such as an
+  advertising clause or a non-commercial condition, still fails. A file that
+  also holds another license is read as before.
 - Script lint no longer reports `magic_numbers` for a number assigned to an
   UPPER_CASE name at module or class level, such as `TIMEOUT = 30`, including
   one under an `if`, `try`, `with` or loop block at that level. The finding

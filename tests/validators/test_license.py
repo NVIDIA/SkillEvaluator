@@ -44,6 +44,25 @@ The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
 """
 
+# The license template has no title, so the word "BSD" is nowhere in it
+UNTITLED_BSD_LICENSE_TEXT = """{notice}
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+{last_clause}
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS".
+"""
+BSD_NAME_CLAUSE = """{marker} Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software without
+   specific prior written permission.
+"""
+
 # The parts of the Creative Commons texts that identify the license
 CC_4_LEGAL_CODE_TEXT = """{title} 4.0 International
 
@@ -896,6 +915,69 @@ this software without specific prior written permission.
 
         assert result.passed
         assert "BSD-3-Clause" in result.metadata.get("license", "")
+
+    @pytest.mark.parametrize("notice", ["Copyright 2026 Example", "Copyright (c) 2026 Example. All rights reserved."])
+    @pytest.mark.parametrize(
+        ("last_clause", "license_id"),
+        [
+            ("", "BSD-2-Clause"),
+            (BSD_NAME_CLAUSE.format(marker="3."), "BSD-3-Clause"),
+            (BSD_NAME_CLAUSE.format(marker="*"), "BSD-3-Clause"),
+        ],
+        ids=["2-clause", "3-clause", "3-clause-bullet"],
+    )
+    def test_detects_bsd_license_file_without_title(
+        self, tmp_path: Path, notice: str, last_clause: str, license_id: str
+    ):
+        """The BSD terms identify the license when the file never says BSD."""
+        (tmp_path / "SKILL.md").write_text("---\nname: bsd-skill\ndescription: A skill\n---\n")
+        (tmp_path / "LICENSE").write_text(UNTITLED_BSD_LICENSE_TEXT.format(notice=notice, last_clause=last_clause))
+
+        result = LicenseValidator().validate(tmp_path)
+
+        assert result.passed
+        assert result.metadata["license"] == license_id
+        assert result.metadata["license_status"] == "allowed"
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ("binary forms, with", "binary forms for non-commercial purposes, with"),
+            ("permitted provided", "permitted for non-commercial purposes provided"),
+            ("1. Redistributions", "0. Military use is prohibited.\n1. Redistributions"),
+            ("2. Redistributions", "Military use is prohibited.\n2. Redistributions"),
+            ("3. Neither", "3. All advertising materials must credit us.\n4. Neither"),
+            ("THIS SOFTWARE", "4. Military use is prohibited.\nTHIS SOFTWARE"),
+            (BSD_NAME_CLAUSE.format(marker="3."), "3. All advertising materials must credit us.\n"),
+        ],
+        ids=["use", "permission", "before-clause-1", "before-clause-2", "before-clause-3", "after-clause-3", "other-3"],
+    )
+    def test_untitled_license_file_with_other_terms_is_not_bsd(self, tmp_path: Path, old: str, new: str):
+        """BSD wording with another condition stays blocked."""
+        text = UNTITLED_BSD_LICENSE_TEXT.format(
+            notice="All rights reserved.", last_clause=BSD_NAME_CLAUSE.format(marker="3.")
+        )
+        assert old in text
+        (tmp_path / "SKILL.md").write_text("---\nname: bsd-skill\ndescription: A skill\n---\n")
+        (tmp_path / "LICENSE").write_text(text.replace(old, new))
+
+        result = LicenseValidator().validate(tmp_path)
+
+        assert not result.passed
+        assert result.metadata["license"] == "Proprietary"
+
+    def test_untitled_bsd_text_beside_another_license_keeps_that_license(self, tmp_path: Path):
+        """An MIT file that adds the BSD notice of bundled code is still MIT."""
+        (tmp_path / "SKILL.md").write_text("---\nname: bsd-skill\ndescription: A skill\nlicense: MIT\n---\n")
+        bundled = UNTITLED_BSD_LICENSE_TEXT.format(
+            notice="Copyright 2026 Example", last_clause=BSD_NAME_CLAUSE.format(marker="3.")
+        )
+        (tmp_path / "LICENSE").write_text(MIT_LICENSE_TEXT + bundled)
+
+        result = LicenseValidator().validate(tmp_path)
+
+        assert result.passed
+        assert result.metadata["license"] == "MIT"
 
     @pytest.mark.parametrize("text", [CC_4_LEGAL_CODE_TEXT, CC_4_SUMMARY_TEXT], ids=["legal-code", "summary"])
     @pytest.mark.parametrize(

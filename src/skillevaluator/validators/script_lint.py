@@ -273,8 +273,10 @@ class ScriptLintValidator(ValidatorBase):
             return
 
         fname = script.name
+        # A package's __init__.py is imported, not run, so the command-line checks do not apply.
+        is_package_init = fname == "__init__.py"
 
-        if _count_functions(tree) == 0:
+        if not is_package_init and _count_functions(tree) == 0:
             result.add_finding(
                 Finding(
                     category="SCRIPT_LINT",
@@ -320,7 +322,7 @@ class ScriptLintValidator(ValidatorBase):
         elif not content.startswith("#!"):
             shebang_warning = (f"{fname} missing shebang line", "Add: #!/usr/bin/env python3")
 
-        if shebang_warning:
+        if shebang_warning and not is_package_init:
             result.add_finding(
                 Finding(
                     category="SCRIPT_LINT",
@@ -332,7 +334,7 @@ class ScriptLintValidator(ValidatorBase):
                 )
             )
 
-        if not _has_input_validation(content):
+        if not is_package_init and not _has_input_validation(content):
             result.add_finding(
                 Finding(
                     category="SCRIPT_LINT",

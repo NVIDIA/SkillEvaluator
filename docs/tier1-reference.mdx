@@ -879,7 +879,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | Rule | Deducts when | Packaged points | List field |
     | --- | --- | --- | --- |
     | `mentioned` | `SKILL.md` contains none of the `terms` | `10` | Whole-word `terms` in any case. `error` matches `Error` and `处理error时`. Letters, digits, and underscores remain part of a word, so `errorless` and `error_code` are distinct. Phrases such as `exit code` and `не удалось` can span several spaces or a line break. Chinese terms such as `错误` match in running text. The packaged list holds English, Russian, and Chinese terms |
-    | `scripts` | A `.py` file directly in `scripts/` or `tools/` has neither a `try:`/`except` pair nor any of the `markers` | `5` | `markers`: case-sensitive text found anywhere in the file, such as `raise` or `if not ` |
+    | `scripts` | A `.py` file directly in `scripts/` or `tools/`, other than `__init__.py`, has neither a `try:`/`except` pair nor any of the `markers` | `5` | `markers`: case-sensitive text found anywhere in the file, such as `raise` or `if not ` |
     | `lib` | A module in the skill's Python package, for skills with no `.py` or `.sh` files directly in `scripts/` or `tools/`, has neither a `try:`/`except` pair nor any of the `markers` | `5` | `markers`: as for `scripts` |
 
     Each rule also takes `message` and `suggestion`. The `scripts` and `lib` findings append up to three file names to the message, as in `Scripts may lack error handling: run.py`. The `try:`/`except` pair always counts as error handling and is not configurable. See the packaged `quality-default.yaml` for every default term and marker. The `quality_config` digest in the report covers only the rules your file sets, not the packaged values it leaves out, so the digest changes only when your file's rules change.
@@ -1134,6 +1134,8 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | `magic_numbers` | LOW | Raw numeric constants outside the safe constant set, other than numbers assigned to UPPER_CASE names at module or class level, including inside `if`, `try`, `with` or loop blocks there (not inside functions) |
     | `missing_shebang` | LOW | No leading shebang (`#!`), or a shebang preceded by a UTF-8 BOM |
     | `no_input_validation` | LOW | No `argparse`, `click`, `typer`, or explicit raise pattern |
+
+    An `__init__.py` file is imported rather than run, so `flat_script`, `missing_shebang` and `no_input_validation` do not apply to it.
   </Accordion>
 
   <Accordion title="version — semantic version check">

@@ -128,18 +128,35 @@ license_patterns:
     confidence: high
 
   # BSD 3-Clause
+  # The license template has no title, so a file without the word "BSD" needs the
+  # whole text from the permission to the disclaimer, with nothing added in between
   BSD-3-Clause:
     required:
-      - "BSD"
+      - "BSD|Redistribution\\W+and\\W+use\\W+in\\W+source\\W+and\\W+binary\\W+forms\\W+with\\W+or\\W+without\\W+modification\\W+are\\W+permitted\\W+\
+         provided\\W+that\\W+the\\W+following\\W+conditions\\W+are\\W+met\\W+(\\w+\\W+)?Redistributions\\W+of\\W+source\\W+code\\W+must\\W+retain\\W+the\\W+above\\W+\
+         copyright\\W+notice\\W+this\\W+list\\W+of\\W+conditions\\W+and\\W+the\\W+following\\W+disclaimer\\W+(\\w+\\W+)?Redistributions\\W+in\\W+binary\\W+form\\W+\
+         must\\W+reproduce\\W+the\\W+above\\W+copyright\\W+notice\\W+this\\W+list\\W+of\\W+conditions\\W+and\\W+the\\W+following\\W+disclaimer\\W+in\\W+the\\W+\
+         documentation\\W+and\\W+or\\W+other\\W+materials\\W+provided\\W+with\\W+the\\W+distribution\\W+\
+         (\\w+\\W+)?Neither\\W+the\\W+names?\\W+of\\W+(\\w+\\W+){1,30}?may\\W+be\\W+used\\W+to\\W+endorse\\W+or\\W+promote\\W+products\\W+derived\\W+from\\W+\
+         this\\W+software\\W+without\\W+specific\\W+prior\\W+written\\W+permission\\W+THIS\\W+SOFTWARE\\W+IS\\W+PROVIDED"
       - "Redistribution and use"
       - "Neither the name"
+    # Beside another license, a text without the title is the notice of bundled code
+    required_beside_others:
+      - "BSD"
     confidence: high
 
   # BSD 2-Clause (Simplified)
   BSD-2-Clause:
     required:
-      - "BSD"
+      - "BSD|Redistribution\\W+and\\W+use\\W+in\\W+source\\W+and\\W+binary\\W+forms\\W+with\\W+or\\W+without\\W+modification\\W+are\\W+permitted\\W+\
+         provided\\W+that\\W+the\\W+following\\W+conditions\\W+are\\W+met\\W+(\\w+\\W+)?Redistributions\\W+of\\W+source\\W+code\\W+must\\W+retain\\W+the\\W+above\\W+\
+         copyright\\W+notice\\W+this\\W+list\\W+of\\W+conditions\\W+and\\W+the\\W+following\\W+disclaimer\\W+(\\w+\\W+)?Redistributions\\W+in\\W+binary\\W+form\\W+\
+         must\\W+reproduce\\W+the\\W+above\\W+copyright\\W+notice\\W+this\\W+list\\W+of\\W+conditions\\W+and\\W+the\\W+following\\W+disclaimer\\W+in\\W+the\\W+\
+         documentation\\W+and\\W+or\\W+other\\W+materials\\W+provided\\W+with\\W+the\\W+distribution\\W+THIS\\W+SOFTWARE\\W+IS\\W+PROVIDED"
       - "Redistribution and use"
+    required_beside_others:
+      - "BSD"
     exclude:
       - "Neither the name"
     confidence: medium

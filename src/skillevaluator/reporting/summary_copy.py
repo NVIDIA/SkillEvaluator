@@ -24,6 +24,14 @@ def format_pass_threshold(threshold: float, *, percent: bool = False) -> str:
     return f"{value:.{places}f}"
 
 
+def format_attempt_score(score: float, threshold: float) -> str:
+    """Show extra digits when the score and cutoff would round to the same two decimals."""
+    shown = f"{score:.2f}"
+    if shown == f"{threshold:.2f}" and float(shown) != score:
+        return str(score)
+    return shown
+
+
 def pass_at_k_summary(pass_at_k: object, attempt_policy: object = None) -> str | None:
     if not isinstance(pass_at_k, Mapping):
         return None

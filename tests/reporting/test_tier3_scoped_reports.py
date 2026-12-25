@@ -85,8 +85,13 @@ def test_reports_preserve_attempt_pass_threshold(threshold, score_text, percent_
     payload = result.metadata["agent_eval"]
     payload["attempt_policy"].update(max_attempts=2, stop_on_pass=True, pass_threshold=threshold)
     payload["verdict_policy"]["attempt_pass_threshold"] = threshold
-    payload["trials"] = [{"agent": "opencode", "trial_id": "case-a__1", "overall": 0.8}]
-    case = {"passed": True, "attempts_used": 1, "attempts": [{"attempt": 1, "score": 0.8, "passed": True}]}
+    payload["trials"] = [{"agent": "opencode", "trial_id": "case-a__1", "overall": threshold}]
+    case = {
+        "passed": True,
+        "attempts_used": 1,
+        "best_score": threshold,
+        "attempts": [{"attempt": 1, "score": threshold, "passed": True}],
+    }
     payload["pass_at_k"]["with_skill"] = {"k": 2, "rate": 1.0, "cases": {"case-a": case}}
     payload["agents"]["opencode"]["pass_at_k"] = payload["pass_at_k"]
 
@@ -97,6 +102,36 @@ def test_reports_preserve_attempt_pass_threshold(threshold, score_text, percent_
     assert f"{score_text} counts as passed for Pass@2" in html
     assert f"pass threshold &ge; {score_text}," in html
     assert f"The {percent_text} attempt pass threshold" in benchmark
+    table = html.split('id="t3-attempts-table"', 1)[1].split("</table>", 1)[0]
+    assert f"A1: {score_text} PASS" in table
+    assert f">{score_text}</span>" in table
+
+
+@pytest.mark.parametrize("threshold,best", [(0.5, 0.4999), (0.625, 0.6249)])
+def test_attempt_details_preserve_scores_just_below_the_threshold(threshold, best):
+    result = result_with_completed_peer(peer_failed=False)
+    payload = result.metadata["agent_eval"]
+    payload["attempt_policy"].update(max_attempts=2, pass_threshold=threshold)
+    payload["verdict_policy"]["attempt_pass_threshold"] = threshold
+    payload["trials"] = [
+        {"agent": "opencode", "trial_id": "case-a__1", "overall": 0.4321},
+        {"agent": "opencode", "trial_id": "case-a__2", "overall": best},
+    ]
+    case = {
+        "passed": False,
+        "best_score": best,
+        "attempts": [
+            {"attempt": 1, "score": 0.4321, "passed": False},
+            {"attempt": 2, "score": best, "passed": False},
+        ],
+    }
+    payload["agents"]["opencode"]["pass_at_k"]["with_skill"] = {"k": 2, "rate": 0.0, "cases": {"case-a": case}}
+
+    html = HTMLReporter(report_scope="tier3").render(result)
+    table = html.split('id="t3-attempts-table"', 1)[1].split("</table>", 1)[0]
+    assert "A1: 0.43 FAIL" in table
+    assert f"A2: {best} FAIL" in table
+    assert f">{best}</span>" in table
 
 
 @pytest.mark.parametrize("peer_failed,quality_failed", [(True, True), (False, False)])

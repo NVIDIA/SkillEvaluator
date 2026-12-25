@@ -3406,7 +3406,7 @@
                                         {% else %}
                                             {% set chip_cls = 'pass' if attempt_passed else ('warn' if sc >= 0.4 else 'fail') %}
                                             {% set chip_label = 'PASS' if attempt_passed else 'FAIL' %}
-                                            <span class="t3-attempt-chip {{ chip_cls }}" title="{{ attempt_reason or '' }}">A{{ att_idx }}: {{ "%.2f" | format(sc) }} {{ chip_label }}</span>
+                                            <span class="t3-attempt-chip {{ chip_cls }}" title="{{ attempt_reason or '' }}">A{{ att_idx }}: {{ sc | format_attempt_score(t3_pass_threshold) }} {{ chip_label }}</span>
                                         {% endif %}
                                     {% endfor %}
                                     {% for ordinal in pending_recovered.ordinals %}
@@ -3434,7 +3434,7 @@
                                 {% if best_score is not none %}
                                     {% set bg = 'rgba(34,197,94,0.18)' if best_score >= t3_pass_threshold else ('rgba(234,179,8,0.18)' if best_score >= 0.4 else 'rgba(239,68,68,0.18)') %}
                                     {% set fg = 'var(--success-color)' if best_score >= t3_pass_threshold else ('var(--warning-color)' if best_score >= 0.4 else 'var(--danger-color)') %}
-                                    <span style="background:{{ bg }};color:{{ fg }};font-weight:700;padding:0.18rem 0.5rem;border-radius:4px;font-variant-numeric:tabular-nums;">{{ "%.2f" | format(best_score) }}</span>
+                                    <span style="background:{{ bg }};color:{{ fg }};font-weight:700;padding:0.18rem 0.5rem;border-radius:4px;font-variant-numeric:tabular-nums;">{{ best_score | format_attempt_score(t3_pass_threshold) }}</span>
                                 {% else %}
                                     <span style="color:var(--text-secondary);">—</span>
                                 {% endif %}

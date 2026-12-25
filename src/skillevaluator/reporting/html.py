@@ -110,7 +110,7 @@ from skillevaluator.reporting.presentation import (
     success_is_not_applicable,
 )
 from skillevaluator.reporting.run_status import Status, result_status, result_tier
-from skillevaluator.reporting.summary_copy import format_pass_threshold
+from skillevaluator.reporting.summary_copy import format_attempt_score, format_pass_threshold
 from skillevaluator.reporting.telemetry_view import build_telemetry_view
 from skillevaluator.reporting.tier2_views import is_catalog_setup_record, tier2_scope_views, tier2_target_label
 from skillevaluator.reporting.tier3_scope import (
@@ -2282,6 +2282,7 @@ class HTMLReporter(ReporterBase):
         environment.filters["tier2_target_label"] = tier2_target_label
         environment.filters["adaptive_percent"] = _adaptive_percent
         environment.filters["adaptive_interval_percent"] = _adaptive_interval_percent
+        environment.filters["format_attempt_score"] = format_attempt_score
         environment.filters["format_pass_threshold"] = format_pass_threshold
         environment.filters["skip_reason"] = get_skip_reason
         environment.filters["not_applicable_reason"] = _tier3_not_applicable_reason

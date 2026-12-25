@@ -11,6 +11,7 @@
 # - allowed_licenses: Permissive licenses that are safe to ingest
 # - blocked_licenses: Restrictive/proprietary licenses that should be rejected
 # - allowed_license_exceptions: SPDX exceptions allowed after WITH on an allowed license
+# - license_texts: Whole texts of short licenses, compared with LICENSE file content
 # - license_patterns: Regex patterns to detect licenses from LICENSE file content
 # - spdx_header_pattern: Pattern to match SPDX-License-Identifier headers in source files
 
@@ -103,6 +104,56 @@ blocked_licenses:
   - Commercial
   - All-Rights-Reserved
   - Confidential
+
+# =============================================================================
+# LICENSE TEXTS
+# =============================================================================
+# Short licenses that are often bundled as the notice of third-party code. A file
+# has one of them only when it is this text and nothing else, below lines that are
+# blank, start with a copyright notice or use only words of the title. Checked before
+# license_patterns; case and punctuation are ignored.
+
+license_texts:
+  MIT-0:
+    title: "The MIT No Attribution License (MIT-0)"
+    text: >-
+      Permission is hereby granted, free of charge, to any person obtaining a copy of this
+      software and associated documentation files (the "Software"), to deal in the Software
+      without restriction, including without limitation the rights to use, copy, modify,
+      merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+      permit persons to whom the Software is furnished to do so. THE SOFTWARE IS PROVIDED
+      "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+      TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+      NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+      CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+      OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+      DEALINGS IN THE SOFTWARE.
+
+  0BSD:
+    title: "The BSD Zero Clause License (0BSD)"
+    text: >-
+      Permission to use, copy, modify, and/or distribute this software for any purpose with
+      or without fee is hereby granted. THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR
+      DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES
+      OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+      SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER
+      RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
+      NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+      PERFORMANCE OF THIS SOFTWARE.
+
+  Zlib:
+    title: "The zlib/libpng License"
+    text: >-
+      This software is provided 'as-is', without any express or implied warranty. In no
+      event will the authors be held liable for any damages arising from the use of this
+      software. Permission is granted to anyone to use this software for any purpose,
+      including commercial applications, and to alter it and redistribute it freely, subject
+      to the following restrictions: 1. The origin of this software must not be
+      misrepresented; you must not claim that you wrote the original software. If you use
+      this software in a product, an acknowledgment in the product documentation would be
+      appreciated but is not required. 2. Altered source versions must be plainly marked as
+      such, and must not be misrepresented as being the original software. 3. This notice
+      may not be removed or altered from any source distribution.
 
 # =============================================================================
 # LICENSE DETECTION PATTERNS

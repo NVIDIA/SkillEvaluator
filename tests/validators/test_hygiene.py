@@ -562,6 +562,8 @@ pandas
             "requests @ https://example.invalid/requests.whl#sha256=abc123",
             "requests @ https://example.invalid/requests.whl # owner@example.com",
             'requests @ https://example.invalid/requests.whl ; python_version < "3.13"',
+            "https://example.invalid/requests-2.31.0-py3-none-any.whl",
+            "git+https://example.invalid/requests.git",
         ],
     )
     def test_marker_handling_preserves_constrained_and_direct_requirements(self, tmp_path: Path, requirement: str):

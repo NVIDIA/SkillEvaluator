@@ -22,6 +22,7 @@ from skillevaluator.constants import (
     DESCRIPTION_TRIGGER_PATTERN,
     DESCRIPTION_TRIGGER_WINDOW,
     KEBAB_CASE_PATTERN,
+    LICENSE_FILE_NAMES,
     MAX_SKILL_MD_LINES,
     RECOMMENDED_BODY_SECTIONS,
     REQUIRED_BODY_SECTIONS,
@@ -1277,7 +1278,7 @@ class SchemaValidator(ValidatorBase):
         result = ValidationResult()
         allowed_dirs = self._allowed_skill_dirs()
         optional = {"README.md", *allowed_dirs}
-        expected = optional | {"SKILL.md", "skill.md"}
+        expected = optional | {"SKILL.md", "skill.md", *LICENSE_FILE_NAMES}
 
         found = [f for f in sorted(optional) if (skill_path / f).exists()]
         if found:

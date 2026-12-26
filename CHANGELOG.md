@@ -13,6 +13,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The schema check no longer reports conventional license and attribution files
+  in the skill root, such as `LICENSE.txt`, `COPYING` or `NOTICE`, as
+  unexpected files.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

@@ -16,6 +16,7 @@ from tests.yaml_alias_fixtures import (
     scalar_alias_fan_yaml,
 )
 
+from skillevaluator.constants import LICENSE_FILE_NAMES
 from skillevaluator.models.result import Severity
 from skillevaluator.models.skill import SkillMetadata
 from skillevaluator.validators.schema import SchemaValidator
@@ -976,13 +977,15 @@ Example usage.
         assert all(f.check_name != "frontmatter_format" for f in result.findings)
 
     def test_canonical_support_dirs_accepted(self, tmp_path: Path):
-        """Canonical public skill support directories must not be flagged.
+        """Canonical support directories and license files must not be flagged.
 
-        Skills may carry agent metadata, local verification, executable helpers,
-        and runtime configuration without producing an ``unexpected_file`` finding.
+        Skills may carry agent metadata, tests, helpers, config and a license
+        without producing an ``unexpected_file`` finding.
         """
         skill_dir = tmp_path / "spec-layout-skill"
         skill_dir.mkdir()
+        for name in LICENSE_FILE_NAMES:
+            (skill_dir / name).write_text("MIT License\n")
         (skill_dir / "tools").mkdir()
         (skill_dir / "tools" / "run.py").write_text("print('hi')\n")
         (skill_dir / "config").mkdir()
@@ -998,15 +1001,10 @@ description: A skill using the agentskills.io tools/ layout plus a config/ dir.
 metadata:
   author: Spec User <specuser@example.com>
 ---
-
 # Spec Layout Skill
-
 ## Instructions
-
 1. Use the tools/ directory for executables.
-
 ## Examples
-
 Example usage.
 """)
 

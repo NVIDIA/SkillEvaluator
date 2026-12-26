@@ -13,6 +13,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The task-list reference skill no longer rewrites its state file for `list`
+  or `next`. Those commands only read the list, so they keep notes that the
+  state parser does not load, and they no longer create `todo.md` when no
+  task list exists yet.
+
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

@@ -13,6 +13,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 1 schema check accepts `allowed-tools` as a YAML list of strings, a
+  form Claude Code documents. A list used to fail with `Input should be a valid
+  string`, which also stopped the later schema checks for that skill.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

@@ -1276,8 +1276,8 @@ skillevaluator report-diff before.json after.json --fail-on-new --min-severity h
 
 Exit 0 when no new finding meets the threshold. Severity increases at matched
 locations appear under `changed`. Use that JSON field to gate on escalations.
-Exit 2 when an input is unreadable or invalid, when a scan is incomplete, or
-when `--json` cannot be written. Incomplete evidence includes a validator or
+Exit 2 for invalid or unreadable inputs, incomplete scans, or a `--json` path
+that is unwritable or points to either input. Incomplete evidence includes a validator or
 run with status `incomplete`, an entry in `incomplete_scans`, a failed rubric
 judging stage, a Tier 3 run that did not finish, a quality result with no score,
 or catalog members listed in `quality_unscored`.

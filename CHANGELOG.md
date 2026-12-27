@@ -13,6 +13,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `report-diff` now exits 2 without overwriting either input report when
+  `--json` points to the same file as `BASE` or `NEW`.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

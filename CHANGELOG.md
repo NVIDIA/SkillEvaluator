@@ -13,6 +13,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `tier3 migrate-dataset` now reports the entry and field when invalid routing
+  labels, assertions or script references would fail strict validation. Both
+  preview and write stop before producing a dataset.
+
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

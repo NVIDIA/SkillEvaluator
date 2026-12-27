@@ -14,6 +14,8 @@ from typing import Any
 import yaml
 
 from skillevaluator.tier3.case_ids import validate_case_ids
+from skillevaluator.tier3.eval_core.optional_reference import normalize_optional_reference
+from skillevaluator.tier3.evals_spec import dataset_field_type_errors
 
 _ALIASES = {
     "question": "prompt",
@@ -122,16 +124,19 @@ def _convert_entry(entry: dict[str, Any], index: int, *, preferred: bool) -> dic
         ):
             raise ValueError(f"entry {index}: conflicting aliases {old} and {new}; choose one authored value")
         converted[new] = converted.pop(old)
-    if not isinstance(converted.get("prompt"), str) or not converted["prompt"].strip():
+
+    errors = dataset_field_type_errors(entry)
+    if errors:
+        raise ValueError(f"entry {index}: {' '.join(errors)}")
+    try:
+        normalize_optional_reference(entry.get("expected_script"))
+    except TypeError as exc:
+        raise ValueError(f"entry {index}: {exc}") from exc
+
+    if "prompt" not in converted:
         raise ValueError(f"entry {index}: prompt/question must be a non-empty string")
     if "expected_output" not in converted:
         raise ValueError(f"entry {index}: author expected_output/ground_truth before migration")
-    if (
-        "expected_skill" in converted
-        and converted["expected_skill"] is not None
-        and not isinstance(converted["expected_skill"], str)
-    ):
-        raise ValueError(f"entry {index}: expected_skill must be a string or null")
     if not preferred and "expected_skill" not in converted:
         if "should_trigger" not in converted:
             raise ValueError(

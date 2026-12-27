@@ -232,8 +232,11 @@ checked and are excluded from its mean.
 ```
 
 `script_invoked` checks command evidence in the trajectory. `command_succeeded`
-also requires recorded success; an invocation without an exit result is not
-checked. `file_exists` inspects the post-run workspace, not a path merely
+requires a recorded exit code attributable to the script. In the unreleased
+checkout, a successful shell command leaves the check unevaluated if `||`
+could have skipped the script or `!` inverted its status. A separate recorded
+success for the script still passes the check. An invocation without an exit
+result remains unevaluated. `file_exists` inspects the post-run workspace, not a path merely
 mentioned in the response. `output_matches` uses a regular expression and
 `output_contains` uses a literal substring; both inspect the final response.
 Unknown check types and invalid fields are dataset-validation errors. On a

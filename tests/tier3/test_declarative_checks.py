@@ -95,13 +95,16 @@ def test_command_succeeded_uses_anchored_shared_exit_status():
     ("command", "observation"),
     [
         ("python scripts/x.py | tail -20", "Process exited with code 0"),
+        ("test -f scripts/x.py || python scripts/x.py", "Exit code: 0"),
+        ("true || python scripts/x.py", "Exit code: 0"),
+        ("! python scripts/x.py && true", "Exit code: 0"),
         ("python scripts/x.py || true", "Process exited with code 0"),
         ("python scripts/x.py; echo done", "Process exited with code 0"),
         ("bash -c 'python scripts/x.py; echo done'", "Process exited with code 0"),
         ("python scripts/x.py && pytest -q", "Process exited with code 1"),
     ],
 )
-def test_command_succeeded_does_not_attribute_shell_tail_status(command, observation):
+def test_command_succeeded_does_not_attribute_ambiguous_shell_status(command, observation):
     result = _evaluate(
         {"type": "command_succeeded", "script": "scripts/x.py"},
         calls=[_call(command, observation=observation)],
@@ -111,10 +114,11 @@ def test_command_succeeded_does_not_attribute_shell_tail_status(command, observa
     assert "could not be attributed" in result["reason"]
 
 
-def test_zero_exit_from_pure_and_chain_proves_script_success():
+@pytest.mark.parametrize("command", ["python scripts/x.py && pytest -q", "python scripts/x.py || python scripts/x.py"])
+def test_zero_exit_proves_script_success(command):
     result = _evaluate(
         {"type": "command_succeeded", "script": "scripts/x.py"},
-        calls=[_call("python scripts/x.py && pytest -q", observation="Process exited with code 0")],
+        calls=[_call(command, observation="Process exited with code 0")],
     )
 
     assert result["passed"] is True

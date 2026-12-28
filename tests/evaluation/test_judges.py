@@ -22,6 +22,7 @@ from skillevaluator.evaluation import (
     compute_dimensions,
     compute_dimensions_deterministic,
 )
+from skillevaluator.evaluation.dimension_judge import _aggregate_weighted
 from skillevaluator.evaluation.insights_judge import _weakens_requirements
 from skillevaluator.evaluation.tier3_report import _normalize_trials
 from skillevaluator.tier3.dataset_utils import normalize_dataset_entries
@@ -75,6 +76,56 @@ class TestDimensionJudgeDeterministic:
         dims = {d["id"]: d for d in compute_dimensions_deterministic(evaluators)}
         assert dims["security"]["baseline"] is None
         assert dims["security"]["lift"] is None
+
+    @pytest.mark.parametrize(
+        ("dimension", "evaluators", "expected"),
+        [
+            pytest.param(
+                "effectiveness",
+                {
+                    "goal_accuracy": {"with_skill": 0.8, "baseline": 0.6},
+                    "behavior_check": {"with_skill": 0.8},
+                },
+                (0.8, 0.6, 0.2),
+                id="baseline-missing-one-source",
+            ),
+            pytest.param(
+                "effectiveness",
+                {
+                    "goal_accuracy": {"baseline": 0.8},
+                    "behavior_check": {"with_skill": 0.6, "baseline": 0.6},
+                },
+                (0.6, 0.7, -0.1),
+                id="with-skill-missing-one-source",
+            ),
+            pytest.param(
+                "effectiveness",
+                {
+                    "goal_accuracy": {"with_skill": 0.8, "baseline": 0.4},
+                    "behavior_check": {"with_skill": 0.6, "baseline": 0.2},
+                },
+                (0.7, 0.3, 0.4),
+                id="both-arms-complete",
+            ),
+            pytest.param(
+                "security",
+                {"security": {"baseline": 0.8}},
+                (0.0, None, None),
+                id="with-skill-absent",
+            ),
+        ],
+    )
+    def test_each_arm_is_weighted_over_its_own_sources(self, dimension: str, evaluators: dict, expected: tuple) -> None:
+        dim = {d["id"]: d for d in compute_dimensions_deterministic(evaluators)}[dimension]
+        with_skill, baseline, lift = expected
+        assert dim["with_skill"] == pytest.approx(with_skill)
+        assert dim["baseline"] == (pytest.approx(baseline) if baseline is not None else None)
+        assert dim["lift"] == (pytest.approx(lift) if lift is not None else None)
+
+    def test_zero_weights_yield_no_baseline(self) -> None:
+        scores = {"goal_accuracy": {"with_skill": 0.5, "baseline": 0.5}}
+        with_skill, baseline, _ = _aggregate_weighted(scores, ["goal_accuracy"], [0.0])
+        assert (with_skill, baseline) == (0.0, None)
 
     def test_compute_dimensions_no_llm_uses_deterministic(self, evaluators: dict) -> None:
         dims = compute_dimensions(evaluators, [], 0.1, use_llm=False)
@@ -851,6 +902,45 @@ def test_regressed_dimension_reasoning_names_the_weakest_signal() -> None:
 
     assert regressed[-1] == "Weakest signal: goal_accuracy 0.25."
     assert improved[-1] == "Strongest signal: behavior_check 0.81."
+
+
+@pytest.mark.parametrize(
+    ("with_skill", "baseline", "lift", "expected"),
+    [
+        (0.3958, 0.35, 0.0458, ["Scored 0.396 — FAIL", "(lift +0.046)"]),
+        (0.4999, 0.3, 0.1999, ["Scored 0.4999 — NEUTRAL", "+0.20 lift"]),
+        (0.62, 0.72, -0.0999, ["Scored 0.62 — PASS", "(lift -0.0999)"]),
+        (0.4, 0.5, -0.1, ["Scored 0.40 — NEUTRAL", "-0.10 regression"]),
+        # Six decimals still print 0.400000 for 0.39999999999999997, so the side is named instead.
+        (0.7 - 0.3, 0.35, 0.45 - 0.4, ["Scored <0.40 — FAIL", "(lift <+0.05)"]),
+    ],
+    ids=["below-neutral-and-pass-lift", "below-pass", "above-regression", "on-both-lines", "float-noise"],
+)
+def test_dimension_reasoning_never_rounds_a_score_onto_its_threshold(with_skill, baseline, lift, expected) -> None:
+    from skillevaluator.evaluation.dimension_judge import _human_reasoning_bullets
+
+    score_bullet, lift_bullet = _human_reasoning_bullets(with_skill=with_skill, baseline=baseline, lift=lift, parts=[])
+
+    assert score_bullet.startswith(expected[0])
+    assert expected[1] in lift_bullet
+
+
+@pytest.mark.parametrize(
+    ("goal_accuracy", "behavior_check", "score", "verdict", "score_text"),
+    [
+        (0.3999, 0.4, 0.4, "FAIL", "Scored 0.39995 — FAIL"),
+        (0.2549, 0.255, 0.25, "FAIL", "Scored 0.25 — FAIL"),
+    ],
+    ids=["miss-hidden-at-four-decimals", "far-from-threshold"],
+)
+def test_dimension_reasoning_formats_the_unrounded_score(goal_accuracy, behavior_check, score, verdict, score_text):
+    evaluators = {"goal_accuracy": {"with_skill": goal_accuracy}, "behavior_check": {"with_skill": behavior_check}}
+
+    effectiveness = {d["id"]: d for d in compute_dimensions_deterministic(evaluators)}["effectiveness"]
+
+    assert effectiveness["score"] == score
+    assert effectiveness["verdict"] == verdict
+    assert effectiveness["reasoning_bullets"][0].startswith(score_text)
 
 
 # Verb modifiers a negator may govern: "without first deleting", "without ever having to delete the case".

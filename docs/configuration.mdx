@@ -431,7 +431,7 @@ exports it and approves the variable name in
 [authenticated CLI example](/skills/skillevaluator/cookbook-authenticated-cli)
 and [MCP server examples](/skills/skillevaluator/mcp-servers).
 
-- Any operator-owned credential name (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `NVIDIA_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`) fails the run with `harbor.runtime_env contains operator-owned credential name(s)`.
+- Any operator-owned credential name (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `NVIDIA_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`) fails the run with `harbor.runtime_env.<NAME> controls the host process and is not allowed`.
 - A `${NVIDIA_API_KEY}`-style reference to an operator-owned credential inside any value is rejected too, so a credential cannot be aliased under a different name.
 
 ### Blocked `runtime_env` names

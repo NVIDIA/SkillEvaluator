@@ -642,6 +642,9 @@ def test_invalid_runtime_env_stops_before_backend_preflight(
         "$PROJECT-API-KEY",
         "${PROJECT-API-KEY}",
         "${PROJECT_SECRET$SCOPE}",
+        # The first ${ opens inside %X${%, so the name is only seen when read from its own ${.
+        "%X${%A${OPENA\u0131_API_KEY}",
+        "%X${%A${PROJECT_SECRET$SCOPE}",
     ],
 )
 def test_runtime_env_checks_windows_lookup_names(monkeypatch: pytest.MonkeyPatch, template: str) -> None:
@@ -654,7 +657,7 @@ def test_runtime_env_checks_windows_lookup_names(monkeypatch: pytest.MonkeyPatch
             return super().__contains__(name.upper())
 
     env = WindowsEnviron.fromkeys(
-        ["OPENAI_API_KEY", "PROJECT-API-KEY", "PROJECT_SECRET", "PROJECT_SECRET$SCOPE"], "private-value"
+        ["OPENAI_API_KEY", "PROJECT-API-KEY", "PROJECT_SECRET", "PROJECT_SECRET$SCOPE", "X${"], "private-value"
     )
     monkeypatch.setattr(os, "environ", env)
     monkeypatch.setattr(os.path, "expandvars", ntpath.expandvars)

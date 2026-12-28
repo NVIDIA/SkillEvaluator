@@ -3014,10 +3014,16 @@ def _resolve_runtime_env(templates: dict[str, str] | None, *, env_mode: str) -> 
             )
             continue
         # expandvars accepts punctuation inside braces and Windows uppercases names on lookup.
-        # Check inner references too, and both bare-name rules (only Windows includes hyphens).
-        # Never echo arbitrary text between delimiters in a diagnostic.
-        for pattern in (r"\$\{([^}]+)\}", r"\$\{([^${}]+)\}", r"\$(\w+)", r"\$([-\w]+)"):
+        # Check both bare-name rules (only Windows includes hyphens), and read a braced name from every ${,
+        # nested ones included, up to the next }. Uppercasing never shortens a name, so no set variable is
+        # longer than the longest one, which keeps this scan linear. Never echo the text in a diagnostic.
+        for pattern in (r"\$(\w+)", r"\$([-\w]+)"):
             candidates.update(re.findall(pattern, template, re.ASCII))
+        longest = max(map(len, os.environ), default=0)
+        for brace in re.finditer(r"\$\{", template):
+            close = template.find("}", brace.end(), brace.end() + longest + 1)
+            if close != -1:
+                candidates.add(template[brace.end() : close])
         if any(
             ref in os.environ and _is_operator_owned_runtime_name(ref, env_mode=env_mode)
             for ref in candidates - references

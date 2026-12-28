@@ -347,6 +347,8 @@ def test_localized_examples_script_documentation_and_instruction_options(
             None,
         ),
         ('Fits a 5" panel on your desk and a 7" panel.', "Description uses first/second person", None),
+        ("Use when the user says 'fix my build'.", "Description uses first/second person", None),
+        ("Use when the user says ‘fix my build’.", "Description uses first/second person", None),
     ],
 )
 def test_multilingual_trigger_and_description_boundaries(tmp_path, description, expected, excluded):

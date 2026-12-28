@@ -2053,6 +2053,22 @@ def test_tier3_doctor_aimlapi_requires_an_explicit_nemo_gym_agent(monkeypatch: p
     ) in rows
 
 
+def test_tier3_doctor_cometapi_requires_an_explicit_nemo_gym_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from skillevaluator.tier3 import commands
+
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "cometapi")
+    monkeypatch.setenv("COMETAPI_API_KEY", "cometapi-test-key")
+    monkeypatch.setattr(commands, "_nemo_gym_doctor_rows", lambda *_args, **_kwargs: [])
+
+    rows = commands.readiness_rows(agents=None, env_mode="docker", backend="nemo-gym")
+
+    assert (
+        "Harbor agents",
+        "fail",
+        "No automatic NeMo Gym agent is configured for provider 'cometapi'. Select one with --agents.",
+    ) in rows
+
+
 def test_fake_gym_run_stages_native_harbor_tasks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from skillevaluator.tier3.nemo_gym import runner as gym_runner
 

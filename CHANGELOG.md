@@ -40,6 +40,10 @@ All notable changes to SkillEvaluator are documented in this file.
   never closed hides nothing. A quotation may hold others of its own kind, as
   in `«a «b» c»`, if they hold none themselves. The plugin quality score
   follows the same rule.
+- Tier 3 reserves `OPENSSL_*` settings for the operator. Harbor evaluations
+  check [runtime environment settings](docs/configuration.mdx#blocked-runtime_env-names)
+  before backend preflight, including references with Windows variable names.
+  In local mode, `tier3 evaluate` reports an invalid setting before offering to install an agent CLI.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

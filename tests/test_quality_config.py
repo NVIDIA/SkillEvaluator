@@ -965,7 +965,11 @@ def test_non_doc_suffixes_are_case_sensitive_so_case_variants_are_distinct(tmp_p
                 f"efficiency:\n  non_doc_reference:\n    suffixes: ['{suffix}']\n",
                 rf"\.non_doc_reference\.suffixes\[0\] '{re.escape(suffix)}' must be one file suffix",
             )
-            for suffix in ("py", ".", ".tar.gz", "..py")
+            for suffix in ("py", ".", ".tar.gz", "..py", ".p/y", ".p\\y", ".py ", ". py", ".p\ty")
+        ),
+        (
+            "efficiency:\n  non_doc_reference:\n    suffixes: ['.py', 'sh']\n",
+            r"\.non_doc_reference\.suffixes\[1\] 'sh' must be one file suffix",
         ),
     ],
 )

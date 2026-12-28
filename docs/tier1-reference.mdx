@@ -1010,7 +1010,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     | `non_doc_reference` field | Packaged value | Meaning |
     | --- | --- | --- |
-    | `suffixes` | `.py`, `.sh`, `.json`, `.csv`, `.yaml`, `.yml`, `.toml` | Non-empty list of file suffixes, each a dot followed by at least one character and no other dot. A list you set replaces the packaged list |
+    | `suffixes` | `.py`, `.sh`, `.json`, `.csv`, `.yaml`, `.yml`, `.toml` | Non-empty list of file suffixes, each a dot followed by at least one character, with no other dot, whitespace, `/` or `\`. A list you set replaces the packaged list |
     | `points` | `5` | Non-negative number deducted from Efficiency. `0` turns the rule off |
     | `message` | `Non-doc file in references/` | Start of the finding message |
     | `suggestion` | `Code belongs in scripts/, data in assets/. references/ is for .md docs.` | Fix suggestion attached to the finding |

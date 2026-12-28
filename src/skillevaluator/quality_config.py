@@ -390,10 +390,16 @@ def _validate_suffixes(value: object, source: str, location: str) -> list[str]:
     """Validate file suffixes, compared case-sensitively with the last suffix of a file name."""
     suffixes = _validate_entries(value, source, location, matching="literal")
     for index, suffix in enumerate(suffixes):
-        if not suffix.startswith(".") or len(suffix) < 2 or "." in suffix[1:]:
+        # Values that no file's last suffix can equal are rejected, so a typo is not silently inert.
+        if (
+            not suffix.startswith(".")
+            or len(suffix) < 2
+            or "." in suffix[1:]
+            or any(char.isspace() or char in "/\\" for char in suffix)
+        ):
             raise QualityConfigError(
                 f"{source}: {location}[{index}] '{suffix}' must be one file suffix such as '.py': "
-                "a dot followed by at least one character and no other dot"
+                "a dot followed by at least one character, with no other dot, whitespace or path separator"
             )
     return suffixes
 

@@ -40,6 +40,15 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `--timeout-multiplier` and `harbor.timeout_multiplier` now scale the
+  120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.
+  A multiplier of 2 gives setup 240 seconds before the agent starts. A value
+  below 1 can shorten setup too. For example, 0.5 gives setup 60 seconds.
+
+- Tier 3 reserves `OPENSSL_*` settings for the operator. Harbor evaluations
+  check [runtime environment settings](docs/configuration.mdx#blocked-runtime_env-names)
+  before backend preflight, including references with Windows variable names.
+  In local mode, `tier3 evaluate` reports an invalid setting before offering to install an agent CLI.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

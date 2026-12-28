@@ -7,7 +7,13 @@ import pytest
 
 from skillevaluator.tier3.eval_core.atif_helpers import attach_metric_evidence_refs, build_metric_evidence_refs
 from skillevaluator.tier3.harbor import report
-from skillevaluator.tier3.harbor.metrics import CUSTOM_ONLY_METRIC_SET, DEFAULT_METRIC_SET, DEFAULT_METRICS
+from skillevaluator.tier3.harbor.metrics import (
+    CUSTOM_ONLY_METRIC_SET,
+    DEFAULT_METRIC_SET,
+    DEFAULT_METRICS,
+    LEGACY_METRICS,
+    LEGACY_SCORE_POLICY,
+)
 
 
 def _reward(metric_score=0.1):
@@ -504,59 +510,63 @@ def test_findings_best_agent_ignores_invalid_legacy_summary_numbers(invalid: flo
     assert report._pick_best_agent(agents) == "valid"
 
 
-def test_findings_best_agent_matches_canonical_dimension_ranking_and_suggestion_identity(tmp_path, monkeypatch):
-    from skillevaluator.evaluation.tier3_report import build_agent_eval_payload
-
-    standard_scores = dict(zip(DEFAULT_METRICS, (1.0, 1.0, 1.0, 1.0, 0.0, 0.0), strict=True))
-    standard_reward = _reward(0.0)
-    standard_reward.update(
-        {
-            "entry_id": "standard-case",
-            "metric_set": DEFAULT_METRIC_SET,
-            "behavior_check": 0.0,
-        }
-    )
-    custom_reward = {
-        "entry_id": "custom-case",
+def _custom_reward(entry_id: str) -> dict:
+    return {
+        "entry_id": entry_id,
         "metric_set": CUSTOM_ONLY_METRIC_SET,
         "overall": 0.75,
         "custom_metrics": {"domain_quality": 0.75},
         "custom_details": {"domain_quality": {"reason": "custom evidence"}},
     }
-    specs = {
-        "standard-agent": (standard_scores, {}, list(DEFAULT_METRICS), 4 / 6, standard_reward),
-        "custom-agent": ({}, {"domain_quality": 0.75}, [], 0.75, custom_reward),
+
+
+def _write_saved_agent(tmp_path, agent, scores, custom_scores, metrics, reward, *, overall=None, na=()):
+    condition_dir = tmp_path / agent / "with-skill"
+    trial_dir = condition_dir / "trials" / f"{reward['entry_id']}__attempt"
+    trial_dir.mkdir(parents=True)
+    summary = {
+        "agent": agent,
+        "scores": scores,
+        "custom_scores": custom_scores,
+        "metrics": metrics,
+        "execution_status": "succeeded",
+        "execution_errors": [],
+        "expected_attempts": 1,
+        "scored_attempts": 1,
+        "num_trials": 1,
+        "num_reward_rows": 1,
+        **({"overall_score": overall} if overall is not None else {}),
+        **({"not_applicable_metrics": list(na)} if na else {}),
     }
-    live_agents = {}
-    for agent, (scores, custom_scores, metrics, overall, reward) in specs.items():
-        condition_dir = tmp_path / agent / "with-skill"
-        trial_dir = condition_dir / "trials" / f"{reward['entry_id']}__attempt"
-        trial_dir.mkdir(parents=True)
-        (condition_dir / "summary.json").write_text(
-            json.dumps(
-                {
-                    "agent": agent,
-                    "scores": scores,
-                    "custom_scores": custom_scores,
-                    "overall_score": overall,
-                    "metrics": metrics,
-                    "execution_status": "succeeded",
-                    "execution_errors": [],
-                    "expected_attempts": 1,
-                    "scored_attempts": 1,
-                    "num_trials": 1,
-                    "num_reward_rows": 1,
-                }
-            ),
-            encoding="utf-8",
-        )
-        (trial_dir / "reward.json").write_text(json.dumps(reward), encoding="utf-8")
-        live_agents[agent] = {
-            "execution_status": "succeeded",
-            "with_skill": scores,
-            "custom_with_skill": custom_scores,
-            "conditions": {"with_skill": {"execution_status": "succeeded"}},
-        }
+    (condition_dir / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    (trial_dir / "reward.json").write_text(json.dumps(reward), encoding="utf-8")
+    return {
+        "execution_status": "succeeded",
+        "with_skill": scores,
+        "custom_with_skill": custom_scores,
+        "conditions": {"with_skill": {"execution_status": "succeeded"}},
+    }
+
+
+def test_findings_best_agent_matches_canonical_dimension_ranking_and_suggestion_identity(tmp_path, monkeypatch):
+    from skillevaluator.evaluation.tier3_report import build_agent_eval_payload
+
+    standard_scores = dict(zip(DEFAULT_METRICS, (1.0, 1.0, 1.0, 1.0, 0.0, 0.0), strict=True))
+    standard_reward = {
+        **_reward(0.0),
+        "entry_id": "standard-case",
+        "metric_set": DEFAULT_METRIC_SET,
+        "behavior_check": 0.0,
+    }
+    custom_reward = _custom_reward("custom-case")
+    live_agents = {
+        "standard-agent": _write_saved_agent(
+            tmp_path, "standard-agent", standard_scores, {}, list(DEFAULT_METRICS), standard_reward, overall=4 / 6
+        ),
+        "custom-agent": _write_saved_agent(
+            tmp_path, "custom-agent", {}, {"domain_quality": 0.75}, [], custom_reward, overall=0.75
+        ),
+    }
 
     loaded_agents = report.report_data.load_agent_data(tmp_path)
     canonical = build_agent_eval_payload(
@@ -590,6 +600,95 @@ def test_findings_best_agent_matches_canonical_dimension_ranking_and_suggestion_
     assert standard_artifact["suggestions_v2"][0]["suggestion"] == "Fix the standard case."
     assert custom_artifact["suggestions_v2"] == []
     assert custom_artifact["suggestion_mode"] == "not_generated"
+
+
+@pytest.mark.parametrize(
+    ("peer_kind", "na_metrics", "winner_overrides", "peer_overrides"),
+    [
+        ("standard", ("behavior_check",), {"goal_accuracy": 0.9}, {"goal_accuracy": 0.4}),
+        ("custom", ("behavior_check",), {"goal_accuracy": 0.4}, {}),
+        ("standard", ("accuracy", "goal_accuracy"), {"behavior_check": 0.9}, {"behavior_check": 0.4}),
+    ],
+    ids=["two-standard-na-behavior", "standard-na-vs-custom-only", "two-standard-na-correctness"],
+)
+def test_findings_best_agent_ranks_validated_not_applicable_metrics(
+    tmp_path, monkeypatch, peer_kind, na_metrics, winner_overrides, peer_overrides
+):
+    from skillevaluator.evaluation.tier3_report import build_agent_eval_payload
+
+    def _standard_agent(name, entry_id, overrides):
+        scores = {m: overrides.get(m, 1.0) for m in DEFAULT_METRICS if m not in na_metrics}
+        reward = {**_reward(scores.get("goal_accuracy", 0.5)), "entry_id": entry_id, "metric_set": DEFAULT_METRIC_SET}
+        reward.update(scores)
+        reward["details"]["behavior_check"] = {"reason": "followed steps"}
+        for metric in na_metrics:
+            reward[metric] = None
+            reward["details"][metric] = {"score": None, "status": "not_applicable", "reason": "No reference"}
+        return _write_saved_agent(tmp_path, name, scores, {}, list(DEFAULT_METRICS), reward, na=na_metrics)
+
+    live_agents = {
+        "winner-agent": _standard_agent("winner-agent", "winner-case", winner_overrides),
+        "peer-agent": (
+            _write_saved_agent(
+                tmp_path, "peer-agent", {}, {"domain_quality": 0.75}, [], _custom_reward("peer-case"), overall=0.75
+            )
+            if peer_kind == "custom"
+            else _standard_agent("peer-agent", "peer-case", peer_overrides)
+        ),
+    }
+    loaded_agents = report.report_data.load_agent_data(tmp_path)
+    canonical = build_agent_eval_payload("demo", loaded_agents, use_llm_judge=False)
+    assert canonical is not None and canonical["best_agent"] == "winner-agent"
+    assert report._pick_best_agent(live_agents, loaded_agents) == "winner-agent"
+
+    monkeypatch.setattr(
+        report,
+        "_generate_suggestions_structured",
+        lambda _skill, _findings, _rewards: [{"suggestion": "Refine skill.", "dimension": "goal_accuracy"}],
+    )
+    assert report.display_findings_report({"agents": live_agents}, "demo", ["peer-agent", "winner-agent"], tmp_path)
+    winner_artifact = json.loads((tmp_path / "winner-agent" / "findings.json").read_text(encoding="utf-8"))
+    peer_artifact = json.loads((tmp_path / "peer-agent" / "findings.json").read_text(encoding="utf-8"))
+    assert winner_artifact["findings"] and winner_artifact["suggestion_mode"] in {"remediation", "passing_next_steps"}
+    assert peer_artifact["suggestion_mode"] == "not_generated"
+    rerendered = build_agent_eval_payload("demo", loaded_agents, run_dir=tmp_path, use_llm_judge=False)
+    assert rerendered is not None and rerendered["suggestions_v2"] == [
+        {"metric": "goal_accuracy", "recommendation": "Refine skill.", "evidence_refs": []}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("metrics", "with_skill", "na", "validated", "extra"),
+    [
+        (None, {m: 1.0 for m in DEFAULT_METRICS if m != "behavior_check"}, ["behavior_check"], False, {}),
+        (list(DEFAULT_METRICS), {m: 1.0 for m in DEFAULT_METRICS if m != "security"}, ["security"], True, {}),
+        (list(DEFAULT_METRICS), "malformed", [], True, {}),
+        (
+            list(LEGACY_METRICS),
+            {},
+            list(LEGACY_METRICS),
+            True,
+            {"score_policy_with_skill": LEGACY_SCORE_POLICY, "overall_with_skill": 0.9},
+        ),
+    ],
+    ids=["unvalidated-na", "ineligible-security-na", "non-dict-with-skill", "all-legacy-metrics-na"],
+)
+def test_findings_best_agent_rejects_unvalidated_or_ineligible_missing_metrics(
+    metrics, with_skill, na, validated, extra
+):
+    invalid = {
+        "execution_status": "succeeded",
+        "with_skill": with_skill,
+        "not_applicable_with_skill": na,
+        "not_applicable_validated_with_skill": validated,
+        **({"metrics_with_skill": metrics} if metrics is not None else {}),
+        **extra,
+    }
+    agents = {
+        "invalid": invalid,
+        "valid": {"execution_status": "succeeded", "with_skill": dict.fromkeys(DEFAULT_METRICS, 0.5)},
+    }
+    assert report._pick_best_agent(agents) == "valid"
 
 
 def test_passing_suggestions_count_mixed_current_and_legacy_logical_trials():

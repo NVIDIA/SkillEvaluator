@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -18,6 +19,10 @@ from typing import TYPE_CHECKING
 
 from skillevaluator.constants import (
     CONTENT_DEDUP_EMBEDDING_BATCH_SIZE,
+    CONTENT_DEDUP_LARGE_MAX_CHUNKS,
+    CONTENT_DEDUP_LARGE_MAX_FILES,
+    CONTENT_DEDUP_LARGE_MAX_PAIR_COMPARISONS,
+    CONTENT_DEDUP_LARGE_MAX_SCALAR_COMPARISONS,
     CONTENT_DEDUP_LLM_MAX_TOKENS,
     CONTENT_DEDUP_LLM_REASONING_EFFORT,
     CONTENT_DEDUP_LLM_REFUSED_CHECK,
@@ -54,9 +59,8 @@ logger = logging.getLogger(__name__)
 # config assignment. Used to recognize repeated config/comment snippets.
 _COMMENT_PREFIXES = ("#", ";", "//", "--", "!")
 _CONFIG_KV_RE = re.compile(r"^[\w.\-/]+\s*[=:]\s*\S")
-# One cluster may hold every chunk of the scan. The per-call and aggregate
-# prompt budgets bound paid review; a fixed member cap below the chunk ceiling
-# would refuse large repeated-content clusters whose prompt fits.
+# One cluster may hold every chunk of a default scan. The large-skill
+# option leaves this and the other paid review limits unchanged.
 CONTENT_DEDUP_MAX_CLUSTER_MEMBERS = CONTENT_DEDUP_MAX_CHUNKS
 CONTENT_DEDUP_MAX_TOTAL_LLM_PROMPT_CHARS = 1_000_000
 # Most member locations and source files named in one finding message. The
@@ -67,7 +71,9 @@ _MAX_REPORTED_LOCATIONS = 64
 _WORK_LIMIT_SCAN = "context-deduplication"
 
 
-def effective_chunk_limit(vector_dimension: int, max_scalar_comparisons: int | None = None) -> int:
+def effective_chunk_limit(
+    vector_dimension: int, max_scalar_comparisons: int | None = None, *, max_chunks: int = CONTENT_DEDUP_MAX_CHUNKS
+) -> int:
     """Return the most chunks whose all-pairs comparison fits the scalar-work budget."""
     if max_scalar_comparisons is None:
         max_scalar_comparisons = CONTENT_DEDUP_MAX_SCALAR_COMPARISONS
@@ -78,7 +84,7 @@ def effective_chunk_limit(vector_dimension: int, max_scalar_comparisons: int | N
     pair_budget = max_scalar_comparisons // vector_dimension
     # Largest n with n * (n - 1) / 2 <= pair_budget, in exact integer arithmetic.
     scalar_limited_chunks = (1 + math.isqrt(1 + 8 * pair_budget)) // 2
-    return min(CONTENT_DEDUP_MAX_CHUNKS, scalar_limited_chunks)
+    return min(max_chunks, scalar_limited_chunks)
 
 
 def _is_comment_or_config_line(line: str) -> bool:
@@ -178,6 +184,9 @@ class IntraSkillValidator(ValidatorBase):
     ) -> None:
         self._threshold = threshold
         self._aggregate_budget = _aggregate_budget
+        # Plugin members always share a bundle budget and retain their own default limits.
+        self._large_skill = _aggregate_budget is None and os.environ.get("SKILLEVALUATOR_TIER2_LARGE_SKILL") == "1"
+        self._max_chunks = CONTENT_DEDUP_LARGE_MAX_CHUNKS if self._large_skill else CONTENT_DEDUP_MAX_CHUNKS
         # None defers to provider resolution (SKILL_EVAL_EMBEDDING_MODEL);
         # pinning SIMILARITY_DEFAULT_MODEL here would override the env var.
         self._embedding_model = embedding_model
@@ -186,15 +195,17 @@ class IntraSkillValidator(ValidatorBase):
         if type(max_llm_clusters) is not int or not 1 <= max_llm_clusters <= CONTENT_DEDUP_MAX_LLM_CLUSTERS:
             raise ValueError(f"max_llm_clusters must be within [1, {CONTENT_DEDUP_MAX_LLM_CLUSTERS}]")
         self._max_llm_clusters = max_llm_clusters
-        self._max_scalar_comparisons = (
-            CONTENT_DEDUP_MAX_SCALAR_COMPARISONS if _max_scalar_comparisons is None else _max_scalar_comparisons
+        scalar_ceiling = (
+            CONTENT_DEDUP_LARGE_MAX_SCALAR_COMPARISONS if self._large_skill else CONTENT_DEDUP_MAX_SCALAR_COMPARISONS
         )
+        self._max_scalar_comparisons = scalar_ceiling if _max_scalar_comparisons is None else _max_scalar_comparisons
         self._max_total_prompt_chars = (
             CONTENT_DEDUP_MAX_TOTAL_LLM_PROMPT_CHARS if _max_total_prompt_chars is None else _max_total_prompt_chars
         )
         for value in (self._max_scalar_comparisons, self._max_total_prompt_chars):
             if type(value) is not int or value < 1:
                 raise ValueError("Private comparison budgets must be positive integers")
+        self._max_scalar_comparisons = min(self._max_scalar_comparisons, scalar_ceiling)
 
     @property
     def name(self) -> str:
@@ -211,11 +222,32 @@ class IntraSkillValidator(ValidatorBase):
             validator_description=self.description,
         )
 
+        if self._large_skill:
+            result.metadata["resource_limits"] = {
+                "files": CONTENT_DEDUP_LARGE_MAX_FILES,
+                "chunks": self._max_chunks,
+                "pair_comparisons": CONTENT_DEDUP_LARGE_MAX_PAIR_COMPARISONS,
+                "scalar_comparisons": self._max_scalar_comparisons,
+            }
+
         # Step 1: Collect files
         logger.info("Collecting files from %s...", safe_path_label(skill_path))
         try:
-            collected = collect_files(skill_path) if _collected_files is None else _collected_files
+            collected = (
+                collect_files(skill_path, large_skill=self._large_skill)
+                if _collected_files is None
+                else _collected_files
+            )
         except SkillCollectionError as e:
+            if self._large_skill:
+                if e.check_name == "file_count_limit":
+                    _mark_work_limit_incomplete(
+                        result, e.check_name, str(e), e.suggestion, file_path=e.rel_path, **e.metadata
+                    )
+                    return result
+                # Preserve the unsafe-input finding while ensuring a severity
+                # override cannot turn missing coverage into a successful scan.
+                result.mark_scan_incomplete(_WORK_LIMIT_SCAN)
             result.add_finding(
                 Finding(
                     category="CONTENT_DEDUP",
@@ -244,17 +276,17 @@ class IntraSkillValidator(ValidatorBase):
         all_chunks: list[ContentChunk] = []
         for f in collected:
             try:
-                file_chunks = chunk_file(f, max_chunks=CONTENT_DEDUP_MAX_CHUNKS - len(all_chunks))
+                file_chunks = chunk_file(f, max_chunks=self._max_chunks - len(all_chunks))
             except ChunkCountLimitError as exc:
                 _mark_work_limit_incomplete(
                     result,
                     "chunk_count_limit",
-                    f"the skill produced more than {CONTENT_DEDUP_MAX_CHUNKS} content chunks "
+                    f"the skill produced more than {self._max_chunks} content chunks "
                     f"(the limit was reached in {f.rel_path}).",
                     "Reduce or split the skill content before running Tier 2.",
                     file_path=f.rel_path,
                     actual=len(all_chunks) + exc.actual,
-                    limit=CONTENT_DEDUP_MAX_CHUNKS,
+                    limit=self._max_chunks,
                 )
                 return result
             all_chunks.extend(file_chunks)
@@ -280,7 +312,9 @@ class IntraSkillValidator(ValidatorBase):
             scalar_work = pair_count * dimension
             if scalar_work <= scalar_limit:
                 return False
-            chunk_limit = effective_chunk_limit(dimension, scalar_limit) if scalar_limit else 1
+            chunk_limit = (
+                effective_chunk_limit(dimension, scalar_limit, max_chunks=self._max_chunks) if scalar_limit else 1
+            )
             _mark_work_limit_incomplete(
                 result,
                 "scalar_comparison_limit",
@@ -341,7 +375,7 @@ class IntraSkillValidator(ValidatorBase):
 
         # Step 4: Cluster by similarity
         logger.info("Clustering %d chunks (threshold: %.2f)...", len(all_chunks), self._threshold)
-        clusters = build_clusters(all_chunks, self._threshold)
+        clusters = build_clusters(all_chunks, self._threshold, large_skill=self._large_skill)
         if budget:
             budget.scalar_comparisons += pair_count * vector_dimension
         logger.info("Found %d cluster(s)", len(clusters))

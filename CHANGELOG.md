@@ -4,13 +4,102 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- `cometapi` provider for CometAPI: set `SKILL_EVAL_LLM_PROVIDER=cometapi` and
+  `COMETAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
+  and model discovery against the fixed `https://api.cometapi.com/v1` endpoint.
+  `tier3 validate-grader` and `--backend nemo-gym` use it for the judge at the
+  same endpoint; Tier 3 Harbor agents do not accept it, so use the
+  `openai-compatible` recipe for them. The provider is used only when selected
+  explicitly: `COMETAPI_API_KEY` does not take part in auto-selection or turn
+  on Tier 1 LLM checks by default.
+
+- Set `SKILLEVALUATOR_TIER2_LARGE_SKILL=1` to compare up to 512 eligible
+  files and 2,048 chunks in one standalone Tier 2 scan. The default limits
+  remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
+  ceilings.
+
+- Add `discoverability.name_convention` to the `--quality-config` file. It sets
+  `points`, `message` and `suggestion` for the check that a skill's folder name
+  starts with a lowercase letter and has only lowercase letters, digits, hyphens
+  and underscores. The pattern stays in code, and `points: 0` turns the rule off.
+  Scores, deductions, severities and `finding_id`s do not change, because the
+  packaged message and suggestion are the same. The packaged `quality_config`
+  digest changes once. A custom file keeps its digest.
+
 ### Fixed
 
+- `init-harbor-task` and `init-custom-grader` now report invalid input as a
+  single `Error:` line instead of a Python traceback, for example two eval
+  datasets, an `evals/config.yml` that cannot be read or an `evals/` folder
+  they cannot create or write to, and for `init-harbor-task` an eval dataset
+  that cannot be read, a skill folder without `SKILL.md`, an invalid case id
+  or an invalid dataset entry. An existing Harbor case or custom grader without
+  `--force` is reported the same way, on stderr instead of stdout. A file named
+  in the message is the skill's own, not the temporary copy of `evals/` that
+  the command works in, and a line break in user input, such as a config key,
+  is escaped so the message stays on one line. The exit code stays 1 and
+  nothing is written. `init-custom-grader` now reads an existing
+  `evals/config.yml` the way `init-harbor-task` does, so it also refuses one
+  that repeats a key, where it used to exit 0, keep the last value and
+  rewrite the file without the other. Remove one of the two keys; `tier3 PATH`
+  already refused such a file. When the eval dataset cannot be parsed,
+  `init-harbor-task`, `tier3 PATH` and `tier3 interact` now start the message
+  with its name, such as `evals/evals.json:`.
+- Script lint no longer reports `magic_numbers` for a number assigned to an
+  UPPER_CASE name at module or class level, such as `TIMEOUT = 30`, including
+  one under an `if`, `try`, `with` or loop block at that level. The finding
+  suggests extracting magic numbers to named constants, but doing so kept the
+  finding. A raw number elsewhere, including an UPPER_CASE assignment inside a
+  function or an expression that uses the constant, is still reported.
+- Tier 1 quality failures now show extra decimals when a score such as
+  69.975 would round up to the required 70. If six decimals still hide the
+  difference, the message says the score fell short before rounding. Scores,
+  grades and pass/fail decisions are unchanged.
+- Dimension reasoning no longer rounds a score or lift onto the threshold it
+  missed. A 0.3958 Effectiveness score read "Scored 0.40 — FAIL, below the
+  0.40 threshold", and a 0.0458 lift read "roughly flat (lift +0.05)" next to
+  a +0.05 pass line. Such values now get the extra decimals they need
+  ("Scored 0.396", "lift +0.046"), up to six, and past that name their side
+  of the line ("Scored <0.40"). Values away from a threshold print as before.
+  Scores and verdicts are unchanged.
+- Script lint no longer counts each `elif` as one more level of nesting. A
+  flat `if`/`elif` chain with seven branches used to report `deep_nesting`
+  at depth 7; it is now depth 1. An `if` inside an `else:` block still counts
+  as nested.
+- `compute_dimensions_deterministic` now averages each dimension's baseline
+  over the baseline's own scored evaluators. It used to divide by the
+  with-skill weights, so a baseline missing one source was understated and a
+  with-skill arm missing one could give a baseline above 1.0, which skewed the
+  dimension lift.
+- The standalone Harbor scorer now recognizes nested metrics when inferring
+  the metric set. A nested security score of zero could previously be ignored,
+  and rewards with all scores under `metrics` could fail to aggregate. Each
+  reward is checked separately so a v1 declaration cannot hide a v2 score
+  from another reward.
+- When `validate` cannot stage a plugin because a file or the whole tree is
+  too large, the `Plugin Tree Coverage` finding now names the file and the
+  limit it hit (1 MiB per file or 8 MiB in total), and its fix hint says to
+  make the file smaller, remove it, or validate a copy without it. The check
+  still fails.
+- Tier 1 now uses SkillSpector 2.14.0 for managed scans and new CI images.
+  Older automatically discovered scanners fall back to the managed wheel.
+  Linked Markdown guides can show literal code fences without making the scan
+  incomplete. Tier 1 retains Critical findings even when the risk score is 50
+  or lower and keeps scans that hit runtime or output limits incomplete.
+  Previously passing skills may gain findings for Ruby or Go uploads or
+  bundled settings that disable sandboxing. Version 3 baselines can match
+  `detector_message`. Regenerate exact `--skillspector-baseline` fingerprints
+  after upgrading. Older fingerprints are ignored and reported as
+  `fingerprint_version_mismatch`.
 - `tier3 validate` warns when nested routing metadata disagrees with the
   skill or trigger setting used to score a case.
 - Interrupted Docker and Kata Codex trials retain a bounded timeline of
   progress events in `codex.partial.jsonl` when available. It excludes
   prompts, commands, model text and tool output.
+- The Tier 3 goal judge distinguishes cases that only require avoiding a
+  skill from cases that also require a task result.
 - With `--block-on-agent-eval`, the verdict panel under the compact view names
   a Tier 3 run that could not start, as without an LLM provider, one that
   failed before anything was scored or whose results could not be read, and one
@@ -27,6 +116,9 @@ All notable changes to SkillEvaluator are documented in this file.
   worker's Python was not found or cannot import `nemo_gym`, the worker has no
   task skill staging helper, or the worker does not declare support for that
   agent. It used to name every selected agent with no cause.
+- When access to the output provenance key is denied, the error now explains
+  how to restore access and keep earlier output markers verifiable. A denied
+  read could previously look like a key that changed while it was being read.
 - `skillevaluator tier3 evaluate --backend nemo-gym` reports both a bad
   `SKILL_EVAL_NEMO_GYM_TIMEOUT_S` and a bad `SKILL_EVAL_NEMO_GYM_TASK_SKILLS`
   in one error, as `skillevaluator tier3` already does, instead of only the
@@ -39,6 +131,10 @@ All notable changes to SkillEvaluator are documented in this file.
   Preambles and paragraphs now count lone carriage returns, and oversized
   Markdown sections, shell functions and shell comment blocks use the same
   line breaks when reporting ranges.
+- When a Tier 3 judge runs out of its time budget, the result summary says
+  how to raise `SKILL_EVAL_LLM_JUDGE_BUDGET_SEC` and size the verifier timeout
+  with `--timeout-multiplier`. The generated-task example uses the default
+  verifier timeout. Native tasks use their configured verifier timeout.
 - Tier 3 routing credits a Read tool read of the expected skill's SKILL.md
   when the folder name differs only in case, such as `PDF-Tools` for
   `pdf-tools`, as it already did for shell reads and the Skill tool. It used
@@ -80,6 +176,18 @@ All notable changes to SkillEvaluator are documented in this file.
   on its own is still identified, and so is the CC0 legal code or summary next
   to another license.
 
+- The PII check no longer reports the SSH login of a Git remote as an email
+  address. `git clone git@github.com:acme/repo.git` in a skill was a HIGH
+  `emails` finding and failed the check. `git@<host>:<path>` is accepted on any
+  host, and `git@github.com`, `git@gitlab.com` and `git@bitbucket.org` also
+  without a path, with a subdomain or with an SSH host alias such as
+  `git@github.com-work`. Other `git@` addresses are still reported. Only the
+  first address on a line is reported, so an email address after a Git remote
+  that used to be hidden is reported now. `tier3 import-traces` keeps such a
+  remote too, instead of writing `[redacted-pii]:acme/repo.git`. A
+  `--pii-waivers` entry for a Git remote now matches no finding, so it is
+  reported as a LOW `stale-pii-waiver` and can be removed.
+
 - `create-eval-dataset` keeps a wrapped `EVAL.md` list item whole in template
   generation: a line indented deeper than the line that began a hint continues
   it, so a long question is no longer cut off as the test prompt, and its second
@@ -89,12 +197,12 @@ All notable changes to SkillEvaluator are documented in this file.
 - `tier3 evaluate PATH` now applies the dataset checks of `skillevaluator
   tier3 PATH` before it generates any task, and stops with the error instead
   of running the dataset. It checks a private snapshot before any prompt. On
-  the Harbor backend, the runner checks its own snapshot again before it
-  builds tasks, so an edit made in between is caught; `--backend nemo-gym`
-  gets only the first check. The source checked is the one the run selects:
-  the dataset, including `evals/dataset.json` and `evals/dataset.jsonl`, or a
-  native `evals/harbor/` task. The whole dataset is checked, also when
-  `--case`, `--max-cases` or `--rerun-failed` runs part of it.
+  both backends, the runner checks its own snapshot again before it builds
+  tasks, so an edit made in between is caught. The source checked is the one
+  the run selects: the dataset, including `evals/dataset.json` and
+  `evals/dataset.jsonl`, or a native `evals/harbor/` task. The whole dataset
+  is checked, also when `--case`, `--max-cases` or `--rerun-failed` runs part
+  of it.
 
   These datasets ran before and now stop the command: a blank `prompt`,
   different `prompt` and `question` text, `assertions` that are not a list, an
@@ -113,6 +221,39 @@ All notable changes to SkillEvaluator are documented in this file.
   does not parse, and a `tests/grader.py` that does not compile now stop the
   command. A dataset beside a native task is not checked.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
+
+- The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
+  without an extension whose `#!` line names Python, such as
+  `#!/usr/bin/env python3`. A skill whose only Python was in such a file was
+  reported as having no code files, and a script without an extension next to
+  a `.py` file was never read, so `shell=True` or `pickle.loads` in it passed
+  the check. The scripts are found as the PII check finds them and are given
+  to Bandit by name, so a skill that ships them can now fail Tier 1. When
+  Bandit cannot read or parse a file, such as a script in Python 2, the scan
+  error now names it. Bandit is no longer given a `.py` or `.pyw` symlink
+  whose target is outside the skill.
+
+- `--backend nemo-gym` now reads `evals/` from one private snapshot for the
+  whole run, as the Harbor backend does. Before, the tasks of each agent and
+  arm were built from the live folder in turn, so a dataset edited while the
+  run was starting could give the with-skill and baseline arms different
+  cases. A skill that changes while the snapshot is made stops the run.
+
+- `skillevaluator tier3 validate`, `skillevaluator tier3 PATH`,
+  `tier3 evaluate`, the Tier 3 step of `validate` for a skill and CI's dataset
+  preflight report a `should_trigger` that is not `true` or `false` as an
+  error. A truthy value such as the string `"false"` from quoted YAML used to
+  be scored as a positive case, so the dataset summary counted no negative
+  cases, and `null` was scored as a negative case. Datasets that use `0` or
+  `1`, which used to work, need `false` or `true` instead. Bundle runs
+  (`tier3 evaluate-plugin`, and `validate` on a bundle) do not run this check.
+
+### Documentation
+
+- The GitHub Actions and GitLab CI guides explain how to update pinned CI
+  workflows between releases: copy every pin from one release bundle, or
+  follow the stable channel. Other commits, including the commit a release
+  tag points to, have no verification receipt.
 
 ## 1.5.0 - 2026-12-15
 

@@ -15170,6 +15170,87 @@ def check_negative_case(
     return {"passed": True, "score": 1.0, "reason": f"Correctly did not trigger {skill_under_test}"}
 
 
+def _has_direct_skill_read_outcome(call: dict[str, Any], skill_under_test: str) -> bool:
+    """Limit shell outcome attribution to a completed literal single-file read."""
+    if call.get("process_state") in {"running", "not_started", "unknown"}:
+        return False
+    action = str(call.get("action", ""))
+    observation = str(call.get("observation", ""))
+    if claude_background_call(action, call.get("action_input"), observation):
+        return False
+    if action == "exec_command" and re.search(r"^Process running with session ID \d+\r?$", observation, re.MULTILINE):
+        return False
+    tokens = _shell_tokens(_command_text(call))
+    program = tokens[0].rsplit("/", 1)[-1] if tokens else ""
+    if program in {"head", "tail"}:
+        # Plain `head FILE` or `tail -n N FILE` only; other options may not read the file.
+        options = tokens[1:-1]
+        if options[-1:] == ["--"]:
+            options = options[:-1]
+        match = re.fullmatch(r"(?:-n ?[1-9]\d*|-[1-9]\d*)?", " ".join(options))
+        operands = tokens[-1:] if len(tokens) >= 2 and match else []
+    elif program in {"cat", "nl", "bat", "less", "more"}:
+        operands = tokens[-1:] if len(tokens) == 2 or (len(tokens) == 3 and tokens[1] == "--") else []
+    else:
+        operands = []
+    if len(operands) != 1:
+        return False
+    path = operands[0]
+    return (
+        ((len(tokens) >= 3 and tokens[-2] == "--") or not path.startswith("-"))
+        and not _SHELL_EXPANSION_CHARS.intersection(path)
+        and _references_exact_target_artifact(path, skill_under_test, artifact="skill")
+    )
+
+
+_RUNNER_EXIT_HEADER = re.compile(
+    r"^(?:(?:status=completed\r?\n)?(?:exit_code=|Exit code: )|"
+    r"(?:Chunk ID: [\da-fA-F]+\r?\n)?Wall time: \d+(?:\.\d+)? seconds\r?\nProcess exited with code )"
+    r"(-?\d+)(?:\r?\n|$)"
+)
+
+
+def _shell_read_outcome(call: dict[str, Any]) -> bool | None:
+    """Return True for a failed completed call, False for a successful one, None if not recorded."""
+    outcome = call.get("is_error")
+    if isinstance(outcome, bool):
+        return outcome
+    # Only the Codex exec tool prefixes this fallback result header.
+    if call.get("action") != "exec_command":
+        return None
+    match = _RUNNER_EXIT_HEADER.match(str(call.get("observation", "")))
+    return int(match.group(1)) != 0 if match else None
+
+
+def summarize_goal_skill_use(tool_calls: list[dict[str, Any]], skill_under_test: str) -> str | None:
+    """Distinguish attributable outcomes from attempts for the negative goal judge."""
+    failed_attempt = False
+    unknown_attempt = False
+    for call in tool_calls:
+        action = str(call.get("action", ""))
+        names = None
+        if action.lower() == "skill":
+            args = _action_args(call)
+            if skill_name := args.get("skill", args.get("name")):
+                names = [str(skill_name)]
+        if check_negative_case([call], skill_under_test, skill_tool_names=names)["passed"] is not False:
+            continue
+        outcome = call.get("is_error")
+        if _is_execution_action(action):
+            outcome = _shell_read_outcome(call) if _has_direct_skill_read_outcome(call, skill_under_test) else None
+        if outcome is False:
+            return "Target skill activation detected."
+        if outcome is True:
+            failed_attempt = True
+        else:
+            unknown_attempt = True
+    if failed_attempt:
+        return "The trace records a failed target skill access attempt. Activation could not be confirmed."
+    if unknown_attempt:
+        return "The trace records a target skill access attempt with an inconclusive outcome."
+    return None
+
+
 # ---------------------------------------------------------------------------
 # skill_efficiency sub-checks
 # ---------------------------------------------------------------------------

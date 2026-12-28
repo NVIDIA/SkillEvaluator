@@ -21,8 +21,9 @@ from skillevaluator.validators.policy import apply_policy, default_policy, load_
 from skillevaluator.validators.security import SecurityValidator
 
 
-def partial_result() -> ValidationResult:
+def partial_result(reason="reference_missing", version="2.13.3", exit_code=0) -> ValidationResult:
     payload = json.loads((Path(__file__).parents[1] / "fixtures" / "skillspector-2.13.3-safe-no-llm.json").read_text())
+    payload["metadata"]["skillspector_version"] = version
     payload["risk_assessment"]["recommendation"] = "CAUTION"
     payload["analysis_completeness"].update(
         is_complete=False,
@@ -33,14 +34,30 @@ def partial_result() -> ValidationResult:
                 "path": "SKILL.md",
                 "start_line": 8,
                 "phase": "reference_resolution",
-                "reason_code": "reference_missing",
+                "reason_code": reason,
+                "outcome": "partial",
                 "analyzers": [],
             }
         ],
     )
     result = ValidationResult(validator_name="Security Scan")
-    assert SecurityValidator._validate_skillspector_report(payload, 0, False, "skillspector", result)
+    assert SecurityValidator._validate_skillspector_report(payload, exit_code, False, "skillspector", result)
     return result
+
+
+@pytest.mark.parametrize(
+    ("version", "reason", "exit_code"),
+    [
+        ("2.13.7", "runtime_limit", 0),
+        ("2.14.0", "runtime_limit", 1),
+        ("2.14.0", "output_limit", 1),
+        ("2.14.0", "parse_error", 0),
+    ],
+)
+def test_inspection_limits_preserve_incomplete_diagnostics(version, reason, exit_code):
+    result = partial_result(reason, version, exit_code)
+    assert result.is_incomplete
+    assert any(reason in error for error in result.errors)
 
 
 @pytest.mark.parametrize("terminal", ["dumb", "xterm-256color"])

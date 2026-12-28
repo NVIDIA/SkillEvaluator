@@ -129,6 +129,7 @@ def check_candidate_diff(candidate: str, source: str, bundle: str) -> None:
     }
     if has_all_tier_pins(candidate):
         allowed.update(stable_channel.ALL_TIER_PATHS.values())
+        allowed.add(stable_channel.ALL_TIER_PINS)
     changed = git("diff", "--no-renames", "--name-only", "-z", candidate, source).decode().split("\0")
     unexpected = [path for path in changed if path and path not in allowed and not path.startswith(("docs/", bundle))]
     require(not unexpected, f"The final release changed image-candidate inputs: {', '.join(unexpected)}.")
@@ -223,6 +224,7 @@ def verify_bundle(
         and scanner_data["skillevaluator"]["version"] == version,
         "Scanner inventory must report the observed versions for the verified release image.",
     )
+    identities = {"image_source_commit": candidate, "image": image}
     with tempfile.TemporaryDirectory() as scratch:
         generated = Path(scratch) / version
         render_templates.render_templates(generated, candidate, image)
@@ -234,7 +236,20 @@ def verify_bundle(
         )
         (generated / VERIFICATION).write_bytes(content[VERIFICATION])
         if has_all_tier_pins(candidate):
-            pins_data = source_file(candidate, stable_channel.ALL_TIER_PINS)
+            pins_data = source_file(source, stable_channel.ALL_TIER_PINS)
+            if "all_tier_pins" in receipt:
+                runtime = stable_channel.parse_all_tier_pins(pins_data)
+                require(
+                    runtime == receipt["all_tier_pins"] and runtime["tools_ref"] == candidate,
+                    "Stable images must match the verified release receipt and shared source revision.",
+                )
+                identities.update(tier2_image=runtime["tier2_image"], tier3_image=runtime["tier3_image"])
+            else:
+                # Preserve offline verification of historical releases with inherited pins.
+                require(
+                    pins_data == source_file(candidate, stable_channel.ALL_TIER_PINS),
+                    "A change to Stable image pins requires a matching release receipt.",
+                )
             # Use the reviewed templates even when verifying an older release from main.
             templates = Path(scratch) / "templates"
             templates.mkdir()
@@ -291,7 +306,7 @@ def verify_bundle(
         ),
         "All-tier descriptor must bind its tools, workflow, feedback, capabilities, version and lock to the release.",
     )
-    return {"image_source_commit": candidate, "image": image}, zip_data
+    return identities, zip_data
 
 
 def verify_metadata(payload: bytes, version: str, artifact: str) -> None:

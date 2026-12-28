@@ -1294,6 +1294,50 @@ class TestStructuredFindings:
 class TestPIIValidatorStructuredFindings:
     """Tests for PII validator creating structured findings."""
 
+    @pytest.mark.parametrize(
+        ("line", "reported"),
+        [
+            ("git clone git@github.com:acme/repo.git", None),
+            ('return f"git@github.com:{owner}/{repo}.git"', None),
+            ("git clone GIT@GitHub.com:acme/repo.git", None),
+            ("Run `ssh -T git@github.com`.", None),
+            ("Test the key with ssh -T git@gitlab.com.", None),
+            ("ssh -T -p 443 git@ssh.github.com", None),
+            ("ssh -T git@github.com-work", None),
+            ("git clone git@github.com-<account>:acme/repo.git", None),
+            ("git clone git@git.company.com:team/repo.git", None),
+            ("git clone git@git.company.com:~/repo.git", None),
+            ("git clone git@git.company.com:/srv/git/repo.git", None),
+            ("git clone git@git.company.com:./team/repo.git", None),
+            ("git clone git@git.company.com:../team/repo.git", None),
+            ("git clone git@git.company.com:.dotfiles.git", None),
+            ("git clone git@git.company.com:$TEAM/repo.git", None),
+            ('return f"git@git.company.com:{team}/repo.git"', None),
+            ("git clone git@git.company.com:<team>/repo.git", None),
+            # An address that can be a person's, and other logins, stay reported.
+            ("Contact git@janedoe.dev.", "git@janedoe.dev"),
+            ("git config user.email git@janedoe.dev", "git@janedoe.dev"),
+            ("Write to git@janedoe.dev: we reply daily", "git@janedoe.dev"),
+            ("ssh -T git@github.com.company.com", "git@github.com.company.com"),
+            ("ssh -T git@github.com-work.company.com", "git@github.com-work.company.com"),
+            ("Contact git@notgithub.com", "git@notgithub.com"),
+            ("Contact jane.git@github.com", "jane.git@github.com"),
+            ("scp build.zip jane@host.company.com:/srv", "jane@host.company.com"),
+            # A remote no longer hides the address after it on the line.
+            ("git clone git@github.com:acme/repo.git # ask jane@company.com", "jane@company.com"),
+        ],
+    )
+    def test_git_ssh_login_is_not_an_email(self, tmp_path: Path, line: str, reported: str | None):
+        from skillevaluator.validators.security import SecurityValidator
+
+        document = tmp_path / "guide.md"
+        document.write_text(f"{line}\n", encoding="utf-8")
+
+        result = SecurityValidator(use_llm=False).validate_pii_only(document)
+
+        assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
+        assert result.passed is (reported is None)
+
     def test_pii_scan_creates_structured_findings(self, tmp_path: Path):
         """Test that PII scan creates Finding objects with full context."""
         from skillevaluator.validators.security import SecurityValidator

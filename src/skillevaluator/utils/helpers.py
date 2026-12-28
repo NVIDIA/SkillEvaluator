@@ -6,6 +6,9 @@
 import os
 import re
 import subprocess
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -27,6 +30,52 @@ def make_timestamped_basename(prefix: str, suffix: str = "") -> str:
     stamp = datetime.now(tz=UTC).strftime("%Y%m%d%H%M%S%f")
     # A finer clock alone still collides across processes or repeated clock readings.
     return f"{prefix}-{stamp}-{uuid4().hex[:12]}{suffix}"
+
+
+@contextmanager
+def private_directory(prefix: str, *, shown_as: Path, destination: Path) -> Iterator[Path]:
+    """Yield a private temporary folder; a ValueError or OSError raised inside names ``shown_as`` in its place.
+
+    A command that stages user files in a private copy uses this so that an error points at the
+    user's own file rather than at a copy that is gone by the time the message is read. Copying the
+    result back to ``destination`` also works in hidden staging, rollback and backup folders beside
+    it, so those are named as ``destination``, in file names and in message text alike. A relative
+    file name comes from the descriptor-relative copy, so it names ``destination`` as well.
+    """
+    hidden = re.compile(  # a whole path: at the start of the text or after a space or quote, ending at the hex
+        r"(?<![^\s'\"])"
+        + re.escape(str(destination.parent / f".{destination.name}."))
+        + r"(?:staging|rollback|backup)-[0-9a-f]+(?![\w.-])"
+    )
+    with tempfile.TemporaryDirectory(prefix=prefix) as temporary:
+        root = Path(temporary).resolve(strict=True)
+
+        def shown(text: object) -> object:  # the private copy first, as the fallback also stages beside it
+            if not isinstance(text, str):
+                return text
+            return hidden.sub(lambda _: str(destination), text.replace(str(root), str(shown_as)))
+
+        def public(name: object) -> object:
+            name = os.fspath(name) if isinstance(name, os.PathLike) else name
+            return str(destination) if isinstance(name, str) and not Path(name).is_absolute() else shown(name)
+
+        try:
+            yield root
+        except ValueError as exc:
+            if shown(str(exc)) == str(exc):
+                raise
+            raise ValueError(shown(str(exc))) from exc
+        except OSError as exc:  # rebuilt from its file names, as str() quotes them (doubling Windows backslashes)
+            if exc.filename is None and exc.filename2 is None:  # such as FileExistsError(path): the path is the text
+                if shown(str(exc)) == str(exc):
+                    raise
+                raise type(exc)(shown(str(exc))) from exc
+            name, other = public(exc.filename), public(exc.filename2)
+            other = None if other == name else other  # moving evals/ to its backup names evals/ once
+            if (name, other) == (exc.filename, exc.filename2):
+                raise
+            # OSError() picks the subclass for the errno, so a PermissionError stays one.
+            raise OSError(exc.errno, exc.strerror, name, None, other) from exc
 
 
 def _linked_directory_contains_skill(directory: Path) -> bool:

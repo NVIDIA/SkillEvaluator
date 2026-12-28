@@ -18,6 +18,8 @@ Checks performed per .py file in scripts/ or tools/:
 from __future__ import annotations
 
 import ast
+import io
+import tokenize
 from pathlib import Path
 
 from skillevaluator.constants import (
@@ -44,8 +46,9 @@ _NESTING_NODES = (
 )
 
 
-def _calculate_nesting_depth(tree: ast.AST) -> int:
-    """Calculate maximum nesting depth of control flow statements."""
+def _calculate_nesting_depth(tree: ast.AST, source: str) -> int:
+    """Calculate maximum nesting depth of control flow statements in *tree*, parsed from *source*."""
+    elif_starts = _elif_starts(source)
     max_depth = 0
     pending = [(tree, 0)]
     while pending:
@@ -54,17 +57,75 @@ def _calculate_nesting_depth(tree: ast.AST) -> int:
             depth += 1
             max_depth = max(max_depth, depth)
         # Expression depth can exceed Python's call stack even when control flow is shallow.
-        pending.extend((child, depth) for child in ast.iter_child_nodes(node))
+        pending.extend(
+            (child, depth - 1 if _is_elif(node, child, elif_starts) else depth) for child in ast.iter_child_nodes(node)
+        )
     return max_depth
 
 
+def _elif_starts(source: str) -> set[tuple[int, int]]:
+    """Return the (line, column) of every ``elif`` keyword in *source*.
+
+    Only whitespace can precede the keyword on its line, so the column equals the AST's UTF-8 byte offset.
+    """
+    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+    return {token.start for token in tokens if token.type == tokenize.NAME and token.string == "elif"}
+
+
+def _is_elif(node: ast.AST, child: ast.AST, elif_starts: set[tuple[int, int]]) -> bool:
+    """Python stores ``elif`` and an ``if`` alone inside ``else:`` the same way; only the keyword tells them apart."""
+    return (
+        isinstance(node, ast.If)
+        and isinstance(child, ast.If)
+        and node.orelse == [child]
+        and (child.lineno, child.col_offset) in elif_starts
+    )
+
+
+def _nested_bodies(stmt: ast.stmt) -> list[list[ast.stmt]]:
+    """Return the statement blocks inside a class or a compound statement, never a function's body."""
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    blocks = [getattr(stmt, field, None) for field in ("body", "orelse", "finalbody")]
+    blocks += [handler.body for handler in getattr(stmt, "handlers", [])]
+    blocks += [case.body for case in getattr(stmt, "cases", [])]
+    return [block for block in blocks if isinstance(block, list)]
+
+
+def _named_constant_values(tree: ast.AST) -> set[int]:
+    """Return the ids of numbers assigned to UPPER_CASE names at module or class level.
+
+    Assignments under ``if``, ``try``, ``with`` or loop blocks at that level count too; function bodies do not.
+    """
+    named: set[int] = set()
+    bodies = [tree.body] if isinstance(tree, ast.Module) else []
+    while bodies:
+        for stmt in bodies.pop():
+            bodies.extend(_nested_bodies(stmt))
+            if isinstance(stmt, ast.Assign):
+                targets, value = stmt.targets, stmt.value
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                targets, value = [stmt.target], stmt.value
+            else:
+                continue
+            if not all(isinstance(t, ast.Name) and t.id.isupper() for t in targets):
+                continue
+            if isinstance(value, ast.UnaryOp) and isinstance(value.op, (ast.USub, ast.UAdd)):
+                value = value.operand
+            if isinstance(value, ast.Constant):
+                named.add(id(value))
+    return named
+
+
 def _has_magic_numbers(tree: ast.AST) -> bool:
-    """Check if the AST contains magic number constants."""
+    """Check if the AST contains magic number constants outside named constants."""
+    named = _named_constant_values(tree)
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Constant)
             and isinstance(node.value, (int, float))
             and node.value not in SCRIPT_LINT_SAFE_CONSTANTS
+            and id(node) not in named
         ):
             return True
     return False
@@ -193,8 +254,9 @@ class ScriptLintValidator(ValidatorBase):
             )
             return
 
+        source = content.removeprefix("\ufeff")
         try:
-            tree = ast.parse(content.removeprefix("\ufeff"), filename=script.name)
+            tree = ast.parse(source, filename=script.name)
         except SyntaxError:
             return
         except RecursionError:
@@ -224,7 +286,7 @@ class ScriptLintValidator(ValidatorBase):
                 )
             )
 
-        depth = _calculate_nesting_depth(tree)
+        depth = _calculate_nesting_depth(tree, source)
         if depth > SCRIPT_LINT_MAX_NESTING:
             result.add_finding(
                 Finding(

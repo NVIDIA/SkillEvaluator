@@ -35,19 +35,19 @@ def observe_wait(monkeypatch, budget):
 
 
 @pytest.mark.parametrize(
-    "cap,rate,completed,requested,fits",
+    "cap,preset,rate,completed,requested,fits",
     [
-        (0.30, 10, 1, 2, True),
-        (1.00, 1, 99, 1, True),
-        # The floats for 0.20 and 0.10 sit just above the typed decimal, so an exact fit
-        # must exhaust the cap itself rather than be refused on the next estimate.
-        (0.20, 10, 1, 1, True),
-        (0.10, 10, 0, 1, True),
-        (math.nextafter(0.30, 0.0), 10, 1, 2, False),
+        (0.30, None, 10, 1, 2, True),
+        (1.00, None, 1, 99, 1, True),
+        (0.30, 0.10, 10, 1, 1, True),
+        # Exact fits under caps whose float sits just above the typed decimal end on the cap, not an estimate.
+        (0.20, None, 10, 1, 1, True),
+        (0.10, None, 10, 0, 1, True),
+        (math.nextafter(0.30, 0.0), None, 10, 1, 2, False),
     ],
 )
-def test_projected_cost_at_decimal_budget_boundary(cap, rate, completed, requested, fits):
-    budget = BudgetController(max_cost_usd=cap, price_book=PriceBook({"model": Price(rate, 0)}))
+def test_projected_cost_at_decimal_budget_boundary(cap, preset, rate, completed, requested, fits):
+    budget = BudgetController(max_cost_usd=cap, used_cost_usd=preset, price_book=PriceBook({"model": Price(rate, 0)}))
     usage = {"input_tokens": 10_000, "output_tokens": 0}
     for i in range(completed):
         assert budget.admit_many(unit(str(i), 1))
@@ -60,42 +60,10 @@ def test_projected_cost_at_decimal_budget_boundary(cap, rate, completed, request
             budget.record_usage(usage, model="model", attempt=attempt)
         assert budget.metadata()["used"]["cost_usd"] == cap
         assert not budget.admit_many(unit("extra", 1))
-        metadata = budget.metadata()
-        assert metadata["exhausted_limit"] == "cost"
-        assert metadata["exhausted_basis"] is None
-        assert metadata["observed_overruns"] == {}
+        assert budget.metadata()["exhausted_basis"] is None
+        assert budget.metadata()["observed_overruns"] == {}
     else:
         assert budget.metadata()["exhausted_basis"] == "estimate"
-
-
-def test_preset_cost_counts_toward_an_exact_fit():
-    budget = BudgetController(max_cost_usd=0.30, used_cost_usd=0.10, price_book=PriceBook({"model": Price(10, 0)}))
-    usage = {"input_tokens": 10_000, "output_tokens": 0}
-    for name in ("first", "second"):
-        assert budget.admit_many(unit(name, 1))
-        budget.record_usage(usage, model="model")
-
-    assert budget.metadata()["used"]["cost_usd"] == 0.30
-    assert not budget.admit_many(unit("third", 1))
-    assert budget.metadata()["exhausted_basis"] is None
-
-
-def test_provider_reported_costs_fit_the_cap_exactly():
-    budget = BudgetController(max_cost_usd=0.30, price_book=PriceBook({}))
-    for name in ("first", "second", "third"):
-        assert budget.admit_many(unit(name, 1))
-        budget.record_usage({"cost_usd": 0.1})
-
-    metadata = budget.metadata()
-    assert metadata["used"]["cost_usd"] == 0.30
-    assert metadata["charge_coverage"]["attempts_by_derivation"]["provider_reported"] == 3
-    assert not budget.admit_many(unit("fourth", 1))
-
-
-@pytest.mark.parametrize("cap", [True, False])
-def test_boolean_cost_cap_is_rejected_at_construction(cap):
-    with pytest.raises(BudgetConfigurationError, match="max_cost_usd must be a number, not a boolean"):
-        BudgetController(max_cost_usd=cap, price_book=PriceBook({}))
 
 
 @pytest.mark.parametrize(

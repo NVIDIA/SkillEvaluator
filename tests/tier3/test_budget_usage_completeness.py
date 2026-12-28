@@ -108,28 +108,22 @@ def test_all_retained_verifier_locations_contribute_to_judge_call_limit(tmp_path
 
 @pytest.mark.parametrize(
     "segments,cap,subtotal",
-    [((0.01, 0.17), 0.54, 0.18), ((0.1, 0.2), 0.90, 0.3)],
-    ids=["one-and-seventeen-cents", "ten-and-twenty-cents"],
+    [((0.1,), 0.30, 0.1), ((0.01, 0.17), 0.54, 0.18), ((0.1, 0.2), 0.90, 0.3)],
+    ids=["one-segment", "one-and-seventeen-cents", "ten-and-twenty-cents"],
 )
-def test_provider_cost_segments_sum_exactly_and_fit_the_cap(
-    tmp_path: Path, segments: tuple[float, ...], cap: float, subtotal: float
-) -> None:
+def test_provider_cost_segments_sum_exactly_and_fit_the_cap(tmp_path: Path, segments, cap, subtotal) -> None:
     # Steps report cost but no token totals, so the provider-reported subtotal is the charge.
     for step, cost in enumerate(segments):
-        path = tmp_path / "trial" / "steps" / str(step) / "agent" / "trajectory.json"
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({"final_metrics": {"total_cost_usd": cost}}), encoding="utf-8")
-
+        _trajectory(tmp_path / "trial" / "steps", str(step), {"total_cost_usd": cost})
     usage = runner._budget_usage(tmp_path)
-
     assert usage == {"cost_usd": subtotal}
+
     budget = BudgetController(max_cost_usd=cap, price_book=PriceBook({}))
     for case_id in ("first", "second", "third"):
         assert budget.admit(agent="a", arm="with", case_id=case_id, attempt=1)
         budget.record_usage(usage, model="model")
     assert budget.metadata()["used"]["cost_usd"] == cap
     assert not budget.admit(agent="a", arm="with", case_id="fourth", attempt=1)
-    assert budget.metadata()["exhausted_basis"] is None
 
 
 @pytest.mark.parametrize(

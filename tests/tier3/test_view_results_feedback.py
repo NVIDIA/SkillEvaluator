@@ -263,6 +263,7 @@ def test_view_opens_an_existing_report_without_rebuilding(tmp_path: Path, monkey
     [
         pytest.param({"lower": 0, "upper": 1e308}, None, None, id="overflowing"),
         pytest.param({"lower": 0, "upper": float("nan")}, None, None, id="nan"),
+        pytest.param({"lower": 0.8, "upper": 0.4}, None, None, id="reversed"),
         pytest.param({"lower": 0.45, "upper": 0.55}, True, pytest.approx(0.05), id="valid"),
     ],
 )

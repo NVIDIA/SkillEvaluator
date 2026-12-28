@@ -31,11 +31,13 @@ All notable changes to SkillEvaluator are documented in this file.
 ### Fixed
 
 - The dataset sufficiency check no longer says "pass-rate interval ±0.20 is
-  wider than ±0.20". A failing half-width is now rounded up and always prints
-  above the 0.20 limit, so a half-width of 0.200000001 reads ±0.21. A saved pass-rate interval with
-  bounds that are not numbers between 0 and 1 (for example NaN or 1e308) now
-  marks pass-rate reliability as unavailable instead of stopping
-  `skillevaluator view` from rebuilding the report.
+  wider than ±0.20". A failing half-width that rounds to 0.20, such as
+  0.200000001, now prints as ±0.21, so it always reads above the 0.20 limit;
+  other widths still print rounded to the nearest hundredth. A saved pass-rate
+  interval whose bounds are not numbers with `0 <= lower <= upper <= 1` (for
+  example NaN, 1e308 or a lower bound above the upper bound) now marks
+  pass-rate reliability as unavailable and keeps the result provisional,
+  instead of printing "±nan" or counting a reversed interval as met.
 - `--timeout-multiplier` and `harbor.timeout_multiplier` now scale the
   120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.
   A multiplier of 2 gives setup 240 seconds before the agent starts. A value

@@ -79,6 +79,35 @@ def test_failing_interval_width_rounds_to_the_nearest_hundredth():
     )
 
 
+@pytest.mark.parametrize(
+    "interval",
+    [
+        pytest.param({"lower": 0.8, "upper": 0.4}, id="reversed"),
+        pytest.param({"lower": True, "upper": True}, id="boolean"),
+        pytest.param({"lower": -0.5, "upper": 1.5}, id="outside_0_1"),
+        pytest.param({"lower": 0, "upper": float("nan")}, id="nan"),
+        pytest.param({"lower": 0, "upper": float("inf")}, id="infinite"),
+        pytest.param({"lower": "0.4", "upper": "0.6"}, id="strings"),
+    ],
+)
+def test_malformed_interval_makes_pass_rate_reliability_unavailable(interval):
+    result = assess_dataset_sufficiency(
+        distinct_cases=12,
+        negative_cases=2,
+        pass_rate_interval=interval,
+        paired_cases=12,
+    )
+
+    assert result["status"] == "provisional"
+    assert result["checks"][1]["met"] is None
+    assert result["checks"][1]["observed"]["interval_half_width"] is None
+    assert result["checks"][1]["reason"] == "95% Wilson interval is unavailable"
+    assert result["coverage_summary"] == (
+        "Dataset size: provisional — 12 cases (policy needs 10), 2 negative cases (needs 1); "
+        "pass-rate interval unavailable (policy dataset-sufficiency-v1)"
+    )
+
+
 def test_dataset_meeting_policy_thresholds_is_sufficient():
     result = assess_dataset_sufficiency(
         distinct_cases=12,

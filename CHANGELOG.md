@@ -34,9 +34,10 @@ All notable changes to SkillEvaluator are documented in this file.
   that never says "BSD", as the license template has no title. Such a file used
   to fail as `License 'Proprietary' is not allowed` when it said "All rights
   reserved", and as a license file that could not be identified otherwise. The
-  file has to be the license text and nothing else, below copyright lines. With
-  a project title, another condition or another license in it, it is read as
-  before. The copyright lines and the names in the text can hold any words.
+  file has to be the license text and nothing else, below copyright lines that
+  don't mention a license. With a project title, another condition or another
+  license in it, it is read as before. Other words on a copyright line and in
+  the names are not checked.
 - Script lint no longer reports `magic_numbers` for a number assigned to an
   UPPER_CASE name at module or class level, such as `TIMEOUT = 30`, including
   one under an `if`, `try`, `with` or loop block at that level. The finding

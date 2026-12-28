@@ -965,6 +965,7 @@ this software without specific prior written permission.
             ("All rights reserved.", "All rights reserved. This software is proprietary and confidential."),
             ("All rights reserved.", "Copyright 2026 Example. All rights reserved. Do not copy."),
             ("All rights reserved.", "All rights reserved.\n\n(c) Military use is prohibited."),
+            ("All rights reserved.", "© 2026 Example. SPDX-License-Identifier: GPL-3.0-only\nAll rights reserved."),
             ("ARE\nDISCLAIMED.", "ARE\nDISCLAIMED. MILITARY USE IS PROHIBITED."),
             ("SUCH DAMAGE.", "SUCH DAMAGE.\n\nMilitary use is prohibited."),
         ],

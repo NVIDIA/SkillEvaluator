@@ -943,6 +943,8 @@ _BUNDLE_BUDGETS = {
 _BUNDLE_ACCURACY_MAX_OBS = 6  # newest observations fed to accuracy, as many as fit its budget
 _BUNDLE_GOAL_MAX_OBS = 12  # newest observations fed to goal_accuracy (end-state)
 _BUNDLE_ITEM_SEPARATOR = "\n---\n"  # between the tool result excerpts of a section
+# Added to the title of a tool result section whose older excerpts were left out.
+_BUNDLE_OLDER_LEFT_OUT = ", older ones left out"
 
 
 def _accuracy_budget() -> int:
@@ -1016,16 +1018,30 @@ def _late_observation_excerpts(
     return out
 
 
+def _newest_items_block(title: str, items: list[str], count: int) -> str:
+    """Return the section block of the *count* newest excerpts in *items*.
+
+    When older excerpts are left out, the title says so.
+    """
+    head = title if count >= len(items) else f"{title}{_BUNDLE_OLDER_LEFT_OUT}"
+    return f"{head}\n{_BUNDLE_ITEM_SEPARATOR.join(items[:count])}"
+
+
 def _assemble(
-    sections: list[tuple[str, str | list[str]]], budget: int, kept: list[str] | None = None
+    sections: list[tuple[str, str | list[str]]],
+    budget: int,
+    kept: list[str] | None = None,
+    included: list[int] | None = None,
 ) -> tuple[str, int, bool]:
     """Join (title, body) sections under a char budget. Returns (text, dropped, truncated).
 
     The titles of the sections that went in whole are appended to *kept*. A
     body given as a list holds tool result excerpts, newest first. When they
-    do not all fit, the newest that fit go in whole and the section counts as
-    dropped. An excerpt is never cut here, and an older one never goes in
-    without every newer one.
+    do not all fit, the newest that fit go in whole under a title that says
+    older ones were left out, and the section counts as dropped. An excerpt is
+    never cut here, and an older one never goes in without every newer one.
+    For each section given as a list, *included* gets how many of its
+    excerpts went in.
     """
     parts: list[str] = []
     used = 0
@@ -1044,16 +1060,21 @@ def _assemble(
             used += len(block) + 2
             if kept is not None:
                 kept.append(title)
+            if items and included is not None:
+                included.append(len(items))
         elif items:
-            newest: list[str] = []
-            for item in items:
-                if used + len(f"{title}\n{_BUNDLE_ITEM_SEPARATOR.join([*newest, item])}") > budget:
+            newest = ""
+            count = 0
+            for candidate in range(1, len(items)):
+                partial = _newest_items_block(title, items, candidate)
+                if used + len(partial) > budget:
                     break
-                newest.append(item)
+                newest, count = partial, candidate
             if newest:
-                block = f"{title}\n{_BUNDLE_ITEM_SEPARATOR.join(newest)}"
-                parts.append(block)
-                used += len(block) + 2
+                parts.append(newest)
+                used += len(newest) + 2
+            if included is not None:
+                included.append(count)
             dropped += 1
             truncated = True
         elif title == _SECTION_FINAL_RESPONSE and budget - used > 0:
@@ -1067,7 +1088,9 @@ def _assemble(
                 # result as well, if both fit in the half that may be reserved.
                 smallest = later_blocks.index(min(later_blocks))
                 with_newest = later_blocks[smallest] + sum(
-                    len(f"{t}\n{items[0]}") + 2 for pos, (t, _b, items) in enumerate(later) if items and pos != smallest
+                    len(_newest_items_block(t, items, 1)) + 2
+                    for pos, (t, _b, items) in enumerate(later)
+                    if items and pos != smallest
                 )
                 if reserve_later < with_newest <= avail // 2:
                     reserve_later = with_newest
@@ -1771,7 +1794,8 @@ def build_metric_evidence_bundles(
         ("KEY OBSERVATIONS", late_obs[:_BUNDLE_ACCURACY_MAX_OBS]),
     ]
     acc_kept: list[str] = []
-    acc_text, acc_drop, acc_trunc = _assemble(acc_sections, acc_budget, acc_kept)
+    acc_included: list[int] = []
+    acc_text, acc_drop, acc_trunc = _assemble(acc_sections, acc_budget, acc_kept, acc_included)
     acc_evidence = _prepend_facts(acc_text or _clip(get_agent_text(traj), acc_budget))
     bundles["accuracy"] = {
         "prompt_evidence": acc_evidence,
@@ -1788,6 +1812,7 @@ def build_metric_evidence_bundles(
                 result_count=result_count,
                 max_results=_BUNDLE_ACCURACY_MAX_OBS,
             ),
+            "tool_results_included": sum(acc_included),
         },
         "verified": facts,
     }
@@ -1798,7 +1823,8 @@ def build_metric_evidence_bundles(
         ("RECENT TOOL RESULTS (newest first)", late_obs[:_BUNDLE_GOAL_MAX_OBS]),
     ]
     goal_kept: list[str] = []
-    goal_text, goal_drop, goal_trunc = _assemble(goal_sections, goal_budget, goal_kept)
+    goal_included: list[int] = []
+    goal_text, goal_drop, goal_trunc = _assemble(goal_sections, goal_budget, goal_kept, goal_included)
     goal_evidence = _prepend_facts(goal_text or _clip(get_agent_text(traj), goal_budget))
     bundles["goal_accuracy"] = {
         "prompt_evidence": goal_evidence,
@@ -1815,6 +1841,7 @@ def build_metric_evidence_bundles(
                 result_count=result_count,
                 max_results=_BUNDLE_GOAL_MAX_OBS,
             ),
+            "tool_results_included": sum(goal_included),
         },
         "verified": facts,
     }

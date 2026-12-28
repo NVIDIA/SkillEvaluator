@@ -2071,6 +2071,9 @@ def test_goal_judge_sees_the_suite_run_after_long_tool_results(tmp_path: Path, r
     assert rich["goal_accuracy"] == (0.0 if failing else 1.0)
     assert outcome in goal_prompts[0]
     assert rich["details"]["goal_accuracy"]["omitted"]["truncated"] is (reads == 7)
+    # The judge and the saved record both say when older results were left out.
+    assert ("RECENT TOOL RESULTS (newest first), older ones left out\n" in goal_prompts[0]) is (reads == 7)
+    assert rich["details"]["goal_accuracy"]["omitted"]["tool_results_included"] == (7 if reads == 7 else 3)
 
 
 def test_tool_results_kept_beside_dropped_ones_are_masked_before_they_are_cut(tmp_path: Path) -> None:

@@ -740,6 +740,7 @@ def test_tool_calls_that_print_the_same_text_are_counted_one_by_one(calls: int, 
         for metric, kept in (("accuracy", 6), ("goal_accuracy", 12)):
             assert bundles[metric]["prompt_evidence"].count("check passed.") == min(calls, kept)
             assert bundles[metric]["omitted"]["incomplete_sections"] == older
+            assert bundles[metric]["omitted"]["tool_results_included"] == min(calls, kept)
 
 
 def test_tool_result_repeated_in_the_final_response_does_not_hide_a_dropped_section(
@@ -758,6 +759,7 @@ def test_tool_result_repeated_in_the_final_response_does_not_hide_a_dropped_sect
             assert bundles[metric]["prompt_evidence"].count("check passed.") == 1
             assert bundles[metric]["omitted"]["truncated"] is True
             assert bundles[metric]["omitted"]["incomplete_sections"] == ["tool results"]
+            assert bundles[metric]["omitted"]["tool_results_included"] == 0
 
 
 def test_accuracy_and_goal_bundles_keep_the_newest_tool_results_that_fit() -> None:
@@ -765,15 +767,20 @@ def test_accuracy_and_goal_bundles_keep_the_newest_tool_results_that_fit() -> No
     # 1,500 characters for accuracy and seven for goal accuracy, not the six
     # and twelve newest they read. The judges get the newest that fit, each
     # whole. A short older result that would fit as well stays out, so an
-    # older result never stands in for a newer one that was left out.
+    # older result never stands in for a newer one that was left out. The
+    # section title tells the judge that older results were left out, and the
+    # omitted record says how many went in.
     results = [f"RESULT_{idx:02d} begins\n" + "log line\n" * 300 + f"RESULT_{idx:02d} ends" for idx in range(13)]
     results[4] = "RESULT_04 ends: 3 passed"
     traj = _tool_result_steps(results)
+    titles = {"accuracy": "KEY OBSERVATIONS", "goal_accuracy": "RECENT TOOL RESULTS (newest first)"}
 
     for module in (atif_helpers, _load_harbor_template_module()):
         bundles = module.build_metric_evidence_bundles(traj, "Run the checks and report.")
         for metric, kept in (("accuracy", 5), ("goal_accuracy", 7)):
             evidence = bundles[metric]["prompt_evidence"]
+            assert f"\n\n{titles[metric]}, older ones left out\nRESULT_12 begins" in evidence
+            assert bundles[metric]["omitted"]["tool_results_included"] == kept
             found = [idx for idx in range(12, -1, -1) if f"RESULT_{idx:02d} ends" in evidence]
             assert found == list(range(12, 12 - kept, -1))
             assert found == sorted(found, key=lambda idx: evidence.index(f"RESULT_{idx:02d} ends"))
@@ -791,8 +798,9 @@ def test_partly_kept_tool_results_fill_the_budget_to_the_character(
     # No result is longer than its excerpt, so none is cut. Each budget holds
     # the final response and the three newest results to the character, or is
     # one character short of that and holds two. The section goes in partly
-    # either way, and that alone lists it as incomplete. A verified fact heads
-    # the evidence and takes its room from the same budget.
+    # either way, under a title that says older ones were left out, and that
+    # alone lists it as incomplete. A verified fact heads the evidence and
+    # takes its room from the same budget.
     newest = [f"RESULT_{idx} begins\n" + "log line\n" * 100 + f"RESULT_{idx} ends" for idx in range(3, -1, -1)]
     traj = _tool_result_steps(newest[::-1])
     facts = "VERIFIED FACTS (deterministic):\n- [NOT OBSERVED] zeta\n\n" if ground_truth else ""
@@ -802,7 +810,7 @@ def test_partly_kept_tool_results_fill_the_budget_to_the_character(
     )
 
     def evidence(title: str, count: int) -> str:
-        return f"{facts}FINAL RESPONSE\nDone.\n\n{title}\n" + "\n---\n".join(newest[:count])
+        return f"{facts}FINAL RESPONSE\nDone.\n\n{title}, older ones left out\n" + "\n---\n".join(newest[:count])
 
     budgets = {metric: len(evidence(title, 3)) - over for metric, _name, title in sections}
     for metric, name, _title in sections:
@@ -814,6 +822,7 @@ def test_partly_kept_tool_results_fill_the_budget_to_the_character(
             assert bundles[metric]["prompt_evidence"] == evidence(title, 3 - over)
             assert len(bundles[metric]["prompt_evidence"]) <= budgets[metric]
             assert bundles[metric]["omitted"]["incomplete_sections"] == ["tool results"]
+            assert bundles[metric]["omitted"]["tool_results_included"] == 3 - over
 
 
 @pytest.mark.parametrize("budget", [8000, 2000], ids=["room-for-both", "no-room-for-both"])
@@ -847,6 +856,7 @@ def test_clipped_final_response_leaves_room_for_a_write_and_the_newest_tool_resu
             assert "w" * 300 in write_block
             found = [idx for idx in range(8) if f"RESULT_{idx} ends" in evidence]
             assert found == ([7] if budget == 8000 else [])
+            assert bundles[metric]["omitted"]["tool_results_included"] == len(found)
             assert len(evidence) == budget
             if budget == 2000:
                 assert len(final) == budget - len(write_block) - 2
@@ -1031,4 +1041,5 @@ def test_accuracy_and_goal_bundles_with_complete_evidence_report_nothing_incompl
                 "truncated": False,
                 "reason": "",
                 "incomplete_sections": [],
+                "tool_results_included": 1,
             }

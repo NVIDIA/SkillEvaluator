@@ -241,8 +241,10 @@ All notable changes to SkillEvaluator are documented in this file.
   response or file changes took part of the budget. The goal judge, which
   decides the attempt, then graded the agent's final response alone, and the
   `omitted` record said that older tool results were dropped. The most recent
-  results that fit now go in and older ones are dropped first. `truncated`
-  stays `true` and `incomplete_sections` lists `tool results`. A final
+  results that fit now go in, under a section title that says older ones were
+  left out. `truncated` stays `true`, `incomplete_sections` lists
+  `tool results`, and a new `tool_results_included` key in both judges'
+  `omitted` record counts the tool results that went in. A final
   response longer than the budget was clipped to leave room for the file
   changes alone when those were shorter than the tool results, so no tool
   result went in. Room is now left for the newest one as well when both fit

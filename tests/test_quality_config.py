@@ -754,7 +754,7 @@ def test_unique_ratio_accepts_numbers_above_zero_up_to_one(tmp_path: Path, ratio
     ],
 )
 def test_quality_config_rejects_invalid_line_repetition(tmp_path: Path, body: str, match: str) -> None:
-    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+    with pytest.raises(QualityConfigError, match=rf"^{re.escape(str(tmp_path))}.*{match}"):
         load_quality_config(_write_config(tmp_path, body))
 
 
@@ -839,7 +839,7 @@ def test_custom_action_verb_headings_leave_list_format_on_the_packaged_headings(
     ],
 )
 def test_quality_config_rejects_invalid_list_format(tmp_path: Path, body: str, match: str) -> None:
-    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+    with pytest.raises(QualityConfigError, match=rf"^{re.escape(str(tmp_path))}.*{match}"):
         load_quality_config(_write_config(tmp_path, body))
 
 
@@ -887,7 +887,7 @@ def test_custom_file_with_only_nested_reference_points_keeps_every_other_package
     ],
 )
 def test_quality_config_rejects_invalid_nested_references(tmp_path: Path, body: str, match: str) -> None:
-    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+    with pytest.raises(QualityConfigError, match=rf"^{re.escape(str(tmp_path))}.*{match}"):
         load_quality_config(_write_config(tmp_path, body))
 
 
@@ -974,7 +974,7 @@ def test_non_doc_suffixes_are_case_sensitive_so_case_variants_are_distinct(tmp_p
     ],
 )
 def test_quality_config_rejects_invalid_non_doc_reference(tmp_path: Path, body: str, match: str) -> None:
-    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+    with pytest.raises(QualityConfigError, match=rf"^{re.escape(str(tmp_path))}.*{match}"):
         load_quality_config(_write_config(tmp_path, body))
 
 

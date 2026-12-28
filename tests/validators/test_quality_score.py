@@ -2132,6 +2132,19 @@ class TestEfficiencyNonDocReferenceConfig:
         (issue,) = _efficiency_issues(result, "Non-doc file")
         assert issue["message"] == "Non-doc file in references/: a.py"
 
+    def test_only_the_first_non_doc_file_is_reported(self, tmp_path: Path):
+        result = _validate_with(_write_reference_skill(tmp_path, {"a.py": "x\n", "b.sh": "x\n"}), tmp_path)
+
+        assert len(_efficiency_issues(result, "Non-doc file")) == 1
+
+    def test_custom_upper_case_suffix_matches_a_file_with_that_case(self, tmp_path: Path):
+        config = 'efficiency:\n  non_doc_reference:\n    suffixes: [".PY"]\n'
+
+        result = _validate_with(_write_reference_skill(tmp_path, {"helper.PY": "x\n"}), tmp_path, config)
+
+        (issue,) = _efficiency_issues(result, "Non-doc file")
+        assert issue["message"] == "Non-doc file in references/: helper.PY"
+
     def test_packaged_finding_id_matches_the_former_hard_coded_rule(self, tmp_path: Path):
         # Recorded from the hard-coded rule before it moved into the config.
         result = _validate_with(_write_reference_skill(tmp_path, {"helper.py": "print('hi')\n"}), tmp_path)

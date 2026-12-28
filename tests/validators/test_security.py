@@ -7694,7 +7694,7 @@ class TestSkillspectorProviderOutage:
             mock_tools.skillspector.run.side_effect = [static, outage]
             outcome = CliRunner().invoke(cli, ["security-scan", str(sample_skill_dir), "--llm", "--report", "cli"])
 
-        assert outcome.exit_code == 1, outcome.output
+        assert outcome.exit_code == 3, outcome.output
         output = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", outcome.output).split())
         assert "INCOMPLETE" in output
         assert "retriable provider failure" in output

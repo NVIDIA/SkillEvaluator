@@ -6,10 +6,27 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `cometapi` provider for CometAPI: set `SKILL_EVAL_LLM_PROVIDER=cometapi` and
+  `COMETAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
+  and model discovery against the fixed `https://api.cometapi.com/v1` endpoint.
+  `tier3 validate-grader` and `--backend nemo-gym` use it for the judge at the
+  same endpoint; Tier 3 Harbor agents do not accept it, so use the
+  `openai-compatible` recipe for them. The provider is used only when selected
+  explicitly: `COMETAPI_API_KEY` does not take part in auto-selection or turn
+  on Tier 1 LLM checks by default.
+
 - Set `SKILLEVALUATOR_TIER2_LARGE_SKILL=1` to compare up to 512 eligible
   files and 2,048 chunks in one standalone Tier 2 scan. The default limits
   remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
   ceilings.
+
+- Add `discoverability.name_convention` to the `--quality-config` file. It sets
+  `points`, `message` and `suggestion` for the check that a skill's folder name
+  starts with a lowercase letter and has only lowercase letters, digits, hyphens
+  and underscores. The pattern stays in code, and `points: 0` turns the rule off.
+  Scores, deductions, severities and `finding_id`s do not change, because the
+  packaged message and suggestion are the same. The packaged `quality_config`
+  digest changes once. A custom file keeps its digest.
 
 ### Fixed
 
@@ -39,6 +56,10 @@ All notable changes to SkillEvaluator are documented in this file.
   suggests extracting magic numbers to named constants, but doing so kept the
   finding. A raw number elsewhere, including an UPPER_CASE assignment inside a
   function or an expression that uses the constant, is still reported.
+- Tier 1 quality failures now show extra decimals when a score such as
+  69.975 would round up to the required 70. If six decimals still hide the
+  difference, the message says the score fell short before rounding. Scores,
+  grades and pass/fail decisions are unchanged.
 - Dimension reasoning no longer rounds a score or lift onto the threshold it
   missed. A 0.3958 Effectiveness score read "Scored 0.40 — FAIL, below the
   0.40 threshold", and a 0.0458 lift read "roughly flat (lift +0.05)" next to
@@ -203,6 +224,17 @@ All notable changes to SkillEvaluator are documented in this file.
   does not parse, and a `tests/grader.py` that does not compile now stop the
   command. A dataset beside a native task is not checked.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
+
+- The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
+  without an extension whose `#!` line names Python, such as
+  `#!/usr/bin/env python3`. A skill whose only Python was in such a file was
+  reported as having no code files, and a script without an extension next to
+  a `.py` file was never read, so `shell=True` or `pickle.loads` in it passed
+  the check. The scripts are found as the PII check finds them and are given
+  to Bandit by name, so a skill that ships them can now fail Tier 1. When
+  Bandit cannot read or parse a file, such as a script in Python 2, the scan
+  error now names it. Bandit is no longer given a `.py` or `.pyw` symlink
+  whose target is outside the skill.
 
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and

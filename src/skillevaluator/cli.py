@@ -3856,20 +3856,30 @@ def security_scan(
         _require_hook_review_target(target_path)
     target_path = target_path.resolve()
     output_dir = _resolve_file_report_output_location(target_path, output_dir, report_formats)
+    results = run_security_scan(
+        target_path,
+        use_llm=llm,
+        llm_verify=llm_verify,
+        skillspector_baseline=skillspector_baseline,
+        hook_waivers=hook_waivers,
+    )
     if not emit_reports(
-        run_security_scan(
-            target_path,
-            use_llm=llm,
-            llm_verify=llm_verify,
-            skillspector_baseline=skillspector_baseline,
-            hook_waivers=hook_waivers,
-        ),
+        results,
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("security"),
         json_target_path=str(target_path),
         **_report_roots(target_path),
     ):
+        has_finding_failure = any(
+            (not result.passed and not result.is_incomplete)
+            or bool(result.gate_failures)
+            or any(finding.severity.is_error() for finding in result.findings)
+            for result in results
+        )
+        if not has_finding_failure and any(result.is_incomplete for result in results):
+            click.echo("Error: security scan incomplete", err=True)
+            raise SystemExit(3)
         raise click.ClickException("security scan failed")
 
 

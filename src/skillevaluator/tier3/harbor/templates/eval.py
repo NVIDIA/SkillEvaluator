@@ -757,6 +757,7 @@ _CREDENTIAL_ENV_VARS = (
     "NVIDIA_API_KEY",
     "ANTHROPIC_API_KEY",
     "AIMLAPI_API_KEY",
+    "COMETAPI_API_KEY",
     "SKILL_EVAL_LLM_API_KEY",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
@@ -2445,7 +2446,7 @@ def _call_openai_compatible(
             headers={"Content-Type": "application/json"},
         )
         authorization = f"Bearer {_key}"
-        if provider == "aimlapi":
+        if provider in {"aimlapi", "cometapi"}:
             # Keep this credential on the first request to the fixed endpoint.
             request.add_unredirected_header("Authorization", authorization)
         else:

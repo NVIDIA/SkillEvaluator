@@ -471,15 +471,32 @@ def run_plugin_validation(
                             scan_units=len(views),
                         )
                     results.append(snapshot_result)
-            except (SecurePathError, OSError):
+            except (SecurePathError, OSError) as exc:
                 source_complete = False
+                message = "Could not stage the complete source tree within safe read limits."
+                suggestion = None
+                if isinstance(exc, SecurePathError) and exc.code == "file_size_limit":
+                    # A file over the per-file limit never fits; a smaller one
+                    # fails only when the total budget runs out before it.
+                    if exc.metadata.get("actual_bytes", 0) > CONTENT_DEDUP_MAX_FILE_BYTES:
+                        limit = f"{CONTENT_DEDUP_MAX_FILE_BYTES / 2**20:g} MiB"
+                        message = f"'{exc.relative_path}' is larger than the {limit} per-file staging limit."
+                        suggestion = f"Make it {limit} or smaller, remove it, or validate a copy without it."
+                    else:
+                        limit = f"{CONTENT_DEDUP_MAX_TOTAL_BYTES / 2**20:g} MiB"
+                        message = (
+                            f"The plugin source tree is larger than the {limit} total staging limit; "
+                            f"staging stopped at '{exc.relative_path}'."
+                        )
+                        suggestion = "Remove large files from the plugin folder, or validate a copy without them."
                 snapshot_result.add_finding(
                     Finding(
                         category="PLUGIN_SCHEMA",
                         severity=Severity.HIGH,
                         check_name="unsafe_or_bounded_source_tree",
-                        message="Could not stage the complete source tree within safe read limits.",
+                        message=message,
                         file_path=str(root),
+                        suggestion=suggestion,
                     )
                 )
                 snapshot_result.mark_scan_incomplete("plugin-source-tree")

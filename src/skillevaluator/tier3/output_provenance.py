@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import hmac
 import os
 import secrets
@@ -28,6 +29,8 @@ _MARKER_PREFIX = b"SkillEvaluator generated output v2\n"
 _MARKER_CONTEXT = b"skillevaluator.generated-output.v2\0"
 _MARKER_SIZE = len(_MARKER_PREFIX) + len(base64.urlsafe_b64encode(bytes(_KEY_BYTES)).rstrip(b"=")) + 1
 _PATH_DESCRIPTOR_IDENTITIES_COMPARABLE = os.name == "posix"
+_NATIVE_WINDOWS = os.name == "nt"
+_WINDOWS_ERROR_ACCESS_DENIED = 5
 
 
 def _is_link_or_reparse(metadata: os.stat_result) -> bool:
@@ -374,6 +377,9 @@ def _read_key(path: Path) -> bytes:
             payload, opened = secure_root.read_bytes(Path(path.name), before.st_size, expected=before)
             after = path.lstat()
     except SecurePathError as exc:
+        cause = exc.__cause__
+        if isinstance(cause, OSError) and _is_access_denied(cause):
+            raise cause from None
         raise ValueError(f"Output provenance key changed while it was read: {path}") from exc
     _validate_key_metadata(path, opened)
     _validate_key_metadata(path, after)
@@ -393,6 +399,48 @@ def _validate_key_directory(path: Path, metadata: os.stat_result) -> None:
             raise ValueError(f"Output provenance key directory must not be accessible by group or other users: {path}")
 
 
+def _is_access_denied(error: OSError, *, crt_open: bool = False) -> bool:
+    """Distinguish an access denial from other filesystem failures."""
+    if not _NATIVE_WINDOWS:
+        # EPERM comes from a sandbox or system policy, which no owner or mode change lifts.
+        return error.errno == errno.EACCES
+    # Windows raises PermissionError for sharing violations too, and native handle opens carry the
+    # system error code as errno without winerror, so only that code tells a denial apart.
+    winerror = getattr(error, "winerror", None)
+    if winerror is not None:
+        return winerror == _WINDOWS_ERROR_ACCESS_DENIED
+    # os.open uses the Windows C runtime. Its errno 13 means EACCES, while
+    # the same number from our native handle helpers means invalid data.
+    return error.errno == (errno.EACCES if crt_open else _WINDOWS_ERROR_ACCESS_DENIED)
+
+
+def _key_read_error(path: Path, error: OSError) -> ValueError:
+    """Describe a failed key read and identify permission denials."""
+    if not _is_access_denied(error):
+        return ValueError(f"Cannot safely read output provenance key: {path}")
+    return _key_access_denied(path)
+
+
+def _key_access_denied(path: Path) -> ValueError:
+    if not _NATIVE_WINDOWS:
+        remedy = (
+            "Check access through the parent directories and review any access control lists. "
+            "If you own the key folder and file, verify modes 700 and 600, respectively."
+        )
+    else:
+        remedy = (
+            "Ask the folder owner or an administrator to restore access to the key and its directory for this account. "
+            "Preserve the existing key to keep earlier output markers verifiable."
+        )
+    return ValueError(f"This account is denied access to the output provenance key path: {path}. {remedy}")
+
+
+def _key_directory_error(path: Path, error: OSError) -> ValueError:
+    if _is_access_denied(error):
+        return _key_access_denied(path)
+    return ValueError(f"Cannot inspect output provenance key directory: {path.parent}")
+
+
 def _load_existing_key() -> bytes | None:
     path = _default_key_path()
     try:
@@ -400,14 +448,14 @@ def _load_existing_key() -> bytes | None:
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise ValueError(f"Cannot inspect output provenance key directory: {path.parent}") from exc
+        raise _key_directory_error(path, exc) from exc
     _validate_key_directory(path.parent, parent_metadata)
     try:
         return _read_key(path)
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise ValueError(f"Cannot safely read output provenance key: {path}") from exc
+        raise _key_read_error(path, exc) from exc
 
 
 def _recover_interrupted_key_publish(path: Path) -> bool:
@@ -449,6 +497,8 @@ def _read_key_after_concurrent_publish(path: Path) -> bytes:
             _recover_interrupted_key_publish(path)
             time.sleep(0.002)
     if last_error is not None:
+        if isinstance(last_error, OSError) and _is_access_denied(last_error):
+            raise _key_access_denied(path) from last_error
         raise last_error
     raise ValueError(f"Cannot safely read concurrently published output provenance key: {path}")
 
@@ -473,11 +523,16 @@ def _unlink_temporary_key(path: Path) -> None:
 
 def _load_or_create_key() -> bytes:
     path = _default_key_path()
-    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    except OSError as exc:
+        if _is_access_denied(exc):
+            raise _key_access_denied(path) from exc
+        raise
     try:
         parent_metadata = path.parent.lstat()
     except OSError as exc:
-        raise ValueError(f"Cannot inspect output provenance key directory: {path.parent}") from exc
+        raise _key_directory_error(path, exc) from exc
     _validate_key_directory(path.parent, parent_metadata)
     try:
         return _read_key(path)
@@ -486,13 +541,18 @@ def _load_or_create_key() -> bytes:
     except ValueError:
         return _read_key_after_concurrent_publish(path)
     except OSError as exc:
-        raise ValueError(f"Cannot safely read output provenance key: {path}") from exc
+        raise _key_read_error(path, exc) from exc
 
     key = secrets.token_bytes(_KEY_BYTES)
     stored_key = _protect_key_for_storage(key)
     temporary = path.parent / f"{_KEY_TEMP_PREFIX}{os.getpid()}-{secrets.token_hex(8)}"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(temporary, flags, 0o600)
+    try:
+        descriptor = os.open(temporary, flags, 0o600)
+    except OSError as exc:
+        if _is_access_denied(exc, crt_open=True):
+            raise _key_access_denied(path) from exc
+        raise
     published = True
     try:
         with os.fdopen(descriptor, "wb", closefd=True) as handle:
@@ -521,7 +581,12 @@ def _load_or_create_key() -> bytes:
             os.fsync(directory_descriptor)
         finally:
             os.close(directory_descriptor)
-    return _read_key(path)
+    try:
+        return _read_key(path)
+    except OSError as exc:
+        if _is_access_denied(exc):
+            raise _key_access_denied(path) from exc
+        raise
 
 
 def _canonical_output_binding(path: Path) -> bytes:

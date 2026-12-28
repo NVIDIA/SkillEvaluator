@@ -170,7 +170,7 @@ def load_evals_config(skill_path: Path) -> tuple[dict[str, Any], Path | None]:
     if config_path is None:
         return {}, None
 
-    raw = _parse_config_text(_read_config_text(config_path), config_path)
+    raw = read_config_data(config_path)
 
     if raw is None:
         raise EvalsConfigError(f"{config_path}: config must not be empty")
@@ -178,6 +178,11 @@ def load_evals_config(skill_path: Path) -> tuple[dict[str, Any], Path | None]:
         raise EvalsConfigError(f"{config_path}: top-level config must be a mapping")
 
     return _validate_config(raw, config_path), config_path
+
+
+def read_config_data(config_path: Path) -> Any:
+    """Read and parse a config file as ``load_evals_config`` does, without checking its keys."""
+    return _parse_config_text(_read_config_text(config_path), config_path)
 
 
 def _read_config_text(config_path: Path) -> str:

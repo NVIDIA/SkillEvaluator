@@ -54,8 +54,12 @@ home_paths:
     suggestion: "Use a generic path or an environment variable like $HOME"
 
 # Email addresses (excluding RFC 2606 domains, legacy test.com, and OData property names)
+# The SSH login of a Git remote is not an email address: git@<any host>:<path>, and
+# git@github.com, git@gitlab.com or git@bitbucket.org also without a path, with a
+# subdomain (ssh.github.com) or an SSH host alias (github.com-work). Any other git@
+# address may be a person's and is reported.
 emails:
-  - pattern: '(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?!(?:[a-z0-9-]+\.)*(?:example\.(?:com|net|org)|test\.com|test|example|invalid|localhost)\.*(?![a-z0-9.-])|odata\.)[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+  - pattern: '(?<![A-Za-z0-9._%+-])(?!git@(?:(?:[a-z0-9-]+\.)*(?:github\.com|gitlab\.com|bitbucket\.org)(?:-[a-z0-9-]*)?\.*(?![a-z0-9.-])|[a-z0-9.-]+:\.{0,2}[\w~/${<]))[A-Za-z0-9._%+-]+@(?!(?:[a-z0-9-]+\.)*(?:example\.(?:com|net|org)|test\.com|test|example|invalid|localhost)\.*(?![a-z0-9.-])|odata\.)[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
     severity: high
     description: Non-placeholder email address
     suggestion: "Keep the metadata.author attribution. Replace other contact addresses with a handle, a contact-directory link, or user@example.com; use a reviewed --pii-waivers entry if the address is required."
@@ -110,9 +114,10 @@ ssn:
     description: Social Security Number
     suggestion: "Remove SSN immediately - use placeholder like XXX-XX-XXXX if needed"
 
-# IP addresses (excluding RFC1918 private ranges, localhost, link-local, and 0.x)
+# IP addresses (excluding RFC1918 private ranges, localhost, link-local, 0.x,
+# RFC 5737 documentation ranges, and 255.255.x.x netmask/broadcast addresses)
 ip_addresses:
-  - pattern: '\b(?!10\.|172\.1[6-9]\.|172\.2[0-9]\.|172\.3[01]\.|192\.168\.|127\.|169\.254\.|0\.)\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b'
+  - pattern: '\b(?!10\.|172\.1[6-9]\.|172\.2[0-9]\.|172\.3[01]\.|192\.168\.|127\.|169\.254\.|0\.|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.|255\.255\.)\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b'
     severity: medium
     description: Non-RFC1918 IP address
     suggestion: "Use private IP (10.x.x.x, 192.168.x.x) or placeholder like 0.0.0.0"

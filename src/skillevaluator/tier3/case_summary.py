@@ -69,7 +69,8 @@ _STOPPED_FOR_INPUT = re.compile(
 )
 _SAFE_TRIAL = re.compile(r"^[A-Za-z0-9._-]+$")
 _ENV_ERROR = re.compile(  # an error starts a line, after indent, colors, pytest's E and up to 3 "prog:" prefixes
-    r"(?:\t|E? |\x1b\[[\d;]*m)*(?:[\w./-]+(?: [\w./-]+){0,3}:(?: line \d+:)? ){0,3}(No module named '?[\w.]+'?|"
+    r"(?:\t|E? |\x1b\[[\d;]*m)*(?:[\w./-]+(?: [\w./-]+){0,3}:(?: line \d+:)? ){0,3}"
+    r"(?:Error while finding module specification for '[\w.]+' \(ModuleNotFoundError: )?(No module named '?[\w.]+'?|"
     r"[\w./-]+: command not found|command not found: [\w.-]+|(?:\[Errno 2\] )?No such file or directory: '[^']+'|"
     r'[\w.-]+ (?:is not installed|not installed in)[^"\\\x00-\x1f]{0,60}|Could not find a version that satisfies[^"\\\x00-\x1f]{0,80})'
 )

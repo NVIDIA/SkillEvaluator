@@ -217,6 +217,11 @@ def test_cli_prints_next_steps_after_the_case_summary(tmp_path: Path) -> None:
 
 
 _JQ = "bash: line 1: jq: command not found\n"
+# The stderr of `python -m pypdf.cli` when the pypdf package is missing.
+_PY_M = (
+    "/usr/local/bin/python3: Error while finding module specification for 'pypdf.cli' "
+    "(ModuleNotFoundError: No module named 'pypdf')\n"
+)
 _JSON_ROW = '| `{"message": "jq: command not found"}` | Install jq |'
 
 
@@ -243,6 +248,7 @@ _JSON_ROW = '| `{"message": "jq: command not found"}` | Install jq |'
             "FileNotFoundError: [Errno 2] No such file or directory: 'in.pdf'",
             ["[Errno 2] No such file or directory: 'in.pdf'"],
         ),
+        (_PY_M, ["No module named 'pypdf'"]),
         ('{"message": "jq: command not found"}', ["jq: command not found"]),
         (json.dumps(["ok", _JQ]), ["jq: command not found"]),
         ("| `skillevaluator: command not found` | CLI not installed or not on `PATH` |", []),
@@ -268,6 +274,7 @@ def test_sandbox_errors_are_read_only_from_the_start_of_output_lines(
     [
         ("", "skill", "the answer omitted the exit codes"),
         (f"Exit code: 127\n{_JQ}", "environment", "tool/dependency errors in the sandbox: jq: command not found"),
+        (f"Exit code: 1\n{_PY_M}", "environment", "tool/dependency errors in the sandbox: No module named 'pypdf'"),
         (f"\n{_JSON_ROW}\n", "skill", "the answer omitted the exit codes"),
     ],
 )

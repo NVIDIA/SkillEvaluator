@@ -28,11 +28,16 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
-- `tier3 compare-versions --fail-on-regression` exits with status `1` after
-  printing the human table or `--json` output when the comparison reports
-  `regression: true`. Default behavior without `--fail-on-regression` remains
-  exit `0` for available comparisons, and unavailable comparisons continue to
-  exit `1`.
+- `tier3 compare-versions --fail-on-regression` gates CI on a skill-version
+  regression. After printing the usual table or `--json` output, it exits `1`
+  and writes the reason to stderr when any agent's overall score dropped
+  (overall score only, any drop), when the comparison is unavailable, when
+  `--current` and `--prior` resolve to the same run, or when `--current latest`
+  skipped a newer run that has no completed result. Without the flag,
+  available comparisons still exit `0` and unavailable ones exit `1`. The
+  output now names the resolved current run (`current_run_id` in the JSON),
+  and with `--prior latest` the JSON keeps `rejected_candidates`, the runs it
+  skipped.
 
 ### Fixed
 

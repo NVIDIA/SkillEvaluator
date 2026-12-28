@@ -507,11 +507,12 @@ def test_llm_fix_follows_a_skillspector_adapter_chosen_directly(monkeypatch):
 
 def test_llm_fix_for_a_local_cli_provider_names_the_cli_login_not_a_key(monkeypatch):
     from skillevaluator.reporting.console_ui import _llm_fix
+    from skillevaluator.skillspector_cli import CI_ENV_NAMES
     from skillevaluator.validators import security as security_validator
 
     for name in ("SKILL_EVAL_LLM_PROVIDER", "SKILL_EVAL_LLM_API_KEY", "NVIDIA_API_KEY", "OPENAI_API_KEY"):
         monkeypatch.delenv(name, raising=False)
-    for name in security_validator._CI_ENV_NAMES:
+    for name in CI_ENV_NAMES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
@@ -593,9 +594,10 @@ def test_llm_fix_for_a_local_cli_provider_names_the_cli_login_not_a_key(monkeypa
 )
 def test_llm_fix_guides_working_directory_and_opencode_release(monkeypatch, adapter, error, action):
     from skillevaluator.reporting.console_ui import _llm_fix
+    from skillevaluator.skillspector_cli import CI_ENV_NAMES
     from skillevaluator.validators import security as security_validator
 
-    for name in security_validator._CI_ENV_NAMES:
+    for name in CI_ENV_NAMES:
         monkeypatch.delenv(name, raising=False)
     if adapter is None:
         monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)

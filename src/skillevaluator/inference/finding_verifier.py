@@ -25,6 +25,16 @@ from skillevaluator.inference.client import LLMClient
 from skillevaluator.inference.json_span import reject_duplicate_object_pairs
 from skillevaluator.logging_config import get_logger
 from skillevaluator.provider_config import ProviderConfigurationError, resolve_llm_provider
+from skillevaluator.skillspector_cli import (
+    SKILLSPECTOR_CLI_PROVIDERS,
+    SKILLSPECTOR_CLI_RUNTIME_ENV_NAMES,
+    ci_environment_marker,
+    copy_selected_environment,
+    inside_scanned_tree,
+    locate_agent_cli,
+    skillspector_absolute_path_env,
+    skillspector_process_env,
+)
 
 if TYPE_CHECKING:
     from skillevaluator.validators.base import Finding
@@ -322,28 +332,17 @@ class FindingVerifier(LLMClient):
         return _CLI_PROVIDER if self._uses_cli_provider() else super().provider
 
     def _verify_with_cli(self, findings: list[Finding], skill_path: Path) -> dict[int, Verdict]:
-        from skillevaluator.validators.security import (
-            _SKILLSPECTOR_CLI_PROVIDERS,
-            _SKILLSPECTOR_CLI_RUNTIME_ENV_NAMES,
-            _ci_environment_marker,
-            _copy_selected_environment,
-            _inside_scanned_tree,
-            _locate_agent_cli,
-            _skillspector_absolute_path_env,
-            _skillspector_process_env,
-        )
-
         def fail(reason: str) -> dict[int, Verdict]:
             self.last_failure = f"SKILLSPECTOR_PROVIDER={_CLI_PROVIDER}: {reason}"
             return {}
 
         self.last_failure = None
         self._call_state.model_used = None
-        cli = _SKILLSPECTOR_CLI_PROVIDERS[_CLI_PROVIDER]
-        ci_marker = _ci_environment_marker(os.environ)
+        cli = SKILLSPECTOR_CLI_PROVIDERS[_CLI_PROVIDER]
+        ci_marker = ci_environment_marker(os.environ)
         if ci_marker is not None:
             return fail(f"a local login is refused in CI ({ci_marker} is set); use an API-key provider")
-        binary, issue = _locate_agent_cli(cli.binary, os.environ.get("PATH"), (skill_path,))
+        binary, issue = locate_agent_cli(cli.binary, os.environ.get("PATH"), (skill_path,))
         if issue is not None:
             return fail(f"the {cli.binary} on PATH {issue}")
         if binary is None:
@@ -352,14 +351,14 @@ class FindingVerifier(LLMClient):
         if model and not _MODEL_LABEL.fullmatch(model):
             return fail("SKILLSPECTOR_MODEL is not a valid model name")
 
-        env = _skillspector_process_env(os.environ)
-        env.update(_copy_selected_environment(os.environ, cli.login_env | _SKILLSPECTOR_CLI_RUNTIME_ENV_NAMES))
-        env = _skillspector_absolute_path_env(env)
+        env = skillspector_process_env(os.environ)
+        env.update(copy_selected_environment(os.environ, cli.login_env | SKILLSPECTOR_CLI_RUNTIME_ENV_NAMES))
+        env = skillspector_absolute_path_env(env)
         prompt = f"{self.get_system_prompt()}\n\n{self.create_user_prompt(findings=findings, skill_path=skill_path)}"
         timeout = self._timeout or _CLI_TIMEOUT_SECONDS
         try:
             with tempfile.TemporaryDirectory(prefix="skillevaluator-verify-") as workdir:
-                if _inside_scanned_tree(workdir, (skill_path,), include_self=True):
+                if inside_scanned_tree(workdir, (skill_path,), include_self=True):
                     return fail("the temporary directory is inside the directory being scanned")
                 proc = subprocess.run(
                     [binary, *_CLAUDE_ARGS, *(("--model", model) if model else ())],

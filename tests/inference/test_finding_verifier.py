@@ -278,10 +278,10 @@ _VERDICT = {"index": 0, "verdict": "false_positive", "confidence": "high", "rati
 @pytest.fixture
 def cli_env(tmp_path, monkeypatch):
     """Select ``claude_cli`` with no API-key provider, and an empty PATH directory for a fake ``claude``."""
-    from skillevaluator.validators.security import _CI_ENV_NAMES
+    from skillevaluator.skillspector_cli import CI_ENV_NAMES
 
     for name in list(os.environ):
-        if name in _CI_ENV_NAMES or name.startswith("SKILL") or name.endswith(("_API_KEY", "_BASE_URL")):
+        if name in CI_ENV_NAMES or name.startswith("SKILL") or name.endswith(("_API_KEY", "_BASE_URL")):
             monkeypatch.delenv(name)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

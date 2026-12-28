@@ -1585,12 +1585,11 @@ def _public_provider_fix() -> tuple[str, list[str]]:
 
 def _skillspector_adapter_fix(results: list[ValidationResult]) -> tuple[str, list[str]] | None:
     """Describe a SkillSpector workdir refusal or explicit adapter failure."""
+    from skillevaluator.skillspector_cli import CLI_BINARY_IN_SCANNED_TREE, skillspector_cli_provider_status
     from skillevaluator.validators.security import (
-        _CLI_BINARY_IN_SCANNED_TREE,
         _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV,
         _SKILLSPECTOR_LLM_WORKDIR_CREATE_FAILED,
         _SKILLSPECTOR_LLM_WORKDIR_INSIDE_SCAN,
-        _skillspector_cli_provider_status,
     )
 
     # Folder results prefix errors with the skill name. Workdir refusals apply to every provider.
@@ -1605,7 +1604,7 @@ def _skillspector_adapter_fix(results: list[ValidationResult]) -> tuple[str, lis
         ]
 
     adapter = os.environ.get("SKILLSPECTOR_PROVIDER", "").strip().lower()
-    cli = _skillspector_cli_provider_status()
+    cli = skillspector_cli_provider_status()
     if cli is not None:
         # SkillEvaluator forwards no key to a local CLI provider: name the CLI and its login instead.
         selected = f"SKILLSPECTOR_PROVIDER={cli.provider}"
@@ -1616,9 +1615,9 @@ def _skillspector_adapter_fix(results: list[ValidationResult]) -> tuple[str, lis
         # Only the scan knows its directories, so its own refusal names a CLI found inside them.
         issue = cli.binary_issue or next(
             (
-                _CLI_BINARY_IN_SCANNED_TREE
+                CLI_BINARY_IN_SCANNED_TREE
                 for error in errors
-                if selected in error and _CLI_BINARY_IN_SCANNED_TREE in error
+                if selected in error and CLI_BINARY_IN_SCANNED_TREE in error
             ),
             None,
         )

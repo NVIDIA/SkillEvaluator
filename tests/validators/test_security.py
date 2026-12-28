@@ -25,6 +25,11 @@ from skillevaluator.cli import cli
 from skillevaluator.config import load_pii_patterns
 from skillevaluator.provider_config import CHAT_DEFAULT_MODELS
 from skillevaluator.reporting import CLIReporter, HTMLReporter, JSONReporter, MarkdownReporter
+from skillevaluator.skillspector_cli import (
+    CI_ENV_NAMES,
+    SKILLSPECTOR_CLI_PROVIDERS,
+    SKILLSPECTOR_PROCESS_ENV_NAMES,
+)
 from skillevaluator.skillspector_provenance import SKILLSPECTOR_CLI_PROVIDER_IDS, skillspector_provenance_records
 from skillevaluator.utils.secure_fs import stat_is_link_or_reparse
 from skillevaluator.utils.tool_runner import ToolResult, Tools
@@ -32,9 +37,6 @@ from skillevaluator.validators.base import Finding, Severity, ValidationResult
 from skillevaluator.validators.policy import ValidationPolicy, apply_policy
 from skillevaluator.validators.schema import SchemaValidator
 from skillevaluator.validators.security import (
-    _CI_ENV_NAMES,
-    _SKILLSPECTOR_CLI_PROVIDERS,
-    _SKILLSPECTOR_PROCESS_ENV_NAMES,
     SecurityValidator,
     _is_jpeg,
     _is_png,
@@ -7722,7 +7724,7 @@ _AMBIENT_PROVIDER_CREDENTIALS = (
     "AWS_PROFILE",
     "GITHUB_TOKEN",
 )
-_CLI_PROVIDERS = sorted(_SKILLSPECTOR_CLI_PROVIDERS)
+_CLI_PROVIDERS = sorted(SKILLSPECTOR_CLI_PROVIDERS)
 
 
 def _agent_cli_installed(name: str, path: str | None = None) -> str:
@@ -7741,7 +7743,7 @@ class TestSkillspectorCliProviders:
     def _local_shell(self, monkeypatch) -> None:
         """A developer shell: no CI marker, no provider setting, every agent CLI installed."""
         for name in (
-            *_CI_ENV_NAMES,
+            *CI_ENV_NAMES,
             *_AMBIENT_PROVIDER_CREDENTIALS,
             "SKILL_EVAL_LLM_PROVIDER",
             "SKILL_EVAL_LLM_MODEL",
@@ -7774,7 +7776,7 @@ class TestSkillspectorCliProviders:
         return result, mock_run.call_args_list
 
     def test_cli_provider_ids_match_the_report_boundary(self) -> None:
-        assert frozenset(_SKILLSPECTOR_CLI_PROVIDERS) == SKILLSPECTOR_CLI_PROVIDER_IDS
+        assert frozenset(SKILLSPECTOR_CLI_PROVIDERS) == SKILLSPECTOR_CLI_PROVIDER_IDS
 
     @pytest.mark.parametrize("provider", _CLI_PROVIDERS)
     def test_explicit_cli_provider_is_passed_to_skillspector(self, monkeypatch, provider: str) -> None:
@@ -7803,8 +7805,8 @@ class TestSkillspectorCliProviders:
 
         child_env, provider_id = _skillspector_llm_env()
 
-        assert child_env.get("SKILLSPECTOR_PROVIDER") not in _SKILLSPECTOR_CLI_PROVIDERS
-        assert provider_id not in _SKILLSPECTOR_CLI_PROVIDERS
+        assert child_env.get("SKILLSPECTOR_PROVIDER") not in SKILLSPECTOR_CLI_PROVIDERS
+        assert provider_id not in SKILLSPECTOR_CLI_PROVIDERS
         assert "CLAUDE_CODE_OAUTH_TOKEN" not in child_env
 
     @pytest.mark.parametrize("provider", _CLI_PROVIDERS)
@@ -7829,8 +7831,8 @@ class TestSkillspectorCliProviders:
         assert llm_env["SKILLSPECTOR_PROVIDER"] == provider
         # Nothing beyond the process allowlist, the provider name and the CLI's login location.
         assert set(llm_env) <= (
-            _SKILLSPECTOR_PROCESS_ENV_NAMES
-            | _SKILLSPECTOR_CLI_PROVIDERS[provider].login_env
+            SKILLSPECTOR_PROCESS_ENV_NAMES
+            | SKILLSPECTOR_CLI_PROVIDERS[provider].login_env
             | {"SKILLSPECTOR_PROVIDER"}
         )
         assert "SKILLSPECTOR_PROVIDER" not in launches[0].kwargs["env"]
@@ -7857,13 +7859,13 @@ class TestSkillspectorCliProviders:
 
     @pytest.mark.parametrize("provider,forwarded", [("claude_cli", True), ("opencode_cli", True), ("openai", False)])
     def test_extra_node_ca_path_is_scoped_to_local_cli_providers(self, monkeypatch, tmp_path, provider, forwarded):
-        from skillevaluator.validators.security import _skillspector_absolute_path_env
+        from skillevaluator.skillspector_cli import skillspector_absolute_path_env
 
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
         monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "trust/company-ca.pem")
 
-        child_env = _skillspector_absolute_path_env(_skillspector_child_env())
+        child_env = skillspector_absolute_path_env(_skillspector_child_env())
 
         expected = str(Path.cwd() / "trust/company-ca.pem") if forwarded else None
         assert child_env.get("NODE_EXTRA_CA_CERTS") == expected
@@ -8085,9 +8087,9 @@ class TestSkillspectorCliProviders:
             lambda name, path=None: lookups.append((name, path)),
         )
 
-        from skillevaluator.validators.security import _skillspector_cli_provider_status
+        from skillevaluator.skillspector_cli import skillspector_cli_provider_status
 
-        status = _skillspector_cli_provider_status()
+        status = skillspector_cli_provider_status()
 
         assert lookups == [("claude", "/only/this/path")]
         assert status is not None and status.binary_path is None
@@ -8174,11 +8176,11 @@ class TestSkillspectorLlmStagePaths:
     """Path values handed to the LLM stage, which runs outside the caller's directory."""
 
     def test_aws_config_path_expansion_is_left_to_the_sdk(self, monkeypatch, tmp_path: Path) -> None:
-        from skillevaluator.validators.security import _skillspector_absolute_path_env
+        from skillevaluator.skillspector_cli import skillspector_absolute_path_env
 
         monkeypatch.chdir(tmp_path)
         absolute_certs = str(tmp_path / "system-certs")
-        resolved = _skillspector_absolute_path_env(
+        resolved = skillspector_absolute_path_env(
             {
                 "AWS_CONFIG_FILE": "~/.aws/config",
                 "AWS_SHARED_CREDENTIALS_FILE": "$HOME/.aws/credentials",
@@ -8233,7 +8235,7 @@ class TestSkillspectorCliBinaryResolution:
     @pytest.fixture(autouse=True)
     def _local_shell(self, monkeypatch) -> None:
         for name in (
-            *_CI_ENV_NAMES,
+            *CI_ENV_NAMES,
             *_AMBIENT_PROVIDER_CREDENTIALS,
             "SKILL_EVAL_LLM_PROVIDER",
             "SKILLSPECTOR_MODEL",
@@ -8277,7 +8279,7 @@ class TestSkillspectorCliBinaryResolution:
     def test_cli_at_an_absolute_path_outside_the_scan_is_used(
         self, monkeypatch, sample_skill_dir: Path, installed: Path
     ) -> None:
-        from skillevaluator.validators.security import _skillspector_cli_provider_status
+        from skillevaluator.skillspector_cli import skillspector_cli_provider_status
 
         self._search(monkeypatch, installed.parent)
 
@@ -8286,7 +8288,7 @@ class TestSkillspectorCliBinaryResolution:
         assert result.status != "incomplete"
         assert len(launches) == 2
         assert launches[1].kwargs["env"]["SKILLSPECTOR_PROVIDER"] == "claude_cli"
-        status = _skillspector_cli_provider_status(scanned_roots=[sample_skill_dir])
+        status = skillspector_cli_provider_status(scanned_roots=[sample_skill_dir])
         assert status is not None
         assert (status.binary_path, status.binary_issue) == (str(installed), None)
 
@@ -8425,7 +8427,7 @@ class TestSkillspectorLlmStageDirectory:
     @pytest.fixture(autouse=True)
     def _local_shell(self, monkeypatch) -> None:
         for name in (
-            *_CI_ENV_NAMES,
+            *CI_ENV_NAMES,
             *_AMBIENT_PROVIDER_CREDENTIALS,
             "SKILL_EVAL_LLM_PROVIDER",
             "SKILL_EVAL_LLM_MODEL",

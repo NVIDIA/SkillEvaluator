@@ -965,7 +965,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | `message` | `High line repetition detected` | Start of the finding message |
     | `suggestion` | `Remove duplicate instructions or use references` | Fix suggestion attached to the finding |
 
-    The finding appends the measured share, rounded down to a whole percent, and the minimum to `message`, as in `High line repetition detected: 63% unique lines, minimum 70%`.
+    The finding appends the measured share, rounded down to a whole percent, and the minimum as configured to `message`, as in `High line repetition detected: 63% unique lines, minimum 70%`. The share is part of the message, so an edit that moves it by a whole percent gives the finding a new `finding_id`, as for the token budget.
 
     **List format.** Efficiency deducts points when the instructions are not written as a list, set in the `efficiency` section under `list_format`. The rule reads the body under the first of its `headings` that appears, in list order, and deducts when that body is not empty and has no Markdown list. The list check is fixed in code. An omitted key keeps its packaged value and `points: 0` turns the rule off, so it adds no finding. This file checks a `## Steps` section instead and changes nothing else:
 

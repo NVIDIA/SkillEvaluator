@@ -221,7 +221,7 @@ def test_already_decoded_argument_values_are_kept_as_written():
         {"path": "inputs/a.csv", "AbsolutePath": "inputs/a.csv", "StartLine": 3},
         {"command": "true", "CommandLine": "true", "Note": '"unterminated', "Quote": '"', "Bad": '"a"b"'},
         {"path": "kept.csv", "AbsolutePath": "other.csv"},
-        {"command": "café", "CommandLine": "café"},
+        {"command": "caf\u00e9", "CommandLine": "caf\u00e9"},
     ]
     # Records without step_index are numbered by their line.
     assert calls[0]["tool_call_id"] == "antigravity-step-0-call-0"
@@ -319,8 +319,9 @@ def test_errored_only_planner_still_identifies_the_log():
 
 def test_leading_byte_order_mark_is_ignored():
     log = tool_using_transcript()
+    expected = synthetic_trajectory_from_antigravity_jsonl(log)
 
-    assert synthetic_trajectory_from_antigravity_jsonl("﻿" + log) == synthetic_trajectory_from_antigravity_jsonl(log)
+    assert synthetic_trajectory_from_antigravity_jsonl("\ufeff" + log) == expected
 
 
 @pytest.mark.parametrize(

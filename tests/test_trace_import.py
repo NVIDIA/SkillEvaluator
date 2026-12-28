@@ -949,7 +949,7 @@ def test_antigravity_structured_content_keeps_text_parts_only():
 
 def test_antigravity_errored_planner_keeps_the_observed_answer_for_accept_observed(workspace):
     skill, export, review = workspace
-    log = "﻿" + antigravity_log(
+    log = "\ufeff" + antigravity_log(
         antigravity_record(0, "USER_INPUT", content=antigravity_request("Summarise data.csv")),
         antigravity_record(1, "PLANNER_RESPONSE", content="data.csv has 2 rows."),
         antigravity_record(

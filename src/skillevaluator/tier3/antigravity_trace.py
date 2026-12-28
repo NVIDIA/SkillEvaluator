@@ -110,7 +110,7 @@ def synthetic_trajectory_from_antigravity_jsonl(text: str) -> dict[str, Any] | N
     """
     steps: list[dict[str, Any]] = []
     planner_records = 0
-    for ordinal, record in enumerate(_iter_jsonl_dicts(text.removeprefix("﻿"))):
+    for ordinal, record in enumerate(_iter_jsonl_dicts(text.removeprefix("\ufeff"))):
         kind = record.get("type")
         if kind == "USER_INPUT":
             request = _user_request(_text(record.get("content")))

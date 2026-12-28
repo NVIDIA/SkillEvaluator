@@ -20,7 +20,14 @@ from skillevaluator.config import CONFIG_DIR
 from skillevaluator.constants import SCAN_EXCLUDED_DIRS, SCAN_EXCLUDED_FILES
 from skillevaluator.utils.path_security import matches_filesystem_name
 from skillevaluator.utils.tool_runner import Severity, Tools, parse_json_output
-from skillevaluator.validators.base import Finding, ValidationResult, ValidatorBase, iter_scannable_files
+from skillevaluator.validators.base import (
+    Finding,
+    ValidationResult,
+    ValidatorBase,
+    iter_scannable_files,
+    path_resolves_inside,
+    shebang_suffix,
+)
 
 _SEMGREP_PARSE_ERROR_TYPES = frozenset(
     {"SyntaxError", "PartialParsing", "LexicalError", "ParseError", "OtherParseError", "AstBuilderError"}
@@ -176,7 +183,9 @@ class CodeRiskValidator(ValidatorBase):
         """Run static analysis on a single skill directory."""
         result = ValidationResult()
 
-        file_counts = self._count_code_files(skill_path)
+        # The scripts are found once, for the count and for Bandit.
+        scripts = self._python_scripts(skill_path.resolve())
+        file_counts = self._count_code_files(skill_path, scripts)
         if not any(file_counts.values()):
             result.add_success(
                 check_name="code_file_discovery",
@@ -191,23 +200,25 @@ class CodeRiskValidator(ValidatorBase):
         )
 
         if file_counts["py"]:
-            result.merge(self._run_bandit(skill_path))
+            result.merge(self._run_bandit(skill_path, scripts))
 
         if self.use_semgrep:
             result.merge(self._run_semgrep(skill_path))
 
         return result
 
-    def _count_code_files(self, skill_path: Path) -> dict[str, int]:
+    def _count_code_files(self, skill_path: Path, scripts: list[str]) -> dict[str, int]:
         """Count code files by type.
 
         Files under Tier 1 artifact directories (``evals/``, ``results/``,
         ``versions/`` and dot-prefixed variants) are excluded so that
         evaluation snapshots do not skew the counts that decide whether
-        bandit / semgrep should run.
+        bandit / semgrep should run. Python files are ``*.py`` and ``*.pyw``
+        files and the *scripts*, the files without an extension whose ``#!``
+        line runs Python.
         """
         return {
-            "py": len(iter_scannable_files(skill_path, {".py"})),
+            "py": len(iter_scannable_files(skill_path, {".py", ".pyw"})) + len(scripts),
             "sh": len(iter_scannable_files(skill_path, {".sh"})),
             "js": len(
                 iter_scannable_files(
@@ -217,8 +228,12 @@ class CodeRiskValidator(ValidatorBase):
             ),
         }
 
-    def _run_bandit(self, skill_path: Path) -> ValidationResult:
-        """Run Bandit security linter on Python code."""
+    def _run_bandit(self, skill_path: Path, scripts: list[str] | None = None) -> ValidationResult:
+        """Run Bandit security linter on Python code.
+
+        *scripts* are the Python scripts that :meth:`_python_scripts` finds
+        below the resolved *skill_path*. They are found here when not given.
+        """
         result = ValidationResult()
 
         if not Tools.bandit.is_available:
@@ -236,7 +251,10 @@ class CodeRiskValidator(ValidatorBase):
                 "Bandit settings and # nosec comments are not applied"
             )
 
-        runs = self._bandit_runs(root)
+        runs = self._bandit_runs(root, self._python_scripts(root) if scripts is None else scripts)
+        # A scan error names its file below the skill, or by its own name
+        # when the file was selected by itself.
+        shown_from = root.parent if root.is_file() else root
         issues: list[dict] = []
         errors = 0
         complete = True
@@ -274,6 +292,7 @@ class CodeRiskValidator(ValidatorBase):
                     result,
                     exit_code=tool_result.exit_code,
                     error_limit=_BANDIT_ERROR_LIMIT - errors,
+                    skill_path=shown_from,
                 )
                 # A crash can also exit 1. Only a report that could be read
                 # shows that Bandit ran.
@@ -299,7 +318,7 @@ class CodeRiskValidator(ValidatorBase):
 
         return result
 
-    def _bandit_runs(self, root: Path) -> list[tuple[list[str], str]]:
+    def _bandit_runs(self, root: Path, scripts: list[str]) -> list[tuple[list[str], str]]:
         """The targets and the ``--exclude`` value of each Bandit run that the scan of *root* takes.
 
         One run over the tree is enough when the exclude patterns hide what
@@ -308,28 +327,33 @@ class CodeRiskValidator(ValidatorBase):
         Python file below a directory such as ``test_tools``, and Bandit
         also reads each entry as plain text. A file that the patterns hide
         and the scan covers is therefore passed by name, in a run that
-        excludes nothing and opens no other file. Bandit adds its own ``*``
+        excludes nothing and opens no other file. So is a file without an
+        extension whose ``#!`` line runs Python, because Bandit's walk reads
+        only ``*.py`` and ``*.pyw`` files. Bandit adds its own ``*``
         to an entry that is the path of a directory, and the entry then no
         longer hides what it should. With such an entry every file is passed
-        by name, and Bandit does not walk the tree at all. The same is done
-        when that takes fewer runs than a run over the tree and the runs for
-        the hidden files after it.
+        by name, and Bandit does not walk the tree at all. Bandit's walk also
+        opens a ``*.py`` or ``*.pyw`` link whose target is outside *root*,
+        which the scan does not cover, so with such a link every file is
+        passed by name as well. The same is done when that takes fewer runs
+        than a run over the tree and the runs for the hidden files after it.
         """
         excludes = self._bandit_excludes(root)
-        files = self._bandit_files(root)
-        by_name = [(batch, "") for batch in self._bandit_batches(files)]
+        outside: list[str] = []
+        files = self._bandit_files(root, outside)
+        by_name = [(batch, "") for batch in self._bandit_batches(sorted(files + scripts))]
         # os.path.isdir is the call Bandit makes. It is False for a path that
         # cannot be read, where Path.is_dir raises.
-        if any(os.path.isdir(entry) for entry in excludes):  # noqa: PTH112
+        if outside or any(os.path.isdir(entry) for entry in excludes):  # noqa: PTH112
             return by_name
         whole_tree = [(["-r", str(root)], ",".join(excludes))]
         hidden = [file for file in files if any(fnmatch(file, entry) or entry in file for entry in excludes)]
-        if not hidden:
+        if not hidden and not scripts:
             return whole_tree
         # Each run starts Bandit again. The files often all fit one command
         # line, and one run then does what the run over the tree and a run
         # for the hidden files would do between them.
-        whole_tree += [(batch, "") for batch in self._bandit_batches(hidden)]
+        whole_tree += [(batch, "") for batch in self._bandit_batches(sorted(hidden + scripts))]
         return by_name if len(by_name) < len(whole_tree) else whole_tree
 
     @staticmethod
@@ -350,13 +374,15 @@ class CodeRiskValidator(ValidatorBase):
             size += needed
         return batches
 
-    def _bandit_files(self, root: Path) -> list[str]:
+    def _bandit_files(self, root: Path, outside: list[str] | None = None) -> list[str]:
         """The files below *root* that the Bandit scan covers, under the paths Bandit gives them.
 
         Bandit reads the ``*.py`` and ``*.pyw`` files of a tree and does not
         follow a link to a directory. The scan leaves out the artifact
         directories, and the test directories and test files when tests are
-        excluded.
+        excluded. It also leaves out a link whose target is outside *root*
+        or missing, as the other Tier 1 checks do. Such a link is added to
+        *outside*, because Bandit's own walk would open it.
         """
         skipped = self._bandit_directory_names(root)
         files: list[str] = []
@@ -367,8 +393,30 @@ class CodeRiskValidator(ValidatorBase):
                     continue
                 if self.exclude_tests and self._is_test_name(name):
                     continue
-                files.append(str(Path(current, name)))
+                file = Path(current, name)
+                if file.is_symlink() and not path_resolves_inside(file, root):
+                    if outside is not None:
+                        outside.append(str(file))
+                    continue
+                files.append(str(file))
         return sorted(files)
+
+    def _python_scripts(self, root: Path) -> list[str]:
+        """The files without an extension below *root* whose ``#!`` line runs Python.
+
+        They are found as the PII check finds scripts, outside the directories
+        that the scan leaves out, and a link that leaves *root* is not opened.
+        A file named ``.py`` or ``.pyw`` has no extension either. In a
+        directory its name already makes it a Python file, so it is not a
+        script here as well. Selected by itself it is found by its ``#!``
+        line alone, and stays a script.
+        """
+        skipped = SCAN_EXCLUDED_DIRS | ({"tests", "test"} if self.exclude_tests else set())
+        scripts = iter_scannable_files(root, (), skipped, include_shebang_scripts=True)
+        by_name = () if root.is_file() else (".py", ".pyw")
+        return sorted(
+            str(path) for path in scripts if not path.name.endswith(by_name) and shebang_suffix(path) == ".py"
+        )
 
     def _bandit_excludes(self, root: Path) -> list[str]:
         """Patterns for what Bandit skips below *root*.
@@ -429,12 +477,14 @@ class CodeRiskValidator(ValidatorBase):
         *,
         exit_code: int | None = None,
         error_limit: int = _BANDIT_ERROR_LIMIT,
+        skill_path: Path | None = None,
     ) -> tuple[list[dict], list | None]:
         """Parse the JSON output of one Bandit run.
 
         Return its issues and its scan errors, with None in their place for
         a report that cannot be used. No more than *error_limit* of the scan
-        errors are written out.
+        errors are written out, each with the file it is about, relative to
+        *skill_path*.
         """
         data = parse_json_output(output)
         if not isinstance(data, dict):
@@ -456,7 +506,9 @@ class CodeRiskValidator(ValidatorBase):
         if errors:
             for error in errors[: max(error_limit, 0)]:
                 detail = error.get("reason") or error.get("message") if isinstance(error, dict) else str(error)
-                result.add_error(f"Bandit scan error: {str(detail or 'Unknown error')[:200]}")
+                filename = error.get("filename") if isinstance(error, dict) else None
+                where = f" ({_semgrep_display_path(str(filename), skill_path)})" if filename else ""
+                result.add_error(f"Bandit scan error: {str(detail or 'Unknown error')[:200]}{where}")
             result.mark_scan_incomplete("bandit", reported=True)
 
         if exit_code == 1 and not issues:

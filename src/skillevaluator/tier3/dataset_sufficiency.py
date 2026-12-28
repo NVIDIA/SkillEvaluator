@@ -5,8 +5,6 @@
 
 from __future__ import annotations
 
-import math
-
 MIN_DISTINCT_CASES = 10
 MIN_NEGATIVE_CASES = 1
 MAX_PASS_RATE_INTERVAL_HALF_WIDTH = 0.20
@@ -37,9 +35,9 @@ def _format_dataset_size_summary(
 
 
 def _half_width_text(half_width: float) -> str:
-    # Only failing widths are printed: round up, and never print the limit itself.
-    limit_hundredths = round(MAX_PASS_RATE_INTERVAL_HALF_WIDTH * 100)
-    return f"{max(math.ceil(round(half_width * 100, 6)), limit_hundredths + 1) / 100:.2f}"
+    # Only failing widths are printed: round to the nearest hundredth, but never print the limit itself.
+    lowest_failing_text = (round(MAX_PASS_RATE_INTERVAL_HALF_WIDTH * 100) + 1) / 100
+    return f"{max(half_width, lowest_failing_text):.2f}"
 
 
 def _interval_half_width(interval: object) -> float | None:

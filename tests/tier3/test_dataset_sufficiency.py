@@ -63,6 +63,22 @@ def test_interval_width_at_the_limit_reads_on_its_side(upper, met, summary_reaso
     )
 
 
+def test_failing_interval_width_rounds_to_the_nearest_hundredth():
+    # 5 of 10 cases passed: the 95% Wilson interval is about 24%-76%, a half-width of 0.2634.
+    result = assess_dataset_sufficiency(
+        distinct_cases=12,
+        negative_cases=2,
+        pass_rate_interval={"lower": 0.2366, "upper": 0.7634},
+        paired_cases=12,
+    )
+
+    assert result["checks"][1]["met"] is False
+    assert result["checks"][1]["reason"] == "95% Wilson interval half-width 0.26 exceeds 0.20"
+    assert result["coverage_summary"].endswith(
+        "; pass-rate interval ±0.26 is wider than ±0.20 (policy dataset-sufficiency-v1)"
+    )
+
+
 def test_dataset_meeting_policy_thresholds_is_sufficient():
     result = assess_dataset_sufficiency(
         distinct_cases=12,

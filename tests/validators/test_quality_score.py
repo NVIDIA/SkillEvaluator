@@ -1265,7 +1265,7 @@ class TestQualityScoreDeterministicContracts:
 
         assert {
             "SKILL.md references README.md (pulls human-facing docs into agent context)",
-            "Deeply nested references: mechanisms.md",
+            "Deeply nested references in mechanisms.md",
         }.issubset(messages)
 
     def test_raw_html_encoded_trailing_space_remains_path_content(self, tmp_path: Path):
@@ -1335,7 +1335,7 @@ class TestQualityScoreDeterministicContracts:
 
         assert not result.passed
         assert result.metadata["quality_scores"]["overall_score"] == 98.5
-        assert "Deeply nested references: mechanisms.md" in [finding.message for finding in result.findings]
+        assert "Deeply nested references in mechanisms.md" in [finding.message for finding in result.findings]
 
     def test_percent_encoded_scheme_does_not_normalize_into_readme_reference(self, tmp_path: Path):
         skill_dir = _write_issue_skill(
@@ -1382,7 +1382,7 @@ class TestQualityScoreDeterministicContracts:
 
         messages = _finding_messages(skill_dir)
 
-        assert "Deeply nested references: mechanisms.md" in messages
+        assert "Deeply nested references in mechanisms.md" in messages
 
     @pytest.mark.parametrize(
         "target",
@@ -1399,7 +1399,7 @@ class TestQualityScoreDeterministicContracts:
 
         messages = _finding_messages(skill_dir)
 
-        assert "Deeply nested references: mechanisms.md" in messages
+        assert "Deeply nested references in mechanisms.md" in messages
 
     @pytest.mark.parametrize(
         "target",
@@ -1439,7 +1439,7 @@ class TestQualityScoreDeterministicContracts:
 
         messages = _finding_messages(skill_dir)
 
-        assert "Deeply nested references: mechanisms.md" in messages
+        assert "Deeply nested references in mechanisms.md" in messages
 
     def test_external_url_with_balanced_parentheses_is_not_nested(self, tmp_path: Path):
         skill_dir = _write_issue_skill(tmp_path)
@@ -1479,7 +1479,7 @@ class TestQualityScoreDeterministicContracts:
 
         messages = _finding_messages(skill_dir)
 
-        assert "Deeply nested references: mechanisms.md" in messages
+        assert "Deeply nested references in mechanisms.md" in messages
 
     def test_instruction_action_verbs_do_not_match_inside_words(self, tmp_path: Path):
         messages = _finding_messages(
@@ -2030,18 +2030,17 @@ class TestEfficiencyNestedReferencesConfig:
         flat = _validate_with(_write_reference_skill(tmp_path / "b", back_to_skill), tmp_path)
 
         (issue,) = _efficiency_issues(nested, "nested references")
-        assert issue["message"] == "Deeply nested references: notes.md"
+        assert issue["message"] == "Deeply nested references in notes.md"
         assert issue["suggestion"] == "Keep references one level deep from SKILL.md"
         assert issue["deduction"] == 10
         assert issue["severity"] == "warning"
         assert _efficiency_issues(flat, "nested references") == []
 
-    def test_packaged_finding_id_is_pinned(self, tmp_path: Path):
-        # The hard-coded rule gave SEF-9ef14b9cdd07196c4db5 for "Deeply nested references in notes.md".
-        # The message now reads "Deeply nested references: notes.md", so the id changed once.
+    def test_packaged_finding_id_matches_the_former_hard_coded_rule(self, tmp_path: Path):
+        # Recorded from the hard-coded rule before it moved into the config.
         result = _validate_with(_write_reference_skill(tmp_path, _NESTED_NOTES), tmp_path)
 
-        assert _finding_ids(result, "nested references") == ["SEF-c853ed2ac2ec0360c18a"]
+        assert _finding_ids(result, "nested references") == ["SEF-9ef14b9cdd07196c4db5"]
 
     def test_only_the_first_nested_reference_is_reported(self, tmp_path: Path):
         links = {"a.md": "See [b](b.md).\n", "b.md": "See [a](a.md).\n"}
@@ -2060,7 +2059,7 @@ class TestEfficiencyNestedReferencesConfig:
         result = _validate_with(skill_dir, tmp_path, config)
 
         (issue,) = _efficiency_issues(result, "Reference links onward")
-        assert issue["message"] == "Reference links onward: notes.md"
+        assert issue["message"] == "Reference links onward in notes.md"
         assert issue["suggestion"] == "Link from SKILL.md instead"
         assert issue["deduction"] == 4
 

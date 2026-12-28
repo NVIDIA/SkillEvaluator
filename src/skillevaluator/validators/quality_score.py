@@ -1086,7 +1086,7 @@ class QualityScoreValidator(ValidatorBase):
                         rc = ref.read_text(encoding="utf-8")
                         if _has_nested_markdown_reference(rc):
                             dim.deduct(
-                                nested["points"], "warning", f"{nested['message']}: {ref.name}", nested["suggestion"]
+                                nested["points"], "warning", f"{nested['message']} in {ref.name}", nested["suggestion"]
                             )
                             break
                     except Exception:

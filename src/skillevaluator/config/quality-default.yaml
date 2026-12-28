@@ -201,7 +201,8 @@ efficiency:
     min_chars: 4
     min_unspaced_chars: 2
   # A .md file in references/ links to another local .md file (a link back to ../SKILL.md does not
-  # count). The check is fixed in code. The finding appends the first such file name to the message.
+  # count). The check is fixed in code. The finding appends " in " and the first such file name to
+  # the message.
   nested_references:
     points: 10
     message: "Deeply nested references"

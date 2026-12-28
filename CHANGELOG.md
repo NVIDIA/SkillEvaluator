@@ -34,12 +34,14 @@ All notable changes to SkillEvaluator are documented in this file.
   adds `min_unique_ratio` (packaged `0.7`), `efficiency.list_format` adds
   `headings`, separate from `action_verbs.headings`, and
   `efficiency.non_doc_reference` adds `suffixes`. `efficiency.nested_references`
-  has no other settings. Scores do not change. Two messages change, and with
-  them their `finding_id`s: line repetition now appends the share of unique
-  lines and the minimum, as in `High line repetition detected: 63% unique
-  lines, minimum 70%`, and `Deeply nested references in notes.md` now reads
-  `Deeply nested references: notes.md`. The packaged `quality_config` digest
-  changes once. A custom file keeps its digest.
+  has no other settings. Scores do not change. The line-repetition message
+  now appends the share of unique lines and the minimum, as in `High line
+  repetition detected: 63% unique lines, minimum 70%`, so its `finding_id`
+  now changes with the measured share: an edit that moves the share by a
+  whole percent gives the finding a new `finding_id`, as for the token
+  budget. The other three rules keep their messages and `finding_id`s. The
+  packaged `quality_config` digest changes once. A custom file keeps its
+  digest.
 
 ### Fixed
 

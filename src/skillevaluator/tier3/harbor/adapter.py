@@ -46,6 +46,7 @@ from skillevaluator.tier3.case_ids import (
     validate_case_ids,
     validate_output_directory_path,
 )
+from skillevaluator.tier3.evals_spec import dockerfile_escape_char, dockerfile_first_instruction_error
 from skillevaluator.tier3.harbor import DEFAULT_LLM_VERIFIER_TIMEOUT_SEC
 from skillevaluator.tier3.harbor.credential_policy import (
     VERIFIER_JUDGE_MODEL_ENV_VARS as _VERIFIER_JUDGE_MODEL_ENV_VARS,
@@ -2587,11 +2588,7 @@ def _validate_custom_dockerfile(path: Path) -> str | None:
         return f"Cannot read Dockerfile: {e}"
     if path.stat().st_size > 20_000:
         return "Dockerfile exceeds 20KB limit"
-    from skillevaluator.tier3.evals_spec import dockerfile_starts_with_from
-
-    if not dockerfile_starts_with_from(content):
-        return "Dockerfile must start with a FROM instruction"
-    return None
+    return dockerfile_first_instruction_error(content)
 
 
 _DOCKER_HEREDOC_RE = re.compile(
@@ -2634,14 +2631,7 @@ def _dockerfile_heredocs(line: str) -> list[tuple[str, bool]]:
 def _dockerfile_logical_lines_from_content(content: str, *, source: str = "Dockerfile") -> list[str]:
     """Return Dockerfile instructions after applying its escape directive."""
     raw_lines = content.splitlines()
-    escape_char = "\\"
-    for raw_line in raw_lines:
-        directive = re.match(r"^\s*#\s*escape\s*=\s*([`\\])\s*$", raw_line, flags=re.IGNORECASE)
-        if directive:
-            escape_char = directive.group(1)
-            break
-        if raw_line.strip() and not raw_line.lstrip().startswith("#"):
-            break
+    escape_char = dockerfile_escape_char(content)
 
     logical_lines: list[str] = []
     pending = ""

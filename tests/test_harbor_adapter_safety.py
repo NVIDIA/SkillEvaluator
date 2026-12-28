@@ -368,18 +368,25 @@ def test_generated_task_rebases_custom_dockerfile_content(tmp_path: Path, preamb
     ]
 
 
+_ARG_ON_ONE_LINE = "Dockerfile ARG instructions before FROM must each be on one line, without a heredoc"
+_MUST_START_WITH_FROM = "Dockerfile must start with a FROM instruction"
+
+
 @pytest.mark.parametrize(
-    "dockerfile",
+    ("dockerfile", "message"),
     [
-        "ARG NOTE=1 \\\nFROM python:3.11-slim\nFROM other.example/base:1\n",
-        "# escape=`\nARG NOTE=1 `\nFROM python:3.11-slim\nFROM other.example/base:1\n",
-        "ARG X= <<#\nFROM placeholder.example/x\n#\nFROM other.example/image:1\nRUN echo layer\n",
-        "ARG TAG=1\n",
-        "RUN echo ARG x\nFROM python:3.11-slim\n",
+        ("ARG NOTE=1 \\\nFROM python:3.11-slim\nFROM other.example/base:1\n", _ARG_ON_ONE_LINE),
+        ("# escape=`\nARG NOTE=1 `\nFROM python:3.11-slim\nFROM other.example/base:1\n", _ARG_ON_ONE_LINE),
+        (
+            "ARG X= <<#\nFROM placeholder.example/x\n#\nFROM other.example/image:1\nRUN echo layer\n",
+            _ARG_ON_ONE_LINE,
+        ),
+        ("ARG TAG=1\n", _MUST_START_WITH_FROM),
+        ("RUN echo ARG x\nFROM python:3.11-slim\n", _MUST_START_WITH_FROM),
     ],
     ids=["continued-backslash", "continued-backtick", "heredoc-arg", "arg-only", "run-before-from"],
 )
-def test_generated_task_rejects_continued_arg_before_from(tmp_path: Path, dockerfile: str) -> None:
+def test_generated_task_rejects_continued_arg_before_from(tmp_path: Path, dockerfile: str, message: str) -> None:
     skill = _write_generated_skill(tmp_path, ["case-001"])
     custom_environment = skill / "evals" / "environment"
     custom_environment.mkdir()
@@ -390,10 +397,25 @@ def test_generated_task_rejects_continued_arg_before_from(tmp_path: Path, docker
     staged = (task / "environment" / "Dockerfile").read_text(encoding="utf-8")
     assert "other.example" not in staged
     assert "placeholder.example" not in staged
-    assert any(
-        result.path == "evals/environment/Dockerfile" and result.status == "error"
+    assert [
+        result.message
         for result in validate_skillevaluators(skill)
-    )
+        if result.path == "evals/environment/Dockerfile" and result.status == "error"
+    ] == [f"{message}."]
+
+
+def test_native_task_names_the_one_line_rule_for_a_continued_arg(tmp_path: Path) -> None:
+    skill = _write_native_skill(tmp_path)
+    native_task = skill / "evals" / "harbor" / "case-001"
+    environment = native_task / "environment"
+    environment.mkdir()
+    (environment / "Dockerfile").write_text("ARG NOTE=1 \\\nFROM python:3.11-slim\n", encoding="utf-8")
+    tests_dir = native_task / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=f"Dockerfile: {_ARG_ON_ONE_LINE}$"):
+        stage_native_harbor_tasks(skill, tmp_path / "native-tasks", grading_mode="custom_only")
 
 
 @pytest.mark.parametrize("grading_mode", ["custom_only", "default"])

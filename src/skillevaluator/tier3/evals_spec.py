@@ -1303,19 +1303,32 @@ def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_
             pass
 
 
-def dockerfile_starts_with_from(content: str) -> bool:
-    """Return whether the first instruction is FROM, allowing complete one-line ARG instructions before it."""
-    escape = "\\"
+_DOCKERFILE_ESCAPE_DIRECTIVE_RE = re.compile(r"^\s*#\s*escape\s*=\s*([`\\])\s*$", re.IGNORECASE)
+
+
+def dockerfile_escape_char(content: str) -> str:
+    """Return the escape character selected by a Dockerfile's ``# escape=`` directive (backslash by default)."""
     for raw_line in content.splitlines():
-        directive = re.match(r"^\s*#\s*escape\s*=\s*([`\\])\s*$", raw_line, flags=re.IGNORECASE)
+        directive = _DOCKERFILE_ESCAPE_DIRECTIVE_RE.match(raw_line)
         if directive:
-            escape = directive.group(1)
-            break
+            return directive.group(1)
         if raw_line.strip() and not raw_line.lstrip().startswith("#"):
             break
-    complete_arg = re.compile(rf"(?i)ARG\s(?!.*<<).*[^{re.escape(escape)}]$")
-    lines = [ln.strip() for ln in content.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    return next((ln for ln in lines if not complete_arg.match(ln)), "").upper().startswith("FROM")
+    return "\\"
+
+
+def dockerfile_first_instruction_error(content: str) -> str | None:
+    """Return why the first instruction is not FROM; complete one-line ARG instructions may come before it."""
+    complete_arg = re.compile(rf"(?i)ARG\s(?!.*<<).*[^{re.escape(dockerfile_escape_char(content))}]$")
+    for line in (raw_line.strip() for raw_line in content.splitlines()):
+        if not line or line.startswith("#") or complete_arg.match(line):
+            continue
+        if re.match(r"(?i)ARG\s", line):
+            return "Dockerfile ARG instructions before FROM must each be on one line, without a heredoc"
+        if line.upper().startswith("FROM"):
+            return None
+        break
+    return "Dockerfile must start with a FROM instruction"
 
 
 def _run_file_checks(target: Path, spec: EntrySpec, results: list[CheckResult]) -> None:
@@ -1335,14 +1348,9 @@ def _run_file_checks(target: Path, spec: EntrySpec, results: list[CheckResult]) 
             )
         else:
             content = target.read_text(encoding="utf-8")
-            if not dockerfile_starts_with_from(content):
-                results.append(
-                    CheckResult(
-                        spec.rel_path,
-                        "error",
-                        "Dockerfile must start with a FROM instruction.",
-                    )
-                )
+            first_instruction_error = dockerfile_first_instruction_error(content)
+            if first_instruction_error:
+                results.append(CheckResult(spec.rel_path, "error", f"{first_instruction_error}."))
             for i, ln in enumerate(content.splitlines(), 1):
                 upper = ln.strip().upper()
                 if upper.startswith("COPY") and "environment/" in ln:

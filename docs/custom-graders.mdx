@@ -104,7 +104,8 @@ and the candidate uses `n < 10`. Only B distinguishes them.
 Both keys give five passes in six comparisons. Changing B reverses the
 ranking. The reviewer chose baseline throughout. A third case changes the
 rule to **fewer than ten** and leaves the earlier choice unknown. A fourth
-case checks that an unrelated request stays outside the skill's scope.
+case is an unrelated request. Its grader checks only the copied code, so a
+`custom_only` run cannot show whether the agent loaded the skill.
 
 From a development checkout, validate the dataset and replay the grader offline.
 

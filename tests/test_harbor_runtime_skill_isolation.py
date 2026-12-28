@@ -3450,7 +3450,7 @@ def test_native_tasks_reject_every_effective_windows_execution_path(
     assert not output_dir.exists()
 
 
-@pytest.mark.parametrize("name", ["BASH_ENV", "BASH_FUNC_hidden%%"])
+@pytest.mark.parametrize("name", ["BASH_ENV", "BASH_FUNC_hidden%%", "OPENSSL_MODULES"])
 def test_generated_tasks_reject_runtime_process_loader_environment(tmp_path: Path, name: str) -> None:
     _, target, _, _ = _write_projection_fixture(tmp_path)
 

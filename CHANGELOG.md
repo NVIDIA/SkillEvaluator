@@ -230,11 +230,12 @@ All notable changes to SkillEvaluator are documented in this file.
   already do for models without structured output. Such a reply used to be
   rejected, so the report used the deterministic dimensions and lost every LLM
   conclusion and recommendation. A reply is rejected when it holds more than
-  one JSON answer, when a bracket in it never closes, or when a bracketed note
-  that is not JSON holds a `{`, such as `[Final answer: {...}]`, because the
-  last two can hide a second answer. That now includes a fenced answer
-  followed by text with another JSON object or an unclosed bracket, which used
-  to be read from the fence alone.
+  one JSON answer (an object or a list of objects), when a bracket in it never
+  closes, or when a bracketed span that is not itself an answer holds a `{`,
+  such as `[Final answer: {...}]` or `["final", {...}]`, because the last two
+  can hide a second answer. That now includes a fenced answer followed by text
+  with another JSON object, an unclosed bracket or a bracketed note that holds
+  a `{`, such as `Note [see {x}].`, which used to be read from the fence alone.
 
 - The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
   without an extension whose `#!` line names Python, such as

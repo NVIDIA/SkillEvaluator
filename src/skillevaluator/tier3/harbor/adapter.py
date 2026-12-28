@@ -2588,9 +2588,12 @@ def _validate_custom_dockerfile(path: Path) -> str | None:
     if path.stat().st_size > 20_000:
         return "Dockerfile exceeds 20KB limit"
     from skillevaluator.tier3.evals_spec import dockerfile_starts_with_from
+
     if not dockerfile_starts_with_from(content):
         return "Dockerfile must start with a FROM instruction"
     return None
+
+
 _DOCKER_HEREDOC_RE = re.compile(
     r"<<(?P<strip>-?)(?:(?P<quote>['\"])(?P<quoted>[^'\"\s]+)(?P=quote)|(?P<bare>[^\s'\"<>]+))(?=\s|$)"
 )
@@ -2626,6 +2629,7 @@ def _dockerfile_heredocs(line: str) -> list[tuple[str, bool]]:
                 continue
         index += 1
     return heredocs
+
 
 def _dockerfile_logical_lines_from_content(content: str, *, source: str = "Dockerfile") -> list[str]:
     """Return Dockerfile instructions after applying its escape directive."""
@@ -2667,8 +2671,10 @@ def _dockerfile_logical_lines_from_content(content: str, *, source: str = "Docke
         raise ValueError(f"Cannot safely parse unterminated Dockerfile heredoc in {source}")
     return logical_lines
 
+
 def _dockerfile_logical_lines(path: Path) -> list[str]:
     return _dockerfile_logical_lines_from_content(path.read_text(encoding="utf-8"), source=str(path))
+
 
 def _dockerfile_final_explicit_user(content: str) -> str | None:
     """Return the statically known USER inherited by the final stage."""
@@ -2713,6 +2719,7 @@ def _dockerfile_final_explicit_user(content: str) -> str | None:
         elif instruction == "USER" and len(parts) == 2:
             user = parts[1].strip()
     return user
+
 
 def _replace_single_from_image(content: str, base_image: str) -> tuple[str, str]:
     """Replace one Dockerfile stage image while preserving options and its alias."""

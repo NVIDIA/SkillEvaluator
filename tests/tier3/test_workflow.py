@@ -194,7 +194,7 @@ def test_missing_provider_never_generates_dataset(skill, monkeypatch):
     assert not (skill / "evals").exists()
 
 
-@pytest.mark.parametrize("body", ['{"evals": []}', "{not valid JSON", '{"evals":[{"id":"a","prompt":""}]}'])
+@pytest.mark.parametrize("body", ["[]", '{"evals": []}', "{not valid JSON", '{"evals":[{"id":"a","prompt":""}]}'])
 def test_invalid_existing_dataset_errors_without_overwrite(skill, configured, monkeypatch, body):
     dataset = _dataset(skill)
     dataset.write_text(body)
@@ -202,7 +202,10 @@ def test_invalid_existing_dataset_errors_without_overwrite(skill, configured, mo
         EvaluationService, "create_autopilot_dataset", lambda *_args, **_kwargs: pytest.fail("must preserve")
     )
     result = CliRunner().invoke(_command(), [str(skill), "--progress", "off"])
-    assert result.exit_code != 0
+    assert result.exit_code == 1, result.output
+    if body == "[]":
+        assert f"eval dataset is empty: {dataset.resolve()}" in result.stderr
+        assert "skillevaluator-evals-snapshot-" not in result.stderr.replace(str(skill.resolve()), "<skill>")
     assert dataset.read_text() == body
     assert not configured
 
@@ -346,18 +349,22 @@ def test_multiple_datasets_are_rejected_unchanged(skill, configured):
     assert not configured
 
 
-@pytest.mark.parametrize(
-    ("generated", "body"),
-    [(False, "[]"), (True, "[]"), (True, '{"evals": []}')],
-    ids=["existing-empty", "generated-empty", "generated-missing-skill-name"],
-)
-def test_invalid_dataset_is_not_evaluated(skill, configured, monkeypatch, generated, body):
+def test_source_snapshot_preserves_caller_errors(skill):
+    from skillevaluator.tier3.harbor.run_budget import BudgetConfigurationError, PriceBook
+    from skillevaluator.tier3.workflow import _source_snapshot
+
+    _dataset(skill)
+    with pytest.raises(BudgetConfigurationError) as caught, _source_snapshot(skill) as snapshot:
+        prices = snapshot / "evals" / "missing-prices.json"
+        PriceBook.load(prices)
+    assert str(prices) in str(caught.value)
+
+
+@pytest.mark.parametrize("body", ["[]", '{"evals": []}'], ids=["empty", "missing-skill-name"])
+def test_invalid_generated_dataset_is_not_evaluated(skill, configured, monkeypatch, body):
     def generate(_self, path, **_kwargs):
-        assert generated
         _dataset(path).write_text(body)
 
-    if not generated:
-        _dataset(skill).write_text(body)
     monkeypatch.setattr(EvaluationService, "create_autopilot_dataset", generate)
     result = CliRunner().invoke(_command(), [str(skill), "--progress", "off"])
     dataset = skill / "evals" / "evals.json"

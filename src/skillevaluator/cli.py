@@ -1372,23 +1372,15 @@ def _ensure_autopilot_dataset(
         else:
             no_llm = False
             if evaluation_params is not None:
-                from skillevaluator.tier3.workflow import (
-                    _preflight_environment,
-                    _preflight_nemo_gym,
-                    _preflight_options,
-                    _source_snapshot,
-                )
+                from skillevaluator.tier3.workflow import _preflight_environment, _preflight_source, _source_snapshot
 
                 # Match the direct Tier 3 workflow before spending a generation
                 # request. Keep keyless deterministic starters available, and
                 # leave existing authored sources untouched above.
                 params = {**evaluation_params, "skill_path": skill_path}
                 with _source_snapshot(skill_path) as source_path:
-                    if params.get("backend") == "nemo-gym":
-                        _preflight_nemo_gym(source_path, params)
-                    else:
-                        environment_kwargs = _preflight_options(source_path, params)
-                if params.get("backend") != "nemo-gym":
+                    environment_kwargs = _preflight_source(source_path, params)
+                if environment_kwargs is not None:
                     if prepare_environment is not None:
                         prepare_environment()
                     _preflight_environment(params, environment_kwargs=environment_kwargs)

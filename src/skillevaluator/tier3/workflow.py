@@ -108,7 +108,7 @@ def _source_snapshot(skill_path: Path) -> Iterator[Path]:
         present = [path for name in names if (path := evals_dir / name).exists() or path.is_symlink()]
         if len(present) > 1:
             raise ValueError(f"multiple eval {label} found: " + ", ".join(str(path) for path in present))
-    with private_evaluator_skill_snapshot(skill_path) as snapshot, _report_source_paths(skill_path, snapshot):
+    with private_evaluator_skill_snapshot(skill_path) as snapshot:
         yield snapshot
 
 
@@ -392,6 +392,16 @@ def _preflight_nemo_gym(skill_path: Path, params: dict[str, Any]) -> None:
         raise click.UsageError(str(exc)) from exc
 
 
+def _preflight_source(source_path: Path, params: dict[str, Any]) -> dict[str, Any] | None:
+    """Validate snapshot options and return the Harbor environment kwargs, if applicable."""
+    with _report_source_paths(params["skill_path"], source_path):
+        if params.get("backend") == "nemo-gym":
+            # Gym agents use the NeMo Gym model endpoint, not Harbor's runtime credentials.
+            _preflight_nemo_gym(source_path, params)
+            return None
+        return _preflight_options(source_path, params)
+
+
 def _prepare_dataset(skill_path: Path, *, source_path: Path, progress: str = "auto") -> None:
     """Reuse valid authored sources; create one starter case only when absent."""
     from skillevaluator.cli import _ensure_autopilot_dataset
@@ -399,22 +409,26 @@ def _prepare_dataset(skill_path: Path, *, source_path: Path, progress: str = "au
     from skillevaluator.tier3.dataset_utils import find_eval_file
     from skillevaluator.tier3.evals_spec import validate_tier3_source
 
-    evals_dir = source_path / "evals"
-    _validate_existing_scaffold_state(source_path, evals_dir)
-    source, checks = validate_tier3_source(source_path)
-    native_source = evals_dir / "harbor"
-    missing = source == "missing" or (source == "evals_json" and find_eval_file(source_path) is None)
-    generated = missing and not native_source.exists()
-    if generated:
-        _require_regular_file(skill_path / "SKILL.md")
-        _require_regular_file(skill_path / "evals" / "EVAL.md", optional=True)
-        _ensure_autopilot_dataset(skill_path, progress=progress)
-        with _source_snapshot(skill_path) as generated_source:
-            _validate_existing_scaffold_state(generated_source, generated_source / "evals")
-            source, checks = validate_tier3_source(generated_source)
-    _raise_on_source_errors(checks)
-    if not generated:
+    def validate(snapshot: Path, *, allow_missing: bool = False) -> bool:
+        with _report_source_paths(skill_path, snapshot):
+            evals_dir = snapshot / "evals"
+            _validate_existing_scaffold_state(snapshot, evals_dir)
+            source, checks = validate_tier3_source(snapshot)
+            if allow_missing:
+                missing = source == "missing" or (source == "evals_json" and find_eval_file(snapshot) is None)
+                if missing and not (evals_dir / "harbor").exists():
+                    return False
+            _raise_on_source_errors(checks)
+            return True
+
+    if validate(source_path, allow_missing=True):
         click.echo("Tier 3: reusing the existing evaluation source unchanged.", err=True)
+        return
+    _require_regular_file(skill_path / "SKILL.md")
+    _require_regular_file(skill_path / "evals" / "EVAL.md", optional=True)
+    _ensure_autopilot_dataset(skill_path, progress=progress)
+    with _source_snapshot(skill_path) as generated_source:
+        validate(generated_source)
 
 
 def _raise_on_source_errors(checks: list[Any]) -> None:
@@ -515,11 +529,8 @@ def build_tier3_workflow(evaluate_command: click.Command) -> click.Command:
             _validate_skill_root(params["skill_path"])
             params["skill_path"] = params["skill_path"].resolve()
             with _source_snapshot(params["skill_path"]) as source_path:
-                if params.get("backend") == "nemo-gym":
-                    # Gym agents use the NeMo Gym model endpoint, not Harbor's runtime credentials.
-                    _preflight_nemo_gym(source_path, params)
-                else:
-                    resolved_environment_kwargs = _preflight_options(source_path, params)
+                resolved_environment_kwargs = _preflight_source(source_path, params)
+                if resolved_environment_kwargs is not None:
                     _preflight_environment(params, environment_kwargs=resolved_environment_kwargs)
                 _prepare_dataset(params["skill_path"], source_path=source_path, progress=params["progress"])
         except ImportError as exc:

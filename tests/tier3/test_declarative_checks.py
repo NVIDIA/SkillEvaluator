@@ -114,7 +114,14 @@ def test_command_succeeded_does_not_attribute_ambiguous_shell_status(command, ob
     assert "could not be attributed" in result["reason"]
 
 
-@pytest.mark.parametrize("command", ["python scripts/x.py && pytest -q", "python scripts/x.py || python scripts/x.py"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python scripts/x.py && pytest -q",
+        "python scripts/x.py || python scripts/x.py",
+        "python scripts/x.py && ! python scripts/x.py bad.json",
+    ],
+)
 def test_zero_exit_proves_script_success(command):
     result = _evaluate(
         {"type": "command_succeeded", "script": "scripts/x.py"},

@@ -275,7 +275,11 @@ def _script_exit_status(call: dict[str, Any], script: str) -> int | None:
         while index > 0 and separators[index - 1] in {"|", "|&"}:
             index -= 1
         if _pipeline_is_negated(segments[index]):
-            return None
+            # A negated script run proves nothing, but a successful && chain can prove an earlier run.
+            if status != 0 or index == 0 or separators[index - 1] != "&&":
+                return None
+            index -= 1
+            continue
         if status != 0 or index == 0 or separators[index - 1] != "||":
             return status
         # The script may have been skipped. The left side must also prove success.

@@ -21,6 +21,7 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Iterable
+from decimal import Decimal
 from pathlib import Path
 from unicodedata import normalize
 from urllib.parse import unquote, urlsplit
@@ -1022,13 +1023,17 @@ class QualityScoreValidator(ValidatorBase):
         non_empty = [ln for ln in lines if ln.strip()]
         stripped = {ln.strip() for ln in non_empty}
         ratio = repetition["min_unique_ratio"]
-        if repetition["points"] and stripped and len(stripped) < len(non_empty) * ratio:
-            # Round the measured share down so a finding never reports the minimum itself.
+        # Compare the share itself: multiplying the line count by the ratio can round a file
+        # that sits exactly at the minimum (7 of 25 at 0.28) below it.
+        if repetition["points"] and stripped and len(stripped) / len(non_empty) < ratio:
+            # Round the measured share down and print the minimum from its shortest decimal form,
+            # so a finding never prints a share equal to the minimum.
             unique_percent = 100 * len(stripped) // len(non_empty)
+            minimum_percent = format((Decimal(repr(ratio)) * 100).normalize(), "f")
             dim.deduct(
                 repetition["points"],
                 "info",
-                f"{repetition['message']}: {unique_percent}% unique lines, minimum {ratio * 100:g}%",
+                f"{repetition['message']}: {unique_percent}% unique lines, minimum {minimum_percent}%",
                 repetition["suggestion"],
             )
 

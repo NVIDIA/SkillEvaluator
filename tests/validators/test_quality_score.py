@@ -1835,6 +1835,31 @@ class TestEfficiencyLineRepetitionConfig:
         (issue,) = _repetition_issues(result)
         assert issue["message"] == "High line repetition detected: 69% unique lines, minimum 70%"
 
+    def test_minimum_that_is_not_a_whole_percent_prints_its_own_digits(self, tmp_path: Path):
+        # 7 of 10 lines is 70% unique, just below a minimum of 70.00001%.
+        config = "efficiency:\n  line_repetition:\n    min_unique_ratio: 0.7000001\n"
+
+        result = _validate_with(_write_repetitive_skill(tmp_path, 2, 2), tmp_path, config)
+
+        (issue,) = _repetition_issues(result)
+        assert issue["message"] == "High line repetition detected: 70% unique lines, minimum 70.00001%"
+
+    @pytest.mark.parametrize(
+        ("repeats", "minimum", "above"),
+        [(17, "0.28", "0.281"), (92, "0.07", "0.071"), (2, "0.7", "0.70001")],
+    )
+    def test_file_at_exactly_the_minimum_passes(self, tmp_path: Path, repeats: int, minimum: str, above: str):
+        # 7 unique lines of 25, of 100 and of 10. 25 * 0.28 and 100 * 0.07 round above 7 in floating
+        # point, so the share has to be compared with the minimum directly.
+        config = "efficiency:\n  line_repetition:\n    min_unique_ratio: {}\n"
+        skill_dir = _write_repetitive_skill(tmp_path, 2, repeats)
+
+        at_minimum = _validate_with(skill_dir, tmp_path, config.format(minimum))
+        raised = _validate_with(skill_dir, tmp_path, config.format(above))
+
+        assert _repetition_issues(at_minimum) == []
+        assert len(_repetition_issues(raised)) == 1
+
     def test_custom_ratio_moves_the_threshold_in_both_directions(self, tmp_path: Path):
         config = "efficiency:\n  line_repetition:\n    min_unique_ratio: {}\n"
         repetitive = _write_repetitive_skill(tmp_path / "a", 2, 3)

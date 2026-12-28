@@ -103,8 +103,12 @@ _ARGUMENT_CHOICE_RE = re.compile(r"\S+|\"[^\"]*\"|'[^']*'")
 # space-delimited ``->``, ``=>`` or ``>=`` (``<old> -> <new>``, ``<n> >= <m>``), or ``>``
 # or ``>=`` before a number after a space or bracket (``<n> > 0``, ``<count> (>0)``).
 _ARGUMENT_ARROW_OR_COMPARISON_RE = re.compile(r"(?<!\S)(?:->|=>|>=)(?!\S)|(?<![^\s(\[])>=? ?\d+(?:\.\d+)?(?![^\s)\],])")
-# A straight quote after a digit is an inch mark, not the start of a quotation.
-_QUOTED_TEXT_RE = re.compile(r'(?<!\d)"[^"]*"|“[^”]*”|«[^»]*»|「[^」]*」')
+# A straight quote after a digit is an inch mark, not the start of a quotation. A curly,
+# guillemet or corner quotation may hold others of its own kind that hold none themselves
+# (``«a «b» c»``). An opening mark that is never closed hides nothing, and the scan stays linear.
+_QUOTED_TEXT_RE = re.compile(
+    r'(?<!\d)"[^"]*"|“(?:[^“”]|“[^“”]*”)*”|«(?:[^«»]|«[^«»]*»)*»|「(?:[^「」]|「[^「」]*」)*」'
+)
 _URL_EDGE_C0_OR_SPACE_RE = re.compile(r"^[\x00-\x20]+|[\x00-\x20]+$")
 
 

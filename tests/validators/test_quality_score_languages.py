@@ -341,6 +341,10 @@ def test_localized_examples_script_documentation_and_instruction_options(
         ("Use when the user says “why is my build slow”.", None, "Description uses first/second person"),
         ("Используй, когда спрашивают «где я могу найти отчёт».", None, "Description uses first/second person"),
         ("当用户说「你可以检查构建吗」时使用。", None, "Description uses first/second person"),
+        ("Use when “I can map kernels for “the build”.", "Description uses first/second person", None),
+        ("Используй, когда «я могу найти «отчёт».", "Description uses first/second person", None),
+        ("当「你可以检查「构建」时使用。", "Description uses first/second person", None),
+        ("Используй, когда пишут «я могу открыть «Отчёт» сам».", None, "Description uses first/second person"),
         (
             'Use when "map kernels" is requested for your build, not "list kernels".',
             "Description uses first/second person",

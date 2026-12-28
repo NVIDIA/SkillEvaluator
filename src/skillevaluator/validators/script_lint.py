@@ -82,13 +82,50 @@ def _is_elif(node: ast.AST, child: ast.AST, elif_starts: set[tuple[int, int]]) -
     )
 
 
+def _nested_bodies(stmt: ast.stmt) -> list[list[ast.stmt]]:
+    """Return the statement blocks inside a class or a compound statement, never a function's body."""
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    blocks = [getattr(stmt, field, None) for field in ("body", "orelse", "finalbody")]
+    blocks += [handler.body for handler in getattr(stmt, "handlers", [])]
+    blocks += [case.body for case in getattr(stmt, "cases", [])]
+    return [block for block in blocks if isinstance(block, list)]
+
+
+def _named_constant_values(tree: ast.AST) -> set[int]:
+    """Return the ids of numbers assigned to UPPER_CASE names at module or class level.
+
+    Assignments under ``if``, ``try``, ``with`` or loop blocks at that level count too; function bodies do not.
+    """
+    named: set[int] = set()
+    bodies = [tree.body] if isinstance(tree, ast.Module) else []
+    while bodies:
+        for stmt in bodies.pop():
+            bodies.extend(_nested_bodies(stmt))
+            if isinstance(stmt, ast.Assign):
+                targets, value = stmt.targets, stmt.value
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                targets, value = [stmt.target], stmt.value
+            else:
+                continue
+            if not all(isinstance(t, ast.Name) and t.id.isupper() for t in targets):
+                continue
+            if isinstance(value, ast.UnaryOp) and isinstance(value.op, (ast.USub, ast.UAdd)):
+                value = value.operand
+            if isinstance(value, ast.Constant):
+                named.add(id(value))
+    return named
+
+
 def _has_magic_numbers(tree: ast.AST) -> bool:
-    """Check if the AST contains magic number constants."""
+    """Check if the AST contains magic number constants outside named constants."""
+    named = _named_constant_values(tree)
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Constant)
             and isinstance(node.value, (int, float))
             and node.value not in SCRIPT_LINT_SAFE_CONSTANTS
+            and id(node) not in named
         ):
             return True
     return False

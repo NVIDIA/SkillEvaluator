@@ -126,6 +126,29 @@ def test_pipeline_explains_minimum_score_failure(below_threshold_skill: Path) ->
     assert "69.5/100 is below the required 70/100" in fix[0][0]
 
 
+@pytest.mark.parametrize(
+    ("points", "detail"),
+    [(3.1, "69.975/100"), (3.0000001, "before rounding"), (3, None)],
+)
+def test_quality_gate_when_score_rounds_to_minimum(
+    below_threshold_skill: Path, tmp_path: Path, points: float, detail: str | None
+) -> None:
+    # Discoverability has 25% weight. Reducing this deduction from 5 to 3 raises 69.5 to exactly 70.
+    config = tmp_path / "quality.yaml"
+    config.write_text(f"discoverability:\n  purpose_heading:\n    points: {points}\n", encoding="utf-8")
+    result = QualityScoreValidator(min_score=70, quality_config=config).validate(below_threshold_skill)
+
+    assert result.metadata["quality_scores"]["overall_score"] == 70.0
+    if detail is None:
+        assert result.passed
+        assert not result.gate_failures
+    else:
+        assert not result.passed
+        assert result.gate_failures == [
+            f"Quality score {detail} is below the required 70/100 in {below_threshold_skill / 'SKILL.md'}"
+        ]
+
+
 def test_json_report_includes_minimum_score_failure(below_threshold_skill: Path) -> None:
     result = QualityScoreValidator(min_score=70).validate(below_threshold_skill)
     data = json.loads(JSONReporter().render_all([result]))

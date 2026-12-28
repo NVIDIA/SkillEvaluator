@@ -588,18 +588,21 @@ class QualityScoreValidator(ValidatorBase):
                 )
             )
 
-        # Determine pass/fail based on min_score
-        if qs.overall_score < self.min_score:
-            result.fail_gate(
-                f"Quality score {qs.overall_score:.1f}/100 is below the required {self.min_score}/100 in {manifest}"
-            )
+        score = qs.overall_score
+        if score < self.min_score:
+            # A failing score can round up to the minimum shown in the report.
+            shown = round(score, 1)
+            if shown == self.min_score:
+                shown = round(score, 6)
+            detail = f"{shown}/100" if shown < self.min_score else "before rounding"
+            result.fail_gate(f"Quality score {detail} is below the required {self.min_score}/100 in {manifest}")
 
         result.metadata["quality_scores"] = qs.to_dict()
 
         result.add_success(
             check_name="quality_score",
-            message=f"Score: {qs.overall_score:.1f}/100 (Grade: {qs.grade})",
-            overall_score=round(qs.overall_score, 1),
+            message=f"Score: {score:.1f}/100 (Grade: {qs.grade})",
+            overall_score=round(score, 1),
             grade=qs.grade,
             skill_type=qs.skill_type,
         )

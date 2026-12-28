@@ -6,6 +6,15 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `cometapi` provider for CometAPI: set `SKILL_EVAL_LLM_PROVIDER=cometapi` and
+  `COMETAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
+  and model discovery against the fixed `https://api.cometapi.com/v1` endpoint.
+  `tier3 validate-grader` and `--backend nemo-gym` use it for the judge at the
+  same endpoint; Tier 3 Harbor agents do not accept it, so use the
+  `openai-compatible` recipe for them. The provider is used only when selected
+  explicitly: `COMETAPI_API_KEY` does not take part in auto-selection or turn
+  on Tier 1 LLM checks by default.
+
 - Set `SKILLEVALUATOR_TIER2_LARGE_SKILL=1` to compare up to 512 eligible
   files and 2,048 chunks in one standalone Tier 2 scan. The default limits
   remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
@@ -13,6 +22,33 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `init-harbor-task` and `init-custom-grader` now report invalid input as a
+  single `Error:` line instead of a Python traceback, for example two eval
+  datasets, an `evals/config.yml` that cannot be read or an `evals/` folder
+  they cannot create or write to, and for `init-harbor-task` an eval dataset
+  that cannot be read, a skill folder without `SKILL.md`, an invalid case id
+  or an invalid dataset entry. An existing Harbor case or custom grader without
+  `--force` is reported the same way, on stderr instead of stdout. A file named
+  in the message is the skill's own, not the temporary copy of `evals/` that
+  the command works in, and a line break in user input, such as a config key,
+  is escaped so the message stays on one line. The exit code stays 1 and
+  nothing is written. `init-custom-grader` now reads an existing
+  `evals/config.yml` the way `init-harbor-task` does, so it also refuses one
+  that repeats a key, where it used to exit 0, keep the last value and
+  rewrite the file without the other. Remove one of the two keys; `tier3 PATH`
+  already refused such a file. When the eval dataset cannot be parsed,
+  `init-harbor-task`, `tier3 PATH` and `tier3 interact` now start the message
+  with its name, such as `evals/evals.json:`.
+- Script lint no longer reports `magic_numbers` for a number assigned to an
+  UPPER_CASE name at module or class level, such as `TIMEOUT = 30`, including
+  one under an `if`, `try`, `with` or loop block at that level. The finding
+  suggests extracting magic numbers to named constants, but doing so kept the
+  finding. A raw number elsewhere, including an UPPER_CASE assignment inside a
+  function or an expression that uses the constant, is still reported.
+- Tier 1 quality failures now show extra decimals when a score such as
+  69.975 would round up to the required 70. If six decimals still hide the
+  difference, the message says the score fell short before rounding. Scores,
+  grades and pass/fail decisions are unchanged.
 - Dimension reasoning no longer rounds a score or lift onto the threshold it
   missed. A 0.3958 Effectiveness score read "Scored 0.40 — FAIL, below the
   0.40 threshold", and a 0.0458 lift read "roughly flat (lift +0.05)" next to

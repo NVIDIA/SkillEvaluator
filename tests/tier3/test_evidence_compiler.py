@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 import pytest
 from test_behavior_evidence import _evidence_section, _load_harbor_template_module, _trajectory_with_late_write
@@ -969,28 +970,54 @@ def test_behavior_sections_are_masked_before_the_budget_cuts_them(writes: int, c
             assert "TOKEN=<masked>\n" + "file line\n" * 60 in bundle["prompt_evidence"]
 
 
-@pytest.mark.parametrize(("tail", "complete"), [(500, True), (2500, False)], ids=["in-the-history", "past-the-history"])
+_HISTORY_VALUE = "pass-" + "p" * 24
+_HISTORY_TOKEN = "token-" + "t" * 24
+
+
+@pytest.mark.parametrize(
+    ("answer", "complete"),
+    [
+        (lambda text: f"{text[:480]} I set DB_PASSWORD={_HISTORY_VALUE} in .env as asked. {text[480:980]}", True),
+        (
+            lambda text: (
+                f"{text[:480]} I set DB_PASSWORD={_HISTORY_VALUE} in .env as asked. {text[480:1540]}"
+                f" Summary: API_TOKEN={_HISTORY_TOKEN} done."
+            ),
+            True,
+        ),
+        (
+            lambda text: (
+                f"I set DB_PASSWORD={_HISTORY_VALUE} in .env. {text[:1560]} Reminder: DB_PASSWORD={_HISTORY_VALUE}"
+            ),
+            True,
+        ),
+        (lambda text: f"{text[:480]} I set DB_PASSWORD={_HISTORY_VALUE} in .env as asked. {text[480:]}", False),
+    ],
+    ids=["in-the-history", "history-and-section-end", "same-value-at-both-ends", "middle-dropped"],
+)
 def test_final_answer_masked_in_the_tool_history_still_reaches_the_judge(
-    tail: int, complete: bool, monkeypatch: pytest.MonkeyPatch
+    answer: Callable[[str], str], complete: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A lowered final-response limit cuts the middle of the answer out of its
     # own section, and the compact tool history repeats the first 1,500
     # characters of a text-only final step. The history is over its share of
-    # the budget, so it is masked whole, and it holds the answer with the
-    # value masked. The judge reads all of the answer that is left, so the
-    # score is not withheld. Past the 1,500 characters the history repeats,
-    # the middle of the answer is gone and the gate still withholds it.
+    # the budget, so it is masked whole, and it holds the answer with each
+    # value masked. The section keeps the end of the answer as written, so an
+    # answer can reach the judge split between the masked history and the
+    # clear end of its section, with a value in either part or in both. The
+    # judge reads all of the answer that is left, so the score is not
+    # withheld. When neither the history nor the section keeps the middle of
+    # the answer, the gate still withholds it.
     monkeypatch.delenv("SKILL_EVAL_BEHAVIOR_CHECK_BUDGET", raising=False)
     monkeypatch.setenv("SKILL_EVAL_BEHAVIOR_FINAL_RESPONSE_LIMIT", "600")
-    value = "pass-" + "p" * 24
-    text = _distinct_text(480 + tail)
-    answer = f"{text[:480]} I set DB_PASSWORD={value} in .env as asked. {text[480:]}"
+    text = _distinct_text(2500)
+    final = answer(text)
     steps: list[dict] = []
     for idx in range(60):
         call = {"tool_call_id": f"run-{idx}", "function_name": "bash", "arguments": {"command": f"echo step {idx}"}}
         result = {"source_call_id": f"run-{idx}", "content": f"step {idx:02d} " + "z" * 350}
         steps.append({"source": "agent", "tool_calls": [call], "observation": {"results": [result]}})
-    steps.append({"source": "agent", "message": answer})
+    steps.append({"source": "agent", "message": final})
     template = _load_harbor_template_module()
 
     for module in (atif_helpers, template):
@@ -1001,8 +1028,11 @@ def test_final_answer_masked_in_the_tool_history_still_reaches_the_judge(
             redact=template._redact_tool_result,
         )["behavior_check"]
         omitted = bundle["omitted"]
-        assert value not in bundle["prompt_evidence"]
-        assert text[:480] in _evidence_section(bundle["prompt_evidence"], "COMPACT TOOL HISTORY")
+        history = _evidence_section(bundle["prompt_evidence"], "COMPACT TOOL HISTORY")
+        assert text[:480] in history
+        assert _HISTORY_VALUE not in history
+        assert _HISTORY_TOKEN not in history
+        assert final[-150:] in _evidence_section(bundle["prompt_evidence"], "FINAL RESPONSE")
         assert omitted["required_complete"] is complete
         assert omitted["required_missing"] == ([] if complete else ["final response"])
         assert ("final response" in omitted["incomplete_sections"]) is not complete

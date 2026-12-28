@@ -188,7 +188,9 @@ is a diagnostic and never withholds a score.
   when the overall budget was exceeded. When the budget cuts `file changes`
   or `compact tool history`, that section is masked for credentials before
   the cut, and it is not listed when it fits once masked. A final answer
-  that the masked tool history repeats counts as reaching the judge.
+  counts as reaching the judge when the masked tool history repeats it, or
+  when the masked history and the end of the `final response` section
+  together hold all of it.
 - `required_complete` and `required_missing` — whether the *required*
   evidence survived. Only `final response` is required: file changes and the
   tool history grow with the run, so any finite budget shortens them on a long

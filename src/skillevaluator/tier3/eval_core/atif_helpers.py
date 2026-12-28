@@ -1505,14 +1505,16 @@ def _final_answer_reaches_judge(final: str, evidence: str, *, redact: Callable[[
     Pass *redact* when the compact history was masked whole. The history can
     be where an answer cut to its own section limit still reaches the judge,
     and it then holds the answer masked, so the masked answer counts as well.
+    The answer can also be split between the masked history and the clear end
+    of its own section, so the masked answer is compared against the masked
+    evidence too.
     """
     if _source_reaches_judge(final, evidence):
         return True
-    return (
-        redact is not None
-        and len(final) <= _BUNDLE_ITEM_MASK_CHARS
-        and _source_reaches_judge(redact(final.strip()), evidence)
-    )
+    if redact is None or len(final) > _BUNDLE_ITEM_MASK_CHARS:
+        return False
+    masked_final = redact(final.strip())
+    return _source_reaches_judge(masked_final, evidence) or _source_reaches_judge(masked_final, redact(evidence))
 
 
 _BEHAVIOR_SECTION_LABELS = (
@@ -1555,8 +1557,9 @@ def _behavior_evidence_completeness(
     complete while thousands of characters of a written file had been dropped.
     File changes are masked with *redact* as the evidence was, and so is a
     section named in *masked*, which the evidence holds masked whole. When the
-    compact history is masked, the final answer it repeats counts as reached
-    in its masked form too.
+    compact history is masked, the final answer counts as reached in its
+    masked form too, whole in the history or split between the history and
+    the end of its own section (see ``_final_answer_reaches_judge``).
     Returns ``(required_complete, required_missing, incomplete_sections)``.
     """
     sources = {

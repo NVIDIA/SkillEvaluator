@@ -180,6 +180,107 @@ def test_skill_passes_when_only_its_test_files_have_findings(plain_root: Path) -
     assert result.findings == []
 
 
+@needs_bandit
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-other-code"])
+@pytest.mark.parametrize(
+    ("relative", "first_line", "scanned"),
+    [
+        ("scripts/launch.py", "#!/usr/bin/env python3", True),
+        ("scripts/launch.pyw", "", True),
+        ("scripts/.pyw", "#!/usr/bin/env python3", True),
+        ("scripts/launch", "#!/usr/bin/env python3", True),
+        ("scripts/test_launch", "#!/usr/bin/env python3", True),
+        ("tests/launch", "#!/usr/bin/env python3", False),
+        ("scripts/launch", "#!/bin/bash", False),
+        ("scripts/launch", "", False),
+    ],
+    ids=[
+        "py",
+        "pyw",
+        "file-named-pyw",
+        "script",
+        "script-named-like-a-test",
+        "script-in-tests",
+        "shell-script",
+        "no-shebang",
+    ],
+)
+def test_python_is_scanned_whatever_its_file_is_called(
+    plain_root: Path, relative: str, first_line: str, scanned: bool, beside: bool
+) -> None:
+    # Bandit's walk reads only *.py and *.pyw files. A file without an
+    # extension whose #! line runs Python is scanned too, and a file named
+    # .pyw with such a line is still one file. Test files end in
+    # .py, so a script named like one is scanned, and one in a tests folder
+    # is skipped with the folder. A shell script is not given to Bandit.
+    skill = plain_root / "skills" / "webapp-checks"
+    if beside:
+        _skill(skill)
+    (skill / relative).parent.mkdir(parents=True, exist_ok=True)
+    (skill / relative).write_text(f"{first_line}\n{RISKY}", encoding="utf-8")
+    (skill / "SKILL.md").touch()
+
+    result = CodeRiskValidator(use_semgrep=False).validate(skill)
+
+    assert not result.is_incomplete
+    flagged = {Path(finding.file_path).relative_to(skill.resolve()).as_posix() for finding in result.findings}
+    assert flagged == (LIVE_FILES if beside else set()) | ({relative} if scanned else set())
+    if not beside:
+        # The file is counted, so the skill does not read as having no code.
+        assert ("Found 1 Python, 0 Shell, 0 JavaScript/TypeScript files" in result.messages) is scanned
+    if scanned and not beside:
+        # Selected by itself, the file is counted and scanned once as well.
+        alone = CodeRiskValidator(use_semgrep=False).validate(skill / relative)
+        assert "Found 1 Python, 0 Shell, 0 JavaScript/TypeScript files" in alone.messages
+        assert [Path(finding.file_path).name for finding in alone.findings] == [Path(relative).name]
+
+
+@needs_bandit
+@pytest.mark.parametrize("alone", [False, True], ids=["in-its-skill", "selected-by-itself"])
+@pytest.mark.parametrize("name", ["deploy", "deploy.py"])
+def test_scan_error_names_the_file_bandit_could_not_parse(plain_root: Path, name: str, alone: bool) -> None:
+    # Python 2 under a Python #! line is code that Bandit cannot parse. The
+    # scan is incomplete, and the error says which file it was. A file that
+    # was selected by itself is shown by its name.
+    skill = plain_root / "skills" / "webapp-checks"
+    (skill / "scripts").mkdir(parents=True)
+    (skill / "scripts" / name).write_text("#!/usr/bin/python2\nprint 'deploying'\n", encoding="utf-8")
+    (skill / "SKILL.md").touch()
+
+    result = CodeRiskValidator(use_semgrep=False).validate(skill / "scripts" / name if alone else skill)
+
+    assert result.is_incomplete
+    (error,) = result.errors
+    assert error.startswith("Bandit scan error: ") and error.endswith(f" ({name})" if alone else f" (scripts/{name})")
+
+
+@needs_bandit
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-other-code"])
+def test_python_link_that_leaves_the_skill_is_not_given_to_bandit(
+    plain_root: Path, monkeypatch: pytest.MonkeyPatch, beside: bool
+) -> None:
+    # A .py link whose target is outside the skill is not a file of the
+    # skill, and no other check opens it. Bandit's walk of the tree would,
+    # so each file is passed by name instead. The script next to the link is
+    # still scanned.
+    skill = plain_root / "skills" / "webapp-checks"
+    if beside:
+        _skill(skill)
+    (skill / "scripts").mkdir(parents=True, exist_ok=True)
+    (skill / "SKILL.md").touch()
+    (skill / "scripts" / "deploy").write_text(f"#!/usr/bin/env python3\n{RISKY}", encoding="utf-8")
+    (plain_root / "payload.py").write_text(RISKY, encoding="utf-8")
+    (skill / "scripts" / "linked.py").symlink_to(plain_root / "payload.py")
+    given: list[str] = []
+    run = Tools.bandit.run
+    monkeypatch.setattr(Tools.bandit, "run", lambda args, timeout: given.extend(args) or run(args, timeout=timeout))
+
+    assert _flagged_files(skill) == (LIVE_FILES if beside else set()) | {"scripts/deploy"}
+    assert "-r" not in given
+    assert not any(name.endswith("linked.py") for name in given)
+
+
 CLEAN = ToolResult(success=True, stdout=json.dumps({"results": [], "errors": []}), stderr="", exit_code=0)
 
 
@@ -346,6 +447,54 @@ def test_file_that_a_pattern_hides_is_passed_by_name(mock_run, tmp_path: Path, m
     assert by_name[1:] == [*whole_tree[2:6], "--exclude", "", *whole_tree[8:]]
     # With the test files in the scan no pattern hides that file.
     assert len(_bandit_runs(mock_run, skill, exclude_tests=False)) == 1
+
+
+@patch.object(Tools.bandit, "_path", "/usr/bin/bandit")
+@patch.object(Tools.bandit, "run")
+def test_python_scripts_are_passed_by_name(mock_run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    skill = _skill(tmp_path / "webapp-testing")
+    exclude = _exclude_entries(mock_run, skill)
+    python = [
+        "#!/usr/bin/python",
+        "#!/usr/bin/python3",
+        "#! /usr/local/bin/python3.12",
+        "#!/usr/bin/env python3",
+        "#!/usr/bin/env -S python3 -u",
+    ]
+    other = ["#!/bin/bash", "#!/usr/bin/env node", "#!/usr/bin/pythonista", "import subprocess"]
+    (skill / "bin").mkdir()
+    for index, first_line in enumerate(python + other):
+        (skill / "bin" / f"tool_{index}").write_text(f"{first_line}\n{RISKY}", encoding="utf-8")
+    # A script in a tests or artifact folder, a file with an extension and
+    # one that cannot be read are not passed, and a pipe is never opened.
+    for relative in ("tests/tool", "evals/tool", "bin/tool.txt", "bin/locked"):
+        (skill / relative).write_text(f"{python[0]}\n{RISKY}", encoding="utf-8")
+    # A file named .pyw is a Python file by its name, so it is passed once.
+    (skill / "bin" / ".pyw").write_text(f"{python[0]}\n{RISKY}", encoding="utf-8")
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(skill / "bin" / "pipe")
+    real_open = Path.open
+
+    def guarded_open(self: Path, *args, **kwargs):
+        assert self.name != "pipe", "a pipe must never be opened"
+        if self.name == "locked":
+            raise PermissionError(self.name)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guarded_open)
+
+    (by_name,) = _bandit_runs(mock_run, skill)
+
+    root = skill.resolve()
+    scripts = [str(root / "bin" / f"tool_{index}") for index in range(len(python))]
+    by_extension = [*(str(root / relative) for relative in LIVE_FILES), str(root / "bin" / ".pyw")]
+    assert _named_files(by_name) == sorted([*by_extension, *scripts])
+    # With no room for every name on one command line, the tree is walked
+    # with the same exclude option and the scripts follow by name.
+    monkeypatch.setattr(code_risk, "_bandit_named_files_bytes", lambda: 1)
+    whole_tree, *named = _bandit_runs(mock_run, skill)
+    assert whole_tree[whole_tree.index("--exclude") + 1].split(",") == exclude
+    assert [name for args in named for name in _named_files(args)] == scripts
 
 
 @patch.object(Tools.bandit, "_path", "/usr/bin/bandit")

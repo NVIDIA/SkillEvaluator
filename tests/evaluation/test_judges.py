@@ -141,7 +141,7 @@ class TestInsightsJudgeFallback:
         assert out == {"conclusions": [], "recommendations": []}
 
 
-_ACCEPTED_REPLY_SHAPES = ("prose", "citation", "note in brackets")
+_ACCEPTED_REPLY_SHAPES = ("fenced", "fenced then sentence", "prose", "citation", "note in brackets")
 _REJECTED_REPLY_SHAPES = ("second object", "fenced draft", "stray bracket", "list after draft", "wrapped final")
 
 
@@ -156,6 +156,9 @@ def test_judges_parse_one_json_object_after_prose(evaluators: dict, judge: type,
         payload = {"conclusions": [{**claim, "severity": "pass", "evidence_case_ids": ["pos-1"]}]}
     answer = json.dumps(payload)
     reply = {
+        # Replies that parsed before this change still parse.
+        "fenced": f"```json\n{answer}\n```",
+        "fenced then sentence": f"```json\n{answer}\n```\nLet me know if you need more.",
         "prose": f"Here is the assessment:\n```json\n{answer}\n```",
         "second object": f'Here is the assessment:\n```json\n{answer}\n```\n{{"draft": true}}',
         # A fenced draft followed by a final answer is ambiguous.

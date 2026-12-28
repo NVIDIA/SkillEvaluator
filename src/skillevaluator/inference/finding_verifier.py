@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import tempfile
+from collections.abc import Iterable
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -45,6 +46,7 @@ Verdict = dict[str, Any]
 
 _CLI_PROVIDER = "claude_cli"
 _CLI_TIMEOUT_SECONDS = 120
+CLI_WORKDIR_IN_SCANNED_TREE = "the temporary directory is inside the directory being scanned"
 # The prompt holds text from the skill under review, so the CLI runs with no
 # tools, MCP servers, settings or hooks. Same flags as SkillSpector's claude_cli.
 _CLAUDE_ARGS = (
@@ -69,6 +71,19 @@ _MODEL_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]*")
 _LINE_BREAKS = re.compile(r"[\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029]")
 _BACKTICK_RUNS = re.compile(r"`+")
 _MIN_FENCE = 3
+
+
+def cli_verification_selected() -> bool:
+    """Whether the environment puts verification on the local ``claude`` login: opted in, no API-key provider."""
+    if os.environ.get("SKILLSPECTOR_PROVIDER", "").strip().lower() != _CLI_PROVIDER:
+        return False
+    if os.environ.get("SKILL_EVAL_LLM_PROVIDER", "").strip():
+        return False
+    try:
+        resolve_llm_provider()
+    except ProviderConfigurationError:
+        return True
+    return False
 
 
 class FindingVerifier(LLMClient):
@@ -314,35 +329,31 @@ class FindingVerifier(LLMClient):
     # -- High-level entry point -------------------------------------------
 
     def _uses_cli_provider(self) -> bool:
-        """Whether to run on the local ``claude`` login: opted in, and no API-key provider is configured."""
+        """Whether to run on the local ``claude`` login; an explicitly configured client never does."""
         if self._api_key or self._base_url or self._http_client is not None:
             return False
-        if os.environ.get("SKILLSPECTOR_PROVIDER", "").strip().lower() != _CLI_PROVIDER:
-            return False
-        if os.environ.get("SKILL_EVAL_LLM_PROVIDER", "").strip():
-            return False
-        try:
-            resolve_llm_provider()
-        except ProviderConfigurationError:
-            return True
-        return False
+        return cli_verification_selected()
 
     @property
     def provider(self) -> str:
         return _CLI_PROVIDER if self._uses_cli_provider() else super().provider
 
-    def _verify_with_cli(self, findings: list[Finding], skill_path: Path) -> dict[int, Verdict]:
+    def _verify_with_cli(
+        self, findings: list[Finding], skill_path: Path, scanned_roots: Iterable[Path]
+    ) -> dict[int, Verdict]:
         def fail(reason: str) -> dict[int, Verdict]:
             self.last_failure = f"SKILLSPECTOR_PROVIDER={_CLI_PROVIDER}: {reason}"
             return {}
 
         self.last_failure = None
         self._call_state.model_used = None
+        # A single-file target counts as the directory that holds it.
+        roots = (skill_path if skill_path.is_dir() else skill_path.parent, *scanned_roots)
         cli = SKILLSPECTOR_CLI_PROVIDERS[_CLI_PROVIDER]
         ci_marker = ci_environment_marker(os.environ)
         if ci_marker is not None:
             return fail(f"a local login is refused in CI ({ci_marker} is set); use an API-key provider")
-        binary, issue = locate_agent_cli(cli.binary, os.environ.get("PATH"), (skill_path,))
+        binary, issue = locate_agent_cli(cli.binary, os.environ.get("PATH"), roots)
         if issue is not None:
             return fail(f"the {cli.binary} on PATH {issue}")
         if binary is None:
@@ -358,8 +369,8 @@ class FindingVerifier(LLMClient):
         timeout = self._timeout or _CLI_TIMEOUT_SECONDS
         try:
             with tempfile.TemporaryDirectory(prefix="skillevaluator-verify-") as workdir:
-                if inside_scanned_tree(workdir, (skill_path,), include_self=True):
-                    return fail("the temporary directory is inside the directory being scanned")
+                if inside_scanned_tree(workdir, roots, include_self=True):
+                    return fail(CLI_WORKDIR_IN_SCANNED_TREE)
                 proc = subprocess.run(
                     [binary, *_CLAUDE_ARGS, *(("--model", model) if model else ())],
                     input=prompt,
@@ -383,8 +394,14 @@ class FindingVerifier(LLMClient):
         self._call_state.model_used = model or "redacted"
         return verdicts
 
-    def verify(self, findings: list[Finding], skill_path: Path) -> dict[int, Verdict]:
-        """Verify *findings* on the local CLI login when selected, else through ``process()``."""
+    def verify(
+        self, findings: list[Finding], skill_path: Path, *, scanned_roots: Iterable[Path] = ()
+    ) -> dict[int, Verdict]:
+        """Verify *findings* on the local CLI login when selected, else through ``process()``.
+
+        *scanned_roots* are directories under review besides *skill_path*, such as
+        the folder or plugin it belongs to. No CLI inside any of them is started.
+        """
         if self._uses_cli_provider():
-            return self._verify_with_cli(findings, skill_path)
+            return self._verify_with_cli(findings, skill_path, scanned_roots)
         return self.process(findings=findings, skill_path=skill_path)

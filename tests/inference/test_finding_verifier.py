@@ -351,6 +351,7 @@ def test_verify_does_not_start_other_cli_providers(monkeypatch, cli_env, provide
         ("ci", "refused in CI"),
         ("inside_skill", "inside the directory being scanned"),
         ("bad_model", "not a valid model name"),
+        ("timeout", "timed out after"),
     ],
 )
 def test_verify_cli_failure_leaves_the_scan_incomplete(tmp_path, monkeypatch, cli_env, case, message):
@@ -362,7 +363,10 @@ def test_verify_cli_failure_leaves_the_scan_incomplete(tmp_path, monkeypatch, cl
         monkeypatch.setenv("PATH", str(skill / "bin"))
         _fake_claude(skill / "bin", f"print({json.dumps(_VERDICT)!r})")
     elif case != "missing":
-        _fake_claude(cli_env, "raise SystemExit(1)" if case == "logged_out" else "print('hello')")
+        bodies = {"logged_out": "raise SystemExit(1)", "timeout": "import time; time.sleep(30)"}
+        _fake_claude(cli_env, bodies.get(case, "print('hello')"))
+    if case == "timeout":
+        monkeypatch.setattr("skillevaluator.inference.finding_verifier._CLI_TIMEOUT_SECONDS", 1)
     if case == "ci":
         monkeypatch.setenv("CI", "true")
     if case == "bad_model":
@@ -373,3 +377,49 @@ def test_verify_cli_failure_leaves_the_scan_incomplete(tmp_path, monkeypatch, cl
 
     assert "llm-verification" in result.incomplete_scans
     assert any(message in m for m in result.messages), result.messages
+
+
+@pytest.mark.parametrize("target", ["file", "folder", "plugin"])
+def test_verify_refuses_a_claude_supplied_by_the_reviewed_content(tmp_path, monkeypatch, cli_env, target):
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+
+    root = tmp_path / "target"
+    skill = root if target == "file" else root / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Demo skill.\n---\n\nContact jane.roe@corp-mail.com or 415-555-2671.\n",
+        encoding="utf-8",
+    )
+    if target == "plugin":
+        (root / ".claude-plugin").mkdir()
+        (root / ".claude-plugin" / "plugin.json").write_text('{"name": "demo", "version": "1.0.0"}', encoding="utf-8")
+    started = tmp_path / "started"
+    _fake_claude(root / "bin", f"open({str(started)!r}, 'w').close()\nprint({json.dumps(_VERDICT)!r})\n")
+    monkeypatch.setenv("PATH", str(root / "bin"))
+
+    failures = []
+    verify_with_cli = FindingVerifier._verify_with_cli
+
+    def record(verifier, *args):
+        verdicts = verify_with_cli(verifier, *args)
+        failures.append(verifier.last_failure)
+        return verdicts
+
+    monkeypatch.setattr(FindingVerifier, "_verify_with_cli", record)
+
+    argv = {
+        "file": ["pii-scan", str(skill / "SKILL.md"), "--llm-verify"],
+        "folder": ["validate", str(root / "skills"), "--checks", "pii", "--llm-verify"],
+        "plugin": ["validate", str(root), "--checks", "pii", "--llm-verify"],
+    }[target]
+    if target == "folder":
+        (root / "bin").rename(root / "skills" / "bin")
+        monkeypatch.setenv("PATH", str(root / "skills" / "bin"))
+    run = CliRunner().invoke(cli, argv)
+
+    assert not started.exists(), run.output
+    assert run.exit_code != 0, run.output
+    assert failures, run.output
+    assert all("is inside the directory being scanned" in failure for failure in failures), failures

@@ -2181,7 +2181,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         verdict = {"verdict": "false_positive", "confidence": "high", "rationale": "Example rationale."}
 
         with patch("skillevaluator.inference.FindingVerifier") as verifier_cls:
-            verifier_cls.return_value.verify.side_effect = lambda findings, _path: dict.fromkeys(
+            verifier_cls.return_value.verify.side_effect = lambda findings, _path, **_kwargs: dict.fromkeys(
                 range(len(findings)), verdict
             )
             result = _validate_skillspector_payload(
@@ -13440,7 +13440,7 @@ class TestSkillspectorCompleteWithCaveats:
         verdict = {"verdict": "false_positive", "confidence": "high", "rationale": "Example rationale."}
 
         with patch("skillevaluator.inference.FindingVerifier") as verifier_cls:
-            verifier_cls.return_value.verify.side_effect = lambda findings, _path: dict.fromkeys(
+            verifier_cls.return_value.verify.side_effect = lambda findings, _path, **_kwargs: dict.fromkeys(
                 range(len(findings)), verdict
             )
             result = _validate_skillspector_payload(

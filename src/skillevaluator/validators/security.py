@@ -7542,7 +7542,7 @@ class SecurityValidator(ValidatorBase):
 
         logger.info(f"Running LLM verification on {len(findings)} finding(s)")
         verifier = FindingVerifier()
-        verdicts = verifier.verify(findings, skill_path)
+        verdicts = verifier.verify(findings, skill_path, scanned_roots=self._scanned_roots(skill_path, None))
 
         if not verdicts:
             result.mark_scan_incomplete("llm-verification")

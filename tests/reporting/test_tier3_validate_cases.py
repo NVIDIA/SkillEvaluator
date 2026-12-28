@@ -562,6 +562,74 @@ def test_llm_fix_for_a_local_cli_provider_names_the_cli_login_not_a_key(monkeypa
 
 
 @pytest.mark.parametrize(
+    ("installed", "ci", "recorded", "problem", "action"),
+    [
+        (
+            True,
+            False,
+            "claude exited with status 1; check `claude auth login`",
+            "SKILLSPECTOR_PROVIDER=claude_cli: claude exited with status 1; check `claude auth login`",
+            "check the claude login (claude auth login) and SKILLSPECTOR_MODEL for SKILLSPECTOR_PROVIDER=claude_cli",
+        ),
+        (
+            True,
+            False,
+            "the claude on PATH is inside the directory being scanned",
+            "the claude on PATH for SKILLSPECTOR_PROVIDER=claude_cli is inside the directory being scanned "
+            "and is not used",
+            "put a claude installed elsewhere first on PATH through an absolute entry",
+        ),
+        (
+            True,
+            False,
+            "the temporary directory is inside the directory being scanned",
+            "the temporary directory is inside the directory being scanned",
+            "point TMPDIR at a directory outside the target",
+        ),
+        (
+            False,
+            False,
+            "claude was not found on PATH; install it and run `claude auth login`",
+            "the claude CLI for SKILLSPECTOR_PROVIDER=claude_cli is not on PATH",
+            "install claude, then log in with: claude auth login",
+        ),
+        (
+            True,
+            True,
+            "a local login is refused in CI (CI is set); use an API-key provider",
+            "SKILLSPECTOR_PROVIDER=claude_cli runs on a local claude login and is refused in CI (CI is set)",
+            "use an API-key provider in CI: unset SKILLSPECTOR_PROVIDER and set SKILL_EVAL_LLM_PROVIDER with its key",
+        ),
+    ],
+)
+def test_llm_fix_for_cli_verification_names_the_cli_login_not_a_key(
+    monkeypatch, installed, ci, recorded, problem, action
+):
+    from skillevaluator import skillspector_cli
+    from skillevaluator.reporting.console_ui import _llm_fix
+
+    for name in list(os.environ):
+        if name in skillspector_cli.CI_ENV_NAMES or name.startswith("SKILL") or name.endswith("_API_KEY"):
+            monkeypatch.delenv(name)
+    if ci:
+        monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+    binary = str(Path("/agent-clis/claude").absolute()) if installed else None
+    monkeypatch.setattr(skillspector_cli.shutil, "which", lambda *_args, **_kwargs: binary)
+    pii = _security_without_llm()
+    pii.validator_name = "PII Scan"
+    pii.errors.clear()
+    pii.metadata["incomplete_scans"] = ["llm-verification"]
+    pii.messages.append(
+        f"LLM finding verification was skipped (no verdicts returned: SKILLSPECTOR_PROVIDER=claude_cli: {recorded})"
+    )
+
+    item = _llm_fix([pii])
+    assert item.problem == f"pii LLM review didn't run: {problem}"
+    assert item.actions == [action, "or rerun without --llm-verify"]
+
+
+@pytest.mark.parametrize(
     ("adapter", "error", "action"),
     [
         (

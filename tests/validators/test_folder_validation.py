@@ -219,7 +219,7 @@ Contact: john.doe@personal.com
         assert rows == ["No blocking findings before policy (1 advisory finding(s) listed separately)"] * 2
 
         # --llm-verify sends those findings to the verifier too: with no verdicts back, the folder is incomplete.
-        monkeypatch.setattr("skillevaluator.inference.FindingVerifier.verify", lambda *_: {})
+        monkeypatch.setattr("skillevaluator.inference.FindingVerifier.verify", lambda *_args, **_kwargs: {})
         verified = tmp_path / "verified"
         args = ["pii-scan", str(skills_dir), "--llm-verify", "-r", "json", "-o", str(verified)]
         assert CliRunner().invoke(cli, args).exit_code == 1

@@ -947,6 +947,12 @@ negative or positive examples and missing judge references: without an expected
 output, accuracy and goal_accuracy are N/A; without assertions, expected
 behaviors or valid nonempty declarative checks, behavior_check is N/A.
 
+When `evals/config.yml` selects `custom_only`, negative cases still count
+toward dataset size. The coverage block flags that the standard check for
+unwanted skill activation is skipped. A correct output alone cannot tell
+you whether the agent loaded the skill. Use `default_plus_custom` to run
+the standard checks alongside your grader.
+
 A single-case dataset gets a starter label in the coverage block. Review task
 diversity, failure modes, and outcomes alongside the counts and gaps.
 

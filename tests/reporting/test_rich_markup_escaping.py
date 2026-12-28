@@ -473,17 +473,14 @@ def test_tier3_grader_starter_renders_created_path_literally(
         )
         == 0
     )
-    assert (
+    grader_path = skill_path.resolve() / "evals" / "grader.py"
+    with pytest.raises(ValueError, match=re.escape(f"custom grader already exists: {grader_path}.")):
         tier3_commands.init_custom_grader(
             skill_path, language="python", mode="custom_only", force=False, no_config=True
         )
-        == 1
-    )
 
     text = console.export_text()
-    grader_path = skill_path.resolve() / "evals" / "grader.py"
     assert f"custom grader starter at {grader_path}" in text
-    assert f"custom grader already exists: {grader_path}." in text
 
 
 def test_tier3_compare_renders_agent_and_summary_values_literally(

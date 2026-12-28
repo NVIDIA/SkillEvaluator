@@ -1874,18 +1874,38 @@ def _cmd_reads_skill_md(cmd, _depth: int = 0) -> bool:
     return bool(_shell_skill_md_reads(cmd, _depth))
 
 
-def _shell_skill_md_reads(cmd, _depth: int = 0, _cwd: str = "") -> list[tuple[str, bool]]:
+class _ShellSkillRead(NamedTuple):
+    """A SKILL.md operand that a file-view verb in a shell command reads."""
+
+    path: str
+    # The shell may still expand its folder or file name (a glob or an unresolved variable).
+    expanded: bool
+    # It follows ``||`` after an earlier SKILL.md read in the same list, so it ran only if that read failed.
+    conditional: bool = False
+    # A command before it in the same command line, other than ``cd``, may have printed first.
+    after_output: bool = False
+
+
+def _shell_skill_md_reads(
+    cmd, _depth: int = 0, _cwd: str = "", _conditional: bool = False, _after_output: bool = False
+) -> list[_ShellSkillRead]:
     """Return the SKILL.md operands that file-view verbs in ``cmd`` read.
 
     Each operand is resolved through assignments made earlier in the command,
     and a relative operand after a literal ``cd DIR`` in the same command line
-    is read as ``DIR/operand``. Each path comes with whether the shell may
-    still expand its folder or file name (a glob or an unresolved variable).
+    is read as ``DIR/operand``. A ``cd`` in a pipeline or in the background
+    runs in a subshell and does not move later commands; a ``cd`` after
+    ``||`` may not have run, so later relative operands show no folder. Paths
+    in shell comments are not read.
     """
-    reads: list[tuple[str, bool]] = []
-    tokens = _shell_tokens(cmd)
+    reads: list[_ShellSkillRead] = []
+    # A comment boundary that cannot be modelled (after `$(`) leaves the words as they are.
+    tokens = _shell_tokens(cmd, strip_comment_text=True) or _shell_tokens(cmd)
     assignments: dict[str, str] = {}
     cwd = _cwd
+    after_output = _after_output
+    conditional = _conditional
+    list_read = False  # a SKILL.md read earlier in the current `&&` / `||` list
     idx = 0
     while idx < len(tokens):
         if tokens[idx] in _SHELL_SEPARATORS:
@@ -1896,7 +1916,15 @@ def _shell_skill_md_reads(cmd, _depth: int = 0, _cwd: str = "") -> list[tuple[st
         while end < len(tokens) and tokens[end] not in _SHELL_SEPARATORS:
             end += 1
         command = tokens[idx:end]
+        before = tokens[idx - 1] if idx else ""
+        after = tokens[end] if end < len(tokens) else ""
         idx = end + 1
+        if before == "||":
+            conditional = _conditional or list_read
+        elif before != "|":  # a pipeline keeps the condition of its first command
+            conditional = _conditional
+            if before in {"", ";", "&"}:
+                list_read = False
 
         cmd_idx = 0
         while cmd_idx < len(command):
@@ -1912,20 +1940,29 @@ def _shell_skill_md_reads(cmd, _depth: int = 0, _cwd: str = "") -> list[tuple[st
         if executable == "cd":
             targets = [arg for arg in command[cmd_idx + 1 :] if not arg.startswith("-")]
             target = _resolved_shell_arg(targets[0], assignments).replace("\\", "/") if targets else ""
-            if not target or target.startswith(("/", "~")) or not cwd:
+            if "|" in {before, after} or after == "&":
+                pass  # a cd in a pipeline or in the background runs in a subshell
+            elif before == "||":
+                cwd = ""  # it ran only if the command before it failed
+            elif not target or target.startswith(("/", "~")) or not cwd:
                 cwd = target  # a bare `cd` or `cd -` goes somewhere the command does not show
             else:
                 cwd = posixpath.join(cwd, target)
-        elif executable in _FILE_READ_VERBS:
+            continue
+        if executable in _FILE_READ_VERBS:
             for arg in _skill_md_operands(command, cmd_idx, assignments):
                 path = _resolved_shell_arg(arg, assignments).replace("\\", "/")
                 path = posixpath.join(cwd, path) if cwd and not path.startswith(("/", "~")) else path
-                reads.append((path, _expansion_reaches_folder(path)))
+                reads.append(_ShellSkillRead(path, _expansion_reaches_folder(path), conditional, after_output))
+                list_read = True
         # ``bash -lc 'cat .../SKILL.md'``: harnesses such as NeMo Gym's Codex agent record the wrapper.
         elif executable in _SHELL_COMMAND_INTERPRETERS and _depth < _MAX_SHELL_WRAPPERS:
             payload = _shell_c_payload(command, cmd_idx, assignments)
             if payload:
-                reads.extend(_shell_skill_md_reads(payload, _depth + 1, cwd))
+                inner = _shell_skill_md_reads(payload, _depth + 1, cwd, conditional, after_output)
+                reads.extend(inner)
+                list_read = list_read or bool(inner)
+        after_output = True
     return reads
 
 
@@ -5920,15 +5957,38 @@ def _without_line_number(line: str) -> str | None:
     return None
 
 
-def _shell_output_frontmatter_name(output: str) -> str | None:
+# A frontmatter delimiter starts at column zero, as in the SKILL.md reader; an indented one is block text.
+_FRONTMATTER_OPEN = re.compile(r"---[ \t]*")
+_FRONTMATTER_CLOSE = re.compile(r"(?:---|\.\.\.)[ \t]*")
+
+
+def _opens_frontmatter(line: str) -> bool | None:
+    """Return whether ``line`` opens a frontmatter block after a line number, or None if it opens none.
+
+    The file's byte order mark may lead the delimiter.
+    """
+    if _FRONTMATTER_OPEN.fullmatch(line.removeprefix("\ufeff")):
+        return False
+    numbered = _without_line_number(line)
+    if numbered is not None and _FRONTMATTER_OPEN.fullmatch(numbered.removeprefix("\ufeff")):
+        return True
+    return None
+
+
+def _shell_output_frontmatter_name(output: str, *, after_output: bool = False) -> str | None:
     """Return the root ``name`` in the frontmatter that leads a shell read's output.
 
     Only a ``---`` block at the start of the output counts, after any runner
-    header lines, so a ``name:`` example in a skill's body is never read. Line
-    numbers from ``cat -n`` or ``nl -ba`` are removed first, then the block is
-    read like a SKILL.md, so a ``name`` nested under another key does not count.
-    Returns "" for a closed block without a root name, and None when the
-    output shows no frontmatter name at all, such as a block cut off before it.
+    header lines, so a ``name:`` example in a skill's body is never read. With
+    ``after_output``, another command may have printed first (``ls && cat
+    x/SKILL.md``), so the first delimiter in the output opens the block; one
+    without a root name there may be a body rule rather than the frontmatter,
+    so it shows no name. Line numbers from ``cat -n`` or ``nl -ba`` are removed
+    first, and delimiters count only at column zero, as in the SKILL.md reader.
+    The block is then read like a SKILL.md, so a ``name`` nested under another
+    key does not count. Returns "" for a closed block without a root name, and
+    None when the output shows no frontmatter name at all, such as a block cut
+    off before it.
     """
     lines = output[:_SHELL_OUTPUT_SCAN_CHARS].splitlines()
     idx = 0
@@ -5936,17 +5996,18 @@ def _shell_output_frontmatter_name(output: str) -> str | None:
         not lines[idx].strip() or lines[idx].strip().lower().startswith(_RUNNER_HEADER_PREFIXES)
     ):
         idx += 1
-    if idx == len(lines):
-        return None
-    numbered = lines[idx].strip() != "---"
-    if numbered and (_without_line_number(lines[idx]) or "").strip() != "---":
+    numbered = _opens_frontmatter(lines[idx]) if idx < len(lines) else None
+    while after_output and numbered is None and idx + 1 < len(lines):
+        idx += 1
+        numbered = _opens_frontmatter(lines[idx])
+    if numbered is None:
         return None
     body: list[str] = []
     for line in lines[idx + 1 :]:
         if numbered:
             line = _without_line_number(line) or ""
-        if line.strip() in ("---", "..."):
-            return _yaml_root_name("\n".join(body))
+        if _FRONTMATTER_CLOSE.fullmatch(line):
+            return _yaml_root_name("\n".join(body)) or (None if after_output else "")
         body.append(line)
     return _yaml_root_name("\n".join(body)) or None
 
@@ -5956,6 +6017,18 @@ def _skill_md_folder(path: str) -> str:
     parts = posixpath.normpath(path).split("/")
     folder = parts[-2] if len(parts) >= 2 else ""
     return "" if folder in ("", ".", "..") else folder
+
+
+def _shell_reads_that_ran(cmd: str) -> list[_ShellSkillRead]:
+    """Return the SKILL.md reads that ``cmd``'s output may show.
+
+    A command whose SKILL.md operand is not recognised counts as one read the
+    shell expands. A read after ``||`` that follows another read ran only if
+    that read failed, so it is left out: the output's frontmatter shows which
+    one ran.
+    """
+    reads = _shell_skill_md_reads(cmd) or [_ShellSkillRead("", True)]
+    return [read for read in reads if not read.conditional] or reads
 
 
 def _shell_read_matches(
@@ -5979,15 +6052,20 @@ def _shell_read_matches(
     output counts; expanding only a parent (``$HOME/x/SKILL.md``) keeps the
     folder. For a read without a folder, the pair carries the declared name.
     """
-    reads = _shell_skill_md_reads(cmd) or [("", True)]
+    reads = _shell_reads_that_ran(cmd)
     # Reading one file in chunks (sed -n '1,3p' f && sed -n '4,20p' f) is still a single file.
-    literal_paths = {posixpath.normpath(path) for path, expanded in reads if not expanded}
-    one_file = len(reads) == 1 or (len(literal_paths) == 1 and not any(expanded for _, expanded in reads))
+    literal_paths = {posixpath.normpath(read.path) for read in reads if not read.expanded}
+    one_file = len(reads) == 1 or (len(literal_paths) == 1 and not any(read.expanded for read in reads))
+    after_output = reads[0].after_output
     results: list[tuple[str, dict[str, Any] | None]] = []
-    for path, expanded in reads:
-        folder = _skill_md_folder(path)
+    for read in reads:
+        folder, expanded = _skill_md_folder(read.path), read.expanded
         match = _classify_skill_match(folder, expected_skill, acceptable_skills) if folder and not expanded else None
-        name = _shell_output_frontmatter_name(observation) if not match and not expanded and one_file else None
+        name = (
+            _shell_output_frontmatter_name(observation, after_output=after_output)
+            if not match and not expanded and one_file
+            else None
+        )
         # A literal folder decides alone when its output has a block without a name, or holds several files.
         folder_decides = bool(folder) and not expanded and (name == "" or not one_file)
         if name:
@@ -14806,10 +14884,10 @@ def check_activation(
             observation = str(call.get("observation", ""))
             matches = _shell_read_matches(cmd, observation, expected_skill, acceptable_skills)
             match = next((found for _, found in matches if found), None)
-            if not match and any(
-                expanded or not _skill_md_folder(path) for path, expanded in _shell_skill_md_reads(cmd) or [("", True)]
-            ):
-                # Only a path the shell expands may name the skill in the command text alone.
+            reads = _shell_reads_that_ran(cmd)
+            # Only a path the shell expands, or one whose folder neither it nor its output names,
+            # may name the skill in the command text alone.
+            if not match and any(read.expanded or not folder for read, (folder, _) in zip(reads, matches, strict=True)):
                 match = _classify_skill_match(cmd, expected_skill, acceptable_skills, fuzzy=True)
             if match:
                 score = min(0.75, float(match["score"]))

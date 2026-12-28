@@ -312,6 +312,7 @@ def test_check_routing_ignores_non_skill_md_reads():
 
 _SMOKE_DIR = "/tmp/agent-home/.agents/skills/sandbox-smoke-skill"
 _TWO_SKILLS_OBS = "---\nname: other-skill\n---\n# Other\n---\nname: sandbox-smoke\n---\n"
+_SMOKE_OBS = "---\nname: sandbox-smoke\n---\n# Sandbox Smoke Skill\n"
 
 
 @pytest.mark.parametrize(
@@ -341,6 +342,23 @@ _TWO_SKILLS_OBS = "---\nname: other-skill\n---\n# Other\n---\nname: sandbox-smok
         ("sed -n '1,40p' /workspace/skills/*/SKILL.md", _TWO_SKILLS_OBS),
         ("cat $SKILL_DIR/SKILL.md", _TWO_SKILLS_OBS),
         ("cat $HOME/sandbox-*/SKILL.md", "---\nname: sandbox-smoke\n---\n"),
+        # A path in a shell comment is not read.
+        (f"cat {_SMOKE_DIR}/SKILL.md # compare with /workspace/skills/other-skill/SKILL.md", _SMOKE_OBS),
+        # A read after `||` runs only when the read before it failed; the frontmatter shows which one ran.
+        (f"cat {_SMOKE_DIR}/SKILL.md || cat /workspace/skills/other-skill/SKILL.md", _SMOKE_OBS),
+        (f"cat /workspace/skills/other-skill/SKILL.md 2>/dev/null || cat {_SMOKE_DIR}/SKILL.md", _SMOKE_OBS),
+        # Delimiters count at column zero: an indented `---` in a block scalar does not end the frontmatter.
+        (f"cat {_SMOKE_DIR}/SKILL.md", "---\ndescription: |\n  Smoke.\n  ---\n  More.\nname: sandbox-smoke\n---\n"),
+        (
+            f"cat -n {_SMOKE_DIR}/SKILL.md",
+            "     1\t---\n     2\tdescription: |\n     3\t  ---\n     4\tname: sandbox-smoke\n",
+        ),
+        # Output an earlier command printed comes before the frontmatter; a body rule there names no skill.
+        (f"ls /workspace/skills && cat {_SMOKE_DIR}/SKILL.md", f"other-skill\nsandbox-smoke-skill\n{_SMOKE_OBS}"),
+        (
+            f"ls /workspace/skills && sed -n '10,80p' {_SMOKE_DIR}/SKILL.md",
+            "other-skill\nsandbox-smoke-skill\nRun the sandbox-smoke checks.\n---\nMore.\n---\n",
+        ),
     ),
 )
 def test_check_routing_recognizes_codex_exec_command_cat_skill_md_with_frontmatter_name(cmd: str, observation: str):
@@ -680,7 +698,9 @@ _WRONG_SKILL_READS = (
     f"cat {_OTHER_SKILL} 2>/dev/null",
     f"cat {_OTHER_SKILL} && echo done",
     "cd /workspace/skills/other-skill && cat SKILL.md",
+    f"ls /workspace/skills && cat {_OTHER_SKILL}",
 )
+_SKILLS_LISTING = "other-skill\nsandbox-smoke\n"
 
 
 @pytest.mark.parametrize(
@@ -708,6 +728,22 @@ _WRONG_SKILL_READS = (
         ("cat /workspace/skills/sandbox-smoke-old/SKILL.md", "---\nname: sandbox-smoke-old\n---\n", 0.0),
         # Activation still gives its documented partial credit for a cited SKILL.md path.
         (_WRONG_SKILL_READS[1], f"{_OTHER_OBS}See ../sandbox-smoke/SKILL.md for smoke tests.\n", 0.75),
+        # Output an earlier command printed (a listing that names the expected skill) comes before the frontmatter.
+        (f"ls /workspace/skills && cat {_OTHER_SKILL}", f"{_SKILLS_LISTING}{_OTHER_OBS}", 0.0),
+        (
+            f"ls /workspace/skills && cat -n {_OTHER_SKILL}",
+            f"{_SKILLS_LISTING}     1\t---\n     2\tname: other-skill\n",
+            0.0,
+        ),
+        (f"bash -lc 'ls /workspace/skills; cat {_OTHER_SKILL}'", f"{_SKILLS_LISTING}{_OTHER_OBS}", 0.0),
+        # The file's byte order mark may lead the frontmatter.
+        ("cat ./SKILL.md", f"\ufeff{_OTHER_OBS}For smoke tests use the sandbox-smoke skill instead.\n", 0.0),
+        # A read after `||` did not run when the read before it worked.
+        (f"cat {_OTHER_SKILL} || cat /workspace/skills/sandbox-smoke/SKILL.md", _OTHER_OBS, 0.0),
+        # A `cd` in a pipeline or in the background runs in a subshell, and one after `||` may not run.
+        ("cd /workspace/skills/sandbox-smoke | cat ./SKILL.md", _OTHER_OBS, 0.0),
+        ("cd /workspace/skills/sandbox-smoke & cat ./SKILL.md", _OTHER_OBS, 0.0),
+        ("false || cd /workspace/skills/sandbox-smoke && cat SKILL.md", _OTHER_OBS, 0.0),
     ),
 )
 def test_routing_rejects_wrong_skill_sed(cmd: str, observation: str, activation: float):

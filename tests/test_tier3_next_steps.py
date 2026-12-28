@@ -217,6 +217,7 @@ def test_cli_prints_next_steps_after_the_case_summary(tmp_path: Path) -> None:
 
 
 _JQ = "bash: line 1: jq: command not found\n"
+_JSON_ROW = '| `{"message": "jq: command not found"}` | Install jq |'
 
 
 @pytest.mark.parametrize(
@@ -242,10 +243,15 @@ _JQ = "bash: line 1: jq: command not found\n"
             "FileNotFoundError: [Errno 2] No such file or directory: 'in.pdf'",
             ["[Errno 2] No such file or directory: 'in.pdf'"],
         ),
+        ('{"message": "jq: command not found"}', ["jq: command not found"]),
+        (json.dumps(["ok", _JQ]), ["jq: command not found"]),
         ("| `skillevaluator: command not found` | CLI not installed or not on `PATH` |", []),
         ("If you see `jq: command not found` or `No module named 'harbor'`, install it.", []),
         ('If you see "jq: command not found", install jq.', []),
         ("00273| | `skillevaluator: command not found` | CLI not installed or not on `PATH` |", []),
+        (_JSON_ROW, []),
+        ('Example output:\n{"message": "jq: command not found"}\n', []),
+        ('print("\\nskillevaluator: command not found")', []),
     ],
 )
 def test_sandbox_errors_are_read_only_from_the_start_of_output_lines(
@@ -262,6 +268,7 @@ def test_sandbox_errors_are_read_only_from_the_start_of_output_lines(
     [
         ("", "skill", "the answer omitted the exit codes"),
         (f"Exit code: 127\n{_JQ}", "environment", "tool/dependency errors in the sandbox: jq: command not found"),
+        (f"\n{_JSON_ROW}\n", "skill", "the answer omitted the exit codes"),
     ],
 )
 def test_error_text_in_a_skill_md_the_agent_read_is_not_a_sandbox_error(

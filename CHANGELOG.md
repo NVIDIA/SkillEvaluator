@@ -142,9 +142,10 @@ All notable changes to SkillEvaluator are documented in this file.
   scored 1.0.
 - The Tier 3 `How to improve` list reports a sandbox tool or dependency error
   only when the error, after any `bash:`-style prefixes, starts a line of tool
-  output. Error text in a Markdown table row, inline code, double-quoted prose
-  or a numbered read-tool line, such as a SKILL.md troubleshooting row the
-  agent only read, no longer counts. The environment advice, and the
+  output. A tool result that is itself JSON is read from its values. Error text
+  in a Markdown table row, inline code, double-quoted prose, a JSON example or
+  a numbered read-tool line, such as a SKILL.md troubleshooting row the agent
+  only read, no longer counts. The environment advice, and the
   instructions the LLM gets when it writes these fixes, now name
   `scripts/requirements.txt` and `scripts/apt-packages.txt`, which are
   installed only when the skill has no custom `evals/environment/Dockerfile`.

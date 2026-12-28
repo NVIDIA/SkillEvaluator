@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -67,10 +68,10 @@ _STOPPED_FOR_INPUT = re.compile(
     r"\b(?:does|did) not exist in the workspace|\bnot found in the workspace|\bno [^.]{0,40} in the workspace"
 )
 _SAFE_TRIAL = re.compile(r"^[A-Za-z0-9._-]+$")
-_ENV_ERROR = re.compile(  # errors start a JSON string or line, after indent, colors, pytest's E and up to 3 "prog:" prefixes
-    r"(?:(?<!\\)\"|\": ?\\\"|\\[nr])(?:\\+t|E? |\\+u001b\[[\d;]*m)*(?:[\w./-]+(?: [\w./-]+){0,3}:(?: line \d+:)? ){0,3}("
-    r"No module named '?[\w.]+'?|[\w./-]+: command not found|command not found: [\w.-]+|(?:\[Errno 2\] )?No such file or directory: '[^']+'|"
-    r'[\w.-]+ (?:is not installed|not installed in)[^\\"]{0,60}|Could not find a version that satisfies[^\\"]{0,80})'
+_ENV_ERROR = re.compile(  # an error starts a line, after indent, colors, pytest's E and up to 3 "prog:" prefixes
+    r"(?:\t|E? |\x1b\[[\d;]*m)*(?:[\w./-]+(?: [\w./-]+){0,3}:(?: line \d+:)? ){0,3}(No module named '?[\w.]+'?|"
+    r"[\w./-]+: command not found|command not found: [\w.-]+|(?:\[Errno 2\] )?No such file or directory: '[^']+'|"
+    r'[\w.-]+ (?:is not installed|not installed in)[^"\\\x00-\x1f]{0,60}|Could not find a version that satisfies[^"\\\x00-\x1f]{0,80})'
 )
 _JUDGED_METRICS = ("goal_accuracy", "accuracy", "behavior_check")
 
@@ -994,12 +995,23 @@ def _failed_reasons(reward: Mapping[str, Any]) -> list[str]:
     return reasons
 
 
+def _output_lines(value: Any, depth: int = 0) -> list[str]:
+    """A tool result's lines. A string that is a whole JSON document is read from its values, not as text."""
+    if isinstance(value, str) and re.match(r"\s*[{\[]", value):
+        with contextlib.suppress(ValueError, RecursionError):
+            value = json.loads(value)
+    if isinstance(value, str):
+        return re.split(r"[\r\n]", value)
+    items = (value.values() if isinstance(value, Mapping) else value) if isinstance(value, Mapping | list) else ()
+    return [line for item in items for line in _output_lines(item, depth + 1)] if depth < 16 else []
+
+
 def _env_errors(trial_dir: Path, run_dir: Path) -> list[str]:
     trajectory = _load_json(trial_dir / "trajectory.json", root=run_dir)
     steps = trajectory.get("steps") if isinstance(trajectory, Mapping) else None
     steps = [s for s in steps if isinstance(s, Mapping)] if isinstance(steps, list) else []
-    dumps = [json.dumps(s.get("observation") or "")[:200_000] for s in steps if s.get("source") != "user"]
-    return [_short(e, 120) for e in dict.fromkeys(m.group(1) for dump in dumps for m in _ENV_ERROR.finditer(dump))]
+    lines = [line for s in steps if s.get("source") != "user" for line in _output_lines(s.get("observation"))]
+    return [_short(e, 120) for e in dict.fromkeys(m.group(1) for m in map(_ENV_ERROR.match, lines) if m)]
 
 
 def _final_message(trial_dir: Path, run_dir: Path) -> str:

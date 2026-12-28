@@ -239,9 +239,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `99999999999999991611392` and `12345678901234567890 / 10` gave
   `1234567890123456768`. A result that is exact, such as `2**64 / 2`,
   `0x8000000000000000 / 1` or `10**18 / 2`, still prints every digit, and
-  whole-number arithmetic such as `10**23` is unchanged. A long sum or a
-  literal with a huge exponent still prints a result instead of failing or
-  hanging while the exact value is checked.
+  whole-number arithmetic such as `10**23` is unchanged. An expression with a
+  fractional power, such as `4**0.5 * 1e20`, or one too long or too large to
+  check exactly, such as a sum of about 1,000 terms, prints in exponent form
+  even when its result is exact.
 
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and

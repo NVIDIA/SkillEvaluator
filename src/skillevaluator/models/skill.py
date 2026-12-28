@@ -212,7 +212,9 @@ class SkillFrontmatter(BaseModel):
     @classmethod
     def join_allowed_tools(cls, v: Any) -> Any:
         """Join a list of tool names into the space-separated form."""
-        if isinstance(v, list) and all(isinstance(tool, str) for tool in v):
+        if isinstance(v, list):
+            if not all(isinstance(tool, str) for tool in v):
+                raise ValueError("allowed-tools must be a string or a list of strings")
             return " ".join(v)
         return v
 

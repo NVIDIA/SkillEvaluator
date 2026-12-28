@@ -882,19 +882,18 @@ run-tool --help
         )
 
     @pytest.mark.parametrize(
-        ("tools", "expected"),
+        ("tools", "expected", "error"),
         [
-            pytest.param("Bash(git:*) Bash(jq:*) Read", "Bash(git:*) Bash(jq:*) Read", id="string"),
-            pytest.param("\n  - Bash(git:*)\n  - Read", "Bash(git:*) Read", id="list"),
-            pytest.param("\n  - Read\n  - 1", None, id="non-string-entry"),
-            pytest.param("\n  Read: true", None, id="mapping"),
+            pytest.param("Bash(git:*) Bash(jq:*) Read", "Bash(git:*) Bash(jq:*) Read", "", id="string"),
+            pytest.param("\n  - Bash(git:*)\n  - Read", "Bash(git:*) Read", "", id="list"),
+            pytest.param("\n  - Read\n  - 1", None, "must be a string or a list of strings", id="non-string-entry"),
+            pytest.param("\n  Read: true", None, "Input should be a valid string", id="mapping"),
         ],
     )
-    def test_allowed_tools_field_accepted(self, tmp_path: Path, tools: str, expected: str | None):
+    def test_allowed_tools_field_accepted(self, tmp_path: Path, tools: str, expected: str | None, error: str):
         """Test that the optional 'allowed-tools' field is accepted as a string or a list of strings."""
         skill_dir = tmp_path / "with-tools"
         skill_dir.mkdir()
-
         skill_md = skill_dir / "SKILL.md"
         skill_md.write_text(f"""---
 name: with-tools
@@ -913,6 +912,7 @@ metadata:
 
         result = SchemaValidator().validate(skill_dir)
         assert result.passed is (expected is not None), f"Unexpected result for allowed-tools. Errors: {result.errors}"
+        assert error in str(result.errors)
         assert getattr(result.metadata.get("frontmatter"), "allowed_tools", None) == expected
 
     def test_all_required_sections_present_passes(self, tmp_path: Path):

@@ -749,13 +749,23 @@ class TestEvalInputApplicability:
 
         assert reached == ({fixture} if kept else set())
 
-    @pytest.mark.parametrize(("budget_name", "limit"), [("_REFERENCE_FILE_LIMIT", 3), ("_REFERENCE_PAIR_LIMIT", 2)])
+    @pytest.mark.parametrize(
+        ("budget_name", "limit", "guidance"),
+        [
+            ("_REFERENCE_FILE_LIMIT", 3, "Answer from the user's project."),
+            ("_REFERENCE_PAIR_LIMIT", 2, "Answer from the user's project."),
+            # The word in prose names no folder.
+            ("_REFERENCE_PAIR_LIMIT", 2, "Run the evals before you publish."),
+            ("_REFERENCE_MATCH_COMPARISON_LIMIT", 1, "Run the evals before you publish."),
+            ("_REFERENCE_MATCH_COMPARISON_LIMIT", 1, "Run the evals."),
+        ],
+    )
     def test_unnamed_fixtures_do_not_use_up_the_walk_limits(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budget_name: str, limit: int
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budget_name: str, limit: int, guidance: str
     ) -> None:
         # SKILL.md, references/guide.md and docs/notes.md fit the limit; with the fixtures they would not.
-        _write(tmp_path, "SKILL.md", "Answer from the user's project.")
-        _write(tmp_path, "references/guide.md", "Keep answers short.")
+        _write(tmp_path, "SKILL.md", guidance)
+        _write(tmp_path, "references/guide.md", f"Keep answers short. {guidance}")
         _write(tmp_path, "docs/notes.md")
         _write(tmp_path, "evals/files/c/guide.md")
         for index in range(limit + 1):
@@ -769,18 +779,27 @@ class TestEvalInputApplicability:
         assert applicability["suppressed_by_file_role"] == {"documentation": 1, "eval_input": 1}
 
     @pytest.mark.parametrize(
-        ("guidance", "grader", "passed"),
+        ("guidance", "script", "passed"),
         [
             ("Answer from the user's project.", None, True),
+            ("Run the evals before you publish.", None, True),  # the word in prose names no folder
+            ("Run the evals.", None, True),
             ("Run `cat */files/c/next.md`.", None, True),  # a pure wildcard names no evals folder
             ("Read evals/files/c/next.md.", None, False),
+            ("Samples are in the `evals` folder.", None, False),
             ("Run `cat e*/files/c/next.md`.", None, False),
             ("Read data/link.md.", None, False),  # a link to next.md
-            ("Answer from the user's project.", "open('files/c/next.md')\n", False),  # a script in evals/
+            ("Answer from the user's project.", ("evals/run.py", "open('files/c/next.md')\n"), False),
+            ("Answer from the user's project.", ("scripts/check.sh", "ls evals\n"), False),  # a bare folder in code
         ],
     )
     def test_fixtures_past_their_own_limit_keep_every_finding_only_when_named(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, guidance: str, grader: str | None, passed: bool
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        guidance: str,
+        script: tuple[str, str] | None,
+        passed: bool,
     ) -> None:
         _write(tmp_path, "SKILL.md", guidance)
         _write(tmp_path, "docs/notes.md")
@@ -789,9 +808,9 @@ class TestEvalInputApplicability:
         (tmp_path / "data").mkdir()
         (tmp_path / "data" / "link.md").symlink_to(tmp_path / "evals/files/c/next.md")
         components = []
-        if grader is not None:
-            _write(tmp_path, "evals/run.py", grader)
-            components = [{"path": "evals/run.py", "executable": True}]
+        if script is not None:
+            _write(tmp_path, *script)
+            components = [{"path": script[0], "executable": True}]
         monkeypatch.setattr(scope_module, "_REFERENCE_EVALS_FILE_LIMIT", 1, raising=False)
 
         result = _process(tmp_path, [_issue("docs/notes.md"), _issue("evals/files/c/guide.md")], components=components)
@@ -799,3 +818,31 @@ class TestEvalInputApplicability:
         assert result.passed is passed
         if not passed:
             assert {finding.metadata["applicability"] for finding in result.findings} == {"fail-closed"}
+
+    @pytest.mark.parametrize(
+        ("source", "text", "kept"),
+        [
+            ("SKILL.md", "Read evals/files/c/tool.py.", True),
+            ("SKILL.md", "Read EVALS/FILES/C/TOOL.PY.", True),
+            ("SKILL.md", "Samples are in ./evals for now.", True),
+            ("SKILL.md", "Samples are in the `evals` folder.", True),
+            ("SKILL.md", 'Samples are in the "evals" folder.', True),
+            ("SKILL.md", "Run python -m evals.files.c.tool to check.", True),
+            ("SKILL.md", "Run ${CLAUDE_SKILL_DIR}/evals/files/c/tool.py.", True),
+            ("references/how.md", "Read ../evals/files/c/tool.py.", True),
+            ("scripts/check.sh", "ls evals\n", True),  # code names a folder by its bare name
+            ("SKILL.md", "Run the evals. Fix what fails.", False),
+            ("SKILL.md", "Run the evals before you publish.", False),
+            ("scripts/check.sh", "echo evaluate\n", False),
+        ],
+    )
+    def test_each_way_to_write_the_evals_folder_reaches_a_fixture(
+        self, tmp_path: Path, source: str, text: str, kept: bool
+    ) -> None:
+        fixture = "evals/files/c/tool.py"
+        for path, content in {"SKILL.md": "Answer from the user's project.", source: text, fixture: ""}.items():
+            _write(tmp_path, path, content)
+
+        reached = referenced_report_paths([fixture], scan_root=tmp_path, executable_paths=frozenset({fixture}))
+
+        assert reached == ({fixture} if kept else set())

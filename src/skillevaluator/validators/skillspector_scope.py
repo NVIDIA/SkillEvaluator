@@ -138,6 +138,10 @@ _ARTIFACT_WIDE_CATEGORIES = frozenset({"supply chain"})
 EVAL_INPUT_ROLE = "eval_input"
 # ``evals`` as a folder of a path, import or quoted name.
 _EVALS_FOLDER = re.compile(r"(?:^|[/.`'\"])evals(?:[/.`'\"]|$)")
+# The same in the text of a file the walk reads: beside a slash, quote or dot,
+# as in ``evals/``, ``../evals``, ``"evals"`` or ``evals.files``. The word in
+# prose, such as "Run the evals." with a sentence-final dot, is not a folder.
+_EVALS_FOLDER_TEXT = re.compile(r"[/.`'\"]evals(?!\w)|(?<!\w)evals(?:/|\.(?!\s|$))")
 # A raster image extension on a file whose content is not an image.
 UNVERIFIED_IMAGE_ROLE = "unverified_image"
 
@@ -1426,15 +1430,17 @@ def referenced_report_paths(
             return None
         reference_index = _reference_index(text)
         reference_words = set(_REFERENCE_WORD_PATTERN.findall(text))
-        names_evals = "evals" in reference_words
-        if evals_files_left_out and (names_evals or source_in_own_evals):
-            # This source could name a file in ``evals/`` that the walk left out.
-            return None
         source_is_code = _is_code_source(
             source_path,
             role=roles[source_path],
             executable=source_path in prefixed_executable_paths,
         )
+        # Every variant of an unnamed input has ``evals`` as a folder, and code
+        # also names a folder by its bare name. Only such a source pays for them.
+        names_evals = (source_is_code and "evals" in reference_words) or _EVALS_FOLDER_TEXT.search(text) is not None
+        if evals_files_left_out and (names_evals or source_in_own_evals):
+            # This source could name a file in ``evals/`` that the walk left out.
+            return None
         candidate_files = local_files if names_evals or source_in_own_evals else files_outside_evals
         for candidate, target_file in candidate_files.items():
             if candidate in reachable or (candidate in unnamed_inputs and not names_evals):

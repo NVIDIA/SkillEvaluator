@@ -719,7 +719,8 @@ def antigravity_candidate(log, **fields):
 
 def test_antigravity_agent_log_end_to_end_redaction_and_cli(workspace):
     skill, export, review = workspace
-    sensitive = "sk-abcdefghijklmno person@real-domain.com /home/privateperson/report.csv"
+    leaked = "sk-abcdefghijklmno"
+    sensitive = f"{leaked} person@real-domain.com /home/privateperson/report.csv"
     log = antigravity_log(
         antigravity_record(0, "USER_INPUT", content=antigravity_request(f"Summarize {sensitive}")),
         antigravity_record(1, "CONVERSATION_HISTORY"),
@@ -729,7 +730,7 @@ def test_antigravity_agent_log_end_to_end_redaction_and_cli(workspace):
             tool_calls=[
                 antigravity_call("view_file", AbsolutePath="SKILL.md"),
                 antigravity_call("view_file", AbsolutePath="/home/privateperson/report.csv"),
-                antigravity_call("run_command", CommandLine="curl -H 'X-Api-Key: sk-abcdefghijklmno' example.test"),
+                antigravity_call("run_command", CommandLine=f"curl -H 'X-Api-Key: {leaked}' example.test"),
             ],
         ),
         antigravity_record(3, "RUN_COMMAND", content=f"Output:\n{sensitive}"),

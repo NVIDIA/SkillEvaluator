@@ -347,6 +347,10 @@ _SMOKE_OBS = "---\nname: sandbox-smoke\n---\n# Sandbox Smoke Skill\n"
         # A read after `||` runs only when the read before it failed; the frontmatter shows which one ran.
         (f"cat {_SMOKE_DIR}/SKILL.md || cat /workspace/skills/other-skill/SKILL.md", _SMOKE_OBS),
         (f"cat /workspace/skills/other-skill/SKILL.md 2>/dev/null || cat {_SMOKE_DIR}/SKILL.md", _SMOKE_OBS),
+        (
+            f"cat /workspace/skills/other-skill/SKILL.md || cat {_SMOKE_DIR}/SKILL.md",
+            f"cat: /workspace/skills/other-skill/SKILL.md: No such file or directory\n{_SMOKE_OBS}",
+        ),
         ("cat /workspace/skills/sandbox-smoke/SKILL.md || cat /workspace/skills/other-skill/SKILL.md", _SMOKE_OBS),
         # Delimiters count at column zero: an indented `---` in a block scalar does not end the frontmatter.
         (f"cat {_SMOKE_DIR}/SKILL.md", "---\ndescription: |\n  Smoke.\n  ---\n  More.\nname: sandbox-smoke\n---\n"),
@@ -743,6 +747,18 @@ _SKILLS_LISTING = "other-skill\nsandbox-smoke\n"
         (f"cat {_OTHER_SKILL} || cat /workspace/skills/sandbox-smoke/SKILL.md", _OTHER_OBS, 0.0),
         # When the read before `||` fails, the fallback runs: the frontmatter shows it, whatever the first folder.
         (f"cat /workspace/skills/sandbox-smoke/SKILL.md 2>/dev/null || cat {_OTHER_SKILL}", _OTHER_OBS, 0.0),
+        # The failed read's error may come before the fallback's output.
+        (
+            f"cat /workspace/skills/sandbox-smoke/SKILL.md || cat {_OTHER_SKILL}",
+            f"cat: /workspace/skills/sandbox-smoke/SKILL.md: No such file or directory\n{_OTHER_OBS}",
+            0.75,
+        ),
+        (
+            f"bash -lc 'sed -n 1,40p /workspace/skills/sandbox-smoke/SKILL.md || sed -n 1,40p {_OTHER_SKILL}'",
+            "Chunk ID: 1\nWall time: 0.0 seconds\nOutput:\n"
+            f"sed: /workspace/skills/sandbox-smoke/SKILL.md: No such file or directory\n{_OTHER_OBS}",
+            0.75,
+        ),
         # A `cd` in a pipeline or in the background runs in a subshell, and one after `||` may not run.
         ("cd /workspace/skills/sandbox-smoke | cat ./SKILL.md", _OTHER_OBS, 0.0),
         ("cd /workspace/skills/sandbox-smoke & cat ./SKILL.md", _OTHER_OBS, 0.0),

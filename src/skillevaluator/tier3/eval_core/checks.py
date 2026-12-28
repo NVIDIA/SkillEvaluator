@@ -6062,7 +6062,8 @@ def _shell_read_matches(
     # Reading one file in chunks (sed -n '1,3p' f && sed -n '4,20p' f) is still a single file.
     literal_paths = {posixpath.normpath(read.path) for read in reads if not read.expanded}
     one_file = len(reads) == 1 or (len(literal_paths) == 1 and not any(read.expanded for read in reads))
-    after_output = reads[0].after_output
+    # A failed read before a `||` fallback prints its error first, as another command's output would.
+    after_output = reads[0].after_output or fallback_left_out
     results: list[tuple[str, dict[str, Any] | None]] = []
     for read in reads:
         folder, expanded = _skill_md_folder(read.path), read.expanded

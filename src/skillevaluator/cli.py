@@ -4753,6 +4753,12 @@ def evaluate(
             require_valid_tier3_source(skill_path)
         if backend == "harbor" and env_mode == "local":
             if not local_runtime_offered:
+                # Report a bad harbor.runtime_env setting before offering to install an agent CLI.
+                from skillevaluator.tier3.harbor.runner import _resolve_runtime_env
+
+                _, runtime_errors = _resolve_runtime_env(harbor_config.get("runtime_env"), env_mode=env_mode)
+                if runtime_errors:
+                    raise click.ClickException("; ".join(runtime_errors))
                 prepare_local_runtime()
             from rich.panel import Panel
             from rich.text import Text

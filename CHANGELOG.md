@@ -30,12 +30,6 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- Script lint no longer reports `magic_numbers` for a named constant whose
-  value is built only from numbers, such as `SECONDS_PER_DAY = 24 * 60 * 60`,
-  `RETRY_DELAYS = (1, 2, 4)` or `WIDTH, HEIGHT = 800, 600`. Only a single
-  number counted as a named constant, so writing a constant this way still
-  got the finding. A value that uses a name or a call, such as
-  `TIMEOUT * 60` or `bytearray(4096)`, is still reported.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder
@@ -53,12 +47,17 @@ All notable changes to SkillEvaluator are documented in this file.
   already refused such a file. When the eval dataset cannot be parsed,
   `init-harbor-task`, `tier3 PATH` and `tier3 interact` now start the message
   with its name, such as `evals/evals.json:`.
-- Script lint no longer reports `magic_numbers` for a number assigned to an
-  UPPER_CASE name at module or class level, such as `TIMEOUT = 30`, including
-  one under an `if`, `try`, `with` or loop block at that level. The finding
+- Script lint no longer reports `magic_numbers` for a value made only of
+  literals, arithmetic on them and literal tuples, lists, sets or dicts and
+  assigned to an UPPER_CASE name, or to several by unpacking, at module or
+  class level, such as `TIMEOUT = 30`, `SECONDS_PER_DAY = 24 * 60 * 60`,
+  `RETRY_DELAYS = (1, 2, 4)` or `WIDTH, HEIGHT = 800, 600`, including one
+  under an `if`, `try`, `with` or loop block at that level. The finding
   suggests extracting magic numbers to named constants, but doing so kept the
-  finding. A raw number elsewhere, including an UPPER_CASE assignment inside a
-  function or an expression that uses the constant, is still reported.
+  finding. A raw number elsewhere is still reported, including an UPPER_CASE
+  assignment inside a function, a value that uses a name or a call, such as
+  `TIMEOUT * 60` or `bytearray(4096)`, and an unpacking with a lowercase
+  name, such as `TIMEOUT, retries = 30, 5`.
 - Tier 1 quality failures now show extra decimals when a score such as
   69.975 would round up to the required 70. If six decimals still hide the
   difference, the message says the score fell short before rounding. Scores,

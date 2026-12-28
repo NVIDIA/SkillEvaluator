@@ -279,6 +279,24 @@ def test_context_freezes_nested_public_tasks_and_custom_environment(tmp_path):
     assert _verification_context(tmp_path, "target") == before_marker_change
 
 
+def test_no_skill_attempt_is_complete_when_skill_use_scores_are_not_applicable():
+    reward = {
+        "metric_set": "skill-evaluator-default-v2",
+        "entry_id": "case",
+        "trial_id": "t1",
+        "has_skill": False,
+        "overall": 0.5,
+        "details": {
+            name: {"score": None, "status": "not_applicable", "reason": "no skill installed"}
+            for name in ("skill_execution", "skill_efficiency")
+        },
+        **dict.fromkeys(("security", "accuracy", "goal_accuracy", "behavior_check"), 0.5),
+    }
+    assert _attempt(reward, "opencode")["missing_scores"] == []
+    del reward["details"]["skill_efficiency"]
+    assert "skill_efficiency" in _attempt(reward, "opencode")["missing_scores"]
+
+
 def test_malformed_metric_detail_remains_missing_not_not_applicable():
     attempt = _attempt({"entry_id": "case", "details": {"accuracy": None}}, "agent")
     assert "accuracy" in attempt["missing_scores"]

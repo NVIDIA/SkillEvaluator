@@ -17,6 +17,7 @@ from skillevaluator.tier3.eval_core.llm_judge import _configured_secret_values, 
 from skillevaluator.tier3.harbor.activation import summarize_skill_activation
 from skillevaluator.tier3.harbor.metrics import (
     extract_custom_metrics,
+    metric_is_not_applicable,
     metric_set_for_reward,
     metric_value,
     overall_score,
@@ -95,7 +96,7 @@ def _attempt(reward: dict, agent: str) -> dict:
         "missing_scores": [
             name
             for name in (*metrics, *(("overall",) if metrics or "overall" in reward else ()))
-            if scores.get(name) is None
+            if scores.get(name) is None and not metric_is_not_applicable(reward, name)
         ],
         "usage": reward.get("_traj", {}),
         "judges": {

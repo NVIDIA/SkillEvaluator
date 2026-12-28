@@ -152,6 +152,7 @@ class BudgetController:
     _estimate_denials: int = 0
     _denied_unit_size: int = 0
     _cancelled: bool = False
+    _cost_cap: Decimal | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self._condition = threading.Condition(self._lock)
@@ -160,16 +161,16 @@ class BudgetController:
             if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0):
                 raise BudgetConfigurationError(f"{name} must be a non-negative integer")
         if self.max_cost_usd is not None:
+            if isinstance(self.max_cost_usd, bool):
+                raise BudgetConfigurationError("max_cost_usd must be a number, not a boolean")
             if not math.isfinite(self.max_cost_usd) or self.max_cost_usd < 0:
                 raise BudgetConfigurationError("max_cost_usd must be finite and non-negative")
             if self.price_book is None:
                 raise BudgetConfigurationError("max_cost_usd requires a user-supplied price file")
+            # Compare against the cap as typed: 0.30 means 0.30, not the float just below it.
+            self._cost_cap = Decimal(str(self.max_cost_usd))
         if self.used_cost_usd is not None:
             self.used_cost_usd = Decimal(str(self.used_cost_usd))
-
-    @property
-    def _cost_cap(self) -> Decimal | None:
-        return Decimal(str(self.max_cost_usd)) if self.max_cost_usd is not None else None
 
     def admit(self, *, agent: str, arm: str, case_id: str, attempt: int) -> bool:
         return self.admit_many([{"agent": agent, "arm": arm, "case_id": case_id, "attempt": attempt}])

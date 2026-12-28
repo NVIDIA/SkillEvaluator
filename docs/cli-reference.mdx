@@ -242,6 +242,7 @@ skillevaluator tier3 import-traces ./my-skill ./sessions.jsonl -o ./review
 | `-o`, `--output DIR` | `./<skill-dir-name>-trace-review` | Review bundle directory, outside the skill. |
 | `--compass-patterns FILE` | none | `patterns.json` from [tier3 compass-traces](#tier3-compass-traces) on this export. Imports only sessions behind recurring patterns, plus controls. |
 | `--per-pattern INTEGER` | `3` | Sessions to keep per pattern. |
+| `--controls INTEGER` | `2` | Successful sessions to keep as controls. |
 | `--force` | off | Overwrite an existing candidates file. |
 | `--dry-run` | off | Print classifications, warnings, and the next-step hint; write nothing. |
 

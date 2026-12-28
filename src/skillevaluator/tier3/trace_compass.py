@@ -17,9 +17,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from skillevaluator.tier3.trace_import import _CONVERTERS, parse_export
+from skillevaluator.utils.structured_data import load_bounded_yaml
 
 COMPASS_PACKAGE = "nemo-compass==0.2.0"
 _CONVERTER = Path(__file__).with_name("compass_convert.py")
@@ -150,7 +149,7 @@ def analyze_export(
     if analysis.returncode:
         raise ValueError(f"Compass analysis failed; see {output_dir / 'compass.log'}")
     path = output_dir / "insights.yml"
-    insights = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else []
+    insights = load_bounded_yaml(path.read_text(encoding="utf-8")) if path.is_file() else []
     labels = json.loads((output_dir / "labels.json").read_text(encoding="utf-8"))
     result = {
         "format": "skillevaluator.compass-patterns",

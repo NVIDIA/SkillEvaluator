@@ -87,3 +87,33 @@ def test_iter_json_spans_skips_each_span_whole_and_stops_at_an_unclosed_one() ->
         (20, 23, [2]),
         (24, None, json_span.UNDECODED),
     ]
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        pytest.param('{"a": 1}', {"a": 1}, id="bare"),
+        pytest.param('\ufeff```json\n{"a": 1}\n```', {"a": 1}, id="whole-reply-fence"),
+        pytest.param('Answer:\n{"a": 1}', {"a": 1}, id="prose-before"),
+        pytest.param('See [1] and [the table]:\n{"a": 1}', {"a": 1}, id="citation-and-note"),
+        pytest.param('Dimensions:\n[{"a": 1}, {"b": 2}]', [{"a": 1}, {"b": 2}], id="list-of-objects"),
+    ],
+)
+def test_parse_single_json_reply_accepts_one_answer(reply: str, expected: object) -> None:
+    assert json_span.parse_single_json_reply(reply) == expected
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param('Draft: {"a": 1}\nFinal: {"a": 2}', id="two-objects"),
+        pytest.param('Draft: {"a": 1}\nFinal: [{"a": 2}]', id="object-then-list"),
+        pytest.param('Draft: {"a": 1}\nNote: [0, 1)\nFinal: {"a": 2}', id="unclosed-bracket"),
+        pytest.param('Draft: {"a": 1}\n[Final answer: {"a": 2}]', id="answer-inside-bracketed-note"),
+        pytest.param('Per [see {x}]:\n{"a": 1}', id="brace-inside-bracketed-note"),
+        pytest.param("No JSON here [1]", id="no-answer"),
+    ],
+)
+def test_parse_single_json_reply_rejects_ambiguous_replies(reply: str) -> None:
+    with pytest.raises(ValueError):
+        json_span.parse_single_json_reply(reply)

@@ -225,8 +225,12 @@ All notable changes to SkillEvaluator are documented in this file.
   before its fenced JSON object, as the rubric judge and the duplicate check
   already do for models without structured output. Such a reply used to be
   rejected, so the report used the deterministic dimensions and lost every LLM
-  conclusion and recommendation. A reply with more than one JSON object is
-  still rejected.
+  conclusion and recommendation. A reply with more than one JSON answer, a
+  bracket that never closes, or a bracketed note that is not JSON but holds a
+  `{`, such as `[Final answer: {...}]`, is rejected, because it may hide a
+  second answer. That now includes a fenced answer followed by text with
+  another JSON object or an unclosed bracket, which used to be read from the
+  fence alone.
 
 - The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
   without an extension whose `#!` line names Python, such as

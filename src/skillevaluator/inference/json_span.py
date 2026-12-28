@@ -144,8 +144,10 @@ def parse_single_json_reply(reply: str) -> Any:
     reaches its end and finds exactly one answer: an object, or a non-empty
     list of objects such as the dimensions list. Lists of plain values such as
     a ``[1]`` citation are not answers. The reply is rejected as ambiguous when
-    it holds a second answer, inside or outside a fence, or when a bracket
-    never closes. Raises the ``ValueError`` from decoding the reply as a whole.
+    it holds a second answer, inside or outside a fence, when a bracket never
+    closes, and when a bracketed span that is not JSON holds a ``{``, as in
+    ``[Final answer: {...}]``, because an answer may be hidden in it. Raises
+    the ``ValueError`` from decoding the reply as a whole.
     """
     content = reply.strip().lstrip("\ufeff")
     if content.startswith("```") and content.endswith("```") and "\n" in content:
@@ -160,12 +162,17 @@ def parse_single_json_reply(reply: str) -> Any:
 
 
 def _reply_answers(reply: str) -> list[Any] | None:
-    """Return the answers in *reply*, or ``None`` when a span never closes."""
+    """Return the answers in *reply*, or ``None`` when a span may hide one."""
     answers: list[Any] = []
-    for _start, end, value in iter_json_spans(reply):
+    for start, end, value in iter_json_spans(reply):
         if end is None:
             return None
-        if isinstance(value, dict) or (
+        if value is UNDECODED:
+            # The scan skips the whole span, so an object inside it is never
+            # counted. "[see note]" is harmless; "[Final answer: {...}]" is not.
+            if reply.find("{", start + 1, end - 1) != -1:
+                return None
+        elif isinstance(value, dict) or (
             isinstance(value, list) and value and all(isinstance(item, dict) for item in value)
         ):
             answers.append(value)

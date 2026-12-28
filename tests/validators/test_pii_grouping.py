@@ -466,6 +466,8 @@ class TestPiiGroupingByValue:
                 {"+49 30/1234567": 1, "+49 (0)30/12345678": 2, "+49 30 / 1234567": 3, "+49 30 - 1234567": 4},
             ),
             ("a.txt", "U+2028/2029, +2024/12/17, +1700/2000 tokens, +2000 - 1500, +10/100/1000 Mbps\n", {}),
+            # With no separator after the country code, that form is the same as U+2028/2029, as the docs say.
+            ("a.txt", "Tel.: +4930/1234567, +4930 - 1234567\n", {}),
             # A row is judged only when its columns are certain: width, header position and spanning records.
             ("a.csv", f"id,timestamp\n1,{_TS},x\n", {_TS: 2}),
             ("a.csv", f"id,timestamp\n{_TS}\n", {_TS: 2}),

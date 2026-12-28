@@ -573,6 +573,7 @@ def test_numeric_phone_patterns_do_not_change_literals_or_csv_rows():
     assert redact("fax +683 4002 (100% free)")[0] == "fax [redacted-pii] (100% free)"
     assert redact("Tel.: +49 30/1234567, +49 (0)30/12345678")[0] == "Tel.: [redacted-pii], [redacted-pii]"
     assert redact("Mobile: +33 (0)6 12 34 56 78")[0] == "Mobile: [redacted-pii] 56 78"
+    assert redact("Tel.: +4930/1234567, +4930 - 1234567")[0] == "Tel.: +4930/1234567, +4930 - 1234567"
 
 
 def test_redaction_disambiguates_fixture_keys_after_pii_replacement():

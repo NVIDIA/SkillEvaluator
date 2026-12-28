@@ -422,7 +422,7 @@ def require_valid_tier3_source(source_path: Path) -> None:
 
 
 def evaluate_with_snapshot_check(evaluate: Callable[..., Any], options: Any, **kwargs: Any) -> Any:
-    """Call ``evaluate`` so that the Harbor runner applies the same checks to the snapshot it builds tasks from."""
+    """Call ``evaluate`` so that the runner applies the same checks to the snapshot it builds tasks from."""
     token = _SNAPSHOT_CHECK.set(Path(options.skill_path).resolve())
     try:
         return evaluate(options, **kwargs)

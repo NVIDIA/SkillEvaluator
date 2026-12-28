@@ -298,7 +298,7 @@ Examples:
 
 _TOP_LEVEL_COMMAND_HELP_GROUPS = (
     ("Tier workflows", ("tier1", "tier2", "tier3")),
-    ("Core workflows", ("validate", "health-check", "doctor", "models", "dashboard")),
+    ("Core workflows", ("validate", "health-check", "doctor", "models", "ui", "dashboard")),
     ("Repository CI", ("ci",)),
     (
         "Tier 1 · Static and security",
@@ -378,6 +378,33 @@ def tier3() -> None:
     """
 
 
+@tier3.command("compass-traces")
+@click.argument("export", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--output-dir", required=True, type=click.Path(file_okay=False, path_type=Path))
+@click.option("--model", help="Compass analysis model (LiteLLM name); defaults to COMPASS_MODEL.")
+@click.option("--api-base", help="OpenAI-compatible endpoint; defaults to COMPASS_API_BASE.")
+@click.option("--max-tokens", default=16384, show_default=True, type=int)
+def tier3_compass_traces(export: Path, output_dir: Path, model: str | None, api_base: str | None, max_tokens: int):
+    """Find recurring behavior across a trace export with NeMo Compass (triage only).
+
+    Session content is sent to the configured model. Feed patterns.json to import-traces --compass-patterns.
+    """
+    import subprocess
+
+    from skillevaluator.tier3.trace_compass import analyze_export
+
+    try:
+        result = analyze_export(export, output_dir, model=model, api_base=api_base, max_tokens=max_tokens)
+    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"sessions: {result['sessions']}  skipped: {len(result['skipped'])}")
+    for pattern in result["patterns"]:
+        click.echo(f"{pattern['id']} [{pattern['severity']}] {pattern['name']}: {len(pattern['sessions'])} sessions")
+    click.echo(
+        f"Next: skillevaluator tier3 import-traces SKILL {export} --compass-patterns {output_dir / 'patterns.json'}"
+    )
+
+
 @tier3.command("import-traces")
 @click.argument("skill_path", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.argument("export", type=click.Path(exists=True, dir_okay=False, path_type=Path))
@@ -389,13 +416,38 @@ def tier3() -> None:
 )
 @click.option("--force", is_flag=True, help="Overwrite an existing candidates file.")
 @click.option("--dry-run", is_flag=True, help="Print the summary without writing files.")
-def tier3_import_traces(skill_path: Path, export: Path, output: Path | None, force: bool, dry_run: bool) -> None:
+@click.option(
+    "--compass-patterns",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="patterns.json from tier3 compass-traces on this export; import only sessions behind recurring patterns.",
+)
+@click.option("--per-pattern", default=3, show_default=True, type=click.IntRange(min=1))
+@click.option("--controls", default=2, show_default=True, type=click.IntRange(min=0), help="Unflagged successes.")
+def tier3_import_traces(
+    skill_path: Path,
+    export: Path,
+    output: Path | None,
+    force: bool,
+    dry_run: bool,
+    compass_patterns: Path | None,
+    per_pattern: int,
+    controls: int,
+) -> None:
     """Import a production trace export into redacted review candidates."""
     from skillevaluator.tier3.trace_import import import_traces
 
     output = output or Path.cwd() / f"{skill_path.resolve().name}-trace-review"
     try:
-        document = import_traces(skill_path, export, output, force=force, dry_run=dry_run)
+        document = import_traces(
+            skill_path,
+            export,
+            output,
+            force=force,
+            dry_run=dry_run,
+            compass_patterns=compass_patterns,
+            per_pattern=per_pattern,
+            controls=controls,
+        )
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"candidate: {len(document['candidates'])}")
@@ -5010,6 +5062,26 @@ def models_command(limit: int, as_json: bool) -> None:
     raise SystemExit(run_models_command(limit=limit, as_json=as_json))
 
 
+@cli.command("ui")
+@click.option("--port", type=click.IntRange(1024, 65535), default=7865, show_default=True, help="Local browser port.")
+@click.option(
+    "--data-dir",
+    type=click.Path(path_type=Path, file_okay=False),
+    default=None,
+    help="Directory for uploaded skills and saved runs.",
+)
+@click.option("--no-browser", is_flag=True, help="Print the local URL without opening a browser.")
+def ui_command(port: int, data_dir: Path | None, no_browser: bool) -> None:
+    """Open the guided local skill authoring and evaluation workbench.
+
+    Install skillevaluator[ui] first. Add the tier3 extra for live agent runs.
+    The UI binds only to 127.0.0.1 and needs no Node build or database.
+    """
+    from skillevaluator.studio.command import launch
+
+    launch(port, data_dir, no_browser)
+
+
 @cli.command("dashboard")
 @click.argument("paths", nargs=-1, type=click.Path(exists=True, path_type=Path))
 @click.option(
@@ -5459,6 +5531,152 @@ def harbor_view(jobs_dir: Path) -> None:
     from skillevaluator.tier3.commands import harbor_view as tier3_harbor_view
 
     raise SystemExit(tier3_harbor_view(jobs_dir))
+
+
+@tier3.command("improve")
+@click.argument("skill_path", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option(
+    "--result",
+    "result_path",
+    required=True,
+    type=click.Path(exists=True, path_type=Path),
+    help="Explicit discovery run or result.json from an evaluation made with --harbor-keep-jobs.",
+)
+@click.option(
+    "--output-dir",
+    required=True,
+    type=click.Path(path_type=Path),
+    help="New directory for evidence, edits and candidate.",
+)
+@click.option(
+    "--mode",
+    type=click.Choice(["export", "llm", "deterministic", "agent-command"]),
+    default="export",
+    show_default=True,
+)
+@click.option("--edits", "edits_path", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--model", help="Model used to propose edits in LLM mode.")
+@click.option(
+    "--include-agent-observations", is_flag=True,
+    help="Include unverified final agent reports for source checks; these are not measured failures or improvement claims.",
+)
+@click.option(
+    "--agent-command",
+    help="Trusted local command with host filesystem and inherited environment access; not sandboxed. Invoked without a shell.",
+)
+@click.option(
+    "--compass-patterns", "compass_patterns_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="patterns.json from tier3 compass on the same run; adds citable cross-case hypotheses.",
+)
+@click.option(
+    "--activation-rca", is_flag=True,
+    help="Classify why with-skill attempts skipped the skill (harness listing, first-turn reasoning) as citable evidence.",
+)
+def improve_skill(
+    skill_path, result_path, output_dir, mode, edits_path, model, agent_command, include_agent_observations,
+    compass_patterns_path, activation_rca,
+):
+    """Propose evidence-backed skill edits; evaluate candidates before accepting."""
+    import shlex
+    import subprocess
+
+    from skillevaluator.inference.types import LLMClientError
+    from skillevaluator.tier3.improve import prepare_improvement
+
+    try:
+        receipt = prepare_improvement(
+            skill_path,
+            result_path,
+            output_dir,
+            mode=mode,
+            edits_path=edits_path,
+            model=model,
+            agent_command=shlex.split(agent_command) if agent_command else None,
+            include_agent_observations=include_agent_observations,
+            compass_patterns_path=compass_patterns_path,
+            activation_rca=activation_rca,
+        )
+    except (ValueError, OSError, LLMClientError, subprocess.SubprocessError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(json.dumps(receipt, indent=2))
+
+
+@tier3.command("compass")
+@click.argument("run_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--output-dir", required=True, type=click.Path(path_type=Path), help="Directory for traces, insights and patterns.json.")
+@click.option("--model", help="Compass analysis model (LiteLLM name); defaults to COMPASS_MODEL.")
+@click.option("--api-base", help="OpenAI-compatible endpoint; defaults to COMPASS_API_BASE.")
+@click.option("--max-tokens", default=None, type=int, help="Compass output budget; defaults to COMPASS_MAX_TOKENS or 32768.")
+def compass_run(run_dir, output_dir, model, api_base, max_tokens):
+    """Find recurring cross-case behavior in a retained run with NeMo Compass (diagnostic only).
+
+    Trace content is sent to the configured model. Results feed tier3 improve --compass-patterns.
+    """
+    import subprocess
+
+    from skillevaluator.tier3.compass import run_compass
+
+    try:
+        result = run_compass(run_dir, output_dir, model=model, api_base=api_base, max_tokens=max_tokens)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(json.dumps({key: value for key, value in result.items() if key != "patterns"}, indent=2))
+    for pattern in result["patterns"]:
+        cases = sorted({a["entry_id"] for a in pattern["attempts"]})
+        click.echo(f"{pattern['id']}  {pattern['name']}  cases={','.join(cases)}")
+
+
+@tier3.command("compare-improvement")
+@click.argument("before", type=click.Path(exists=True, path_type=Path))
+@click.argument("after", type=click.Path(exists=True, path_type=Path))
+@click.option("--outcome-metric", multiple=True, help="Independent outcome check; repeat for multiple checks.")
+@click.option("--output-dir", type=click.Path(path_type=Path), help="Write comparison.json and comparison.md.")
+@click.option(
+    "--proposal",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="tier3 improve output; also reports whether each edit's cited errors recurred.",
+)
+def compare_improvement(before, after, outcome_metric, output_dir, proposal):
+    """Show case, lift, finding and cost changes between two retained runs."""
+    from skillevaluator.tier3.improvement_signals import compare_runs, comparison_markdown
+
+    try:
+        if proposal:
+            from skillevaluator.reporting.dashboard_improvements import load_skill_change
+
+            change = load_skill_change(proposal, before, after, outcome_metrics=outcome_metric)
+            comparison = {**change["comparison"], "proposal_issues": change["issues"]}
+        else:
+            comparison = compare_runs(before, after, outcome_metrics=outcome_metric)
+        rendered = comparison_markdown(comparison)
+        if output_dir:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            (output_dir / "comparison.json").write_text(json.dumps(comparison, indent=2) + "\n")
+            (output_dir / "comparison.md").write_text(rendered)
+    except (ValueError, OSError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(rendered)
+
+
+@tier3.command("resume")
+@click.argument("run", type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--retry-error-type",
+    "retry_error_types",
+    multiple=True,
+    help="Also rerun trials that failed with this Harbor exception type, e.g. NetworkConnectionError; repeatable.",
+)
+def resume_run(run, retry_error_types):
+    """Rerun unfinished or infrastructure-failed trials of a retained run and re-collect its result."""
+    from skillevaluator.tier3.resume import resume_run as resume_retained_run
+
+    try:
+        result = resume_retained_run(run, retry_error_types=retry_error_types)
+    except (ValueError, OSError, KeyError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(
+        f"{result.get('execution_status')}: {result.get('scored_attempts')}/{result.get('expected_attempts')} attempts scored"
+    )
 
 
 # Expert aliases that intentionally share the same command implementations.

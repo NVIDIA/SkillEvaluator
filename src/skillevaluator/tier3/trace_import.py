@@ -415,20 +415,46 @@ def build_candidates(
     return redact(document)[0], fixtures
 
 
-def import_traces(skill: Path, export: Path, output: Path, *, force: bool = False, dry_run: bool = False) -> dict:
+def import_traces(
+    skill: Path,
+    export: Path,
+    output: Path,
+    *,
+    force: bool = False,
+    dry_run: bool = False,
+    compass_patterns: Path | None = None,
+    per_pattern: int = 3,
+    controls: int = 2,
+) -> dict:
     if output.resolve().is_relative_to(skill.resolve()):
         raise ValueError("Review output must be outside the skill directory")
     target = output / "candidates.json"
     if target.exists() and not force:
         raise ValueError("candidates.json already exists; use --force to overwrite")
     skill_data = _parse_skill(skill)
+    raw = export.read_bytes()
+    selection = None
+    if compass_patterns is not None:
+        from skillevaluator.tier3.trace_compass import select_sessions
+
+        patterns_doc = json.loads(compass_patterns.read_text(encoding="utf-8"))
+        selected, context, selection = select_sessions(patterns_doc, raw, per_pattern=per_pattern, controls=controls)
+        kept = [s for _, s in parse_export(raw) if isinstance(s, dict) and s.get("session_id") in selected]
+        source_sha = hashlib.sha256(raw).hexdigest()
+        raw = "".join(json.dumps(s, ensure_ascii=False) + "\n" for s in kept).encode("utf-8")
     document, fixtures = build_candidates(
-        export.read_bytes(),
+        raw,
         export.name,
         skill_data["name"],
         skill_path=skill,
         skill_directory_name=skill.name,
     )
+    if selection is not None:
+        document["export"]["sha256"] = source_sha
+        document["compass_selection"] = selection
+        for candidate in document["candidates"]:
+            # Reviewer context only: patterns never become expected output or assertions.
+            candidate["compass_patterns"] = redact(context.get(candidate["provenance"]["session_id"], []))[0]
     destinations = [(contained(output, ref), content) for ref, content in fixtures.items()]
     contained(output, "candidates.json")
     fixture_bytes = [(path, content.encode("utf-8")) for path, content in destinations]

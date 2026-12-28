@@ -49,6 +49,12 @@ commands referenced below.
 | [view](#view) | Open the latest HTML live-evaluation report | A previous `tier3 evaluate` run |
 | [tier3 report-plugin](#tier3-report-plugin) | Export saved plugin runtime evidence | A retained `plugin_runtime_report.json` snapshot |
 | [compare](#compare) | Compare live-evaluation results across agents | A previous `tier3 evaluate` run |
+| [tier3 improve](#tier3-improve) | Prepare a candidate skill edit from a retained run | A run made with `--harbor-keep-jobs`; provider key for `--mode llm` |
+| [tier3 compass](#tier3-compass) | Find recurring behavior across a retained run with NeMo Compass | A run made with `--harbor-keep-jobs`, NeMo Compass, and a model |
+| [tier3 compass-traces](#tier3-compass-traces) | Find recurring behavior in a trace export with NeMo Compass | A trace export, NeMo Compass, and a model |
+| [tier3 compare-improvement](#tier3-compare-improvement) | Compare original and candidate runs | Two runs made with `--harbor-keep-jobs` |
+| [tier3 resume](#tier3-resume) | Rerun unfinished trials of a retained run | A run made with `--harbor-keep-jobs` |
+| [ui](#ui) | Open the local skill authoring and evaluation workbench | `ui` extra; `tier3` extra for live runs |
 | [tier3 history](#tier3-history) | Inspect retained Skill Lift over skill revisions, grouped by compatible configuration | Retained Tier 3 summaries |
 | [tier3 feedback](#tier3-feedback) | Chat about one completed live-evaluation run and possible skill changes | A completed `tier3 evaluate` run, LLM provider key |
 | [dashboard](#dashboard) | Filter quantitative tables and paired usage differences | Saved JSON reports or retained runs; dashboard extra |
@@ -234,6 +240,8 @@ skillevaluator tier3 import-traces ./my-skill ./sessions.jsonl -o ./review
 | Option | Default | Purpose |
 | --- | --- | --- |
 | `-o`, `--output DIR` | `./<skill-dir-name>-trace-review` | Review bundle directory, outside the skill. |
+| `--compass-patterns FILE` | none | `patterns.json` from [tier3 compass-traces](#tier3-compass-traces) on this export. Imports only sessions behind recurring patterns, plus controls. |
+| `--per-pattern INTEGER` | `3` | Sessions to keep per pattern. |
 | `--force` | off | Overwrite an existing candidates file. |
 | `--dry-run` | off | Print classifications, warnings, and the next-step hint; write nothing. |
 
@@ -796,6 +804,119 @@ last value as `nvidia/nvidia/nemotron-3.5-lightning-30b-a3b` because its adapter
 namespace precedes the NVIDIA catalog ID.
 
 Flags marked "unset" fall back to their matching keys in `evals/config.yml` where one exists, then to the built-in defaults. The exception is `--results-dir`, which resolves independently of `evals/config.yml`.
+
+## tier3 improve
+
+Prepare a Skill Improver evidence packet or candidate from an explicit retained
+evaluation made with `--harbor-keep-jobs`. The original skill is preserved. See the
+[workflow and proposal schema](tier3-live-evaluation.mdx#improve-a-skill-from-retained-evidence).
+
+```bash
+skillevaluator tier3 improve ./my-skill --result ./runs/original/RUN_ID \
+  --output-dir ./improvements/candidate-1 --mode llm
+```
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--result PATH` | required | Explicit run directory, `result.json`, or a report with an explicit `run_dir` pointer; the original evaluation must retain task and job evidence with `--harbor-keep-jobs`. |
+| `--output-dir PATH` | required | New directory for evidence, proposal, diff, candidate and receipt; existing directories are refused. |
+| `--mode [export\|llm\|deterministic\|agent-command]` | `export` | Export instructions, request LLM edits, apply exact-match edits, or invoke a local proposal command. |
+| `--activation-rca` | off | Classify why with-skill attempts skipped the skill, as evidence an edit can cite. |
+| `--compass-patterns FILE` | none | `patterns.json` from [tier3 compass](#tier3-compass) on the same run. Adds cross-case patterns that an edit can cite. |
+| `--edits FILE` | none | Proposal JSON; required only for deterministic mode. |
+| `--model TEXT` | configured provider model | Editor model for LLM mode only; does not change evaluation models. |
+| `--include-agent-observations` | off | Include bounded final agent reports from discovery trials as unverified source-check hypotheses, with separately citable IDs. May invoke an editor even when task scores passed. |
+| `--agent-command TEXT` | none | Trusted local command with host filesystem and inherited environment access, invoked without a shell. Not sandboxed. Required only for agent-command mode. |
+
+Candidates remain unaccepted until evaluated. Evaluation directories are frozen;
+automatic edits require complete evidence, a matching evaluated source, and
+existing failed discovery finding IDs or explicitly enabled observation IDs. The default limits are eight edits,
+128 KiB per text file/edit, and 1 MiB per packet/proposal. Export and deterministic
+modes do not invoke an LLM.
+
+## tier3 compass-traces
+
+Find behavior that recurs across a trace export with NeMo Compass, to choose
+which sessions to review. Session content is sent to the configured model.
+
+```bash
+skillevaluator tier3 compass-traces ./sessions.jsonl --output-dir ./compass-traces
+```
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--output-dir DIRECTORY` | required | Directory for insights and `patterns.json`. |
+| `--model TEXT` | `COMPASS_MODEL` | Analysis model, as a LiteLLM name. |
+| `--api-base TEXT` | `COMPASS_API_BASE` | OpenAI-compatible endpoint. |
+| `--max-tokens INTEGER` | `16384` | Output budget for the analysis. |
+
+## tier3 compass
+
+Find behavior that recurs across the cases of a retained run with NeMo Compass.
+The result is diagnostic: it does not change scores or verdicts. Trace content is
+sent to the configured model.
+
+```bash
+skillevaluator tier3 compass ./runs/original/RUN_ID --output-dir ./improvements/compass
+```
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--output-dir PATH` | required | Directory for traces, insights and `patterns.json`. |
+| `--model TEXT` | `COMPASS_MODEL` | Analysis model, as a LiteLLM name. |
+| `--api-base TEXT` | `COMPASS_API_BASE` | OpenAI-compatible endpoint. |
+| `--max-tokens INTEGER` | `COMPASS_MAX_TOKENS` or `32768` | Output budget for the analysis. |
+
+## tier3 compare-improvement
+
+Compare original and candidate runs without starting another evaluation. Both
+runs must use `--harbor-keep-jobs` and the same evaluation settings; missing
+runtime or grader evidence produces `abstain`.
+
+```bash
+skillevaluator tier3 compare-improvement ./runs/original/RUN_ID \
+  ./runs/candidate/RUN_ID --outcome-metric objective_outcome \
+  --output-dir ./improvements/comparison
+```
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--outcome-metric TEXT` | none | Name an independent outcome check already recorded by your grader; repeat for multiple checks. |
+| `--proposal DIRECTORY` | none | Output of `tier3 improve`. Also reports whether the errors cited by each edit recurred. |
+| `--output-dir PATH` | none | Write `comparison.json` and `comparison.md`; the comparison is also printed. |
+
+Verdicts distinguish `abstain`, `regression`, `outcome_improvement`,
+`signal_improvement`, and `no_demonstrated_benefit`. They describe the retained
+sample, not general reliability or automatic approval. Review individual cases
+and reserve holdout runs before accepting a candidate.
+
+## tier3 resume
+
+Rerun the unfinished or infrastructure-failed trials of a retained run, then
+collect its result again. The earlier result is kept as `result.before-resume.json`.
+
+```bash
+skillevaluator tier3 resume ./runs/original/RUN_ID
+```
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--retry-error-type TEXT` | none | Also rerun trials that failed with this Harbor exception type, such as `NetworkConnectionError`. Repeatable. |
+
+## ui
+
+Open the local skill authoring and evaluation workbench. It binds only to
+`127.0.0.1`. See [Local Workbench](/skills/skillevaluator/local-workbench).
+
+```bash
+skillevaluator ui
+```
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--port INTEGER` | `7865` | Local browser port, from 1024 to 65535. |
+| `--data-dir DIRECTORY` | none | Directory for uploaded skills and saved runs. |
+| `--no-browser` | off | Print the local URL without opening a browser. |
 
 ## tier3 migrate-dataset
 

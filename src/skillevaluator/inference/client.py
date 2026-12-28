@@ -403,13 +403,23 @@ _SCHEMA_REJECTION_BEFORE_OPTION = re.compile(
 )
 
 
+_TOOL_CHOICE_REJECTION = re.compile(
+    rf"\btool_choice\b[^.\n]{{0,80}}?\b(?:is|are)\s+{_SCHEMA_REJECTION_REASON}\b",
+    re.IGNORECASE,
+)
+
+
 def _message_rejects_schema_option(text: str, param: str | None = None) -> bool:
     """Match a rejection of the schema option itself, not unrelated error text."""
     if param:
         if not re.search(rf"\b{_SCHEMA_OPTION_PATTERN}\b", param, re.IGNORECASE):
             return False
         return any(indicator in text.lower() for indicator in _UNSUPPORTED_REASON_INDICATORS)
-    return bool(_SCHEMA_REJECTION_AFTER_OPTION.search(text) or _SCHEMA_REJECTION_BEFORE_OPTION.search(text))
+    return bool(
+        _SCHEMA_REJECTION_AFTER_OPTION.search(text)
+        or _SCHEMA_REJECTION_BEFORE_OPTION.search(text)
+        or _TOOL_CHOICE_REJECTION.search(text)
+    )
 
 
 def _is_schema_unsupported_error(exc: Exception) -> bool:

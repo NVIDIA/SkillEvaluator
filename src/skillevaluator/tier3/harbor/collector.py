@@ -7031,6 +7031,8 @@ def _save_trials(
     arm_suffix: str = "",
     task_entry_id_map: Mapping[str, str] | None = None,
     secret_values: set[str] | None = None,
+    staged_task_root: Path | None = None,
+    env_mode: str | None = None,
 ) -> None:
     """Save per-trial reward.json and trajectory.json into the results directory."""
     agent = _bounded_reward_metadata_text(agent) or "unknown"
@@ -7139,6 +7141,27 @@ def _save_trials(
             _copy_trial_artifacts(trial_src, trial_out, include_root_trajectory=False, secret_values=secret_values)
             if not reward.get("_step_name"):
                 _copy_step_artifacts(trial_src, trial_out, secret_values=secret_values)
+            selector = reward.get("_trusted_task_selector")
+            if (
+                env_mode == "docker"
+                and staged_task_root is not None
+                and not reward.get("_step_name")
+                and isinstance(selector, str)
+                and selector not in {"", ".", ".."}
+                and Path(selector).name == selector
+                and not reward.get("_trusted_case_identity_unresolved")
+            ):
+                from skillevaluator.tier3.artifact_evidence import collect_artifact_evidence
+
+                collect_artifact_evidence(
+                    staged_task_root / selector,
+                    trial_src,
+                    trial_out,
+                    entry_id=clean_reward.get("entry_id", ""),
+                    trial_id=clean_reward["trial_id"],
+                    agent=agent,
+                    variant=variant,
+                )
         if safe_materialized_traj:
             (trial_out / "trajectory.json").write_text(
                 json.dumps(
@@ -8217,6 +8240,7 @@ def collect_harbor_results(
     tolerate_baseline_timeouts: bool = False,
     budget_not_run: list[dict[str, Any]] | None = None,
     secret_values: Iterable[str] | None = None,
+    staged_task_roots: Mapping[str, tuple[Path | None, Path | None]] | None = None,
 ) -> dict[str, Any]:
     """Collect results from Harbor jobs into evals/results/<agent>/ structure.
 
@@ -8527,6 +8551,8 @@ def collect_harbor_results(
                 arm_suffix=with_arm_suffix,
                 task_entry_id_map=with_task_entry_ids,
                 secret_values=exact_values,
+                staged_task_root=(staged_task_roots or {}).get(agent, (None, None))[0],
+                env_mode=env_mode,
             )
             with_summary = {
                 "agent": agent,
@@ -8817,6 +8843,8 @@ def collect_harbor_results(
                         arm_suffix=without_arm_suffix,
                         task_entry_id_map=without_task_entry_ids,
                         secret_values=exact_values,
+                        staged_task_root=(staged_task_roots or {}).get(agent, (None, None))[1],
+                        env_mode=env_mode,
                     )
                 without_summary = {
                     "reused": reused_baseline_dir is not None,
@@ -9068,6 +9096,8 @@ def collect_harbor_results(
                     arm_suffix=with_arm_suffix,
                     task_entry_id_map=with_task_entry_ids,
                     secret_values=exact_values,
+                    staged_task_root=(staged_task_roots or {}).get(agent, (None, None))[0],
+                    env_mode=env_mode,
                 )
 
         agent_execution = _aggregate_execution([with_execution, without_execution])

@@ -1828,6 +1828,16 @@ def _kata_environment_kwarg_error(environment_kwargs: Mapping[str, Any]) -> str 
 
 def _staged_task_environment_error(env_mode: str, task_dirs: Iterable[Path]) -> str | None:
     """Reject staged task environments the selected backend cannot run."""
+    task_dirs = list(task_dirs)
+    for task_dir in task_dirs:
+        if (task_dir / "artifact_pairs.json").exists():
+            if env_mode != "docker":
+                return f"Artifact pairs require the secure Linux Docker backend; {env_mode!r} is unsupported."
+            import tomllib
+
+            config = tomllib.loads((task_dir / "task.toml").read_text(encoding="utf-8"))
+            if config.get("environment", {}).get("os", "linux") != "linux" or config.get("steps"):
+                return "Artifact pairs require generated single-step Linux Docker tasks."
     if (backend := _custom_backend(env_mode)) is not None:
         if backend.supports_docker_compose:
             return None
@@ -1935,6 +1945,11 @@ def _pi_custom_endpoint_agent_kwargs(run_env: Mapping[str, str]) -> dict[str, di
     if not base_url or _pi_openai_public_endpoint(run_env):
         return {}
     return {"pi": {"model_api": "openai-completions"}}
+
+
+# Provider rate limits say nothing about the agent, so those trials are rerun.
+HARBOR_MAX_RETRIES = 2
+HARBOR_RETRY_EXCEPTIONS = ("ApiRateLimitError",)
 
 
 def build_harbor_run_command(
@@ -2070,6 +2085,9 @@ def build_harbor_run_command(
     # Alias kwargs come after operator kwargs, which may never set them.
     for name, value in sorted(HARBOR_ENVIRONMENT_ALIAS_KWARGS.get(env_mode, {}).items()):
         command.extend(["--ek", encode_environment_kwarg(name, value)])
+    command.extend(["--max-retries", str(HARBOR_MAX_RETRIES)])
+    for exception_type in HARBOR_RETRY_EXCEPTIONS:
+        command.extend(["--retry-include", exception_type])
     if jobs_dir is not None:
         command.extend(["--jobs-dir", str(Path(jobs_dir).absolute())])
     if disable_verification:
@@ -7348,6 +7366,7 @@ def _run_harbor_eval_impl(
             tolerate_baseline_timeouts=tolerate_baseline_timeouts,
             budget_not_run=active_budget.not_run if active_budget is not None else [],
             secret_values=runtime_secret_values,
+            staged_task_roots=agent_task_dirs,
         )
     except Exception:
         reporter.emit(ProgressEvent(stage="collection", state="failed", detail="result collection failed"))

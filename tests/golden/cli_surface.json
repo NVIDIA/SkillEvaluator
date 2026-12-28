@@ -729,6 +729,15 @@
             {"name": "results_dir", "opts": ["--results-dir"], "param_type": "option", "type": "directory"}
           ]
         },
+        "compare-improvement": {
+          "params": [
+            {"name": "before", "opts": ["before"], "param_type": "argument", "required": true, "type": "path"},
+            {"name": "after", "opts": ["after"], "param_type": "argument", "required": true, "type": "path"},
+            {"multiple": true, "name": "outcome_metric", "opts": ["--outcome-metric"], "param_type": "option", "type": "text"},
+            {"name": "output_dir", "opts": ["--output-dir"], "param_type": "option", "type": "path"},
+            {"name": "proposal", "opts": ["--proposal"], "param_type": "option", "type": "directory"}
+          ]
+        },
         "compare-versions": {
           "params": [
             {"name": "skill_path", "opts": ["skill_path"], "param_type": "argument", "required": true, "type": "path"},
@@ -736,6 +745,24 @@
             {"name": "prior", "opts": ["--prior"], "param_type": "option", "required": true, "type": "text"},
             {"name": "results_dir", "opts": ["--results-dir"], "param_type": "option", "type": "directory"},
             {"default": "False", "is_flag": true, "name": "as_json", "opts": ["--json"], "param_type": "option", "type": "boolean"}
+          ]
+        },
+        "compass": {
+          "params": [
+            {"name": "run_dir", "opts": ["run_dir"], "param_type": "argument", "required": true, "type": "directory"},
+            {"name": "output_dir", "opts": ["--output-dir"], "param_type": "option", "required": true, "type": "path"},
+            {"name": "model", "opts": ["--model"], "param_type": "option", "type": "text"},
+            {"name": "api_base", "opts": ["--api-base"], "param_type": "option", "type": "text"},
+            {"name": "max_tokens", "opts": ["--max-tokens"], "param_type": "option", "type": "integer"}
+          ]
+        },
+        "compass-traces": {
+          "params": [
+            {"name": "export", "opts": ["export"], "param_type": "argument", "required": true, "type": "file"},
+            {"name": "output_dir", "opts": ["--output-dir"], "param_type": "option", "required": true, "type": "directory"},
+            {"name": "model", "opts": ["--model"], "param_type": "option", "type": "text"},
+            {"name": "api_base", "opts": ["--api-base"], "param_type": "option", "type": "text"},
+            {"default": "16384", "name": "max_tokens", "opts": ["--max-tokens"], "param_type": "option", "type": "integer"}
           ]
         },
         "create-eval-dataset": {
@@ -1011,7 +1038,24 @@
             {"name": "export", "opts": ["export"], "param_type": "argument", "required": true, "type": "file"},
             {"name": "output", "opts": ["--output", "-o"], "param_type": "option", "type": "directory"},
             {"default": "False", "is_flag": true, "name": "force", "opts": ["--force"], "param_type": "option", "type": "boolean"},
-            {"default": "False", "is_flag": true, "name": "dry_run", "opts": ["--dry-run"], "param_type": "option", "type": "boolean"}
+            {"default": "False", "is_flag": true, "name": "dry_run", "opts": ["--dry-run"], "param_type": "option", "type": "boolean"},
+            {"name": "compass_patterns", "opts": ["--compass-patterns"], "param_type": "option", "type": "file"},
+            {"default": "3", "name": "per_pattern", "opts": ["--per-pattern"], "param_type": "option", "type": "integer range"},
+            {"default": "2", "name": "controls", "opts": ["--controls"], "param_type": "option", "type": "integer range"}
+          ]
+        },
+        "improve": {
+          "params": [
+            {"name": "skill_path", "opts": ["skill_path"], "param_type": "argument", "required": true, "type": "directory"},
+            {"name": "result_path", "opts": ["--result"], "param_type": "option", "required": true, "type": "path"},
+            {"name": "output_dir", "opts": ["--output-dir"], "param_type": "option", "required": true, "type": "path"},
+            {"choices": ["export", "llm", "deterministic", "agent-command"], "default": "export", "name": "mode", "opts": ["--mode"], "param_type": "option"},
+            {"name": "edits_path", "opts": ["--edits"], "param_type": "option", "type": "file"},
+            {"name": "model", "opts": ["--model"], "param_type": "option", "type": "text"},
+            {"default": "False", "is_flag": true, "name": "include_agent_observations", "opts": ["--include-agent-observations"], "param_type": "option", "type": "boolean"},
+            {"name": "agent_command", "opts": ["--agent-command"], "param_type": "option", "type": "text"},
+            {"name": "compass_patterns_path", "opts": ["--compass-patterns"], "param_type": "option", "type": "file"},
+            {"default": "False", "is_flag": true, "name": "activation_rca", "opts": ["--activation-rca"], "param_type": "option", "type": "boolean"}
           ]
         },
         "init-custom-grader": {
@@ -1104,6 +1148,12 @@
               "param_type": "option"
             },
             {"default": "reports", "name": "output_dir", "opts": ["--output-dir", "-o"], "param_type": "option", "type": "directory"}
+          ]
+        },
+        "resume": {
+          "params": [
+            {"name": "run", "opts": ["run"], "param_type": "argument", "required": true, "type": "path"},
+            {"multiple": true, "name": "retry_error_types", "opts": ["--retry-error-type"], "param_type": "option", "type": "text"}
           ]
         },
         "select-decoys": {
@@ -1239,6 +1289,13 @@
           {"default": "False", "is_flag": true, "name": "verbose", "opts": ["--verbose"], "param_type": "option", "type": "boolean"}
         ]
       }
+    },
+    "ui": {
+      "params": [
+        {"default": "7865", "name": "port", "opts": ["--port"], "param_type": "option", "type": "integer range"},
+        {"name": "data_dir", "opts": ["--data-dir"], "param_type": "option", "type": "directory"},
+        {"default": "False", "is_flag": true, "name": "no_browser", "opts": ["--no-browser"], "param_type": "option", "type": "boolean"}
+      ]
     },
     "validate": {
       "params": [

@@ -29,6 +29,9 @@ navigation:
   - section: Get Started
     skip-slug: true
     contents:
+      - page: Local Workbench
+        path: ../docs/local-workbench.mdx
+        slug: local-workbench
       - page: Installation
         path: ../docs/installation.mdx
         slug: installation

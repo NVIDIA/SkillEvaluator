@@ -290,6 +290,7 @@ def _extract_findings(
     *,
     canonical_scores: dict[str, Any] | None = None,
     rewards_complete: bool = True,
+    passing_score: float = FINDING_OK_THRESHOLD,
 ) -> list[dict[str, Any]]:
     """Extract actionable findings from reward.json details across trials."""
     from skillevaluator.tier3.eval_core.atif_helpers import _METRIC_EVIDENCE_REF_METRICS
@@ -340,7 +341,7 @@ def _extract_findings(
             trial
             for trial in trials
             if trial["score"] is not None
-            and (trial["score"] >= FINDING_OK_THRESHOLD) == (avg_score >= FINDING_OK_THRESHOLD)
+            and (trial["score"] >= passing_score) == (avg_score >= passing_score)
         ]
         metric_refs = []
         for t in affected_trials:
@@ -351,7 +352,7 @@ def _extract_findings(
                         metric_refs.append(ref)
         _refs = _recorded_evidence_refs(metric_refs, ref_lookup)
 
-        if avg_score >= FINDING_OK_THRESHOLD:
+        if avg_score >= passing_score:
             reasons = _collect_pass_reasons(metric, affected_trials)
             findings.append(
                 {

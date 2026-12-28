@@ -131,6 +131,12 @@ dashboard = [
     "streamlit>=1.61,<2",
     "urllib3>=2.8.0,<3",
 ]
+# Guided local authoring/evaluation workbench. Assets ship in the wheel;
+# users do not need Node, a frontend build, or a database.
+ui = [
+    "starlette>=1.3.1,<2",
+    "uvicorn>=0.50,<1",
+]
 # Public tiers and dependency auditing. Install [registry] separately for the pilot.
 all = [
     "skillevaluator[tier2,tier3,security]",
@@ -176,6 +182,7 @@ include = ["skillevaluator*"]
 "skillevaluator.config" = ["*.yaml", "*.ini", "profiles/*.yaml"]
 "skillevaluator.harness" = ["profiles/*.yaml"]
 "skillevaluator.reporting" = ["templates/*.j2", "assets/*.js", "assets/*.md"]
+"skillevaluator.studio" = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg"]
 "skillevaluator.tier3.harbor" = [
     "templates/*.py",
     "templates/*.sh",

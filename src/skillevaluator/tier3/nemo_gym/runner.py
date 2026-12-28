@@ -1235,6 +1235,7 @@ def _run_on_snapshot(
                         runtime_env=agent_runtime_env or None,
                         arm_suffix=f"-{arm}-skill" if len(arms) == 2 else "",
                         pre_agent_setup=pre_agent_setup or None,
+                        setup_timeout_multiplier=effective_timeout,
                         agent_workdir=agent_workdir,
                         copy_repo=copy_repo,
                         base_image=base_image,

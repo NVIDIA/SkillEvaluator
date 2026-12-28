@@ -28,8 +28,9 @@ from skillevaluator.constants import (
     TIER3_LIFT_FAIL_THRESHOLD,
     TIER3_LIFT_PASS_THRESHOLD,
 )
-from skillevaluator.inference.client import LLMClient, _single_json_reply
+from skillevaluator.inference.client import LLMClient
 from skillevaluator.inference.diagnostics import safe_llm_model
+from skillevaluator.inference.json_span import parse_single_json_reply
 from skillevaluator.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -173,7 +174,7 @@ class DimensionJudge(LLMClient):
         return "\n".join(lines)
 
     def parse_response(self, response_text: str, **_kwargs: Any) -> list[dict]:
-        data = _single_json_reply(response_text)
+        data = parse_single_json_reply(response_text)
         dims = data.get("dimensions", data) if isinstance(data, dict) else data
         if not isinstance(dims, list) or len(dims) < 5:
             raise ValueError(f"Expected 5 dimensions, got {len(dims) if isinstance(dims, list) else type(dims)}")

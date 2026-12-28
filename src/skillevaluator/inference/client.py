@@ -36,7 +36,7 @@ from skillevaluator.inference.diagnostics import llm_failure_diagnostic
 from skillevaluator.inference.json_span import (
     MAX_JSON_NESTING,
     STRICT_JSON_DECODE_HOOKS,
-    balanced_json_container_end,
+    iter_json_spans,
     json_nesting_within_limit,
 )
 from skillevaluator.inference.retry import RetryConfig, resolve_retry_config, retry_call_with_backoff
@@ -571,9 +571,6 @@ def _extract_choice_content(response: Any) -> str:
     )
 
 
-_JSON_CONTAINER_START = re.compile(r"[{\[]")
-
-
 def _embedded_json_objects(text: str) -> list[dict[str, Any]]:
     """Return the complete top-level JSON objects embedded in prose.
 
@@ -586,57 +583,7 @@ def _embedded_json_objects(text: str) -> list[dict[str, Any]]:
     extent is unknown. Spans never overlap, so the work stays linear in the
     reply length.
     """
-    objects: list[dict[str, Any]] = []
-    cursor = 0
-    while (match := _JSON_CONTAINER_START.search(text, cursor)) is not None:
-        start = match.start()
-        end = balanced_json_container_end(text, start)
-        if end is None:
-            break
-        try:
-            value = json.loads(text[start:end], **STRICT_JSON_DECODE_HOOKS)
-        except (RecursionError, ValueError):
-            value = None
-        if isinstance(value, dict):
-            objects.append(value)
-        cursor = end
-    return objects
-
-
-def _single_json_reply(reply: str) -> Any:
-    """Parse a judge reply: JSON, optionally inside one fence around the whole reply.
-
-    Without structured output a model can put a line of prose before the
-    object. That reply is accepted only when a scan of the whole original reply
-    reaches its end and finds exactly one answer: an object, or a list of
-    objects such as the dimensions list. A draft followed by another answer,
-    inside or outside a fence, or a bracket that never closes, is rejected as
-    ambiguous. Lists of plain values such as a ``[1]`` citation are ignored.
-    """
-    content = reply.strip().lstrip("\ufeff")
-    if content.startswith("```") and content.endswith("```") and "\n" in content:
-        content = content.split("\n", 1)[1].rsplit("```", 1)[0].strip()
-    try:
-        return json.loads(content)
-    except ValueError:
-        answers: list[Any] = []
-        cursor = 0
-        while (match := _JSON_CONTAINER_START.search(reply, cursor)) is not None:
-            end = balanced_json_container_end(reply, match.start())
-            if end is None:
-                raise
-            try:
-                value = json.loads(reply[match.start() : end], **STRICT_JSON_DECODE_HOOKS)
-            except (RecursionError, ValueError):
-                value = None
-            if isinstance(value, dict) or (
-                isinstance(value, list) and value and all(isinstance(item, dict) for item in value)
-            ):
-                answers.append(value)
-            cursor = end
-        if len(answers) != 1:
-            raise
-        return answers[0]
+    return [value for _start, _end, value in iter_json_spans(text) if isinstance(value, dict)]
 
 
 class LLMClient:

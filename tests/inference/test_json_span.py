@@ -16,7 +16,7 @@ def test_tier3_judge_and_inference_client_share_the_helpers() -> None:
     assert llm_judge._json_nesting_within_limit is json_span.json_nesting_within_limit
     assert llm_judge.STRICT_JSON_DECODE_HOOKS is json_span.STRICT_JSON_DECODE_HOOKS
     assert llm_judge._MAX_JSON_NESTING == json_span.MAX_JSON_NESTING
-    assert client_mod.balanced_json_container_end is json_span.balanced_json_container_end
+    assert client_mod.iter_json_spans is json_span.iter_json_spans
     assert client_mod.json_nesting_within_limit is json_span.json_nesting_within_limit
     assert client_mod.STRICT_JSON_DECODE_HOOKS is json_span.STRICT_JSON_DECODE_HOOKS
 
@@ -74,3 +74,16 @@ def test_strict_decode_hooks_match_json_loads_for_ordinary_input() -> None:
     text = '{"verdict": "DUPLICATE", "confidence": 0.9, "tags": [1, -2.5e3, null, true]}'
 
     assert json.loads(text, **json_span.STRICT_JSON_DECODE_HOOKS) == json.loads(text)
+
+
+def test_iter_json_spans_skips_each_span_whole_and_stops_at_an_unclosed_one() -> None:
+    text = 'a {"k": [1]} [note] [2] {"x": 1 [tail'
+
+    spans = list(json_span.iter_json_spans(text))
+
+    assert spans == [
+        (2, 12, {"k": [1]}),
+        (13, 19, json_span.UNDECODED),
+        (20, 23, [2]),
+        (24, None, json_span.UNDECODED),
+    ]

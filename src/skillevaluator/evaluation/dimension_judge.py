@@ -387,7 +387,10 @@ def _beside_thresholds(value: float, thresholds: tuple[float, ...], *, sign: boo
 
 
 def _unscored_reasoning_bullets(baseline: float | None) -> list[str]:
-    """Reasoning bullets for a dimension with no with-skill score."""
+    """Reasoning bullets for a dimension with no with-skill score.
+
+    The Tier 3 report uses these bullets too, so both read the same.
+    """
     bullets = ["With-skill score unavailable; no verdict was computed."]
     if baseline is not None:
         bullets.append(f"Baseline score {baseline:.2f}; lift cannot be computed without a with-skill score.")

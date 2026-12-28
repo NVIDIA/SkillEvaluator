@@ -6,13 +6,82 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `cometapi` provider for CometAPI: set `SKILL_EVAL_LLM_PROVIDER=cometapi` and
+  `COMETAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
+  and model discovery against the fixed `https://api.cometapi.com/v1` endpoint.
+  `tier3 validate-grader` and `--backend nemo-gym` use it for the judge at the
+  same endpoint; Tier 3 Harbor agents do not accept it, so use the
+  `openai-compatible` recipe for them. The provider is used only when selected
+  explicitly: `COMETAPI_API_KEY` does not take part in auto-selection or turn
+  on Tier 1 LLM checks by default.
+
 - Set `SKILLEVALUATOR_TIER2_LARGE_SKILL=1` to compare up to 512 eligible
   files and 2,048 chunks in one standalone Tier 2 scan. The default limits
   remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
   ceilings.
 
+- Add `discoverability.name_convention` to the `--quality-config` file. It sets
+  `points`, `message` and `suggestion` for the check that a skill's folder name
+  starts with a lowercase letter and has only lowercase letters, digits, hyphens
+  and underscores. The pattern stays in code, and `points: 0` turns the rule off.
+  Scores, deductions, severities and `finding_id`s do not change, because the
+  packaged message and suggestion are the same. The packaged `quality_config`
+  digest changes once. A custom file keeps its digest.
+
 ### Fixed
 
+- Tier 3 reserves `OPENSSL_*` settings for the operator. Harbor evaluations
+  check [runtime environment settings](docs/configuration.mdx#blocked-runtime_env-names)
+  before backend preflight, including references with Windows variable names.
+  In local mode, `tier3 evaluate` reports an invalid setting before offering to install an agent CLI.
+- `init-harbor-task` and `init-custom-grader` now report invalid input as a
+  single `Error:` line instead of a Python traceback, for example two eval
+  datasets, an `evals/config.yml` that cannot be read or an `evals/` folder
+  they cannot create or write to, and for `init-harbor-task` an eval dataset
+  that cannot be read, a skill folder without `SKILL.md`, an invalid case id
+  or an invalid dataset entry. An existing Harbor case or custom grader without
+  `--force` is reported the same way, on stderr instead of stdout. A file named
+  in the message is the skill's own, not the temporary copy of `evals/` that
+  the command works in, and a line break in user input, such as a config key,
+  is escaped so the message stays on one line. The exit code stays 1 and
+  nothing is written. `init-custom-grader` now reads an existing
+  `evals/config.yml` the way `init-harbor-task` does, so it also refuses one
+  that repeats a key, where it used to exit 0, keep the last value and
+  rewrite the file without the other. Remove one of the two keys; `tier3 PATH`
+  already refused such a file. When the eval dataset cannot be parsed,
+  `init-harbor-task`, `tier3 PATH` and `tier3 interact` now start the message
+  with its name, such as `evals/evals.json:`.
+- Script lint no longer reports `magic_numbers` for a number assigned to an
+  UPPER_CASE name at module or class level, such as `TIMEOUT = 30`, including
+  one under an `if`, `try`, `with` or loop block at that level. The finding
+  suggests extracting magic numbers to named constants, but doing so kept the
+  finding. A raw number elsewhere, including an UPPER_CASE assignment inside a
+  function or an expression that uses the constant, is still reported.
+- Tier 1 quality failures now show extra decimals when a score such as
+  69.975 would round up to the required 70. If six decimals still hide the
+  difference, the message says the score fell short before rounding. Scores,
+  grades and pass/fail decisions are unchanged.
+- Dimension reasoning no longer rounds a score or lift onto the threshold it
+  missed. A 0.3958 Effectiveness score read "Scored 0.40 — FAIL, below the
+  0.40 threshold", and a 0.0458 lift read "roughly flat (lift +0.05)" next to
+  a +0.05 pass line. Such values now get the extra decimals they need
+  ("Scored 0.396", "lift +0.046"), up to six, and past that name their side
+  of the line ("Scored <0.40"). Values away from a threshold print as before.
+  Scores and verdicts are unchanged.
+- Script lint no longer counts each `elif` as one more level of nesting. A
+  flat `if`/`elif` chain with seven branches used to report `deep_nesting`
+  at depth 7; it is now depth 1. An `if` inside an `else:` block still counts
+  as nested.
+- `compute_dimensions_deterministic` now averages each dimension's baseline
+  over the baseline's own scored evaluators. It used to divide by the
+  with-skill weights, so a baseline missing one source was understated and a
+  with-skill arm missing one could give a baseline above 1.0, which skewed the
+  dimension lift.
+- The standalone Harbor scorer now recognizes nested metrics when inferring
+  the metric set. A nested security score of zero could previously be ignored,
+  and rewards with all scores under `metrics` could fail to aggregate. Each
+  reward is checked separately so a v1 declaration cannot hide a v2 score
+  from another reward.
 - When `validate` cannot stage a plugin because a file or the whole tree is
   too large, the `Plugin Tree Coverage` finding now names the file and the
   limit it hit (1 MiB per file or 8 MiB in total), and its fix hint says to
@@ -170,6 +239,16 @@ All notable changes to SkillEvaluator are documented in this file.
   skill folder the shell expands, such as a glob, still count by a mention.
   Activation still gives its documented partial credit when the output cites
   the expected skill's SKILL.md.
+- The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
+  without an extension whose `#!` line names Python, such as
+  `#!/usr/bin/env python3`. A skill whose only Python was in such a file was
+  reported as having no code files, and a script without an extension next to
+  a `.py` file was never read, so `shell=True` or `pickle.loads` in it passed
+  the check. The scripts are found as the PII check finds them and are given
+  to Bandit by name, so a skill that ships them can now fail Tier 1. When
+  Bandit cannot read or parse a file, such as a script in Python 2, the scan
+  error now names it. Bandit is no longer given a `.py` or `.pyw` symlink
+  whose target is outside the skill.
 
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and

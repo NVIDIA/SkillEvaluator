@@ -91,6 +91,8 @@ def test_documented_examples_and_exact_powers_are_unchanged(expression: str, exp
         ("1e20 + 0e-10000000", "Result: 1e+20"),
         ("(1 + 1e-300) ** 100000 * 1e20", "Result: 1e+20"),
         ("4**0.5 * 1e20", "Result: 2e+20"),
+        pytest.param("(2**64  # half\n/ 2.0)", "Result: 9223372036854775808", id="literal-on-a-later-line"),
+        pytest.param("(2**64\r\n/ 2.0)", "Result: 9223372036854775808", id="literal-after-crlf"),
     ],
 )
 def test_large_float_results_print_only_the_digits_they_hold(expression: str, expected: str) -> None:
@@ -106,6 +108,17 @@ def test_long_sum_does_not_fail_the_exact_check() -> None:
     assert result.returncode == 0, result.stderr
     assert "RecursionError" not in result.stderr
     assert result.stdout.strip() == "Result: 1.0000000000001986e+16"
+
+
+def test_exact_check_of_a_wide_expression_finishes_quickly() -> None:
+    # 16,000 decimal literals, about 80 KB. Re-splitting the whole source for each
+    # literal made the exact check quadratic: this took more than 30 s.
+    expression = "+".join("(" + "+".join(["1e13"] * 400) + ")" for _ in range(40))
+
+    result = _calc(expression, timeout=10)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "Result: 160000000000000000"
 
 
 @pytest.mark.parametrize(

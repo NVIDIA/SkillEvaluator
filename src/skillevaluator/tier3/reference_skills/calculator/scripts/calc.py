@@ -153,10 +153,11 @@ def _exact_value(expr: str) -> Fraction | None:
         if isinstance(node, ast.Constant):
             if type(node.value) is int:
                 return _within_exact_budget(Fraction(node.value))
-            source = ast.get_source_segment(expr, node)
-            if type(node.value) is not float or not isinstance(source, str):
+            if type(node.value) is not float:
                 raise ValueError("not exact")
-            return _decimal_literal_fraction(source)
+            # A number literal never spans lines, and AST columns are UTF-8 byte offsets.
+            line = lines[node.lineno - 1]
+            return _decimal_literal_fraction(line[node.col_offset : node.end_col_offset].decode())
         if isinstance(node, ast.UnaryOp):
             return OPERATORS[type(node.op)](_eval(node.operand))
         left, right = _eval(node.left), _eval(node.right)
@@ -168,8 +169,12 @@ def _exact_value(expr: str) -> Fraction | None:
         return _within_exact_budget(value)
 
     try:
-        return _eval(ast.parse(expr, mode="eval"))
-    except (ArithmeticError, KeyError, RecursionError, TypeError, ValueError):
+        tree = ast.parse(expr, mode="eval")
+        # Split the source once: ast.get_source_segment splits all of it again on
+        # every call, which made this check quadratic in the expression's length.
+        lines = expr.encode().splitlines()
+        return _eval(tree)
+    except (ArithmeticError, LookupError, RecursionError, TypeError, ValueError):
         return None
 
 

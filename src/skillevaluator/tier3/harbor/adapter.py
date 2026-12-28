@@ -420,9 +420,10 @@ _RUNTIME_PROCESS_CONTROL_ENV_NAMES = frozenset(
         "no_proxy",
     }
 )
+_RUNTIME_LOADER_ENV_PREFIXES = ("BASH_FUNC_", "OPENSSL_")
 _RUNTIME_PROCESS_CONTROL_ENV_PREFIXES = (
+    *_RUNTIME_LOADER_ENV_PREFIXES,
     "AWS_",
-    "BASH_FUNC_",
     "COMPOSE_",
     "DOCKER_",
     "DYLD_",
@@ -3758,7 +3759,6 @@ _RUNTIME_LOADER_ENV_NAMES = frozenset(
         "_JAVA_OPTIONS",
     }
 )
-_RUNTIME_LOADER_ENV_PREFIXES = ("BASH_FUNC_",)
 _RUNTIME_LOADER_ENV_RESET = "ENV " + " ".join(f'{name}=""' for name in sorted(_RUNTIME_LOADER_ENV_NAMES))
 _RUNTIME_POLICY_ENV_RESET = 'ENV CLAUDE_CODE_DISABLE_POLICY_SKILLS="1"'
 _EVALUATOR_MANAGED_RUNTIME_ENV = {
@@ -5555,12 +5555,7 @@ def _native_standard_grader_environment_controls(
             and value == f"${{{name}}}"
         ):
             continue
-        if (
-            upper_name in reserved
-            or upper_name.startswith("HARBOR_")
-            or upper_name.startswith(_RUNTIME_LOADER_ENV_PREFIXES)
-            or upper_name.startswith(_RUNTIME_PROCESS_CONTROL_ENV_PREFIXES)
-        ):
+        if upper_name in reserved or upper_name.startswith(_RUNTIME_PROCESS_CONTROL_ENV_PREFIXES):
             controls.add(name)
     return controls
 

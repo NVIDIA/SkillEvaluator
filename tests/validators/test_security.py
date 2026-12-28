@@ -144,6 +144,7 @@ def _jwt_fixture(*, include_type_header: bool = True) -> str:
 # SkillSpector meta-review annotations used by the deduplication tests.
 _LLM_REVIEW_CONFIRMED = {"llm_review_outcome": "confirmed", "llm_review_confidence": 0.9}
 _LLM_REVIEW_DISAGREED = {"llm_review_outcome": "disagreed", "llm_review_confidence": 0.95}
+_LLM_REVIEW_LOW_CONFIDENCE = {"llm_review_outcome": "low-confidence", "llm_review_confidence": 0.4}
 _LLM_REVIEW_MISSING = {"llm_review_outcome": "missing"}
 
 
@@ -6423,7 +6424,17 @@ print(json.dumps({
                 id="confirmed-over-disagreed",
             ),
             pytest.param(
+                [_LLM_REVIEW_LOW_CONFIDENCE, _LLM_REVIEW_CONFIRMED],
+                _LLM_REVIEW_CONFIRMED,
+                id="confirmed-over-low-confidence",
+            ),
+            pytest.param(
                 [_LLM_REVIEW_MISSING, _LLM_REVIEW_CONFIRMED], _LLM_REVIEW_CONFIRMED, id="confirmed-over-missing"
+            ),
+            pytest.param(
+                [_LLM_REVIEW_MISSING, _LLM_REVIEW_LOW_CONFIDENCE],
+                _LLM_REVIEW_LOW_CONFIDENCE,
+                id="low-confidence-over-missing",
             ),
             pytest.param(
                 [_LLM_REVIEW_MISSING, _LLM_REVIEW_DISAGREED],
@@ -6431,8 +6442,8 @@ print(json.dumps({
                 id="missing-over-disagreed-without-its-confidence",
             ),
             pytest.param(
-                [{"llm_review_outcome": "low-confidence", "llm_review_confidence": 0.4}, _LLM_REVIEW_DISAGREED],
-                {"llm_review_outcome": "low-confidence", "llm_review_confidence": 0.4},
+                [_LLM_REVIEW_LOW_CONFIDENCE, _LLM_REVIEW_DISAGREED],
+                _LLM_REVIEW_LOW_CONFIDENCE,
                 id="low-confidence-over-disagreed",
             ),
             pytest.param(
@@ -6502,6 +6513,30 @@ print(json.dumps({
                 [_LLM_REVIEW_MISSING],
                 _LLM_REVIEW_MISSING,
                 id="equal-no-verdict-outcomes-break-ties-by-name",
+            ),
+            pytest.param(
+                {},
+                [_LLM_REVIEW_LOW_CONFIDENCE, _LLM_REVIEW_CONFIRMED],
+                _LLM_REVIEW_CONFIRMED,
+                id="confirmed-over-low-confidence",
+            ),
+            pytest.param(
+                {"llm_review_outcome": "failed"},
+                [_LLM_REVIEW_MISSING, _LLM_REVIEW_LOW_CONFIDENCE],
+                _LLM_REVIEW_LOW_CONFIDENCE,
+                id="low-confidence-over-no-verdict-outcomes",
+            ),
+            pytest.param(
+                {},
+                [{"llm_review_outcome": "confirmed"}, _LLM_REVIEW_CONFIRMED],
+                _LLM_REVIEW_CONFIRMED,
+                id="stated-confidence-over-none",
+            ),
+            pytest.param(
+                {},
+                [{"llm_review_outcome": "disagreed"}, _LLM_REVIEW_DISAGREED],
+                _LLM_REVIEW_DISAGREED,
+                id="stated-confidence-over-none-for-disagreement",
             ),
         ],
     )

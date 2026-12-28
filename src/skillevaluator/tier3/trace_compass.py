@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from skillevaluator.tier3.compass import compass_environment
 from skillevaluator.tier3.trace_import import _CONVERTERS, parse_export
 from skillevaluator.utils.structured_data import load_bounded_yaml
 
@@ -114,7 +114,7 @@ def analyze_export(
     exported = export_sessions(export, output_dir)
     if not exported["sessions"]:
         raise ValueError("The export has no sessions with a trajectory to analyze")
-    env = dict(os.environ)
+    env = compass_environment(api_base)
     converted = subprocess.run(
         _compass(
             package,

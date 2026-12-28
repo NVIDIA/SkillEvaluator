@@ -133,3 +133,27 @@ def test_export_labels_arms_and_skips_reserved_cases(tmp_path, monkeypatch):
     assert labels["opencode/without-skill/c1/t"]["case_id"] == "c1 (without-skill)"
     lines = (tmp_path / "out" / "trajectories.jsonl").read_text().splitlines()
     assert [json.loads(line)["trajectory_id"] for line in lines] == sorted(labels)
+
+
+@pytest.fixture
+def provider(monkeypatch):
+    for name in ("COMPASS_API_KEY", "COMPASS_API_BASE", "COMPASS_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", "https://gateway.example.test/v1")
+    monkeypatch.setenv("SKILL_EVAL_LLM_API_KEY", "provider-key")
+    monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "vendor/judge")
+
+
+def test_compass_uses_the_configured_provider(provider):
+    env = compass.compass_environment()
+    assert env["COMPASS_API_KEY"] == "provider-key"
+    assert env["COMPASS_API_BASE"] == "https://gateway.example.test/v1"
+    assert env["COMPASS_MODEL"] == "openai/vendor/judge"
+    assert compass.compass_environment(provider_model="vendor/editor")["COMPASS_MODEL"] == "openai/vendor/editor"
+
+
+def test_provider_key_is_not_sent_to_a_separate_compass_endpoint(provider, monkeypatch):
+    assert "COMPASS_API_KEY" not in compass.compass_environment(api_base="https://other.example.test/v1")
+    monkeypatch.setenv("COMPASS_API_BASE", "https://other.example.test/v1")
+    assert "COMPASS_API_KEY" not in compass.compass_environment()

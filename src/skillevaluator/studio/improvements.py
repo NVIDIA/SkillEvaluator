@@ -231,7 +231,7 @@ def prepare(workspace: Workspace, request: dict, skill: Path, job_dir: Path) -> 
     if options.get("compass") and options["mode"] != "deterministic":
         from skillevaluator.tier3.compass import run_compass
 
-        run_compass(run, job_dir / "compass")
+        run_compass(run, job_dir / "compass", provider_model=options.get("editor_model") or request["options"]["model"])
         compass_path = job_dir / "compass" / "patterns.json"
     receipt = prepare_improvement(
         skill,

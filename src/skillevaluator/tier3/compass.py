@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from skillevaluator.provider_config import ProviderConfigurationError, resolve_llm_provider
 from skillevaluator.utils.structured_data import load_bounded_yaml
 
 COMPASS_PACKAGE = "nemo-compass==0.2.0"
@@ -90,12 +91,36 @@ def _compass_command(package: str, *args: str) -> list[str]:
     return [uvx, "--from", package, *args]
 
 
+def compass_environment(api_base: str | None = None, provider_model: str | None = None) -> dict[str, str]:
+    """Return the process environment, connecting Compass to the configured provider by default.
+
+    An explicit Compass key or endpoint disables this, so the provider key only goes to its own endpoint.
+    """
+    env = dict(os.environ)
+    if api_base or env.get("COMPASS_API_KEY") or env.get("COMPASS_API_BASE"):
+        return env
+    try:
+        config = resolve_llm_provider(env)
+    except ProviderConfigurationError:
+        return env
+    if not config.api_key:
+        return env
+    env["COMPASS_API_KEY"] = config.api_key
+    if config.base_url:
+        env["COMPASS_API_BASE"] = config.base_url
+    prefix = config.litellm_model.removesuffix(config.model)
+    if provider_model or not env.get("COMPASS_MODEL"):
+        env["COMPASS_MODEL"] = prefix + (provider_model or config.model)
+    return env
+
+
 def run_compass(
     run_dir: Path,
     output_dir: Path,
     *,
     model: str | None = None,
     api_base: str | None = None,
+    provider_model: str | None = None,
     max_tokens: int | None = None,
     package: str = COMPASS_PACKAGE,
     timeout: int = 7200,
@@ -106,7 +131,7 @@ def run_compass(
     exported = export_traces(run_dir, output_dir)
     if not exported["traces"]:
         raise ValueError("The run has no retained discovery trajectories to analyze")
-    env = dict(os.environ)
+    env = compass_environment(api_base, provider_model)
     converted = subprocess.run(
         _compass_command(
             package,

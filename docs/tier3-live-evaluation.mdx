@@ -478,12 +478,14 @@ trajectory of a run and reports behavior that recurs across cases. It is
 diagnostic only: it changes no score, verdict or file.
 
 ```bash
-export COMPASS_MODEL=openai/YOUR_MODEL COMPASS_API_BASE=https://YOUR_GATEWAY/v1 COMPASS_API_KEY=...
 skillevaluator tier3 compass ./runs/original/RUN_ID --output-dir ./improvements/compass
 skillevaluator tier3 improve ./my-skill --mode llm \
   --result ./runs/original/RUN_ID --compass-patterns ./improvements/compass/patterns.json \
   --output-dir ./improvements/candidate-1
 ```
+
+Compass uses the configured `SKILL_EVAL_LLM_*` provider. To use a different one, set
+`COMPASS_MODEL`, `COMPASS_API_BASE` and `COMPASS_API_KEY` together.
 
 Compass runs as a pinned external tool through `uvx` and sends discovery-split
 trajectories (never selection or holdout cases) to the configured model. Each

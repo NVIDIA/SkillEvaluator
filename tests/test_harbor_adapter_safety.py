@@ -21,10 +21,12 @@ from skillevaluator.tier3.harbor.adapter import (
     _VERIFIER_IMPORT_SMOKE,
     TEMPLATES_DIR,
     _copy_custom_grader,
+    _dockerfile_resolved_build_context_sources,
     _pre_agent_setup_command,
     _rebase_custom_dockerfile_content,
     _stage_repo_context,
     _toml_value,
+    _validate_custom_dockerfile,
     _write_task_toml,
     generate_harbor_tasks,
     stage_native_harbor_tasks,
@@ -403,20 +405,7 @@ def test_generated_task_rejects_continued_arg_before_from(tmp_path: Path, docker
         for result in validate_skillevaluators(skill)
         if result.path == "evals/environment/Dockerfile" and result.status == "error"
     ] == [f"{message}."]
-
-
-def test_native_task_names_the_one_line_rule_for_a_continued_arg(tmp_path: Path) -> None:
-    skill = _write_native_skill(tmp_path)
-    native_task = skill / "evals" / "harbor" / "case-001"
-    environment = native_task / "environment"
-    environment.mkdir()
-    (environment / "Dockerfile").write_text("ARG NOTE=1 \\\nFROM python:3.11-slim\n", encoding="utf-8")
-    tests_dir = native_task / "tests"
-    tests_dir.mkdir()
-    (tests_dir / "test.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-
-    with pytest.raises(ValueError, match=f"Dockerfile: {_ARG_ON_ONE_LINE}$"):
-        stage_native_harbor_tasks(skill, tmp_path / "native-tasks", grading_mode="custom_only")
+    assert _validate_custom_dockerfile(custom_environment / "Dockerfile") == message
 
 
 @pytest.mark.parametrize("grading_mode", ["custom_only", "default"])
@@ -494,6 +483,23 @@ def test_preserve_projection_restores_user_inherited_through_arg_stage(tmp_path:
     dockerfile = (task / "environment" / "Dockerfile").read_text(encoding="utf-8")
     assert "USER root\n" in dockerfile
     assert dockerfile.rstrip().endswith("USER 12345")
+
+
+@pytest.mark.parametrize(
+    "declarations",
+    [
+        "ARG OTHER=1 SRC=input\nFROM python:3.12-slim\nARG SRC\n",
+        "FROM python:3.12-slim\nARG NOTE SRC=input\n",
+        'FROM python:3.12-slim\nARG NOTE="a b" SRC=input\n',
+        "# escape=`\nFROM python:3.12-slim\nARG WIN=C:\\ SRC=input\n",
+    ],
+    ids=["global-two-assignments", "bare-name-first", "quoted-space", "backtick-escape-literal-backslash"],
+)
+def test_build_context_reads_every_name_of_one_arg_instruction(tmp_path: Path, declarations: str) -> None:
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text(f"{declarations}COPY ${{SRC}}/ /workspace/input/\n", encoding="utf-8")
+
+    assert _dockerfile_resolved_build_context_sources(dockerfile) == [("${SRC}/", "input/", False)]
 
 
 def test_rebase_custom_dockerfile_content_without_from_fails_closed() -> None:

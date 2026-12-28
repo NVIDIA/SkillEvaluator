@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -40,7 +41,9 @@ def test_service_preserves_dataset_generation_failure_without_printing(
     invalid_skill = tmp_path / "not-a-skill"
     invalid_skill.mkdir()
 
-    with pytest.raises(evaluation.DatasetGenerationError, match=rf"{invalid_skill} does not contain a SKILL\.md"):
+    with pytest.raises(
+        evaluation.DatasetGenerationError, match=rf"{re.escape(str(invalid_skill))} does not contain a SKILL\.md"
+    ):
         EvaluationService().create_dataset(DatasetOptions(skill_path=invalid_skill, no_llm=True))
     assert capsys.readouterr() == ("", "")
 

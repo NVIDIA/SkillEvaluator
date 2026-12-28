@@ -252,6 +252,12 @@ def test_check_routing_still_fails_unlisted_alternate_skill():
             "action_input": {"cmd": "cat ./SKILL.md"},
             "observation": "---\nname: calculator\n---\n",
         },
+        # A byte order mark before the frontmatter does not hide its name.
+        {
+            "action": "exec_command",
+            "action_input": {"cmd": "cat ./SKILL.md"},
+            "observation": "\ufeff---\nname: calculator\n---\nUse api-caller for HTTP calls.\n",
+        },
     ),
 )
 def test_check_routing_detects_multiple_reads_one_correct_one_wrong(wrong_read: dict):
@@ -311,6 +317,8 @@ def test_check_routing_ignores_non_skill_md_reads():
 
 
 _SMOKE_DIR = "/tmp/agent-home/.agents/skills/sandbox-smoke-skill"
+_OTHER_SKILL = "/workspace/skills/other-skill/SKILL.md"
+_OTHER_OBS = "---\nname: other-skill\n---\n"
 _TWO_SKILLS_OBS = "---\nname: other-skill\n---\n# Other\n---\nname: sandbox-smoke\n---\n"
 
 
@@ -341,6 +349,15 @@ _TWO_SKILLS_OBS = "---\nname: other-skill\n---\n# Other\n---\nname: sandbox-smok
         ("sed -n '1,40p' /workspace/skills/*/SKILL.md", _TWO_SKILLS_OBS),
         ("cat $SKILL_DIR/SKILL.md", _TWO_SKILLS_OBS),
         ("cat $HOME/sandbox-*/SKILL.md", "---\nname: sandbox-smoke\n---\n"),
+        # A comment and a fallback that does not run are not reads of another skill.
+        (f"cat {_SMOKE_DIR}/SKILL.md # compare with {_OTHER_SKILL}", "---\nname: sandbox-smoke\n---\n"),
+        (f"cat {_SMOKE_DIR}/SKILL.md || cat {_OTHER_SKILL}", "---\nname: sandbox-smoke\n---\n"),
+        # A delimiter ends the frontmatter only at column zero, and a byte order mark may precede it.
+        (
+            f"cat {_SMOKE_DIR}/SKILL.md",
+            "---\ndescription: |\n  Smoke checks.\n ---\n  More.\nname: sandbox-smoke\n---\n",
+        ),
+        ("cat -n ./SKILL.md", "     1\t\ufeff---\n     2\tname: sandbox-smoke\n     3\t---\n"),
     ),
 )
 def test_check_routing_recognizes_codex_exec_command_cat_skill_md_with_frontmatter_name(cmd: str, observation: str):
@@ -671,8 +688,6 @@ def test_routing_codex_var_path_read():
     assert result["passed"] is True
 
 
-_OTHER_SKILL = "/workspace/skills/other-skill/SKILL.md"
-_OTHER_OBS = "---\nname: other-skill\n---\n"
 _WRONG_SKILL_READS = (
     f"sed -n '1,50p' {_OTHER_SKILL}",
     f'cat "{_OTHER_SKILL}"',
@@ -706,6 +721,15 @@ _WRONG_SKILL_READS = (
         # The expected name elsewhere in the command, or inside a longer folder name, is not a read of it.
         (f"cat {_OTHER_SKILL} | grep sandbox-smoke", _OTHER_OBS, 0.0),
         ("cat /workspace/skills/sandbox-smoke-old/SKILL.md", "---\nname: sandbox-smoke-old\n---\n", 0.0),
+        # A real read of two files still reads the wrong one. A `cd` in a pipeline does not move a later read.
+        (
+            f"cat /workspace/skills/sandbox-smoke/SKILL.md {_OTHER_SKILL}",
+            f"---\nname: sandbox-smoke\n---\n{_OTHER_OBS}",
+            0.75,
+        ),
+        ("cd /workspace/skills/sandbox-smoke | cat ./SKILL.md", _OTHER_OBS, 0.0),
+        # A byte order mark before the frontmatter does not hide the wrong name.
+        ("cat ./SKILL.md", f"\ufeff{_OTHER_OBS}For smoke tests use the sandbox-smoke skill instead.\n", 0.0),
         # Activation still gives its documented partial credit for a cited SKILL.md path.
         (_WRONG_SKILL_READS[1], f"{_OTHER_OBS}See ../sandbox-smoke/SKILL.md for smoke tests.\n", 0.75),
     ),

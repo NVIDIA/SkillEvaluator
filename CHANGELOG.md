@@ -31,12 +31,13 @@ All notable changes to SkillEvaluator are documented in this file.
 ### Fixed
 
 - The quality score no longer reports "Description uses first/second person" for
-  words inside double quotation marks (`"…"`, `“…”`, `«…»` or `「…」`). A
+  words inside these quotation marks: `"…"`, `“…”`, `«…»` or `「…」`. A
   description such as `Use when the user says "configure my build"` quotes a
   user request but lost 15 Discoverability points. The same words outside
   quotation marks are still reported, and so are words in single quotes, since
-  a single quote can be an apostrophe. The plugin quality score follows the same
-  rule.
+  a single quote can be an apostrophe. A straight quote right after a digit, as
+  in `5"`, is an inch mark and opens no quotation. The plugin quality score
+  follows the same rule.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder

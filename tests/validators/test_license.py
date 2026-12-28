@@ -518,13 +518,16 @@ license: MIT
         assert any(f.check_name == "blocked_license" for f in result.findings)
         assert result.metadata.get("license_status") != "allowed"
 
-    def test_conflicting_allowed_licenses_fail_closed(self, tmp_path: Path):
-        """MIT frontmatter vs Apache LICENSE must not silently pick either side."""
+    @pytest.mark.parametrize(
+        ("license_id", "license_text"), [("Apache-2.0", APACHE_2_LICENSE_TEXT), ("MIT-0", MIT_0_LICENSE_TEXT)]
+    )
+    def test_conflicting_allowed_licenses_fail_closed(self, tmp_path: Path, license_id: str, license_text: str):
+        """MIT frontmatter vs another allowed LICENSE must not silently pick either side."""
         skill_dir = create_skill_with_declared_license_and_file(
             tmp_path,
-            "mit-vs-apache-body",
+            "mit-vs-other-body",
             "MIT",
-            APACHE_2_LICENSE_TEXT,
+            license_text,
         )
 
         result = LicenseValidator().validate(skill_dir)
@@ -533,6 +536,7 @@ license: MIT
         error_text = " ".join(result.errors).lower()
         assert any(token in error_text for token in ("conflict", "mismatch", "differ"))
         assert any(f.check_name == "frontmatter_license_mismatch" for f in result.findings)
+        assert result.metadata["license"] == f"MIT vs {license_id}"
         assert result.metadata.get("license_status") == "conflict"
         assert not any("ALLOWED - permissive" in message for message in result.messages)
 
@@ -1073,8 +1077,11 @@ this software without specific prior written permission.
             "Commercial use needs a paid license.\n\n" + ZLIB_LICENSE_TEXT,
             "(c) Commercial use needs a paid license.\n\n" + ZLIB_LICENSE_TEXT,
             "Acme Commercial License\n\nAll rights reserved.\n\nThird-party notices\n\n" + ZLIB_LICENSE_TEXT,
+            "Copyright (C) 2026 Example. Licensed under the GNU General Public License, Version 3.\n\n"
+            + ZERO_CLAUSE_BSD_LICENSE_TEXT,
+            "Copyright 2026 Example. SPDX-License-Identifier: GPL-3.0-only\n\n" + ZERO_CLAUSE_BSD_LICENSE_TEXT,
         ],
-        ids=["inside", "after", "before", "clause-before", "proprietary-with-notice"],
+        ids=["inside", "after", "before", "clause-before", "proprietary-with-notice", "gpl-line", "spdx-line"],
     )
     def test_short_permissive_text_with_other_terms_fails(self, tmp_path: Path, license_text: str):
         """Terms added to a standard text, or a notice inside other terms, do not pass."""

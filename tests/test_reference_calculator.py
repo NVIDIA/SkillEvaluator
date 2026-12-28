@@ -91,6 +91,13 @@ def test_documented_examples_and_exact_powers_are_unchanged(expression: str, exp
         ("1e20 + 0e-10000000", "Result: 1e+20"),
         ("(1 + 1e-300) ** 100000 * 1e20", "Result: 1e+20"),
         ("4**0.5 * 1e20", "Result: 2e+20"),
+        # Each power is inside the 10,000-bit exact budget and their product is not, so the
+        # check gives up and the exact result 2**64 prints in exponent form.
+        pytest.param(
+            "(1 + 1e-300)**10 * (1 + 1e-300)**10 * 0 + 2**64",
+            "Result: 1.8446744073709552e+19",
+            id="intermediate-over-exact-budget",
+        ),
         pytest.param("(2**64  # half\n/ 2.0)", "Result: 9223372036854775808", id="literal-on-a-later-line"),
         pytest.param("(2**64\r\n/ 2.0)", "Result: 9223372036854775808", id="literal-after-crlf"),
     ],

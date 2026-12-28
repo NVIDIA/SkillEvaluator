@@ -103,6 +103,9 @@ def test_iter_json_spans_skips_each_span_whole_and_stops_at_an_unclosed_one() ->
         pytest.param('Draft: {"a": 1}\nNote: [0, 1)\nFinal: {"a": 2}', None, id="unclosed-bracket"),
         pytest.param('Draft: {"a": 1}\n[Final answer: {"a": 2}]', None, id="answer-inside-bracketed-note"),
         pytest.param('Per [see {x}]:\n{"a": 1}', None, id="brace-inside-bracketed-note"),
+        pytest.param('```json\n{"a": 1}\n```\nNote [see {x}].', None, id="fence-then-brace-in-note"),
+        pytest.param('Draft: {"a": 1}\nFinal: ["x", {"a": 2}]', None, id="answer-inside-mixed-list"),
+        pytest.param('Draft: {"a": 1}\nFinal: [[{"a": 2}]]', None, id="answer-inside-nested-list"),
         pytest.param("No JSON here [1]", None, id="no-answer"),
     ],
 )

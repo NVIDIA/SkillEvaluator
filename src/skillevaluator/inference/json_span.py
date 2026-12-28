@@ -145,9 +145,10 @@ def parse_single_json_reply(reply: str) -> Any:
     list of objects such as the dimensions list. Lists of plain values such as
     a ``[1]`` citation are not answers. The reply is rejected as ambiguous when
     it holds a second answer, inside or outside a fence, when a bracket never
-    closes, and when a bracketed span that is not JSON holds a ``{``, as in
-    ``[Final answer: {...}]``, because an answer may be hidden in it. Raises
-    the ``ValueError`` from decoding the reply as a whole.
+    closes, and when a bracketed span that is not itself an answer holds a
+    ``{``, as in ``[Final answer: {...}]`` or ``["final", {...}]``, because an
+    answer may be hidden in it. Raises the ``ValueError`` from decoding the
+    reply as a whole.
     """
     content = reply.strip().lstrip("\ufeff")
     if content.startswith("```") and content.endswith("```") and "\n" in content:
@@ -162,18 +163,22 @@ def parse_single_json_reply(reply: str) -> Any:
 
 
 def _reply_answers(reply: str) -> list[Any] | None:
-    """Return the answers in *reply*, or ``None`` when a span may hide one."""
+    """Return the answers in *reply*, or ``None`` when a span may hide one.
+
+    A span that is not itself an answer, whether or not it decodes, may hide
+    one when it holds a ``{``.
+    """
     answers: list[Any] = []
     for start, end, value in iter_json_spans(reply):
         if end is None:
             return None
-        if value is UNDECODED:
-            # The scan skips the whole span, so an object inside it is never
-            # counted. "[see note]" is harmless; "[Final answer: {...}]" is not.
-            if reply.find("{", start + 1, end - 1) != -1:
-                return None
-        elif isinstance(value, dict) or (
+        if isinstance(value, dict) or (
             isinstance(value, list) and value and all(isinstance(item, dict) for item in value)
         ):
             answers.append(value)
+        elif reply.find("{", start + 1, end - 1) != -1:
+            # The scan skips the whole span, so an object inside it is never
+            # counted. "[1]" and "[see note]" are harmless; "[Final answer:
+            # {...}]" and '["final", {...}]' are not.
+            return None
     return answers

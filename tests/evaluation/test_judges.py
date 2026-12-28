@@ -142,7 +142,14 @@ class TestInsightsJudgeFallback:
 
 
 _ACCEPTED_REPLY_SHAPES = ("fenced", "fenced then sentence", "prose", "citation", "note in brackets")
-_REJECTED_REPLY_SHAPES = ("second object", "fenced draft", "stray bracket", "list after draft", "wrapped final")
+_REJECTED_REPLY_SHAPES = (
+    "second object",
+    "fenced draft",
+    "stray bracket",
+    "list after draft",
+    "wrapped final",
+    "mixed list wrapper",
+)
 
 
 @pytest.mark.parametrize("judge", [DimensionJudge, InsightsJudge])
@@ -170,8 +177,9 @@ def test_judges_parse_one_json_object_after_prose(evaluators: dict, judge: type,
         "stray bracket": f"Draft:\n{answer}\nCorrection: explain the literal '[' character.\nFinal answer:\n{answer}",
         # A list of objects, such as a bare dimensions list, is also an answer.
         "list after draft": f"Draft:\n{answer}\nFinal answer:\n{json.dumps(next(iter(payload.values())))}",
-        # A bracketed span that is not JSON can hide a second answer.
+        # A bracketed span that is not itself an answer can hide a second answer.
         "wrapped final": f"Draft:\n{answer}\n[Final answer:\n```json\n{answer}\n```\n]",
+        "mixed list wrapper": f'Draft:\n{answer}\nFinal answer: ["final", {answer}]',
     }[shape]
     canonical = {"dataset": [{"id": "pos-1", "expected_skill": "calc"}], "trials": []}
 

@@ -904,8 +904,8 @@ class TestInsightsJudgeNegativeControls:
             (["eval", "eval.x", "x"], ["eval.x"], "Accuracy fell in case eval.x."),
             (["eval", "eval.x", "x"], ["eval", "eval.x"], "Case eval.x fell and case eval held."),
             ([1, 2], ["2"], "Case No.2 accuracy fell."),
-            # Without eval.x in the dataset, eval.x does not name eval, so a claim citing eval is dropped.
-            (["eval", "x"], ["eval"], "Accuracy fell in case eval.x."),
+            ([1, 2], ["2"], "Case 2 reached 1.0 accuracy."),
+            (["eval-no", "eval-no.2", "2"], ["eval-no.2"], "Accuracy fell in case eval-no.2."),
         ],
     )
     def test_parse_does_not_read_a_decimal_as_a_case_id(self, case_ids: list, evidence: list, message: str) -> None:
@@ -915,9 +915,33 @@ class TestInsightsJudgeNegativeControls:
 
         parsed = InsightsJudge().parse_response(response, canonical=canonical)
 
-        kept = [] if "eval.x" in message and "eval.x" not in case_ids else [sorted(evidence)]
-        assert [sorted(item["evidence_case_ids"]) for item in parsed["conclusions"]] == kept
-        assert [sorted(item["evidence_case_ids"]) for item in parsed["recommendations"]] == kept
+        assert [sorted(item["evidence_case_ids"]) for item in parsed["conclusions"]] == [sorted(evidence)]
+        assert [sorted(item["evidence_case_ids"]) for item in parsed["recommendations"]] == [sorted(evidence)]
+
+    @pytest.mark.parametrize(
+        ("case_ids", "evidence", "message"),
+        [
+            # Without eval.x in the dataset, eval.x does not name eval.
+            (["eval", "x"], ["eval"], "Accuracy fell in case eval.x."),
+            # Without eval-no.2 or eval.no.2 in the dataset, the no.2 inside them is not a Case No.2 label.
+            (["eval-no", "2"], ["2"], "Accuracy fell in case eval-no.2."),
+            (["eval.no", "2"], ["2"], "Accuracy fell in case eval.no.2."),
+            (["suite/no", "2"], ["2"], "Accuracy fell in case suite/no.2."),
+            # Only a numeric id follows the compact No. label.
+            (["eval", "2"], ["eval"], "Case No.eval accuracy fell."),
+        ],
+    )
+    def test_parse_drops_a_claim_whose_case_id_is_only_part_of_another_id(
+        self, case_ids: list, evidence: list, message: str
+    ) -> None:
+        claim = {"claim_type": "general", "title": "Accuracy", "message": message, "evidence_case_ids": evidence}
+        response = json.dumps({"conclusions": [claim], "recommendations": [claim]})
+        canonical = {"dataset": [{"id": case_id, "expected_skill": "calculator"} for case_id in case_ids]}
+
+        parsed = InsightsJudge().parse_response(response, canonical=canonical)
+
+        assert parsed["conclusions"] == []
+        assert parsed["recommendations"] == []
 
 
 def test_regressed_dimension_reasoning_names_the_weakest_signal() -> None:

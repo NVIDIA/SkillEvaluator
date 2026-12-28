@@ -224,9 +224,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - LLM insights no longer drop a conclusion or recommendation that quotes a
   decimal score when case ids are integers. A score such as `0.2` used to count
   as naming case `2`, so a claim citing only case `1` was discarded as
-  ungrounded. Part of a dotted case id such as `v1.2`, `eval.2` or `eval.x`,
-  and a score written as `.2`, no longer count as a separate case either. A
-  `Case No.2` label still names case `2`.
+  ungrounded. Part of a dotted case id such as `v1.2`, `eval.2`, `eval.x` or
+  `eval-no.2`, and a score written as `.2`, no longer count as a separate case
+  either. A `Case No.2` label still names case `2`.
 
 - The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
   without an extension whose `#!` line names Python, such as

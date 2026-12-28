@@ -470,15 +470,24 @@ def _claim_text(item: dict) -> str | None:
     return text if len(text) <= _MAX_GROUNDED_CLAIM_TEXT_CHARS else None
 
 
+def _case_id_pattern(case_id: str) -> str:
+    # An id followed by a dot and a letter or digit is part of a longer id,
+    # known or not, while a sentence-ending period still ends one. A dot before
+    # an id is allowed only for a numeric id after a standalone "No." label, as
+    # in "Case No.2", and not inside an id such as eval-no.2.
+    start = r"(?<![\w.-])"
+    if case_id.isascii() and case_id.isdigit():
+        start = rf"""(?:{start}|(?<=No\.)(?<![^\s(\["'`]No\.))"""
+    return rf"{start}{re.escape(case_id)}(?![\w-]|\.\w)"
+
+
 def _text_case_ids(text: str, known_case_ids: set[str]) -> set[str]:
     references: set[str] = set()
 
     # Longer ids first: a complete dotted id such as eval.x is blanked out once
-    # matched, so its parts eval and x cannot also match inside it. An id
-    # followed by a dot and a letter or digit is part of a longer id, known or
-    # not, while a sentence-ending period still ends one.
+    # matched, so its parts eval and x cannot also match inside it.
     for case_id in sorted(known_case_ids, key=len, reverse=True):
-        pattern = rf"(?:(?<![\w.-])|(?<=\bNo\.)){re.escape(case_id)}(?![\w-]|\.\w)"
+        pattern = _case_id_pattern(case_id)
         text, count = re.subn(pattern, lambda match: " " * len(match.group()), text, flags=re.IGNORECASE)
         if count:
             references.add(case_id)

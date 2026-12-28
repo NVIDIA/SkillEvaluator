@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from decimal import Decimal
 
 from skillevaluator.subject_wording import reword
 
@@ -12,6 +13,21 @@ SKILL_LIFT_DEFINITION = (
     "Skill Lift compares Overall on the metrics and cases both arms scored, so it can differ from subtracting the "
     "displayed Overall scores."
 )
+
+
+def format_pass_threshold(threshold: float) -> str:
+    """Preserve the recorded cutoff, keeping at least two decimal places for scores."""
+    value = Decimal(str(threshold))
+    places = max(2, -value.as_tuple().exponent)
+    return f"{value:.{places}f}"
+
+
+def format_attempt_score(score: float, threshold: float) -> str:
+    """Show extra digits when the score and cutoff would round to the same two decimals."""
+    shown = f"{score:.2f}"
+    if shown == f"{threshold:.2f}" and float(shown) != score:
+        return str(score)
+    return shown
 
 
 def pass_at_k_summary(pass_at_k: object, attempt_policy: object = None) -> str | None:

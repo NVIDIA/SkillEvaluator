@@ -66,6 +66,8 @@ def test_goal_not_met_fails_without_changing_overall_score() -> None:
     assert score == 0.9
     assert verdict.passed is False
     assert verdict.reason == "goal not met (goal accuracy 0.00)"
+    goal_verdict = attempt_verdict(score, 0.5, 0.7999, goal_accuracy_pass_threshold=0.8)
+    assert goal_verdict.reason == "goal not met (goal accuracy 0.7999)"
     assert summary["cases"]["case-1"]["best_score"] == score
     assert summary["cases"]["case-1"]["attempts"][0]["passed"] is False
     assert summary["cases"]["case-1"]["attempts"][0]["reason"] == verdict.reason
@@ -414,9 +416,9 @@ def test_behavior_check_failure_warns_without_gating_attempt() -> None:
 @pytest.mark.parametrize(
     ("overall", "threshold", "scores", "expected"),
     [
-        (0.4967, 0.5, {}, "overall score 0.497 below pass threshold 0.50"),
+        (0.4967, 0.5, {}, "overall score 0.4967 below pass threshold 0.50"),
         (0.6949, 0.7, {}, "overall score 0.69 below pass threshold 0.70"),
-        (0.5535, 0.554, {}, "overall score 0.55 below pass threshold 0.554"),
+        (0.5535, 0.554, {}, "overall score 0.5535 below pass threshold 0.554"),
         (0.55, 0.5501, {}, "overall score 0.55 below pass threshold 0.5501"),
         (0.0, 0.00001, {}, "overall score 0.00 below pass threshold 0.00001"),
         (0.0, 0.000001, {}, "overall score 0.00 below pass threshold 0.000001"),

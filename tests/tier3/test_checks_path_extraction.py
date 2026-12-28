@@ -252,6 +252,12 @@ def test_check_routing_still_fails_unlisted_alternate_skill():
             "action_input": {"cmd": "cat ./SKILL.md"},
             "observation": "---\nname: calculator\n---\n",
         },
+        # A byte order mark before the frontmatter does not hide its name.
+        {
+            "action": "exec_command",
+            "action_input": {"cmd": "cat ./SKILL.md"},
+            "observation": "\ufeff---\nname: calculator\n---\nUse api-caller for HTTP calls.\n",
+        },
     ),
 )
 def test_check_routing_detects_multiple_reads_one_correct_one_wrong(wrong_read: dict):
@@ -322,6 +328,7 @@ _SMOKE_OBS = "---\nname: sandbox-smoke\n---\n# Sandbox Smoke Skill\n"
         # The folder differs from the frontmatter name: an inline comment and line numbers are not part of it.
         (f"cat {_SMOKE_DIR}/SKILL.md", "---\nname: sandbox-smoke # canonical\n---\n"),
         (f"cat -n {_SMOKE_DIR}/SKILL.md", "     1\t---\n     2\tname: sandbox-smoke\n     3\t---\n"),
+        ("cat -n ./SKILL.md", "     1\t\ufeff---\n     2\tname: sandbox-smoke\n     3\t---\n"),
         (f"nl -ba {_SMOKE_DIR}/SKILL.md", "     1\t---\n     2\tname: 'sandbox-smoke'\n     3\t---\n"),
         # A quoted key is still the root name; output cut off inside the block still shows it.
         (f"cat {_SMOKE_DIR}/SKILL.md", '---\n"name": sandbox-smoke\ndescription: Smoke checks\n---\n'),
@@ -731,6 +738,12 @@ _SKILLS_LISTING = "other-skill\nsandbox-smoke\n"
         # The expected name elsewhere in the command, or inside a longer folder name, is not a read of it.
         (f"cat {_OTHER_SKILL} | grep sandbox-smoke", _OTHER_OBS, 0.0),
         ("cat /workspace/skills/sandbox-smoke-old/SKILL.md", "---\nname: sandbox-smoke-old\n---\n", 0.0),
+        # A real read of two files still reads the wrong one.
+        (
+            f"cat /workspace/skills/sandbox-smoke/SKILL.md {_OTHER_SKILL}",
+            f"---\nname: sandbox-smoke\n---\n{_OTHER_OBS}",
+            0.75,
+        ),
         # Activation still gives its documented partial credit for a cited SKILL.md path.
         (_WRONG_SKILL_READS[1], f"{_OTHER_OBS}See ../sandbox-smoke/SKILL.md for smoke tests.\n", 0.75),
         # Output an earlier command printed (a listing that names the expected skill) comes before the frontmatter.

@@ -260,6 +260,7 @@ _JSON_ROW = '| `{"message": "jq: command not found"}` | Install jq |'
         (_JSON_ROW, []),
         ('Example output:\n{"message": "jq: command not found"}\n', []),
         ('print("\\nskillevaluator: command not found")', []),
+        pytest.param(f"{'x' * 200_000}\n{_JQ}", [], id="error-after-the-200000-character-cap"),
     ],
 )
 def test_sandbox_errors_are_read_only_from_the_start_of_output_lines(

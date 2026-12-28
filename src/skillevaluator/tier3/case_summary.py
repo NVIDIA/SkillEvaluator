@@ -1002,7 +1002,7 @@ def _output_lines(value: Any, depth: int = 0) -> list[str]:
         with contextlib.suppress(ValueError, RecursionError):
             value = json.loads(value)
     if isinstance(value, str):
-        return re.split(r"[\r\n]", value)
+        return re.split(r"[\r\n]", value[:200_000])
     items = (value.values() if isinstance(value, Mapping) else value) if isinstance(value, Mapping | list) else ()
     return [line for item in items for line in _output_lines(item, depth + 1)] if depth < 16 else []
 

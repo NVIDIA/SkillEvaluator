@@ -157,9 +157,9 @@ for file in "$all_tier_pins" "$all_tier_scanner" "$all_tier_gitlab" \
         exit 1
     fi
 done
-all_tier_args=()
+verification_args=()
 if [[ -f "$scratch/$all_tier_pins" ]]; then
-    all_tier_args=(--all-tier-pins "$scratch/$all_tier_pins")
+    verification_args=(--all-tier-pins "$scratch/$all_tier_pins")
 fi
 if [[ ! -f "$scratch/$commenter" && $previous ]] && git cat-file -e "$previous_commit:$commenter" 2>/dev/null; then
     echo "The next stable release must retain the comments-only workflow." >&2
@@ -175,23 +175,25 @@ if [[ ! -f "$scratch/$gitlab" ]]; then
         exit 1
     fi
 fi
+# A same-version retry must validate both the original tag and the exact
+# reviewed CI backport. The normal write path still targets the release.
+if [[ $previous_release == "$release" && $previous_commit != "$candidate" ]]; then
+    verification_args+=(--existing-refresh "$previous_commit" "$main")
+fi
 gh release download "$release" --repo NVIDIA/SkillEvaluator --pattern artifact-manifest.json --dir "$assets"
 python3 ci/stable_channel.py "$scratch/$bundle" --check \
     --templates "$scratch/ci/templates/stable" --output "$scratch/.github/workflows" \
     --gitlab-output "$scratch/$gitlab" \
-    ${all_tier_args[@]+"${all_tier_args[@]}"} \
+    ${verification_args[@]+"${verification_args[@]}"} \
     --publication "$assets/artifact-manifest.json" "$release_commit" "$manifest_digest" "$manifest_size" \
     "$zip_digest" "$zip_size"
 
 if [[ $previous_release == "$release" ]]; then
-    if [[ $previous_commit != "$candidate" ]]; then
-        echo "The existing stable tag for $release points to a different commit." >&2
-        exit 1
-    fi
     if [[ $mode != --verify-only ]]; then
         echo "Stable already serves $release."
         exit 0
     fi
+    candidate=$previous_commit
 fi
 
 # Keep the checked manifest and CI archive as the reference for both public indexes.

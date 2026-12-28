@@ -4794,7 +4794,7 @@ def test_runner_rejects_source_change_after_private_snapshot_before_engine_launc
         task_emitter=emit_tasks,
         run_agent=run_agent,
     )
-    original_snapshot = runner.private_evaluator_skill_snapshot
+    original_snapshot = runner.checked_run_snapshot
     initial_target = publication_target_from_path(skill)
     assert initial_target is not None
 
@@ -4805,7 +4805,7 @@ def test_runner_rejects_source_change_after_private_snapshot_before_engine_launc
             (path / "evals" / "evals.json").write_text('{"changed": true}', encoding="utf-8")
             yield snapshot
 
-    monkeypatch.setattr(runner, "private_evaluator_skill_snapshot", mutate_after_copy)
+    monkeypatch.setattr(runner, "checked_run_snapshot", mutate_after_copy)
 
     result = runner.run_harbor_eval(skill, ["codex"], output_dir=tmp_path / "results")
 

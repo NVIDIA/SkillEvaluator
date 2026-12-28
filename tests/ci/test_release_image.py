@@ -184,7 +184,7 @@ def test_release_shell_never_pushes_an_existing_or_unverified_tag(tmp_path, scen
 def test_anonymous_verification_retry_has_no_build_or_write_permission():
     workflow = yaml.load((ROOT / ".github/workflows/release-tier1-image.yml").read_text(), Loader=yaml.BaseLoader)
     onboarding = workflow["jobs"]["onboarding"]
-    assert onboarding["needs"] == "publish"
+    assert onboarding["needs"] == ["publish", "tier2", "tier3"]
     assert onboarding["env"]["IMAGE_DIGEST"] == "${{ needs.publish.outputs.image_digest }}"
     assert onboarding["permissions"] == {"contents": "read"}
     commands = "\n".join(step.get("run", "") for step in onboarding["steps"])

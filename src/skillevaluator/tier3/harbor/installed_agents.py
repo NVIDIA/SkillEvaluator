@@ -12,7 +12,13 @@ error otherwise fails the trial before the agent starts.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
+import os
+import tempfile
+from collections import deque
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -21,12 +27,15 @@ from harbor.agents.installed.claude_code import ClaudeCode
 from harbor.agents.installed.codex import Codex
 from harbor.agents.installed.opencode import OpenCode
 
-from skillevaluator.tier3.eval_core.log_converters import OPENCODE_FILE_TOOLS
+from skillevaluator.tier3.eval_core.log_converters import OPENCODE_STATUS_TOOLS
+from skillevaluator.tier3.harbor import codex_progress
+from skillevaluator.tier3.output_provenance import write_output_file_atomically
 from skillevaluator.utils.redaction import redact_sensitive_text
 
 if TYPE_CHECKING:
     from harbor.agents.installed.base import BaseInstalledAgent
     from harbor.environments.base import BaseEnvironment
+    from harbor.models.agent.context import AgentContext
     from harbor.models.trajectories import Trajectory
 
 # Harbor's installers download over HTTPS but never request a CA bundle; apt
@@ -139,8 +148,122 @@ async def _installer_dependencies(
     return bundled
 
 
+class _CodexProgress:
+    """Keep only event metadata on the host. Cancellation can remove the container before log export."""
+
+    def __init__(self) -> None:
+        self.started = monotonic()
+        self.events: deque[dict[str, str | int | float]] = deque(maxlen=codex_progress.MAX_EVENTS)
+        self.pending = ""
+        self.skipping = False
+        self.saved = False
+
+    async def feed(self, text: str, stream: str) -> None:
+        if stream != "stdout":
+            return
+        # Skip an oversized record through its newline, even if a suffix looks like valid JSON.
+        pieces = text.split("\n")
+        for index, piece in enumerate(pieces):
+            complete = index < len(pieces) - 1
+            if self.skipping or len(self.pending) + len(piece) > 65536:
+                self.pending = ""
+                self.skipping = not complete
+            elif complete:
+                self._record(self.pending + piece)
+                self.pending = ""
+            else:
+                self.pending += piece
+
+    def _record(self, line: str) -> None:
+        try:
+            obj = json.loads(line)
+        except (ValueError, RecursionError):
+            return
+        kind = obj.get("type") if isinstance(obj, dict) else None
+        if kind not in codex_progress.EVENT_TYPES:
+            return
+        event: dict[str, str | int | float] = {"type": kind, "elapsed_sec": round(monotonic() - self.started, 3)}
+        item = obj.get("item")
+        if isinstance(item, dict):
+            item_type = item.get("type")
+            if item_type in codex_progress.ITEM_TYPES:
+                event["item_type"] = item_type
+            code = item.get("exit_code")
+            if item_type == "command_execution" and codex_progress.is_exit_code(code):
+                event["exit_code"] = code
+        self.events.append(event)
+
+    def save(self, logs_dir: Path) -> None:
+        if not self.events or self.saved:
+            return
+        text = "".join(json.dumps(event) + "\n" for event in self.events)
+        temporary: Path | None = None
+        try:
+            # The agent can write to this directory. Never follow a link in it, and let the
+            # host's timeline replace any file the agent left under the final name.
+            if logs_dir.is_symlink():
+                return
+            fd, name = tempfile.mkstemp(prefix=".codex.partial.", suffix=".tmp", dir=logs_dir)
+            temporary = Path(name)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            # Harbor mounts the agent logs, but their trial-directory parent stays on the host.
+            write_output_file_atomically(logs_dir.parent / codex_progress.receipt_name(text), b"")
+            temporary.replace(logs_dir / codex_progress.FILENAME)
+            self.saved = True
+        except (OSError, ValueError):
+            # Best effort. Preserve the original timeout or cancellation.
+            if temporary is not None:
+                with contextlib.suppress(OSError):
+                    temporary.unlink()
+
+
 class SkillEvaluatorCodex(Codex):
     """Avoid a redundant distribution Node/npm install before Harbor's NVM."""
+
+    _run_progress: _CodexProgress | None = None
+
+    async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext) -> None:
+        # Harbor's agent timeout also covers session export after the CLI exits.
+        progress = _CodexProgress()
+        self._run_progress = progress
+        try:
+            await super().run(instruction=instruction, environment=environment, context=context)
+        except (asyncio.CancelledError, KeyboardInterrupt, TimeoutError):
+            progress.save(self.logs_dir)
+            raise
+        finally:
+            self._run_progress = None
+
+    async def exec_as_agent(
+        self,
+        environment: BaseEnvironment,
+        command: str,
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+        timeout_sec: int | None = None,
+    ) -> Any:
+        from skillevaluator.tier3.harbor.secure_docker_environment import SkillEvaluatorDockerEnvironment
+
+        async def execute() -> Any:
+            return await super(SkillEvaluatorCodex, self).exec_as_agent(
+                environment, command=command, env=env, cwd=cwd, timeout_sec=timeout_sec
+            )
+
+        if (
+            not isinstance(environment, SkillEvaluatorDockerEnvironment)
+            or "codex exec " not in command
+            or "--json " not in command
+        ):
+            return await execute()
+        progress = self._run_progress or _CodexProgress()
+        progress.started = monotonic()
+        try:
+            with environment.scoped_output_callback(progress.feed):
+                return await execute()
+        except (asyncio.CancelledError, KeyboardInterrupt, TimeoutError):
+            progress.save(self.logs_dir)
+            raise
 
     async def install(self, environment: BaseEnvironment) -> None:
         await _install_with_retries(self, super().install, environment)
@@ -187,16 +310,18 @@ class SkillEvaluatorOpenCode(OpenCode):
 
     def _convert_events_to_trajectory(self, events: list[dict[str, Any]]) -> Trajectory | None:
         normalized = []
-        file_outcomes: list[dict[str, bool]] = []
+        step_outcomes: list[dict[str, bool]] = []
         turn_outcomes: dict[str, bool] | None = None
         for event in events:
             part = event.get("part")
             if event.get("type") == "step_start":
                 turn_outcomes = {}
             elif event.get("type") == "step_finish" and turn_outcomes is not None:
-                file_outcomes.append(turn_outcomes)
+                step_outcomes.append(turn_outcomes)
                 turn_outcomes = None
-            elif event.get("type") == "tool_use" and isinstance(part, dict) and part.get("tool") in OPENCODE_FILE_TOOLS:
+            elif (
+                event.get("type") == "tool_use" and isinstance(part, dict) and part.get("tool") in OPENCODE_STATUS_TOOLS
+            ):
                 state = part.get("state")
                 if isinstance(state, dict) and state.get("status") in ("pending", "running"):
                     continue
@@ -217,6 +342,8 @@ class SkillEvaluatorOpenCode(OpenCode):
                     metadata = state.get("metadata")
                     exit_code = metadata.get("exit") if isinstance(metadata, dict) else None
                     if type(exit_code) is int:
+                        if turn_outcomes is not None and (call_id := part.get("callID", part.get("id"))):
+                            turn_outcomes[call_id] = exit_code != 0
                         # Harbor retains output but drops metadata.exit from its ATIF observation.
                         # "Exit code: N" is a header spelling the plugin failure scanner skips, so a
                         # leading error line in the output is still read as the first line.
@@ -224,9 +351,9 @@ class SkillEvaluatorOpenCode(OpenCode):
                         event = {**event, "part": {**part, "state": {**state, "output": output}}}
             normalized.append(event)
         trajectory = super()._convert_events_to_trajectory(normalized)
-        if trajectory and any(file_outcomes):
+        if trajectory and any(step_outcomes):
             agent_steps = (step for step in trajectory.steps if step.source == "agent")
-            for step, outcomes in zip(agent_steps, file_outcomes, strict=True):
+            for step, outcomes in zip(agent_steps, step_outcomes, strict=True):
                 for result in step.observation.results if step.observation else ():
                     if result.source_call_id in outcomes:
                         result.extra = {**(result.extra or {}), "tool_result_is_error": outcomes[result.source_call_id]}

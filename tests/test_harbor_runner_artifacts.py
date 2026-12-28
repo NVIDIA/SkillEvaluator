@@ -17,6 +17,7 @@ from skillevaluator import __version__
 from skillevaluator.tier3.declarative_coverage import COMPACT_CHECK_ROWS_PER_ARM, agent_declarative_checks
 from skillevaluator.tier3.harbor import collector as harbor_collector
 from skillevaluator.tier3.harbor import report_data
+from skillevaluator.tier3.harbor.installed_agents import _CodexProgress
 
 _SNAPSHOT_LIMIT_ERROR = (
     "Dataset snapshot exceeds the 2 MiB, depth-64, or 50,000-node publication limit; "
@@ -29,6 +30,30 @@ def _write_staged_entry(run_dir: Path, task: str, entry: dict[str, object]) -> P
     entry_path.parent.mkdir(parents=True)
     entry_path.write_text(json.dumps(entry, separators=(",", ":")), encoding="utf-8")
     return entry_path
+
+
+def test_interrupt_keeps_recorded_codex_progress_before_cleanup(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    jobs = run / "_harbor-jobs"
+    logs = jobs / "demo-codex-with" / "case-one" / "agent"
+    logs.mkdir(parents=True)
+    progress = _CodexProgress()
+    progress._record('{"type":"turn.started"}')
+    progress.save(logs)
+    expected = (logs / "codex.partial.jsonl").read_text()
+
+    def interrupt(*, progress_reporter):
+        progress_reporter.emit(harbor_runner.ProgressEvent(stage="configuration", state="ready", output_dir=str(run)))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(harbor_runner, "_run_harbor_eval_impl", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        harbor_runner.run_harbor_eval()
+
+    retained = run / "interrupted-diagnostics" / logs.relative_to(jobs) / "codex.partial.jsonl"
+    assert retained.read_text() == expected
+    assert not jobs.exists()
+    assert not (run / "result.json").exists()
 
 
 def test_runner_persists_deduplicated_dataset_truth(tmp_path: Path) -> None:

@@ -78,8 +78,9 @@ def test_fenced_headings_are_not_promoted_to_sections_during_split():
     assert all(c.heading == "# Reference" for c in chunks)
 
 
-def test_markdown_preamble_ranges_follow_leading_blank_lines():
-    chunks = chunk_file(collected("\n" * 40 + "instruction " * 700))
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+def test_markdown_preamble_ranges_follow_leading_blank_lines(newline):
+    chunks = chunk_file(collected(newline * 40 + "instruction " * 700))
     assert len(chunks) > 1
     assert all((c.start_line, c.end_line) == (41, 41) for c in chunks)
 
@@ -110,3 +111,21 @@ def test_packed_short_tail_keeps_source_range_across_blank_lines():
     tail = next(chunk for chunk in chunks if "IMPORTANT_TAIL" in chunk.text)
     assert tail.end_line == len(text.splitlines())
     assert max(len(chunk.text) for chunk in chunks) <= 3000
+
+
+@pytest.mark.parametrize("separator", ["\f", "\u2028"])
+@pytest.mark.parametrize(
+    "extension, first, last, newline",
+    [
+        (".md", "# Guide", "end", "\n"),
+        (".md", "# Guide", "end", "\r\n"),
+        (".md", "# Guide", "end", "\r"),
+        (".sh", "big() {", "}", "\n"),
+    ],
+)
+def test_split_pieces_count_source_lines(separator, extension, first, last, newline):
+    prefix = f"{first}{newline}echo a{separator}b"
+    text = newline.join([prefix, "x" * 2995, last, ""])
+    chunks = chunk_file(collected(text, extension))
+    assert [(c.start_line, c.end_line) for c in chunks] == [(1, 2), (3, 4)]
+    assert chunks[0].text == prefix

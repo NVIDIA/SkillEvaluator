@@ -3856,20 +3856,30 @@ def security_scan(
         _require_hook_review_target(target_path)
     target_path = target_path.resolve()
     output_dir = _resolve_file_report_output_location(target_path, output_dir, report_formats)
+    results = run_security_scan(
+        target_path,
+        use_llm=llm,
+        llm_verify=llm_verify,
+        skillspector_baseline=skillspector_baseline,
+        hook_waivers=hook_waivers,
+    )
     if not emit_reports(
-        run_security_scan(
-            target_path,
-            use_llm=llm,
-            llm_verify=llm_verify,
-            skillspector_baseline=skillspector_baseline,
-            hook_waivers=hook_waivers,
-        ),
+        results,
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("security"),
         json_target_path=str(target_path),
         **_report_roots(target_path),
     ):
+        has_finding_failure = any(
+            (not result.passed and not result.is_incomplete)
+            or bool(result.gate_failures)
+            or any(finding.severity.is_error() for finding in result.findings)
+            for result in results
+        )
+        if not has_finding_failure and any(result.is_incomplete for result in results):
+            click.echo("Error: security scan incomplete", err=True)
+            raise SystemExit(3)
         raise click.ClickException("security scan failed")
 
 
@@ -4705,8 +4715,6 @@ def evaluate(
             prepare_environment=prepare_local_runtime if backend == "harbor" and env_mode == "local" else None,
         )
 
-    parsed_environment_kwargs = _parse_environment_kwargs_cli(environment_kwarg, env_mode=env_mode)
-
     options = EvaluationOptions(
         skill_path=skill_path,
         agents=agents,
@@ -4746,9 +4754,11 @@ def evaluate(
         override_memory_mb=override_memory_mb,
         override_storage_mb=override_storage_mb,
         evaluated_source=evaluated_source,
-        environment_kwargs=parsed_environment_kwargs,
+        environment_kwargs=_parse_environment_kwargs_cli(environment_kwarg, env_mode=env_mode),
     )
     try:
+        if plugin_options is None:  # a prepared runtime package builds its own cases
+            require_valid_tier3_source(skill_path)
         if backend == "harbor" and env_mode == "local":
             if not local_runtime_offered:
                 prepare_local_runtime()
@@ -4800,7 +4810,7 @@ def evaluate(
         engine_result = (
             service.evaluate_plugin(options, plugin_options=plugin_options, progress_reporter=progress_reporter)
             if plugin_options is not None
-            else service.evaluate(options, progress_reporter=progress_reporter)
+            else evaluate_with_snapshot_check(service.evaluate, options, progress_reporter=progress_reporter)
         )
         failure = service.failure_reason(engine_result)
         display_result = engine_result
@@ -4910,6 +4920,12 @@ def create_dataset(
         raise click.ClickException(str(exc)) from exc
 
 
+def _one_line_error(exc: Exception) -> str:
+    """Error text for one terminal line: controls stripped, and line breaks from user input escaped."""
+    breaks = {"\r": "\\r", "\n": "\\n", "\u2028": "\\u2028", "\u2029": "\\u2029"}
+    return strip_terminal_controls(str(exc)).translate(str.maketrans(breaks))
+
+
 @cli.command("init-custom-grader")
 @_skill_argument
 @click.option("--mode", type=CUSTOM_GRADING_MODE_CHOICE, default="default_plus_custom", show_default=True)
@@ -4922,15 +4938,11 @@ def init_custom_grader(skill_path: Path, mode: str, language: str, force: bool, 
     """Create a BYOG custom grader starter under evals/."""
     from skillevaluator.tier3.commands import init_custom_grader as tier3_init_custom_grader
 
-    raise SystemExit(
-        tier3_init_custom_grader(
-            skill_path,
-            mode=mode,
-            language=language,
-            force=force,
-            no_config=no_config,
-        )
-    )
+    try:
+        exit_code = tier3_init_custom_grader(skill_path, mode=mode, language=language, force=force, no_config=no_config)
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(_one_line_error(exc)) from exc
+    raise SystemExit(exit_code)
 
 
 @cli.command("init-harbor-task")
@@ -4956,16 +4968,13 @@ def init_harbor_task(
     """Create a BYOT Harbor starter template under evals/harbor/."""
     from skillevaluator.tier3.commands import init_harbor_task as tier3_init_harbor_task
 
-    raise SystemExit(
-        tier3_init_harbor_task(
-            skill_path,
-            force=force,
-            case_id=case_id,
-            mode=mode,
-            language=language,
-            with_config=with_config,
+    try:
+        exit_code = tier3_init_harbor_task(
+            skill_path, force=force, case_id=case_id, mode=mode, language=language, with_config=with_config
         )
-    )
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(_one_line_error(exc)) from exc
+    raise SystemExit(exit_code)
 
 
 @cli.command()
@@ -5512,7 +5521,7 @@ from skillevaluator.tier3.interaction_commands import interact_command
 
 tier3.add_command(interact_command, "interact")
 
-from skillevaluator.tier3.workflow import build_tier3_workflow
+from skillevaluator.tier3.workflow import build_tier3_workflow, evaluate_with_snapshot_check, require_valid_tier3_source
 
 tier3.workflow = build_tier3_workflow(evaluate)
 cli.add_command(harbor_view, "harbor-view")

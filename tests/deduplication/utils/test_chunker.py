@@ -141,6 +141,11 @@ class TestChunkFile:
 
 
 class TestChunkMarkdown:
+    @pytest.mark.parametrize("separator", ["\f", "\v", "\u2028"])
+    def test_heading_marker_requires_space_or_tab(self, separator: str) -> None:
+        chunks = chunk_markdown(_cf(f"#\tGuide\n#{separator}Title\n"), min_chars=1)
+        assert [chunk.heading for chunk in chunks] == ["#\tGuide"]
+
     def test_single_heading_section(self) -> None:
         content = "## Overview\n" + "This is the overview section. " * 10 + "\n"
         chunks = chunk_markdown(_cf(content), min_chars=80)
@@ -277,7 +282,7 @@ class TestChunkPython:
 
 
 class TestChunkShell:
-    @pytest.mark.parametrize("prefix", ["", "#!/bin/sh\necho ready\n"])
+    @pytest.mark.parametrize("prefix", ["", "#!/bin/sh\necho ready\n", "echo a\fb\n"])
     @pytest.mark.parametrize("ending", ["", "\n", "\n\n"])
     def test_comment_block_at_eof(self, prefix: str, ending: str) -> None:
         comments = [
@@ -292,7 +297,7 @@ class TestChunkShell:
         assert len(chunks) == 1
         assert chunks[0].heading == "(comment)"
         assert chunks[0].text == "\n".join(comments)
-        first_line = len(prefix.splitlines()) + 1
+        first_line = prefix.count("\n") + 1
         assert (chunks[0].start_line, chunks[0].end_line) == (first_line, first_line + 2)
 
     @pytest.mark.parametrize(
@@ -430,8 +435,9 @@ class TestSplitIntoParagraphs:
         paras = split_into_paragraphs(section, min_chars=80)
         assert len(paras) == 2
 
-    def test_preserves_blank_line_offsets(self) -> None:
-        text = "first line\nsecond line\n\nthird line\nfourth line"
+    @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+    def test_preserves_blank_line_offsets(self, newline: str) -> None:
+        text = "first line\nsecond line\n\nthird line\nfourth line".replace("\n", newline)
         section = ContentChunk("f.md", "## H", 10, 14, text, "markdown")
 
         paragraphs = split_into_paragraphs(section, min_chars=5)

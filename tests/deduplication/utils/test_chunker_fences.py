@@ -87,3 +87,17 @@ def test_file_collection_preserves_original_lines_and_fence_content(tmp_path: Pa
         assert "".join(original_lines[chunk.start_line - 1 : chunk.end_line]).strip() == chunk.text
     assert chunks[0].start_line == 5
     assert chunks[0].text == section.replace("\n", newline).strip()
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+@pytest.mark.parametrize("separator", ["\v", "\f", "\x1c", "\x85", "\u2028", "\u2029"])
+def test_line_separators_in_text_do_not_shift_fences_or_sections(separator: str, newline: str) -> None:
+    usage = "## Usage\n```bash\n# run the tool\ntool --flag\n```\n".replace("\n", newline)
+    content = f"{newline}{newline}Intro{separator}text{newline}{usage}## Next{newline}Done{newline}"
+    chunks = chunk_file(collected(content), min_chars=1)
+    assert [(chunk.heading, chunk.start_line, chunk.end_line) for chunk in chunks] == [
+        ("(preamble)", 3, 3),
+        ("## Usage", 4, 8),
+        ("## Next", 9, 10),
+    ]
+    assert chunks[1].text == usage.strip()

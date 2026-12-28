@@ -499,7 +499,12 @@ apply. A configured LLM run is not proof of Tier 2 or Tier 3 evaluation.
 ## Maintainer release procedure
 
 Follow the [product release checklist](../RELEASING.md) to prepare a reviewed
-candidate, qualify its image, open the pin PR and publish the release.
+candidate, qualify all three images, open the pin PR and publish the release.
+**Full release** and **Build CI image and bundle** run the three publishers
+in parallel. Bundle generation waits for all three public smoke checks and
+writes the Tier 2 and Tier 3 digests with the same source SHA as Tier 1 in
+`ci/stable-images.json`. Review this file and both generated Stable entry
+points together. Validation and publication reuse the reviewed digests.
 
 **Verify Tier 1 image** builds and runs real smoke cases on pull requests,
 pushes to `main` and manual verification runs. Only runs on `main` write
@@ -536,7 +541,7 @@ The smoke checks offline installation compatibility with glibc 2.28, checks
 the advisory missing-credential report, and runs Harbor's oracle agent
 against a synthetic task. For local verification, the selected Docker daemon
 must be able to bind-mount the runner's temporary directory and the output
-directory. To roll out the image after the workflows reach `main`:
+directory. For a standalone runtime qualification outside a product release:
 
 1. Dispatch **Release Tier 3 image** on `main` with the reviewed source SHA.
    The protected publisher builds and smoke-tests that revision. Set the first
@@ -550,11 +555,9 @@ directory. To roll out the image after the workflows reach `main`:
    and their trusted caller blob together. Run an eligible skill evaluation
    and inspect `tier3/ci-tier.json` in the retained artifact for a completed
    paired run with `required: false`.
-4. To carry the qualified Tier 2 and Tier 3 images into the next Stable
-   release, update both digests and their shared tools SHA in
-   `ci/stable-images.json`. Regenerate the checked-in entry points with
-   `python3 ci/stable_channel.py ci/bundles/<current-version>` and include
-   them with the pin update for review.
+4. Standalone builds leave the live Stable tag unchanged. The next product
+   release builds its own images and generates fresh pins. Verify the generated
+   files with `python3 ci/stable_channel.py ci/bundles/<version> --check`.
 
 The `ci-bundle-VERSION` artifact contains the rendered CI files and ZIP, scanner
 inventory, verification receipt, both packaged CLI descriptors and the stable

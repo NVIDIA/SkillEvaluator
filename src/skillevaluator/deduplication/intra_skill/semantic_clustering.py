@@ -15,6 +15,8 @@ from itertools import combinations
 from typing import TYPE_CHECKING
 
 from skillevaluator.constants import (
+    CONTENT_DEDUP_LARGE_MAX_CHUNKS,
+    CONTENT_DEDUP_LARGE_MAX_SCALAR_COMPARISONS,
     CONTENT_DEDUP_MAX_CHUNKS,
     CONTENT_DEDUP_MAX_SCALAR_COMPARISONS,
     CONTENT_DEDUP_SIMILARITY_THRESHOLD,
@@ -91,16 +93,22 @@ def _merge_split_pieces(members: list[ContentChunk]) -> list[ContentChunk]:
 def build_clusters(
     chunks: list[ContentChunk],
     threshold: float = CONTENT_DEDUP_SIMILARITY_THRESHOLD,
+    *,
+    large_skill: bool = False,
 ) -> list[ContentCluster]:
     """Cluster chunks by pairwise cosine similarity using Union-Find."""
+    if type(large_skill) is not bool:
+        raise ValueError("large_skill must be a boolean")
+    max_chunks = CONTENT_DEDUP_LARGE_MAX_CHUNKS if large_skill else CONTENT_DEDUP_MAX_CHUNKS
+    max_scalars = CONTENT_DEDUP_LARGE_MAX_SCALAR_COMPARISONS if large_skill else CONTENT_DEDUP_MAX_SCALAR_COMPARISONS
     n = len(chunks)
     if n < 2:
         return []
 
-    if n > CONTENT_DEDUP_MAX_CHUNKS:
+    if n > max_chunks:
         raise ValueError("Content chunk count exceeds the configured limit")
     dimension = len(chunks[0].embedding)
-    if n * (n - 1) // 2 * dimension > CONTENT_DEDUP_MAX_SCALAR_COMPARISONS:
+    if n * (n - 1) // 2 * dimension > max_scalars:
         raise ValueError("Content scalar comparison work exceeds the configured limit")
     units = [normalize_embedding_vector(chunk.embedding, dimension, allow_zero=True) for chunk in chunks]
 

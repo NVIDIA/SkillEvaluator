@@ -69,6 +69,7 @@ def bundle_paths(version: str, *, include_all_tiers: bool = False) -> set[str]:
         {f"{prefix}/{name}" for name in names}
         | {f"{product_release.PACKAGE}/{name}" for name in product_release.DESCRIPTORS}
         | set(stable_paths.values())
+        | ({stable_channel.ALL_TIER_PINS} if include_all_tiers else set())
     )
 
 
@@ -105,7 +106,12 @@ def verify_bundle_commit(version: str, candidate: str, image: str, source: str) 
         for name in product_release.DESCRIPTORS
     }
     pins, _ = product_release.verify_bundle(version, source, product_release.names_for(version)[2], descriptors)
-    if pins != {"image_source_commit": candidate, "image": image}:
+    expected = {"image_source_commit": candidate, "image": image}
+    if product_release.has_all_tier_pins(candidate):
+        # Bind both new and resumed PRs (including the final merge) to this run's outputs.
+        for tier in (2, 3):
+            expected[f"tier{tier}_image"] = os.environ.get(f"RELEASE_TIER{tier}_IMAGE", "")
+    if pins != expected:
         raise ValueError("The release bundle does not pin the selected image candidate and digest.")
 
 
@@ -252,13 +258,17 @@ def open_pull(version: str, candidate: str, image: str, bundle: Path) -> int:
         verify_bundle_commit(version, candidate, image, source)
         git(*GIT_CREDENTIALS, "push", "origin", f"{source}:refs/heads/{branch}")
 
+    images = [image]
+    if product_release.has_all_tier_pins(candidate):
+        images.extend(os.environ[f"RELEASE_TIER{tier}_IMAGE"] for tier in (2, 3))
+    verified = "\n".join(f"- Tier {tier} `{digest}`" for tier, digest in enumerate(images, 1))
     payload = {
         "title": f"chore(ci): pin SkillEvaluator {version} release bundle",
         "head": branch,
         "base": "main",
         "body": (
             f"Pin the generated bundle and consumer configs for SkillEvaluator `{version}`.\n\n"
-            f"Image source `{candidate}`\n\nVerified image `{image}`\n\n"
+            f"Image source `{candidate}`\n\nVerified images\n\n{verified}\n\n"
             "Review the generated files and qualify the GitHub and GitLab consumer configs before merging."
         ),
     }

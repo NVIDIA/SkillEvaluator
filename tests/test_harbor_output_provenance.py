@@ -428,6 +428,192 @@ def test_interrupted_hardlink_publish_is_recovered(tmp_path: Path) -> None:
     assert key_path.stat().st_nlink == 1
 
 
+def _refusal(winerror: int) -> PermissionError:
+    error = PermissionError(errno.EACCES, "simulated Windows refusal")
+    error.winerror = winerror  # type: ignore[attr-defined]
+    return error
+
+
+_DENIED_FOLDER = "This account is denied access to the output provenance key path"
+_MODES = (
+    "Check access through the parent directories and review any access control lists. "
+    "If you own the key folder and file, verify modes 700 and 600, respectively."
+)
+_OWN = (
+    "Ask the folder owner or an administrator to restore access to the key and its directory for this account. "
+    "Preserve the existing key to keep earlier output markers verifiable."
+)
+_MODES_BIND_THIS_USER = pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs POSIX modes")
+
+
+@pytest.mark.parametrize("loader", ["_load_or_create_key", "_load_existing_key"])
+@pytest.mark.parametrize(
+    ("platform", "error", "remedy"),
+    [
+        pytest.param("posix", _refusal(5), _MODES, id="denied"),
+        pytest.param("windows", _refusal(5), _OWN, id="denied-on-windows"),
+        # Native Windows handle opens carry the system error code as errno, without winerror.
+        pytest.param("windows", OSError(5, "simulated native open refusal"), _OWN, id="denied-native-open"),
+        pytest.param("posix", None, _MODES, id="folder-mode", marks=_MODES_BIND_THIS_USER),
+        pytest.param("posix-search-only", None, _MODES, id="search-only-folder", marks=_MODES_BIND_THIS_USER),
+        # Off Windows errno 5 is an input/output error and a sandbox refuses with EPERM. On Windows a sharing
+        # or lock violation is no denial, and error 13 is invalid data though Python calls it PermissionError.
+        pytest.param("posix", OSError(5, "simulated input/output error"), None, id="io-error"),
+        pytest.param("posix", PermissionError(errno.EPERM, "simulated sandbox refusal"), None, id="sandbox"),
+        pytest.param("posix", OSError(errno.EROFS, "simulated read-only file system"), None, id="read-only"),
+        pytest.param("windows", _refusal(32), None, id="sharing-violation"),
+        pytest.param("windows", _refusal(33), None, id="lock-violation"),
+        pytest.param("windows", OSError(13, "simulated native invalid data"), None, id="invalid-data"),
+    ],
+)
+def test_key_read_failure_gives_a_remedy_only_when_access_to_its_folder_is_denied(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    loader: str,
+    platform: str,
+    error: OSError | None,
+    remedy: str | None,
+) -> None:
+    output_provenance.generated_output_marker_payload(tmp_path / "seed")
+    key_path = Path(os.environ["SKILLEVALUATOR_OUTPUT_PROVENANCE_KEY_FILE"])
+    monkeypatch.setattr(output_provenance, "_NATIVE_WINDOWS", platform.startswith("windows"))
+
+    def refuse(_root: object) -> None:
+        raise error
+
+    if error is None:
+        key_path.parent.chmod(0o100 if platform == "posix-search-only" else 0o000)
+    else:
+        monkeypatch.setattr(output_provenance.SecureRoot, "__enter__", refuse)
+    try:
+        with pytest.raises(ValueError) as raised:
+            getattr(output_provenance, loader)()
+    finally:
+        if error is None:
+            key_path.parent.chmod(0o700)
+
+    assert isinstance(raised.value.__cause__, OSError)
+    assert error is None or raised.value.__cause__ is error
+    if remedy is None:
+        assert str(raised.value) == f"Cannot safely read output provenance key: {key_path}"
+    else:
+        assert str(raised.value) == f"{_DENIED_FOLDER}: {key_path}. {remedy}"
+
+
+@_MODES_BIND_THIS_USER
+@pytest.mark.parametrize(
+    ("denied", "mode"),
+    [("key", 0o000), ("create-key", 0o500), ("create-folder", 0o500), ("lookup", 0o000), ("reread", 0o300)],
+)
+def test_key_access_denial_at_each_filesystem_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denied: str, mode: int
+) -> None:
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    key = parent / "private" / "key"
+    monkeypatch.setenv(output_provenance.OUTPUT_PROVENANCE_KEY_ENV, str(key))
+    if denied != "create-folder":
+        key.parent.mkdir(mode=0o700)
+    if denied == "key":
+        output_provenance._load_or_create_key()
+    target = key if denied == "key" else parent if denied in {"create-folder", "lookup"} else key.parent
+    loader = output_provenance._load_existing_key if denied == "lookup" else output_provenance._load_or_create_key
+    target.chmod(mode)
+    try:
+        with pytest.raises(ValueError) as raised:
+            loader()
+    finally:
+        target.chmod(0o600 if target == key else 0o700)
+    assert str(raised.value) == f"{_DENIED_FOLDER}: {key}. {_MODES}"
+    assert isinstance(raised.value.__cause__, PermissionError)
+    assert key.exists() == (denied in {"key", "reread"})
+    if key.exists():
+        assert output_provenance._load_existing_key() == key.read_bytes()
+
+
+def test_denial_during_concurrent_key_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    key = Path(os.environ[output_provenance.OUTPUT_PROVENANCE_KEY_ENV])
+    error = _refusal(5)
+    attempts = 0
+
+    def read(_path: Path) -> bytes:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ValueError("publication in progress")
+        raise error
+
+    monkeypatch.setattr(output_provenance, "_read_key", read)
+    with pytest.raises(ValueError) as raised:
+        output_provenance._load_or_create_key()
+    assert attempts > 1
+    assert raised.value.__cause__ is error
+    assert str(raised.value) == f"{_DENIED_FOLDER}: {key}. {_OWN if os.name == 'nt' else _MODES}"
+
+
+@pytest.mark.parametrize(
+    ("error", "denied"),
+    [
+        (PermissionError(errno.EACCES, "CRT permission denied"), True),
+        (OSError(errno.EIO, "CRT input/output error"), False),
+        (_refusal(32), False),
+    ],
+)
+def test_windows_temporary_key_open_uses_crt_errno(
+    monkeypatch: pytest.MonkeyPatch, error: OSError, denied: bool
+) -> None:
+    key = Path(os.environ[output_provenance.OUTPUT_PROVENANCE_KEY_ENV])
+    original = os.open
+
+    def open_file(path, flags, *args, **kwargs):
+        if flags & os.O_CREAT and Path(path).name.startswith(output_provenance._KEY_TEMP_PREFIX):
+            raise error
+        return original(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(output_provenance, "_NATIVE_WINDOWS", True)
+    monkeypatch.setattr(output_provenance, "_protect_key_for_storage", lambda payload: payload)
+    monkeypatch.setattr(os, "open", open_file)
+    with pytest.raises(ValueError if denied else OSError) as raised:
+        output_provenance._load_or_create_key()
+    if denied:
+        assert str(raised.value) == f"{_DENIED_FOLDER}: {key}. {_OWN}"
+        assert raised.value.__cause__ is error
+    else:
+        assert raised.value is error
+    assert not key.exists()
+
+
+def test_tier3_reports_a_denied_key_folder_with_its_remedy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from click.testing import CliRunner
+    from tests.test_tier3_progress import _stub_runner
+
+    from skillevaluator import provider_config
+    from skillevaluator.cli import cli
+    from skillevaluator.tier3 import commands
+
+    _write_skill(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    runner, _stub_skill = _stub_runner(monkeypatch, tmp_path / "stub")
+    monkeypatch.setattr(provider_config, "resolve_llm_provider", runner.resolve_llm_provider)
+    monkeypatch.setattr(commands, "resolve_llm_provider", runner.resolve_llm_provider)
+    key_path = Path(os.environ["SKILLEVALUATOR_OUTPUT_PROVENANCE_KEY_FILE"])
+    original_lstat = Path.lstat
+
+    def lstat(path: Path) -> os.stat_result:
+        if path == key_path:
+            raise _refusal(5)
+        return original_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+
+    result = CliRunner().invoke(cli, ["tier3", "skill", "--agents", "codex", "--progress", "off"], terminal_width=500)
+
+    output = " ".join(result.output.replace("│", " ").split())
+    assert result.exit_code != 0
+    assert f"{_DENIED_FOLDER}: " in output
+    assert (_OWN if os.name == "nt" else _MODES) in output
+
+
 @pytest.mark.parametrize("failure_point", ["write", "fsync"])
 def test_marker_publication_failure_removes_only_its_partial_file(
     tmp_path: Path,

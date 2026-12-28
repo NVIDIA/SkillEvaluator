@@ -439,6 +439,19 @@ See [retained CI evidence](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci
     the warning too; rerun that case with a longer `--timeout-multiplier` to
     tell the two apart.
   </Accordion>
+  <Accordion title="Codex times out before it writes a trajectory">
+    On Docker and Kata, look for `codex.partial.jsonl` under the arm's
+    `trials/<trial>/` directory or under `steps/<step>/` for a multi-step
+    trial. SkillEvaluator keeps the last 256 recognized progress events it
+    received before interruption. Each record contains elapsed seconds since
+    launch, the event type and, when available, the item type and command exit
+    code. The file omits commands, prompts, responses and tool output. After
+    Ctrl+C, look under the run's `interrupted-diagnostics/` directory for the
+    available timelines. The interrupted run may end before result collection.
+    An incomplete or oversized line can be missing. If no complete events
+    arrived, the file is absent. The timeline does not supply a score or
+    replace a completed trajectory. The trial still reports its timeout.
+  </Accordion>
   <Accordion title="A trial fails with AgentSetupTimeoutError">
     Setting up the agent in the environment, such as downloading and installing
     its CLI, did not finish within 360 seconds (1200 for `hermes`) times

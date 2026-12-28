@@ -46,8 +46,10 @@ from skillevaluator.provider_config import (
     AIMLAPI_BASE_URL,
     CHAT_DEFAULT_AIMLAPI,
     CHAT_DEFAULT_ANTHROPIC,
+    CHAT_DEFAULT_COMETAPI,
     CHAT_DEFAULT_NVIDIA,
     CHAT_DEFAULT_OPENAI,
+    COMETAPI_BASE_URL,
     CREDENTIAL_EXPIRY_ENV,
     CREDENTIAL_SOURCE_ADC,
     CREDENTIAL_SOURCE_ENV,
@@ -116,7 +118,6 @@ from skillevaluator.tier3.harbor.adapter import (
     build_eval_base_image,
     find_evals_file,
     generate_harbor_tasks,
-    private_evaluator_skill_snapshot,
     stage_native_harbor_tasks,
     validate_output_provenance_key_location,
     validate_results_root_location,
@@ -131,6 +132,7 @@ from skillevaluator.tier3.harbor.collector import (
     collect_harbor_results,
     harbor_job_passed,
     harbor_timeout_job_recovered,
+    preserve_interrupted_codex_progress,
     validate_harbor_job_result,
 )
 from skillevaluator.tier3.harbor.credential_policy import (
@@ -197,6 +199,7 @@ from skillevaluator.tier3.output_provenance import (
 )
 from skillevaluator.tier3.results_location import publish_latest_results
 from skillevaluator.tier3.version_comparison import compare_versions, select_prior_version
+from skillevaluator.tier3.workflow import checked_run_snapshot
 from skillevaluator.tier3_environments import (
     DEFAULT_ENV_MODE,
     ENV_MODE_LOCAL,
@@ -388,6 +391,13 @@ AIMLAPI_HARBOR_AGENT_ERROR = (
     f"{AIMLAPI_BASE_URL}, SKILL_EVAL_LLM_API_KEY set to your AI/ML API key, and "
     f"SKILL_EVAL_LLM_MODEL={CHAT_DEFAULT_AIMLAPI}. Pass --agents codex "
     f"--agent-model codex={CHAT_DEFAULT_AIMLAPI}."
+)
+COMETAPI_HARBOR_AGENT_ERROR = (
+    "cometapi does not support live agents. For Tier 3 use "
+    "SKILL_EVAL_LLM_PROVIDER=openai-compatible with SKILL_EVAL_LLM_BASE_URL set to "
+    f"{COMETAPI_BASE_URL}, SKILL_EVAL_LLM_API_KEY set to your CometAPI key, and "
+    f"SKILL_EVAL_LLM_MODEL={CHAT_DEFAULT_COMETAPI}. Pass --agents codex "
+    f"--agent-model codex={CHAT_DEFAULT_COMETAPI}."
 )
 
 
@@ -2138,7 +2148,7 @@ def _provider_environment(config: ProviderConfig) -> dict[str, str]:
     else:
         environment["OPENAI_API_KEY"] = api_key
         environment["OPENAI_BASE_URL"] = config.base_url or ""
-        if config.provider == "aimlapi":
+        if config.provider in {"aimlapi", "cometapi"}:
             # The judge reads SKILL_EVAL_LLM_BASE_URL before OPENAI_BASE_URL and
             # SKILL_EVAL_LLM_API_KEY before OPENAI_API_KEY. Pin both, so a leftover
             # host value never receives this key and a leftover key never reaches
@@ -5934,7 +5944,7 @@ def _run_harbor_eval_impl(
         with ExitStack() as snapshot_stack:
             try:
                 snapshot_publication_target = publication_target_from_path(publication_source)
-                evaluator_skill_path = snapshot_stack.enter_context(private_evaluator_skill_snapshot(skill_path))
+                evaluator_skill_path = snapshot_stack.enter_context(checked_run_snapshot(skill_path))
                 snapshot_config, _ = load_evals_config(evaluator_skill_path)
                 snapshot_workspace = snapshot_config.get("skill_workspace", {})
                 if "decoy_manifest" in snapshot_workspace:
@@ -5980,6 +5990,8 @@ def _run_harbor_eval_impl(
         provider = resolve_llm_provider()
         if provider.provider == "aimlapi":
             raise ProviderConfigurationError(AIMLAPI_HARBOR_AGENT_ERROR)
+        if provider.provider == "cometapi":
+            raise ProviderConfigurationError(COMETAPI_HARBOR_AGENT_ERROR)
         config, config_path = load_evals_config(evaluator_skill_path)
     except (ProviderConfigurationError, EvalsConfigError) as exc:
         reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=str(exc)))
@@ -7590,6 +7602,7 @@ def _finalize_harbor_artifacts(
     run_dir_value: object,
     keep_requested: bool,
     result: dict[str, Any] | None,
+    interrupted: bool = False,
 ) -> None:
     """Finalize transient paths and persist corrected metadata when available."""
     if not run_dir_value:
@@ -7599,6 +7612,11 @@ def _finalize_harbor_artifacts(
         return
     jobs_dir = run_dir / "_harbor-jobs"
     tasks_dir = run_dir / "_harbor-tasks"
+    if interrupted:
+        try:
+            preserve_interrupted_codex_progress(jobs_dir, run_dir / "interrupted-diagnostics")
+        except OSError:
+            logger.debug("Could not preserve Codex progress from interrupted Harbor jobs", exc_info=True)
     hooks = _private_runtime_hooks()
     capture = getattr(hooks, "collect_evidence", None)
     if capture is not None:
@@ -7658,13 +7676,15 @@ def run_harbor_eval(*args: Any, **kwargs: Any) -> dict[str, Any]:
         lifecycle.finish_result(result)
         return result
     except BaseException as exc:
+        interrupted = isinstance(exc, (KeyboardInterrupt, _HarborRunCancelledError))
         _finalize_harbor_artifacts(
             run_dir_value=lifecycle.output_dir,
             keep_requested=bool(kwargs.get("keep_harbor_jobs", False)),
             result=None,
+            interrupted=interrupted,
         )
         try:
-            lifecycle.fail_unfinished(interrupted=isinstance(exc, (KeyboardInterrupt, _HarborRunCancelledError)))
+            lifecycle.fail_unfinished(interrupted=interrupted)
         except BaseException:
             logger.debug("Tier 3 progress terminalization failed", exc_info=True)
         raise

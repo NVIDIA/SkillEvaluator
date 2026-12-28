@@ -486,9 +486,13 @@ def diff_args(tmp_path: Path) -> list[str]:
 
 
 @pytest.mark.parametrize("output", ["before.json", "after.json"])
-def test_json_preserves_inputs(tmp_path: Path, diff_args: list[str], output: str) -> None:
+@pytest.mark.parametrize("relative", [False, True])
+def test_json_preserves_inputs(
+    tmp_path: Path, diff_args: list[str], output: str, relative: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
     inputs = {p: p.read_bytes() for p in tmp_path.iterdir()}
-    result = CliRunner().invoke(cli, [*diff_args, str(tmp_path / output)])
+    result = CliRunner().invoke(cli, [*diff_args, output if relative else str(tmp_path / output)])
     assert result.exit_code == 2 and "input report" in result.output
     assert {p: p.read_bytes() for p in tmp_path.iterdir()} == inputs
 
@@ -551,14 +555,8 @@ def test_json_output_ignores_planted_temp_symlink(tmp_path: Path, diff_args: lis
     assert victim.read_text(encoding="utf-8") == "keep me\n"
     assert not destination.is_symlink()
     assert destination.is_file()
-    assert json.loads(destination.read_text(encoding="utf-8")) == {
-        "new": [],
-        "fixed": [],
-        "changed": [],
-        "unchanged_count": 0,
-        "warnings": [],
-        "skills": [],
-    }
+    expected = {"new": [], "fixed": [], "changed": [], "unchanged_count": 0, "warnings": [], "skills": []}
+    assert json.loads(destination.read_text(encoding="utf-8")) == expected
     assert planted.is_symlink()
     assert planted.resolve() == victim.resolve()
 

@@ -31,6 +31,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, as_c
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from functools import wraps
 from pathlib import Path
 from queue import SimpleQueue
@@ -5088,6 +5089,8 @@ def _budget_usage(job_dir: Path) -> dict[str, Any]:
     usage: dict[str, Any] = {}
     tokens_complete = True
     cost_complete = True
+    # Sum cost segments in decimal so 0.01 + 0.17 reaches the budget as 0.18, not 0.18000000000000002.
+    cost_subtotal: Decimal | None = None
     trajectory_paths = (
         path
         for pattern in ("*/agent/trajectory.json", "*/steps/*/agent/trajectory.json", "*/trajectory.json")
@@ -5113,11 +5116,13 @@ def _budget_usage(job_dir: Path) -> dict[str, Any]:
             else:
                 tokens_complete = False
             if _valid_budget_metric(cost):
-                usage["cost_usd"] = usage.get("cost_usd", 0.0) + float(cost)
+                cost_subtotal = (cost_subtotal or Decimal(0)) + Decimal(str(cost))
             else:
                 cost_complete = False
         else:
             tokens_complete = cost_complete = False
+    if cost_subtotal is not None:
+        usage["cost_usd"] = float(cost_subtotal)
 
     token_keys = ("input_tokens", "output_tokens", "cached_input_tokens")
     if not tokens_complete or any(

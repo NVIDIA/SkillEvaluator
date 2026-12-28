@@ -611,7 +611,9 @@ def _single_json_reply(reply: str) -> Any:
     reaches its end and finds exactly one answer: an object, or a list of
     objects such as the dimensions list. A draft followed by another answer,
     inside or outside a fence, or a bracket that never closes, is rejected as
-    ambiguous. Lists of plain values such as a ``[1]`` citation are ignored.
+    ambiguous. A bracketed span that is not JSON, such as prose wrapped in
+    ``[...]``, is scanned inside, so an answer it wraps still counts. Lists of
+    plain values such as a ``[1]`` citation are ignored.
     """
     content = reply.strip().lstrip("\ufeff")
     if content.startswith("```") and content.endswith("```") and "\n" in content:
@@ -628,7 +630,9 @@ def _single_json_reply(reply: str) -> Any:
             try:
                 value = json.loads(reply[match.start() : end], **STRICT_JSON_DECODE_HOOKS)
             except (RecursionError, ValueError):
-                value = None
+                # Not JSON as a whole: look inside it for a wrapped answer.
+                cursor = match.start() + 1
+                continue
             if isinstance(value, dict) or (
                 isinstance(value, list) and value and all(isinstance(item, dict) for item in value)
             ):

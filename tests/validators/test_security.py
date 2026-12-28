@@ -4,6 +4,7 @@
 """Tests for security validator."""
 
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -138,6 +139,12 @@ def _jwt_fixture(*, include_type_header: bool = True) -> str:
             "".join(signature),
         )
     )
+
+
+# SkillSpector meta-review annotations used by the deduplication tests.
+_LLM_REVIEW_CONFIRMED = {"llm_review_outcome": "confirmed", "llm_review_confidence": 0.9}
+_LLM_REVIEW_DISAGREED = {"llm_review_outcome": "disagreed", "llm_review_confidence": 0.95}
+_LLM_REVIEW_MISSING = {"llm_review_outcome": "missing"}
 
 
 def _skillspector_json_report(
@@ -6347,7 +6354,9 @@ print(json.dumps({
         assert not result.is_incomplete and not result.passed and len(result.findings) == 1
         meta = result.findings[0].metadata
         assert (result.findings[0].severity, meta["skillspector_stage"], meta["skillspector_confidence"]) == (
-            Severity.HIGH, "static", 0.85,
+            Severity.HIGH,
+            "static",
+            0.85,
         )
         assert (meta["llm_review_outcome"], meta["llm_review_confidence"]) == (outcome, review_confidence)
         row = json.loads(JSONReporter(include_timestamp=False).render_all([result]))["results"][0]
@@ -6381,7 +6390,9 @@ print(json.dumps({
         static_issue = self._static_pe3_issue()
         static = _skillspector_json_report([static_issue])
         static["risk_assessment"] = {"score": 80, "severity": "HIGH", "recommendation": "DO_NOT_INSTALL"}
-        enriched = _skillspector_json_report([{**static_issue, **llm_issue_patch}], llm_requested=True, llm_available=True)
+        enriched = _skillspector_json_report(
+            [{**static_issue, **llm_issue_patch}], llm_requested=True, llm_available=True
+        )
         enriched["risk_assessment"] = static["risk_assessment"]
 
         result = self._scan_with_skillspector_reports(sample_skill_dir, [static, enriched], use_llm=True)
@@ -6396,9 +6407,101 @@ print(json.dumps({
         if expected_confidence is None:
             assert "llm_review_confidence" not in metadata
 
-    def test_deduplicate_skillspector_findings_annotates_kept_finding_without_overwriting(self) -> None:
-        """Direct dedup copies missing LLM review annotations without overwriting existing ones."""
-        result = ValidationResult()
+    @pytest.mark.parametrize(
+        ("reviews", "expected"),
+        [
+            pytest.param(
+                [{"llm_review_outcome": "disagreed", "llm_review_confidence": 0.9}, _LLM_REVIEW_CONFIRMED],
+                _LLM_REVIEW_CONFIRMED,
+                id="confirmed-over-disagreed",
+            ),
+            pytest.param(
+                [_LLM_REVIEW_MISSING, _LLM_REVIEW_CONFIRMED], _LLM_REVIEW_CONFIRMED, id="confirmed-over-missing"
+            ),
+            pytest.param(
+                [_LLM_REVIEW_MISSING, _LLM_REVIEW_DISAGREED],
+                _LLM_REVIEW_MISSING,
+                id="missing-over-disagreed-without-its-confidence",
+            ),
+            pytest.param(
+                [{"llm_review_outcome": "low-confidence", "llm_review_confidence": 0.4}, _LLM_REVIEW_DISAGREED],
+                {"llm_review_outcome": "low-confidence", "llm_review_confidence": 0.4},
+                id="low-confidence-over-disagreed",
+            ),
+            pytest.param(
+                [_LLM_REVIEW_DISAGREED, {"llm_review_outcome": "disagreed", "llm_review_confidence": 0.62}],
+                {"llm_review_outcome": "disagreed", "llm_review_confidence": 0.62},
+                id="least-confident-disagreement",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("reverse", [False, True], ids=["reported-order", "reversed-order"])
+    def test_llm_stage_same_line_copies_give_static_finding_one_preferred_llm_review(
+        self, sample_skill_dir: Path, monkeypatch, reviews: list[dict], expected: dict, reverse: bool
+    ) -> None:
+        """Two LLM-stage copies of one static finding yield one copy's verdict, in either report order."""
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "openai")
+        monkeypatch.setenv("OPENAI_API_KEY", "provider-test-key")
+        static_issue = self._static_pe3_issue()
+        llm_issues = [
+            {
+                **static_issue,
+                "location": {"file": "SKILL.md", "start_line": 4, "start_column": column},
+                "evidence": review,
+            }
+            for column, review in zip((1, 30), reviews, strict=True)
+        ]
+        if reverse:
+            llm_issues.reverse()
+        static = _skillspector_json_report([static_issue])
+        enriched = _skillspector_json_report(llm_issues, llm_requested=True, llm_available=True)
+        enriched["risk_assessment"] = static["risk_assessment"]
+
+        result = self._scan_with_skillspector_reports(sample_skill_dir, [static, enriched], use_llm=True)
+
+        assert not result.is_incomplete and not result.passed and len(result.findings) == 1
+        metadata = result.findings[0].metadata
+        assert (result.findings[0].severity, metadata["skillspector_stage"]) == (Severity.HIGH, "static")
+        assert {key: value for key, value in metadata.items() if key.startswith("llm_review_")} == expected
+
+    @pytest.mark.parametrize(
+        ("static_review", "llm_reviews", "expected"),
+        [
+            pytest.param({}, [_LLM_REVIEW_DISAGREED], _LLM_REVIEW_DISAGREED, id="static-copy-takes-llm-verdict"),
+            pytest.param(
+                _LLM_REVIEW_CONFIRMED,
+                [_LLM_REVIEW_DISAGREED],
+                _LLM_REVIEW_CONFIRMED,
+                id="kept-verdict-survives-weaker-copy",
+            ),
+            pytest.param(
+                _LLM_REVIEW_DISAGREED,
+                [_LLM_REVIEW_MISSING],
+                _LLM_REVIEW_MISSING,
+                id="stronger-copy-replaces-whole-pair",
+            ),
+            pytest.param(
+                _LLM_REVIEW_MISSING,
+                [
+                    _LLM_REVIEW_DISAGREED,
+                    {"llm_review_outcome": "confirmed", "llm_review_confidence": 0.7},
+                    _LLM_REVIEW_CONFIRMED,
+                ],
+                _LLM_REVIEW_CONFIRMED,
+                id="most-confident-confirmation",
+            ),
+            pytest.param(
+                {"llm_review_outcome": "failed"},
+                [_LLM_REVIEW_MISSING],
+                _LLM_REVIEW_MISSING,
+                id="equal-no-verdict-outcomes-break-ties-by-name",
+            ),
+        ],
+    )
+    def test_deduplicate_skillspector_findings_keeps_one_llm_review_in_any_order(
+        self, static_review: dict, llm_reviews: list[dict], expected: dict
+    ) -> None:
+        """The kept finding gets one copy's outcome and confidence, whatever the order of the copies."""
         base = {
             "category": "SECURITY",
             "severity": Severity.HIGH,
@@ -6407,29 +6510,20 @@ print(json.dumps({
             "file_path": "SKILL.md",
             "line_number": 4,
         }
-        result.add_structured_finding(
-            Finding(**base, metadata={"skillspector_stage": "static", "skillspector_confidence": 0.85}), is_error=True
-        )
-        result.add_structured_finding(
-            Finding(
-                **base,
-                metadata={
-                    "skillspector_stage": "llm",
-                    "skillspector_confidence": 0.95,
-                    "llm_review_outcome": "disagreed",
-                    "llm_review_confidence": 0.95,
-                },
-            ),
-            is_error=True,
-        )
-        SecurityValidator._deduplicate_skillspector_findings(result)
-        assert len(result.findings) == 1
-        assert result.findings[0].metadata == {
-            "skillspector_stage": "static",
-            "skillspector_confidence": 0.85,
-            "llm_review_outcome": "disagreed",
-            "llm_review_confidence": 0.95,
-        }
+        copies = [{"skillspector_stage": "static", "skillspector_confidence": 0.85, **static_review}] + [
+            {"skillspector_stage": "llm", "skillspector_confidence": 0.85 + index / 100, **review}
+            for index, review in enumerate(llm_reviews, start=1)
+        ]
+        for ordered in itertools.permutations(copies):
+            result = ValidationResult()
+            for metadata in ordered:
+                result.add_structured_finding(Finding(**base, metadata=dict(metadata)), is_error=True)
+
+            SecurityValidator._deduplicate_skillspector_findings(result)
+
+            assert len(result.findings) == 1 and len(result.errors) == 1
+            kept = {key: value for key, value in ordered[0].items() if not key.startswith("llm_review_")}
+            assert result.findings[0].metadata == {**kept, **expected}
 
     def test_partial_llm_verdicts_are_reported_as_partial(self, tmp_path: Path) -> None:
         """A verifier response covering only some findings must not claim full confirmation."""

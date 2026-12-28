@@ -110,8 +110,8 @@ blocked_licenses:
 # =============================================================================
 # Short licenses that are often bundled as the notice of third-party code. A file
 # has one of them only when it is this text and nothing else, below lines that are
-# blank, start with a copyright notice or use only words of the title. Checked before
-# license_patterns; case and punctuation are ignored.
+# blank, start with a copyright notice or use only words of the title. A license named
+# in those lines wins. Checked before license_patterns; case and punctuation are ignored.
 
 license_texts:
   MIT-0:

@@ -51,8 +51,9 @@ _CC_SITE_FOOTER_PATTERN = re.compile(
     ),
     re.IGNORECASE,
 )
-# "(c)" needs a year, because it can also be the letter of a clause
-_COPYRIGHT_LINE_PATTERN = re.compile(r"\W*(?:copyright\b|©|\(c\)\W*(?:\d{4}|year)\b)", re.IGNORECASE)
+# "(c)" needs a year, because it can also be the letter of a clause. A line that
+# mentions a license can hold its terms, such as an SPDX identifier
+_COPYRIGHT_LINE_PATTERN = re.compile(r"(?!.*licen[cs])\W*(?:copyright\b|©|\(c\)\W*(?:\d{4}|year)\b)", re.IGNORECASE)
 # Parser states where a license name or "(" comes next, and states where the
 # expression may end or continue with AND, OR or ")".
 _EXPRESSION_OPERAND_STATES = frozenset({"start", "(", "AND", "OR"})
@@ -460,6 +461,9 @@ class LicenseValidator(ValidatorBase):
             ):
                 start += 1
             if _words("\n".join(lines[start:])) == _words(license_text["text"]):
+                # A license named on a skipped line is still detected
+                if self._identify_all_licenses_from_content("\n".join(lines[:start])):
+                    return None
                 return license_id
         return None
 

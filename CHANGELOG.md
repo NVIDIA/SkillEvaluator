@@ -28,6 +28,17 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- Scans that run SkillSpector's LLM stage (`--llm`, or `tier1` with a
+  configured provider) now keep SkillSpector's meta-review verdict on each
+  finding as `metadata.llm_review_outcome`, such as `confirmed`,
+  `low-confidence` or `disagreed`, and `metadata.llm_review_confidence` in the
+  JSON and SARIF reports. A finding that both stages report keeps its static
+  copy and takes the LLM-stage verdict. When several LLM-stage copies match
+  it, it takes the outcome and confidence of the one copy that least suggests
+  dismissing it. The fields are annotations only: severity and the scan result
+  do not change, they are separate from `--llm-verify`, and a `disagreed`
+  verdict is not a waiver.
+
 ### Fixed
 
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a

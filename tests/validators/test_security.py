@@ -25,7 +25,7 @@ from click.testing import CliRunner
 from skillevaluator.cli import cli
 from skillevaluator.config import load_pii_patterns
 from skillevaluator.provider_config import CHAT_DEFAULT_MODELS
-from skillevaluator.reporting import CLIReporter, HTMLReporter, JSONReporter, MarkdownReporter
+from skillevaluator.reporting import CLIReporter, HTMLReporter, JSONReporter, MarkdownReporter, SARIFReporter
 from skillevaluator.skillspector_provenance import SKILLSPECTOR_CLI_PROVIDER_IDS, skillspector_provenance_records
 from skillevaluator.utils.secure_fs import stat_is_link_or_reparse
 from skillevaluator.utils.tool_runner import ToolResult, Tools
@@ -6363,6 +6363,13 @@ print(json.dumps({
         assert len(row["findings"]) == 1
         assert row["findings"][0]["metadata"]["llm_review_outcome"] == outcome
         assert row["findings"][0]["metadata"]["llm_review_confidence"] == review_confidence
+        sarif = json.loads(SARIFReporter(include_timestamp=False).render_all([result]))
+        (sarif_result,) = sarif["runs"][0]["results"]
+        sarif_metadata = sarif_result["properties"]["metadata"]
+        assert (sarif_metadata["llm_review_outcome"], sarif_metadata["llm_review_confidence"]) == (
+            outcome,
+            review_confidence,
+        )
 
     @pytest.mark.parametrize(
         ("llm_issue_patch", "expected_outcome", "expected_confidence"),

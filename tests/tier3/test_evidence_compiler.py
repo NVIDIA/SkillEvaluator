@@ -816,6 +816,42 @@ def test_partly_kept_tool_results_fill_the_budget_to_the_character(
             assert bundles[metric]["omitted"]["incomplete_sections"] == ["tool results"]
 
 
+@pytest.mark.parametrize("budget", [8000, 2000], ids=["room-for-both", "no-room-for-both"])
+def test_clipped_final_response_leaves_room_for_a_write_and_the_newest_tool_result(
+    monkeypatch: pytest.MonkeyPatch, budget: int
+) -> None:
+    # A final response longer than the budget is clipped to leave room for the
+    # smallest later section, here a short write, and that alone left no room
+    # for any tool result. Room for the newest one is left as well when the
+    # two take no more than half of the budget. When they take more, the
+    # final response is clipped as before and no tool result goes in.
+    steps: list[dict] = [{"source": "user", "message": "Run the checks and report."}]
+    for idx in range(8):
+        if idx == 7:
+            write = {"path": "report.txt", "content": "w" * 300}
+            call = {"tool_call_id": "write", "function_name": "write_file", "arguments": write}
+            steps.append({"source": "agent", "tool_calls": [call], "observation": {"results": []}})
+        content = f"RESULT_{idx} begins " + "z" * 2000 + f" RESULT_{idx} ends"
+        call = {"tool_call_id": f"check-{idx}", "function_name": "bash", "arguments": {"command": f"./check.sh {idx}"}}
+        steps.append({"source": "agent", "tool_calls": [call], "observation": {"results": [{"content": content}]}})
+    steps.append({"source": "agent", "message": "A" * 13000})
+    for name in ("SKILL_EVAL_ACCURACY_BUDGET", "SKILL_EVAL_GOAL_ACCURACY_BUDGET"):
+        monkeypatch.setenv(name, str(budget))
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        bundles = module.build_metric_evidence_bundles({"steps": steps}, "Run the checks and report.")
+        for metric in ("accuracy", "goal_accuracy"):
+            evidence = bundles[metric]["prompt_evidence"]
+            final, write_block = evidence.split("\n\n")[:2]
+            assert final.startswith("FINAL RESPONSE\nAAAA") and final.endswith(" …[clipped]")
+            assert "w" * 300 in write_block
+            found = [idx for idx in range(8) if f"RESULT_{idx} ends" in evidence]
+            assert found == ([7] if budget == 8000 else [])
+            assert len(evidence) == budget
+            if budget == 2000:
+                assert len(final) == budget - len(write_block) - 2
+
+
 @pytest.mark.parametrize("length", [3000, 60_000], ids=["over-the-allowance", "far-over-the-allowance"])
 def test_long_tool_result_is_masked_before_it_is_cut(length: int) -> None:
     # A value that a cut would go through is masked while it is still whole,

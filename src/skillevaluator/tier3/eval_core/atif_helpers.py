@@ -1058,9 +1058,19 @@ def _assemble(
             truncated = True
         elif title == _SECTION_FINAL_RESPONSE and budget - used > 0:
             avail = budget - used
-            later_blocks = [len(f"{t}\n{b}") + 2 for t, b, _items in non_empty[idx + 1 :]]
+            later = non_empty[idx + 1 :]
+            later_blocks = [len(f"{t}\n{b}") + 2 for t, b, _items in later]
             if later_blocks and avail >= 160:
                 reserve_later = min(avail // 2, *later_blocks)
+                # The room left is sized for the smallest later section. When
+                # that is not the tool results, leave room for the newest tool
+                # result as well, if both fit in the half that may be reserved.
+                smallest = later_blocks.index(min(later_blocks))
+                with_newest = later_blocks[smallest] + sum(
+                    len(f"{t}\n{items[0]}") + 2 for pos, (t, _b, items) in enumerate(later) if items and pos != smallest
+                )
+                if reserve_later < with_newest <= avail // 2:
+                    reserve_later = with_newest
                 if avail - reserve_later > len(title) + 16:
                     avail -= reserve_later
             header = f"{title}\n"

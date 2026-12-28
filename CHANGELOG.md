@@ -242,7 +242,11 @@ All notable changes to SkillEvaluator are documented in this file.
   decides the attempt, then graded the agent's final response alone, and the
   `omitted` record said that older tool results were dropped. The most recent
   results that fit now go in and older ones are dropped first. `truncated`
-  stays `true` and `incomplete_sections` lists `tool results`.
+  stays `true` and `incomplete_sections` lists `tool results`. A final
+  response longer than the budget was clipped to leave room for the file
+  changes alone when those were shorter than the tool results, so no tool
+  result went in. Room is now left for the newest one as well when both fit
+  in half the budget, and the final response is clipped that much more.
 
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and

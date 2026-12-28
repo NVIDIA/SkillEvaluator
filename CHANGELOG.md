@@ -6,6 +6,15 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `cometapi` provider for CometAPI: set `SKILL_EVAL_LLM_PROVIDER=cometapi` and
+  `COMETAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
+  and model discovery against the fixed `https://api.cometapi.com/v1` endpoint.
+  `tier3 validate-grader` and `--backend nemo-gym` use it for the judge at the
+  same endpoint; Tier 3 Harbor agents do not accept it, so use the
+  `openai-compatible` recipe for them. The provider is used only when selected
+  explicitly: `COMETAPI_API_KEY` does not take part in auto-selection or turn
+  on Tier 1 LLM checks by default.
+
 - Set `SKILLEVALUATOR_TIER2_LARGE_SKILL=1` to compare up to 512 eligible
   files and 2,048 chunks in one standalone Tier 2 scan. The default limits
   remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk

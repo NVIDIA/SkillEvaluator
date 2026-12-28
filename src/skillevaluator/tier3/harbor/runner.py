@@ -46,8 +46,10 @@ from skillevaluator.provider_config import (
     AIMLAPI_BASE_URL,
     CHAT_DEFAULT_AIMLAPI,
     CHAT_DEFAULT_ANTHROPIC,
+    CHAT_DEFAULT_COMETAPI,
     CHAT_DEFAULT_NVIDIA,
     CHAT_DEFAULT_OPENAI,
+    COMETAPI_BASE_URL,
     CREDENTIAL_EXPIRY_ENV,
     CREDENTIAL_SOURCE_ADC,
     CREDENTIAL_SOURCE_ENV,
@@ -389,6 +391,13 @@ AIMLAPI_HARBOR_AGENT_ERROR = (
     f"{AIMLAPI_BASE_URL}, SKILL_EVAL_LLM_API_KEY set to your AI/ML API key, and "
     f"SKILL_EVAL_LLM_MODEL={CHAT_DEFAULT_AIMLAPI}. Pass --agents codex "
     f"--agent-model codex={CHAT_DEFAULT_AIMLAPI}."
+)
+COMETAPI_HARBOR_AGENT_ERROR = (
+    "cometapi does not support live agents. For Tier 3 use "
+    "SKILL_EVAL_LLM_PROVIDER=openai-compatible with SKILL_EVAL_LLM_BASE_URL set to "
+    f"{COMETAPI_BASE_URL}, SKILL_EVAL_LLM_API_KEY set to your CometAPI key, and "
+    f"SKILL_EVAL_LLM_MODEL={CHAT_DEFAULT_COMETAPI}. Pass --agents codex "
+    f"--agent-model codex={CHAT_DEFAULT_COMETAPI}."
 )
 
 
@@ -2139,7 +2148,7 @@ def _provider_environment(config: ProviderConfig) -> dict[str, str]:
     else:
         environment["OPENAI_API_KEY"] = api_key
         environment["OPENAI_BASE_URL"] = config.base_url or ""
-        if config.provider == "aimlapi":
+        if config.provider in {"aimlapi", "cometapi"}:
             # The judge reads SKILL_EVAL_LLM_BASE_URL before OPENAI_BASE_URL and
             # SKILL_EVAL_LLM_API_KEY before OPENAI_API_KEY. Pin both, so a leftover
             # host value never receives this key and a leftover key never reaches
@@ -5981,6 +5990,8 @@ def _run_harbor_eval_impl(
         provider = resolve_llm_provider()
         if provider.provider == "aimlapi":
             raise ProviderConfigurationError(AIMLAPI_HARBOR_AGENT_ERROR)
+        if provider.provider == "cometapi":
+            raise ProviderConfigurationError(COMETAPI_HARBOR_AGENT_ERROR)
         config, config_path = load_evals_config(evaluator_skill_path)
     except (ProviderConfigurationError, EvalsConfigError) as exc:
         reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=str(exc)))

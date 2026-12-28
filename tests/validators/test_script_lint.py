@@ -177,6 +177,39 @@ class TestScriptLintValidator:
         checks = [f.check_name for f in result.findings]
         assert "magic_numbers" in checks
 
+    @pytest.mark.parametrize(
+        ("source", "flagged"),
+        [
+            ("TIMEOUT = 30\nRATIO: float = -0.75\nclass Config:\n    RETRIES = 5\n", False),
+            ("TIMEOUT = 30\ndef main():\n    return TIMEOUT * 60\n", True),
+            ("timeout = 30\n", True),
+            ("TIMEOUT, retries = 30, 5\n", True),
+            ("if __debug__:\n    TIMEOUT = 30\nelse:\n    TIMEOUT = 60\n", False),
+            ("class Config:\n    if __debug__:\n        RETRIES = 5\n", False),
+            ("try:\n    import fast\n    LIMIT = 100\nexcept ImportError:\n    LIMIT = 10\n", False),
+            ("def setup():\n    TIMEOUT = 30\n    return TIMEOUT\n", True),
+            ("class Config:\n    def load(self):\n        if __debug__:\n            RETRIES = 5\n", True),
+        ],
+        ids=[
+            "named-constants",
+            "raw-use",
+            "lowercase-name",
+            "tuple-assignment",
+            "module-if-guard",
+            "class-if-guard",
+            "module-try-except",
+            "function-local-constant",
+            "method-local-guarded-constant",
+        ],
+    )
+    def test_magic_numbers_skip_named_constants(self, skill_with_scripts, source, flagged):
+        (skill_with_scripts / "scripts" / "consts.py").write_text(
+            "#!/usr/bin/env python3\nimport argparse\n" + source + "def run():\n    pass\n"
+        )
+        result = ScriptLintValidator().validate(skill_with_scripts)
+        checks = {f.check_name for f in result.findings}
+        assert ("magic_numbers" in checks) is flagged
+
     def test_missing_shebang_finding(self, skill_with_scripts):
         scripts = skill_with_scripts / "scripts"
         (scripts / "noshebang.py").write_text("import argparse\ndef main():\n    pass\n")
@@ -267,7 +300,7 @@ def test_deep_expression_keeps_actual_control_flow_depth():
         source += "    " * depth + "if value:\n"
     source += "    " * 8 + "return " + " + ".join(["value"] * 1500) + "\n"
 
-    assert _calculate_nesting_depth(ast.parse(source)) == 7
+    assert _calculate_nesting_depth(ast.parse(source), source) == 7
 
 
 @pytest.mark.parametrize("directory", ["scripts", "tools"])
@@ -358,8 +391,24 @@ def test_unexpected_parser_failure_is_not_hidden(skill_with_scripts, monkeypatch
         ("if first:\n    if second:\n        pass\nif third:\n    pass\n", 2),
         ("try:\n    with context():\n        pass\nexcept Exception:\n    while condition:\n        pass\n", 2),
         ("async def work():\n    async for item in items:\n        async with item:\n            pass\n", 2),
+        ("if a:\n    pass\nelif b:\n    pass\nelif c:\n    pass\nelif d:\n    pass\nelse:\n    pass\n", 1),
+        ("if a:\n    pass\nelif b:\n    if c:\n        pass\n", 2),
+        ("if a:\n    pass\nelse:\n    if b:\n        pass\n", 2),
+        # An indentation-only line continuation moves the next keyword to column 0.
+        ("if a: pass\nelse:\n    \\\nif b:\n        pass\n", 2),
+        ("if a:\n    pass\n\\\nelif b:\n    pass\n", 1),
     ],
-    ids=["flat", "siblings", "try-branches", "async"],
+    ids=[
+        "flat",
+        "siblings",
+        "try-branches",
+        "async",
+        "elif-ladder",
+        "nested-in-elif",
+        "if-inside-else",
+        "if-inside-else-after-continuation",
+        "elif-after-continuation",
+    ],
 )
 def test_control_flow_depth_keeps_existing_branch_semantics(source, expected):
-    assert _calculate_nesting_depth(ast.parse(source)) == expected
+    assert _calculate_nesting_depth(ast.parse(source), source) == expected

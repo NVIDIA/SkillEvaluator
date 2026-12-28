@@ -481,16 +481,28 @@ def _case_id_pattern(case_id: str) -> str:
     return rf"{start}{re.escape(case_id)}(?![\w-]|\.\w)"
 
 
-def _text_case_ids(text: str, known_case_ids: set[str]) -> set[str]:
+def _text_case_ids(text: str, known_case_ids: Iterable[str]) -> set[str]:
     references: set[str] = set()
+    ids_by_length: dict[int, list[str]] = {}
+    for case_id in known_case_ids:
+        ids_by_length.setdefault(len(case_id), []).append(case_id)
 
-    # Longer ids first: a complete dotted id such as eval.x is blanked out once
-    # matched, so its parts eval and x cannot also match inside it.
-    for case_id in sorted(known_case_ids, key=len, reverse=True):
-        pattern = _case_id_pattern(case_id)
-        text, count = re.subn(pattern, lambda match: " " * len(match.group()), text, flags=re.IGNORECASE)
-        if count:
-            references.add(case_id)
+    # Longer ids first. A match that lies wholly inside text a longer id
+    # matched, such as 1 in suite/1, does not count. Every id of one length is
+    # matched before its text is marked, so the result does not depend on the
+    # order of known_case_ids.
+    inside_longer_id = bytearray(len(text))
+    for length in sorted(ids_by_length, reverse=True):
+        spans = [
+            (case_id, match.span())
+            for case_id in ids_by_length[length]
+            for match in re.finditer(_case_id_pattern(case_id), text, re.IGNORECASE)
+        ]
+        for case_id, (start, end) in spans:
+            if 0 in inside_longer_id[start:end]:
+                references.add(case_id)
+        for _, (start, end) in spans:
+            inside_longer_id[start:end] = b"\x01" * (end - start)
     return references
 
 

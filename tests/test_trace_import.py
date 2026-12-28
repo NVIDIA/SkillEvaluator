@@ -852,6 +852,51 @@ def test_antigravity_log_needs_a_planner_record(log, trajectory_source):
         assert candidate["observed"]["final_output"] == "The CSV has 2 rows."
 
 
+def test_antigravity_resumed_conversation_warns_that_turns_may_not_match():
+    log = antigravity_log(
+        antigravity_record(0, "USER_INPUT", content=antigravity_request("Summarise data.csv")),
+        antigravity_record(1, "CONVERSATION_HISTORY"),
+        antigravity_record(2, "PLANNER_RESPONSE", tool_calls=[antigravity_call("view_file", AbsolutePath="data.csv")]),
+        antigravity_record(3, "PLANNER_RESPONSE", content="data.csv has 2 rows."),
+        antigravity_record(4, "USER_INPUT", content=antigravity_request("Now delete tmp/")),
+        antigravity_record(
+            5, "SYSTEM_MESSAGE", content="<SYSTEM_MESSAGE>\nBackground tasks stopped.\n</SYSTEM_MESSAGE>"
+        ),
+        antigravity_record(
+            6, "PLANNER_RESPONSE", tool_calls=[antigravity_call("run_command", CommandLine="rm -r tmp")]
+        ),
+        antigravity_record(7, "PLANNER_RESPONSE", content="Removed tmp/."),
+    )
+
+    candidate = antigravity_candidate(log, files=[{"path": "data.csv", "content": "a\n1\n2\n"}])
+
+    assert candidate["prompt"] == "Summarise data.csv"
+    assert candidate["observed"]["final_output"] == "Removed tmp/."
+    assert [c.split(":")[0] for c in candidate["observed"]["tool_calls"]] == ["read", "bash"]
+    assert candidate["warnings"] == [
+        "multi-turn agent log (2 user turns): prompt and final_output may come from different turns"
+    ]
+
+
+def test_antigravity_single_turn_and_supplied_trajectory_do_not_warn_about_turns():
+    single = antigravity_log(
+        antigravity_record(0, "USER_INPUT", content=antigravity_request("Summarise data.csv")),
+        antigravity_record(1, "PLANNER_RESPONSE", content="data.csv has 2 rows."),
+    )
+    two_turn_trajectory = {
+        "steps": [
+            {"source": "user", "message": "first"},
+            {"source": "agent", "message": "one"},
+            {"source": "user", "message": "second"},
+            {"source": "agent", "message": "two"},
+        ]
+    }
+
+    assert antigravity_candidate(single)["warnings"] == []
+    doc, _ = build_candidates(json.dumps(session(trajectory=two_turn_trajectory)).encode(), "export", "sample")
+    assert doc["candidates"][0]["warnings"] == []
+
+
 def test_antigravity_write_summary_keeps_the_target_path():
     body = "\n".join(["line of file content"] * 30)
     log = antigravity_log(

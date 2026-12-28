@@ -300,6 +300,12 @@ def build_candidates(
                 warnings.append("unsupported agent log format")
         steps = trajectory.get("steps", []) if isinstance(trajectory, dict) else []
         steps = [s for s in steps if isinstance(s, dict)] if isinstance(steps, list) else []
+        user_turns = sum(1 for s in steps if s.get("source") == "user")
+        if source not in (None, "trajectory") and user_turns > 1:
+            # A resumed conversation keeps every turn in one log.
+            warnings.append(
+                f"multi-turn agent log ({user_turns} user turns): prompt and final_output may come from different turns"
+            )
         prompt = session.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
             prompt = next((atif_content_text(s.get("message")) for s in steps if s.get("source") == "user"), "")

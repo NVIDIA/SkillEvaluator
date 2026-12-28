@@ -1278,7 +1278,7 @@ class SchemaValidator(ValidatorBase):
         result = ValidationResult()
         allowed_dirs = self._allowed_skill_dirs()
         optional = {"README.md", *allowed_dirs}
-        expected = optional | {"SKILL.md", "skill.md", *LICENSE_FILE_NAMES}
+        expected = optional | {"SKILL.md", "skill.md"}
 
         found = [f for f in sorted(optional) if (skill_path / f).exists()]
         if found:
@@ -1292,7 +1292,7 @@ class SchemaValidator(ValidatorBase):
         allowed_hint = ", ".join(f"{d}/" for d in sorted(allowed_dirs))
         unexpected_items = []
         for item in skill_path.iterdir():
-            if matches_filesystem_name(item, SCAN_EXCLUDED_FILES):
+            if matches_filesystem_name(item, SCAN_EXCLUDED_FILES) or matches_filesystem_name(item, LICENSE_FILE_NAMES):
                 continue
             if item.name not in expected and not item.name.startswith("."):
                 unexpected_items.append(item.name)

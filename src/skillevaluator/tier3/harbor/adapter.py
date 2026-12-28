@@ -2666,6 +2666,41 @@ def _dockerfile_logical_lines(path: Path) -> list[str]:
     return _dockerfile_logical_lines_from_content(path.read_text(encoding="utf-8"), source=str(path))
 
 
+def _dockerfile_arg_declarations(payload: str, escape_char: str = "\\") -> list[str]:
+    """Split an ARG payload into its ``name[=default]`` words the way Docker's parser does.
+
+    Whitespace inside quotes or after the escape character stays in the word,
+    quotes and escapes are kept for the caller, and a trailing escape is dropped.
+    """
+    words: list[str] = []
+    word = ""
+    quote: str | None = None
+    index = 0
+    while index < len(payload):
+        character = payload[index]
+        if quote is None and character.isspace():
+            if word:
+                words.append(word)
+            word = ""
+            index += 1
+            continue
+        if quote is None and character in {"'", '"'}:
+            quote = character
+        elif quote is not None and character == quote:
+            quote = None
+        elif character == escape_char and quote != "'":
+            if index + 1 == len(payload):
+                break
+            word += character
+            index += 1
+            character = payload[index]
+        word += character
+        index += 1
+    if word:
+        words.append(word)
+    return words
+
+
 def _dockerfile_final_explicit_user(content: str) -> str | None:
     """Return the statically known USER inherited by the final stage."""
     user: str | None = None
@@ -2681,15 +2716,17 @@ def _dockerfile_final_explicit_user(content: str) -> str | None:
         if current_stage_name is not None:
             stage_users[current_stage_name.casefold()] = user
 
+    escape_char = dockerfile_escape_char(content)
     for line in _dockerfile_logical_lines_from_content(content):
         parts = line.split(None, 1)
         if not parts:
             continue
         instruction = parts[0].upper()
         if instruction == "ARG" and current_stage_index < 0 and len(parts) == 2:
-            name, separator, value = parts[1].partition("=")
-            if separator:
-                global_args[name.strip()] = value.strip().strip("\"'")
+            for declaration in _dockerfile_arg_declarations(parts[1], escape_char):
+                name, separator, value = declaration.partition("=")
+                if separator:
+                    global_args[name] = value.strip("\"'")
         elif instruction == "FROM" and len(parts) == 2:
             _save_current_stage()
             try:
@@ -2912,28 +2949,35 @@ def _dockerfile_resolved_build_context_sources(
     in_stage = False
     resolved_sources: list[tuple[str, str, bool]] = []
     build_arg_overrides = build_arg_overrides or {}
+    content = path.read_text(encoding="utf-8")
+    escape_char = dockerfile_escape_char(content)
 
     def _apply_arg(payload: str, *, stage_scope: bool) -> None:
-        name, separator, value = payload.partition("=")
-        name = name.strip()
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None:
+        declarations = _dockerfile_arg_declarations(payload, escape_char)
+        if not declarations:
             raise ValueError(f"Cannot safely parse custom Dockerfile ARG: {payload}")
-        target = stage_args if stage_scope else global_args
-        visible = {**stage_args, **stage_env} if stage_scope else dict(global_args)
-        if name in build_arg_overrides:
-            target[name] = build_arg_overrides[name]
-        elif separator:
-            raw_value = value.strip()
-            if _docker_expression_has_literal_dollar(raw_value):
-                raise ValueError(f"Cannot safely parse quoted or escaped Dockerfile ARG variable: {payload}")
-            resolved, unresolved = _resolve_docker_source_variables(raw_value.strip("\"'"), visible)
-            target[name] = None if unresolved else resolved
-        elif stage_scope and name in target:
-            return
-        elif stage_scope and name in global_args:
-            target[name] = global_args[name]
-        else:
-            target[name] = None
+        # One ARG may declare several names; Docker applies them in order.
+        for declaration in declarations:
+            name, separator, value = declaration.partition("=")
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None:
+                # Docker accepts a word such as a lone backslash under a backtick
+                # escape, but no $NAME reference resolved here can reach it.
+                continue
+            target = stage_args if stage_scope else global_args
+            visible = {**stage_args, **stage_env} if stage_scope else dict(global_args)
+            if name in build_arg_overrides:
+                target[name] = build_arg_overrides[name]
+            elif separator:
+                if _docker_expression_has_literal_dollar(value):
+                    raise ValueError(f"Cannot safely parse quoted or escaped Dockerfile ARG variable: {payload}")
+                resolved, unresolved = _resolve_docker_source_variables(value.strip("\"'"), visible)
+                target[name] = None if unresolved else resolved
+            elif stage_scope and name in target:
+                continue
+            elif stage_scope and name in global_args:
+                target[name] = global_args[name]
+            else:
+                target[name] = None
 
     def _apply_env(payload: str) -> None:
         if _docker_expression_has_literal_dollar(payload):
@@ -2978,7 +3022,7 @@ def _dockerfile_resolved_build_context_sources(
         elif trigger_instruction in {"FROM", "MAINTAINER", "ONBUILD"}:
             raise ValueError(f"Cannot safely parse unsupported Dockerfile ONBUILD trigger: {trigger}")
 
-    for line in _dockerfile_logical_lines(path):
+    for line in _dockerfile_logical_lines_from_content(content, source=str(path)):
         parts = line.split(None, 1)
         if len(parts) != 2:
             continue

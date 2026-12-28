@@ -3675,6 +3675,23 @@ def test_explicit_empty_does_not_expose_global_arg_without_stage_redeclaration(t
     assert _dockerfile_resolved_build_context_sources(dockerfile) == [("${SRC}/", "${SRC}/", True)]
 
 
+@pytest.mark.parametrize(
+    "declarations",
+    [
+        "ARG OTHER=1 SRC=input\nFROM python:3.12-slim\nARG SRC\n",
+        "FROM python:3.12-slim\nARG NOTE SRC=input\n",
+        'FROM python:3.12-slim\nARG NOTE="a b" SRC=input\n',
+        "# escape=`\nFROM python:3.12-slim\nARG WIN=C:\\ SRC=input\n",
+    ],
+    ids=["global-two-assignments", "bare-name-first", "quoted-space", "backtick-escape-literal-backslash"],
+)
+def test_build_context_reads_every_name_of_one_arg_instruction(tmp_path: Path, declarations: str) -> None:
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text(f"{declarations}COPY ${{SRC}}/ /workspace/input/\n", encoding="utf-8")
+
+    assert _dockerfile_resolved_build_context_sources(dockerfile) == [("${SRC}/", "input/", False)]
+
+
 def test_explicit_empty_inherits_arg_and_env_from_parent_stage(tmp_path: Path) -> None:
     _, target, _, _ = _write_projection_fixture(tmp_path)
     (target / "evals" / "evals.json").write_text(

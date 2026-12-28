@@ -225,10 +225,14 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 accepts a custom Dockerfile that declares `ARG` instructions before
   its first `FROM`, as Docker allows. `tier3 validate` reported that the
   Dockerfile must start with a FROM instruction, generated tasks dropped it for
-  the default image, and native Harbor tasks failed to stage. A continued
-  `ARG`, including one continued with the Dockerfile's active escape
-  character, is still refused, and a later `FROM` that names an earlier stage
-  through a global `ARG` keeps that stage's `USER`.
+  the default image, and native Harbor tasks failed to stage. A continued or
+  heredoc `ARG` before `FROM`, including one continued with the Dockerfile's
+  active escape character, is still refused, now with an error that says each
+  such `ARG` must be on one line. A later `FROM` that names an earlier stage
+  through a global `ARG` keeps that stage's `USER`. An `ARG` that declares
+  several names, such as `ARG A B` or `ARG A=1 B=2`, now sets each of them as
+  Docker does; staging used to stop on the first form and read the second as
+  one value for `A`.
 
 - The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
   without an extension whose `#!` line names Python, such as

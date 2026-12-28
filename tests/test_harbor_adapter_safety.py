@@ -338,8 +338,9 @@ def test_generated_tasks_accept_distinct_portable_ids(tmp_path: Path) -> None:
         ("ARG PYTHON_TAG=3.11-slim\n", "FROM python:${PYTHON_TAG}"),
         ("arg PYTHON_TAG=3.11-slim\n", "FROM python:${PYTHON_TAG}"),
         ("# escape=`\nARG NOTE=1 \\\n", "FROM python:3.11-slim"),
+        ("ARG NOTE PYTHON_TAG=3.11-slim\n", "FROM python:${PYTHON_TAG}"),
     ],
-    ids=["from-first", "arg-before-from", "lowercase-arg", "literal-backslash-with-backtick-escape"],
+    ids=["from-first", "arg-before-from", "lowercase-arg", "literal-backslash-with-backtick-escape", "multi-name-arg"],
 )
 def test_generated_task_rebases_custom_dockerfile_content(tmp_path: Path, preamble: str, original_from: str) -> None:
     skill = _write_generated_skill(tmp_path, ["case-001"])
@@ -466,13 +467,18 @@ def test_native_task_rebases_custom_dockerfile_content(
     assert (_VERIFIER_IMPORT_SMOKE in dockerfile) is (grading_mode != "custom_only")
 
 
-def test_preserve_projection_restores_user_inherited_through_arg_stage(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "global_arg",
+    ["ARG PARENT=base", "ARG PARENT=base X=1", "ARG NOTE PARENT=base"],
+    ids=["one-assignment", "two-assignments", "bare-name-first"],
+)
+def test_preserve_projection_restores_user_inherited_through_arg_stage(tmp_path: Path, global_arg: str) -> None:
     skill = _write_native_skill(tmp_path)
     native_task = skill / "evals" / "harbor" / "case-001"
     environment = native_task / "environment"
     environment.mkdir()
     (environment / "Dockerfile").write_text(
-        "ARG PARENT=base\nFROM python:3.12-slim AS base\nUSER 12345\nFROM ${PARENT} AS final\n",
+        f"{global_arg}\nFROM python:3.12-slim AS base\nUSER 12345\nFROM ${{PARENT}} AS final\n",
         encoding="utf-8",
     )
     tests_dir = native_task / "tests"

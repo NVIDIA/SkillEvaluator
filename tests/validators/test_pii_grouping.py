@@ -201,6 +201,15 @@ class TestPiiGroupingByValue:
             "postgresql://svc:$ecret-hunter2@db.internal/app",
             "postgresql://svc:{hunter2@db.internal/app",
             "postgresql://$DB_USER:$DB_PASSWORD@a/app postgresql://svc:hunter2@b/app",
+            "postgresql://svc:$ecrethunter@db.internal/app",
+            "postgresql://svc:$password1@db.internal/app",
+            "postgresql://svc:%(prefix)shunter2@db.internal/app",
+            "postgresql://svc:{{ .Values.password | default 'hunter2' }}@db.internal/app",
+            # The value of a positional template can sit on the same line.
+            "postgresql://svc:%s@db.internal/app' % 'hunter2'",
+            "postgresql://svc:{}@db.internal/app'.format('hunter2')",
+            # A Unix socket URL has no host.
+            "postgresql+psycopg2://admin:hunter22@/app?host=/run/db",
         ],
     )
     def test_database_url_with_a_password_is_reported(self, tmp_path, url):
@@ -222,10 +231,16 @@ class TestPiiGroupingByValue:
             "{os.environ['DB_PASSWORD']}",
             '{os.getenv("DB_PASSWORD")}',
             "<your-password>",
+            "$db_password",
+            "$dbPassword",
+            "{{ .Values.password }}",
+            "{{- $.Values.db.password | urlquery -}}",
+            "%(password)s",
         ],
     )
     def test_database_url_whose_password_is_a_variable_is_clean(self, tmp_path, password):
-        (tmp_path / "SKILL.md").write_text(f"Use postgresql://app:{password}@db.internal/app\n", encoding="utf-8")
+        text = f"Use postgresql://app:{password}@db.internal/app or postgresql://app:{password}@/app?host=/run/db\n"
+        (tmp_path / "SKILL.md").write_text(text, encoding="utf-8")
         assert SecurityValidator().validate_pii_only(tmp_path).passed
 
     def test_mdc_headings_and_slash_lines_are_scanned_like_markdown(self, tmp_path):

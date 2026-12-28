@@ -998,7 +998,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | `message` | `Deeply nested references` | Start of the finding message |
     | `suggestion` | `Keep references one level deep from SKILL.md` | Fix suggestion attached to the finding |
 
-    The rule reports only the first such file and appends ` in ` and its name to `message`, as in `Deeply nested references in notes.md`.
+    The rule reports only the first such file in name order and appends ` in ` and its name to `message`, as in `Deeply nested references in notes.md`.
 
     **Non-doc files in references.** Efficiency deducts points when a file directly in `references/` has a code or data suffix, set in the `efficiency` section under `non_doc_reference`. An omitted key keeps its packaged value and `points: 0` turns the rule off, so it adds no finding. This file also flags notebooks and changes nothing else:
 
@@ -1015,7 +1015,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | `message` | `Non-doc file in references/` | Start of the finding message |
     | `suggestion` | `Code belongs in scripts/, data in assets/. references/ is for .md docs.` | Fix suggestion attached to the finding |
 
-    The rule compares each file's last suffix, case-sensitively: `.py` does not match `helper.PY`, so list both forms to flag both. It reports only the first such file and appends its name to `message`, as in `Non-doc file in references/: helper.py`.
+    The rule compares each file's last suffix, case-sensitively: `.py` does not match `helper.PY`, so list both forms to flag both. It reports only the first such file in name order and appends its name to `message`, as in `Non-doc file in references/: helper.py`.
 
     **Description length.** Discoverability deducts points when the frontmatter `description` is too short or too long, set in the `discoverability` section under `description_too_short` and `description_too_long`. An omitted key keeps its packaged value and `points: 0` turns a rule off, so it adds no finding. This file raises the minimum and the maximum and changes nothing else:
 

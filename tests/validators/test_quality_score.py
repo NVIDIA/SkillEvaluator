@@ -3,6 +3,7 @@
 
 """Tests for QualityScoreValidator -- 4-dimension skill quality analysis."""
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -2020,6 +2021,19 @@ def _finding_ids(result, text: str) -> list[str]:
     return [finding.finding_id for finding in result.findings if text in finding.message]
 
 
+def _list_references_in_reverse_name_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make references/ list its files in reverse name order, as some file systems may."""
+    iterdir, glob = Path.iterdir, Path.glob
+
+    def reverse(path: Path, entries: list[Path]) -> Iterator[Path]:
+        if path.name == "references":
+            entries.sort(key=lambda entry: entry.name, reverse=True)
+        return iter(entries)
+
+    monkeypatch.setattr(Path, "iterdir", lambda self: reverse(self, list(iterdir(self))))
+    monkeypatch.setattr(Path, "glob", lambda self, *args, **kwargs: reverse(self, list(glob(self, *args, **kwargs))))
+
+
 _NESTED_NOTES = {"notes.md": "See [details](details.md).\n"}
 
 
@@ -2048,6 +2062,18 @@ class TestEfficiencyNestedReferencesConfig:
         result = _validate_with(_write_reference_skill(tmp_path, links), tmp_path)
 
         assert len(_efficiency_issues(result, "nested references")) == 1
+
+    def test_first_nested_reference_in_name_order_is_reported_whatever_the_listing_order(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        links = {"a.md": "See [z](z.md).\n", "z.md": "See [a](a.md).\n"}
+        skill_dir = _write_reference_skill(tmp_path, links)
+        _list_references_in_reverse_name_order(monkeypatch)
+
+        result = _validate_with(skill_dir, tmp_path)
+
+        (issue,) = _efficiency_issues(result, "nested references")
+        assert issue["message"] == "Deeply nested references in a.md"
 
     def test_custom_points_message_and_suggestion_are_used(self, tmp_path: Path):
         config = (
@@ -2094,6 +2120,17 @@ class TestEfficiencyNonDocReferenceConfig:
         result = _validate_with(_write_reference_skill(tmp_path, {name: "x\n"}), tmp_path)
 
         assert _efficiency_issues(result, "Non-doc file") == []
+
+    def test_first_non_doc_file_in_name_order_is_reported_whatever_the_listing_order(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        skill_dir = _write_reference_skill(tmp_path, {"a.py": "x\n", "z.sh": "x\n"})
+        _list_references_in_reverse_name_order(monkeypatch)
+
+        result = _validate_with(skill_dir, tmp_path)
+
+        (issue,) = _efficiency_issues(result, "Non-doc file")
+        assert issue["message"] == "Non-doc file in references/: a.py"
 
     def test_packaged_finding_id_matches_the_former_hard_coded_rule(self, tmp_path: Path):
         # Recorded from the hard-coded rule before it moved into the config.

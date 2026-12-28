@@ -39,9 +39,12 @@ All notable changes to SkillEvaluator are documented in this file.
   repetition detected: 63% unique lines, minimum 70%`, so its `finding_id`
   now changes with the measured share: an edit that moves the share by a
   whole percent gives the finding a new `finding_id`, as for the token
-  budget. The other three rules keep their messages and `finding_id`s. The
-  packaged `quality_config` digest changes once. A custom file keeps its
-  digest.
+  budget. The other three rules keep their messages and `finding_id`s. When
+  several files in `references/` qualify, the nested-reference and non-doc
+  findings now name the first in name order rather than in the file
+  system's listing order, so the named file and the `finding_id` no longer
+  depend on the machine. The packaged `quality_config` digest changes once.
+  A custom file keeps its digest.
 
 ### Fixed
 

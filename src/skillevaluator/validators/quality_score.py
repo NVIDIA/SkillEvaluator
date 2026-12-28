@@ -1078,10 +1078,11 @@ class QualityScoreValidator(ValidatorBase):
                         )
                         break
 
-            # Deeply nested references
+            # Deeply nested references. Files are read in name order, so the file named in the
+            # message (and with it the finding_id) does not depend on the directory listing order.
             nested = self.quality_config["efficiency"]["nested_references"]
             if nested["points"]:
-                for ref in refs_dir.glob("*.md"):
+                for ref in sorted(refs_dir.glob("*.md"), key=lambda path: path.name):
                     try:
                         rc = ref.read_text(encoding="utf-8")
                         if _has_nested_markdown_reference(rc):
@@ -1092,11 +1093,11 @@ class QualityScoreValidator(ValidatorBase):
                     except Exception:
                         pass
 
-            # Non-doc files in references/
+            # Non-doc files in references/, in name order like the nested-reference check
             non_doc = self.quality_config["efficiency"]["non_doc_reference"]
             if non_doc["points"]:
                 suffixes = set(non_doc["suffixes"])
-                for ref in refs_dir.iterdir():
+                for ref in sorted(refs_dir.iterdir(), key=lambda path: path.name):
                     if ref.is_file() and ref.suffix in suffixes:
                         dim.deduct(
                             non_doc["points"], "info", f"{non_doc['message']}: {ref.name}", non_doc["suggestion"]

@@ -170,6 +170,9 @@ _REFERENCE_TEXT_EXTENSIONS = _REFERENCE_TEXT_EXTENSIONS_LOWER | {
     extension.upper() for extension in _REFERENCE_TEXT_EXTENSIONS_LOWER if extension
 }
 _REFERENCE_FILE_LIMIT = 10_000
+# Files in ``evals/`` matter only to a source that can name one, so they have
+# a limit of their own instead of using up the artifact's.
+_REFERENCE_EVALS_FILE_LIMIT = 10_000
 _REFERENCE_FILE_SIZE_LIMIT = 1_000_000
 # Source and candidate pairs the walk may consider. Most pairs are rejected
 # by a word check; the comparison limit counts the pairs that pass it and
@@ -744,6 +747,11 @@ _CODE_TOKEN_LIMIT = 2000
 _GLOB_TOKEN_LIMIT = 100
 
 
+def _spells_evals(part: str, letters: int) -> bool:
+    """Whether glob *part* matches ``evals`` with at least *letters* characters that are not wildcards."""
+    return fnmatch.fnmatchcase("evals", part) and len(re.sub(r"\[[^]]*\]|[*?]", "", part)) >= letters
+
+
 def _glob_names_evals(pattern: str, path: str, letters: int) -> bool:
     """Whether *pattern* expands to *path* or a folder above it, and spells the ``evals`` folder.
 
@@ -752,9 +760,7 @@ def _glob_names_evals(pattern: str, path: str, letters: int) -> bool:
     that spells it has at least *letters* characters that are not wildcards.
     """
     parts = pattern.split("/")
-    spells = [
-        fnmatch.fnmatchcase("evals", part) and len(re.sub(r"\[[^]]*\]|[*?]", "", part)) >= letters for part in parts
-    ]
+    spells = [_spells_evals(part, letters) for part in parts]
     if not any(spells):
         return False
     while not parts[-1].strip("*"):
@@ -778,7 +784,12 @@ def _glob_names_evals(pattern: str, path: str, letters: int) -> bool:
 
 
 def _code_span_reference_text(
-    text: str, source_path: str, candidate_paths: Mapping[str, str], unnamed_inputs: Collection[str] = ()
+    text: str,
+    source_path: str,
+    candidate_paths: Mapping[str, str],
+    unnamed_inputs: Collection[str] = (),
+    *,
+    inputs_left_out: bool = False,
 ) -> str | None:
     """Return extra reference text for names only a shell command or glob spells.
 
@@ -789,7 +800,9 @@ def _code_span_reference_text(
     restated as the paths it matches (``candidate_paths`` maps a lowercase
     path to its walk key). A glob matches one of *unnamed_inputs* only when it
     names the ``evals`` folder. Prose outside code stays excluded. None means
-    a budget was exceeded, and the caller fails closed.
+    a budget was exceeded, or, with *inputs_left_out*, that a glob names the
+    ``evals`` folder whose files the caller did not list, and the caller fails
+    closed.
     """
     words: set[str] = set()
     globs: set[str] = set()
@@ -811,6 +824,8 @@ def _code_span_reference_text(
         # A lone ``*s`` in code is more often an operator than a glob.
         letters = 1 if "/" in bare else 2
         patterns = {bare, posixpath.normpath(posixpath.join(source_directory, bare))}
+        if inputs_left_out and any(_spells_evals(part, letters) for p in patterns for part in p.split("/")):
+            return None
         extra.extend(
             key
             for lowered, key in candidate_paths.items()
@@ -1122,6 +1137,9 @@ def referenced_report_paths(
     for executable_path in executable_paths:
         if executable_path != "unknown":
             referenceable_files.append(lexical_base / _prefixed(executable_path))
+    referenceable_files = list(dict.fromkeys(referenceable_files))
+    if len(referenceable_files) > _REFERENCE_FILE_LIMIT:
+        return None
     # The walk above leaves ``evals/`` out. Its files are added so that a chain
     # through one without a finding is followed, but they never start a walk or
     # a skill root. Generated output such as ``evals/results/`` stays out.
@@ -1135,10 +1153,12 @@ def referenced_report_paths(
             iter_scannable_files(folder / "evals/files", _REFERENCE_TEXT_EXTENSIONS, SKILL_NOT_SHIPPED_DIRS, ())
         )
     unlisted_evals_files -= listed_files
+    # Past their own limit they are left out, and a source that could name one
+    # fails the walk closed.
+    evals_files_left_out = len(unlisted_evals_files) > _REFERENCE_EVALS_FILE_LIMIT
+    if evals_files_left_out:
+        unlisted_evals_files = set()
     referenceable_files.extend(sorted(unlisted_evals_files))
-    referenceable_files = list(dict.fromkeys(referenceable_files))
-    if len(referenceable_files) > _REFERENCE_FILE_LIMIT:
-        return None
 
     local_files: dict[str, Path] = {}
     reference_only: set[str] = set()
@@ -1313,6 +1333,8 @@ def referenced_report_paths(
     lowered_candidate_paths = {path.lower(): path for path in local_files}
     prefixed_executable_paths = {_prefixed(path) for path in executable_paths if path != "unknown"}
     eval_inputs = {path for path in local_files if _is_eval_input(path, lexical_base)} | reference_only
+    # A source that does not name ``evals`` cannot reach these, so it does not pay for them.
+    files_outside_evals = {path: target for path, target in local_files.items() if path not in eval_inputs}
     reachable = {
         path
         for path in local_files.keys() - eval_inputs
@@ -1341,7 +1363,10 @@ def referenced_report_paths(
                 # matches under the real file's name. Reaching the alias
                 # therefore reaches its target.
                 target_path = resolved_file.relative_to(resolved_base).as_posix()
-                if target_path in local_files and target_path not in reachable:
+                if target_path not in local_files:
+                    if evals_files_left_out and "evals" in target_path.lower().split("/"):
+                        return None
+                elif target_path not in reachable:
                     reachable.add(target_path)
                     pending.append(target_path)
             source_files_read += 1
@@ -1380,9 +1405,12 @@ def referenced_report_paths(
         # or glob, such as ``index.md`` or ``*.md``, means the user's files. A
         # file in the skill's own ``evals/`` can name a fixture without it.
         unnamed_inputs = eval_inputs
-        if Path(source_path).is_relative_to((source_skill_root or Path()) / "evals"):
+        source_in_own_evals = Path(source_path).is_relative_to((source_skill_root or Path()) / "evals")
+        if source_in_own_evals:
             unnamed_inputs = {path for path in eval_inputs if enclosing_skill_roots[path] != source_skill_root}
-        code_references = _code_span_reference_text(text, source_path, lowered_candidate_paths, unnamed_inputs)
+        code_references = _code_span_reference_text(
+            text, source_path, lowered_candidate_paths, unnamed_inputs, inputs_left_out=evals_files_left_out
+        )
         if code_references is None:
             return None
         if code_references:
@@ -1398,19 +1426,22 @@ def referenced_report_paths(
             return None
         reference_index = _reference_index(text)
         reference_words = set(_REFERENCE_WORD_PATTERN.findall(text))
+        names_evals = "evals" in reference_words
+        if evals_files_left_out and (names_evals or source_in_own_evals):
+            # This source could name a file in ``evals/`` that the walk left out.
+            return None
         source_is_code = _is_code_source(
             source_path,
             role=roles[source_path],
             executable=source_path in prefixed_executable_paths,
         )
-        for candidate, target_file in local_files.items():
-            if candidate in reachable:
+        candidate_files = local_files if names_evals or source_in_own_evals else files_outside_evals
+        for candidate, target_file in candidate_files.items():
+            if candidate in reachable or (candidate in unnamed_inputs and not names_evals):
                 continue
             reference_pairs += 1
             if reference_pairs > _REFERENCE_PAIR_LIMIT:
                 return None
-            if candidate in unnamed_inputs and "evals" not in reference_words:
-                continue
             candidate_anchor_words = anchor_words[candidate]
             if candidate_anchor_words is not None and candidate_anchor_words.isdisjoint(reference_words):
                 # No variant of the candidate can match without one of its

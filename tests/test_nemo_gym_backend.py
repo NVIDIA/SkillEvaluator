@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 import click
@@ -1117,12 +1118,12 @@ def test_fake_gym_run_stages_agent_workdir_and_pre_agent_setup(tmp_path: Path, m
         staged.extend(path.read_text() for path in sorted(arm_dir.glob("*/task.toml")))
 
     monkeypatch.setattr(gym_runner, "stage_for_gym", recording_stage)
-    result = _run_fake_gym(skill, tmp_path, skip_baseline=True)
+    result = _run_fake_gym(skill, tmp_path, skip_baseline=True, timeout_multiplier=2)
     assert result.get("execution_status") == "succeeded", result
     assert staged
     for text in staged:
         assert 'workdir = "/work"' in text
-        assert "[environment.healthcheck]" in text
+        assert tomllib.loads(text)["environment"]["healthcheck"]["timeout_sec"] == 240
         assert "touch /tmp/ready" in text
 
 
@@ -1296,8 +1297,6 @@ def test_fake_gym_run_stages_frozen_decoys_in_every_arm(tmp_path: Path, monkeypa
 
 
 def test_timeout_multiplier_scales_staged_task_timeouts(tmp_path: Path) -> None:
-    import tomllib
-
     from skillevaluator.tier3.nemo_gym.runner import stage_for_gym
 
     task = tmp_path / "case-1"

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from skillevaluator.constants import CONTENT_DEDUP_MAX_FILE_BYTES
 from skillevaluator.models.result import ValidationResult
 from skillevaluator.reporting.base import (
     assess_publication,
@@ -107,16 +108,48 @@ def test_missing_or_malformed_manifest_cannot_claim_complete_schema(tmp_path, ma
     assert assessment(results).status != "pass"
 
 
-def test_failed_snapshot_does_not_claim_completed_tree_coverage(tmp_path, clean_scanners, monkeypatch):
+PER_FILE = "'docs/demo.mp4' is larger than the 1 MiB per-file staging limit."
+SHRINK_IT = "Make it 1 MiB or smaller, remove it, or validate a copy without it."
+
+
+@pytest.mark.parametrize(
+    ("code", "actual", "limit", "expected", "fix"),
+    [
+        ("source_changed", 0, 0, "Could not stage the complete source tree within safe read limits.", None),
+        # No mock: the real staging read refuses a sparse file one byte over the per-file limit.
+        (None, CONTENT_DEDUP_MAX_FILE_BYTES + 1, 0, PER_FILE, SHRINK_IT),
+        # A file over 1 MiB is named against the per-file limit even after the total budget fell below it.
+        ("file_size_limit", 2_000_000, 388_583, PER_FILE, SHRINK_IT),
+        (
+            "file_size_limit",
+            1_000_000,
+            388_583,
+            "8 MiB total staging limit; staging stopped at 'docs/demo.mp4'.",
+            "Remove large files from the plugin folder, or validate a copy without them.",
+        ),
+    ],
+    ids=["generic", "real-per-file", "per-file-low-budget", "total"],
+)
+def test_failed_snapshot_does_not_claim_completed_tree_coverage(
+    tmp_path, clean_scanners, monkeypatch, code, actual, limit, expected, fix
+):
     root = plugin(tmp_path / "demo", with_member=True)
 
     def changed(*_args, **_kwargs):
-        raise SecurePathError("source_changed", "Source changed while staging")
+        metadata = {"actual_bytes": actual, "limit_bytes": limit}
+        raise SecurePathError(code, "Staging failed", relative_path="docs/demo.mp4", metadata=metadata)
 
-    monkeypatch.setattr("skillevaluator.tier1.plugin_checks._snapshot", changed)
+    if code is None:
+        (root / "docs").mkdir()
+        with (root / "docs/demo.mp4").open("wb") as output:
+            output.truncate(actual)
+    else:
+        monkeypatch.setattr("skillevaluator.tier1.plugin_checks._snapshot", changed)
     results = run_public_plugin_validation(root, checks=CORE_CHECKS, on_check=lambda _check: None)
     coverage = next(result for result in results if result.validator_name == "Plugin Tree Coverage")
 
     assert coverage.is_incomplete
     assert not coverage.success_details
+    assert expected in coverage.findings[0].message
+    assert coverage.findings[0].suggestion == fix
     assert assessment(results).status != "pass"

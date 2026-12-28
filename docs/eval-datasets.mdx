@@ -177,13 +177,15 @@ metadata object onto the case would change the effective route. Use
 `--strict` to fail validation on warnings.
 
 `expected_skill` must be a skill name or `null` (use `null` for a negative case,
-not `false`), and `assertions` (legacy `expected_behavior`) must be a list of
-strings. `tier3 validate`, the Tier 3 step of `validate` and CI's strict dataset
-preflight report anything else, and a whitespace-only `expected_skill`, as an
-error before the run. An empty string is accepted and counts as a negative
-case, as `null` does. Without the check, a nonzero number or a non-empty list
-in `expected_skill` fails late with a `TypeError` while tasks are generated, and
-a whitespace-only name is scored as a positive case that never matches.
+not `false`), `should_trigger`, when present, must be `true` or `false` (not a
+quoted string, `0`, `1` or `null`), and `assertions` (legacy
+`expected_behavior`) must be a list of strings. `tier3 validate`, the Tier 3
+step of `validate` and CI's strict dataset preflight report anything else, and a
+whitespace-only `expected_skill`, as an error before the run. An empty
+`expected_skill` is accepted and counts as a negative case, as `null` does.
+Without the check, a nonzero number or a non-empty list in `expected_skill`
+fails late with a `TypeError` while tasks are generated, and a whitespace-only
+name is scored as a positive case that never matches.
 
 `prompt` (legacy `question`) must be a non-empty string. The same checks, and
 `tier3 accept-traces` before it writes the dataset, report an empty,

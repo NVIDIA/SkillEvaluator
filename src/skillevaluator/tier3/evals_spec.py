@@ -1050,10 +1050,12 @@ def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
 
     ``expected_skill`` decides whether a case is positive, so a number, list or
     whitespace-only value would be scored as a case it was never meant to be.
+    ``should_trigger`` overrides it, and a string such as ``"false"`` is truthy,
+    so it must be a boolean when present; ``null`` would silently mean false.
     ``expected_behavior`` and ``assertions`` are judged item by item, so a
-    string would be judged character by character. An omitted field, ``null``,
-    an empty ``expected_skill`` (a negative case) and an empty list (a case
-    graded by ``checks`` alone) stay valid. A blank ``prompt`` or ``question``
+    string would be judged character by character. An omitted field, ``null``
+    (except for ``should_trigger``), an empty ``expected_skill`` (a negative
+    case) and an empty list (a case graded by ``checks`` alone) stay valid. A blank ``prompt`` or ``question``
     gives the agent no task. Messages name types, never values.
     """
     errors: list[str] = [
@@ -1070,6 +1072,8 @@ def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
         )
     elif expected_skill and not expected_skill.strip():
         errors.append("expected_skill contains only whitespace. Name the skill, or use null for a negative case.")
+    if "should_trigger" in entry and not isinstance(entry["should_trigger"], bool):
+        errors.append(f"should_trigger must be true or false, got {type(entry['should_trigger']).__name__}.")
 
     for field_name in ("assertions", "expected_behavior"):
         value = entry.get(field_name)

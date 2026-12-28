@@ -14,6 +14,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from skillevaluator.config import load_pii_patterns
+from skillevaluator.tier3 import antigravity_trace
 from skillevaluator.tier3.dataset_utils import find_eval_file
 from skillevaluator.tier3.eval_core import log_converters
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text, recorded_mcp_identity
@@ -22,7 +23,7 @@ from skillevaluator.tier3.generate_dataset import _parse_skill
 from skillevaluator.utils.redaction import redact_sensitive_data, redact_sensitive_text
 
 _CONVERTERS = {
-    "antigravity": log_converters.synthetic_trajectory_from_antigravity_jsonl,
+    "antigravity": antigravity_trace.synthetic_trajectory_from_antigravity_jsonl,
     "claude-code": log_converters.synthetic_trajectory_from_claude_stream_jsonl,
     "cursor-cli": log_converters.synthetic_trajectory_from_cursor_cli,
     "cline": log_converters.synthetic_trajectory_from_cline_cli,

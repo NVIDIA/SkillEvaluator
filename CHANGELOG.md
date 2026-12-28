@@ -28,11 +28,15 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
-- Native `antigravity` trace log conversion (`synthetic_trajectory_from_antigravity_jsonl`)
-  registered in `tier3 import-traces`, reconstructing ATIF trajectories from
-  Antigravity JSONL transcripts with canonical `read`/`bash` tool normalization,
-  parallel tool-call observation matching, JSON-stringified argument and path
-  normalization, and non-blaming handling of system and model `ERROR_MESSAGE` steps.
+- `tier3 import-traces` accepts `agent: "antigravity"` with an Antigravity CLI
+  `transcript.jsonl` as `agent_log`. The prompt is the request inside the
+  `<USER_REQUEST>` envelope, without the metadata blocks. Tool calls are listed
+  with their JSON-encoded argument values decoded and the path or command
+  first. A planner step that ended in an error does not replace the last
+  answer. A log with more than one user turn gets a `multi-turn agent log`
+  warning, because the prompt and the observed output can come from different
+  turns. A log without an Antigravity planner record gets the
+  `unsupported agent log format` warning.
 
 ### Fixed
 

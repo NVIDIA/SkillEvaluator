@@ -151,7 +151,7 @@ When the case's expected output or assertions contain a backtick-quoted
 snippet of four or more characters, or an output path under
 `/workspace/output`, `/output`, or `/logs/agent`, every bundle starts with a
 short deterministic fact list marking each one observed or not observed in the
-agent's tool calls.
+agent's tool calls. The list takes its room from the bundle's budget.
 
 A judge can score only what its bundle contains. Evidence that was dropped or
 clipped cannot count, so on a long trajectory a behavior that appears only in

@@ -248,7 +248,11 @@ All notable changes to SkillEvaluator are documented in this file.
   response longer than the budget was clipped to leave room for the file
   changes alone when those were shorter than the tool results, so no tool
   result went in. Room is now left for the newest one as well when both fit
-  in half the budget, and the final response is clipped that much more.
+  in half the budget, and the final response is clipped that much more. The
+  verified facts at the head of both bundles now take their room from the
+  same budget, as they already did for `behavior_check`, so when facts are
+  present a final response, file changes or tool results that went in whole
+  before can be shortened, and the `omitted` record reports it.
 
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and

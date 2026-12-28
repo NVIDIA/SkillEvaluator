@@ -100,15 +100,13 @@ def _identity(metadata: dict[str, Any], entries: list[Any], skill_name: str | No
         names = {
             entry.get("expected_skill")
             for entry in entries
-            if isinstance(entry.get("expected_skill"), str) and entry["expected_skill"]
+            if isinstance(entry.get("expected_skill"), str) and entry["expected_skill"].strip()
         }
         if len(names) > 1:
             raise ValueError("ambiguous target skill identity; supply --skill-name for the skill under evaluation")
         if not names:
             raise ValueError("Cannot infer target skill identity; supply --skill-name")
         identity = names.pop()
-        if not identity.strip():
-            raise ValueError("Inferred skill identity must be a non-empty string; supply --skill-name")
     return identity
 
 

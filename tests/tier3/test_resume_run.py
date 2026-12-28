@@ -52,10 +52,17 @@ def _retained_run(root: Path, *, baseline: bool = True) -> Path:
 
 @pytest.fixture
 def calls(monkeypatch):
-    seen = {"commands": [], "collect": None}
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", "https://gateway.example.test/v1")
+    monkeypatch.setenv("SKILL_EVAL_LLM_API_KEY", "test-key")
+    monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "judge-model")
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    seen = {"commands": [], "envs": [], "collect": None}
 
     def fake_run(command, **kwargs):
         seen["commands"].append(command)
+        seen["envs"].append(kwargs["env"])
         return 0
 
     def fake_collect(**kwargs):
@@ -92,6 +99,15 @@ def test_resumes_each_retained_job_with_requested_error_filters(tmp_path, calls)
         ]
         for arm in ("with", "without")
     ]
+
+
+def test_resume_gives_harbor_the_provider_settings_evaluate_uses(tmp_path, calls):
+    resume.resume_run(_retained_run(tmp_path), retry_error_types=[])
+
+    assert calls["envs"]
+    for env in calls["envs"]:
+        assert env["OPENAI_BASE_URL"] == "https://gateway.example.test/v1"
+        assert env["OPENAI_API_KEY"] == "test-key"
 
 
 def test_recollects_with_the_runs_own_task_identity_and_policy(tmp_path, calls):

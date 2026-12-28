@@ -13,9 +13,15 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from skillevaluator.provider_config import resolve_llm_provider
 from skillevaluator.tier3.harbor.adapter import _native_entry_id
 from skillevaluator.tier3.harbor.collector import collect_harbor_results
-from skillevaluator.tier3.harbor.runner import _HARBOR_LAUNCH_ENV, _harbor_bin, _write_final_result
+from skillevaluator.tier3.harbor.runner import (
+    _HARBOR_LAUNCH_ENV,
+    _harbor_bin,
+    _provider_environment,
+    _write_final_result,
+)
 
 _COLLECTED_FIELDS_KEPT_FROM_RUN = (
     "skill_name",
@@ -58,7 +64,7 @@ def resume_run(run_path: Path, *, retry_error_types: Sequence[str]) -> dict[str,
         raise ValueError(f"{run_dir} has no retained Harbor jobs and tasks; evaluate with --harbor-keep-jobs")
 
     filters = [arg for error_type in retry_error_types for arg in ("-f", error_type)]
-    env = {**os.environ, **_HARBOR_LAUNCH_ENV}
+    env = {**os.environ, **_provider_environment(resolve_llm_provider()), **_HARBOR_LAUNCH_ENV}
     for job in jobs:
         command = [_harbor_bin(), "jobs", "resume", "-p", str(job), *filters]
         if _run_harbor(command, env=env) != 0:

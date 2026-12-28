@@ -226,13 +226,15 @@ def compare_versions(
 def compare_retained_runs(root: Path, current: str, prior: str) -> dict[str, Any]:
     """Resolve read-only command selectors and use the live comparison path.
 
-    The result names the resolved current run as ``current_run_id``. With
-    ``--prior latest`` it also keeps the candidates the selection skipped.
+    The result names the resolved current run as ``current_run_id`` when that
+    run directory exists. With ``--prior latest`` it also keeps the candidates
+    the selection skipped.
     """
     current_run: dict[str, Any] = {}
     try:
         current_dir = retained_run(root, current)
-        current_run["current_run_id"] = current_dir.name
+        if current_dir.is_dir():
+            current_run["current_run_id"] = current_dir.name
         current_result = _read_result(current_dir)
         if prior == "latest":
             selection = select_prior_version(

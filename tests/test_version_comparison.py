@@ -543,6 +543,23 @@ def test_fail_on_regression_rejects_a_run_compared_with_itself(evaluation):
     assert f"both resolve to run {run['run_id']}; nothing was compared" in gated.stderr
 
 
+def test_missing_current_run_is_not_named_as_the_current_run(evaluation):
+    run = evaluation("a", 0.8)
+    missing = "20991231_000000_1_abcdefabcdef"
+
+    payload_result = _gate(evaluation, run, missing, run["run_id"], "--json", "--fail-on-regression")
+    assert payload_result.exit_code == 1, payload_result.output
+    payload = json.loads(payload_result.stdout)
+    assert payload["status"] == "unavailable"
+    assert "current_run_id" not in payload
+    assert payload_result.stderr == "Regression gate failed: comparison unavailable\n"
+
+    table = _gate(evaluation, run, missing, run["run_id"])
+    assert table.exit_code == 1, table.output
+    assert "Current run:" not in table.stdout
+    assert table.stdout.startswith("Versus prior version: unavailable")
+
+
 def test_fail_on_regression_latest_does_not_fall_back_to_the_prior_run(evaluation):
     prior = evaluation("a", 0.8)
     newer = evaluation("b", 0.2)

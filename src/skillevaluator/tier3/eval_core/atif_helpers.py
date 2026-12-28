@@ -1499,9 +1499,20 @@ def _source_reaches_judge(source: str, evidence: str) -> bool:
     return answer[lo:].lstrip() in evidence
 
 
-def _final_answer_reaches_judge(final: str, evidence: str) -> bool:
-    """Return True when every character of the final answer appears in *evidence*."""
-    return _source_reaches_judge(final, evidence)
+def _final_answer_reaches_judge(final: str, evidence: str, *, redact: Callable[[str], str] | None = None) -> bool:
+    """Return True when every character of the final answer appears in *evidence*.
+
+    Pass *redact* when the compact history was masked whole. The history can
+    be where an answer cut to its own section limit still reaches the judge,
+    and it then holds the answer masked, so the masked answer counts as well.
+    """
+    if _source_reaches_judge(final, evidence):
+        return True
+    return (
+        redact is not None
+        and len(final) <= _BUNDLE_ITEM_MASK_CHARS
+        and _source_reaches_judge(redact(final.strip()), evidence)
+    )
 
 
 _BEHAVIOR_SECTION_LABELS = (
@@ -1543,7 +1554,9 @@ def _behavior_evidence_completeness(
     applies, and comparing against those clipped renderings reported a section
     complete while thousands of characters of a written file had been dropped.
     File changes are masked with *redact* as the evidence was, and so is a
-    section named in *masked*, which the evidence holds masked whole.
+    section named in *masked*, which the evidence holds masked whole. When the
+    compact history is masked, the final answer it repeats counts as reached
+    in its masked form too.
     Returns ``(required_complete, required_missing, incomplete_sections)``.
     """
     sources = {
@@ -1552,13 +1565,18 @@ def _behavior_evidence_completeness(
         _SECTION_FILE_CHANGES: "\n\n".join(_collect_file_change_evidence(traj, full=True, redact=redact)),
         _SECTION_COMPACT_TOOL_HISTORY: build_conversation_summary(traj, question, full=True),
     }
+    history_redact = redact if _SECTION_COMPACT_TOOL_HISTORY in masked else None
     required_missing: list[str] = []
     incomplete: list[str] = []
     for section, label in _BEHAVIOR_SECTION_LABELS:
         source = str(sources.get(section) or "")
         if redact is not None and section in masked and len(source) <= _BUNDLE_ITEM_MASK_CHARS:
             source = redact(source.strip())
-        if not source.strip() or _source_reaches_judge(source, evidence):
+        if section == _SECTION_FINAL_RESPONSE:
+            reached = _final_answer_reaches_judge(source, evidence, redact=history_redact)
+        else:
+            reached = _source_reaches_judge(source, evidence)
+        if not source.strip() or reached:
             continue
         incomplete.append(label)
         if section in _BEHAVIOR_REQUIRED_EVIDENCE:
@@ -1871,7 +1889,8 @@ def build_metric_evidence_bundles(
         )
         if bc_text != bc_capped:
             bc_causes.append("behavior evidence shortened to fit SKILL_EVAL_BEHAVIOR_CHECK_BUDGET")
-        if bc_capped != bc_full and not _final_answer_reaches_judge(final, bc_capped):
+        history_redact = redact if _SECTION_COMPACT_TOOL_HISTORY in bc_masked else None
+        if bc_capped != bc_full and not _final_answer_reaches_judge(final, bc_capped, redact=history_redact):
             bc_causes.append("final response shortened to fit SKILL_EVAL_BEHAVIOR_FINAL_RESPONSE_LIMIT")
     bc_trunc = bool(bc_causes)
     bc_reason = "; ".join(bc_causes)

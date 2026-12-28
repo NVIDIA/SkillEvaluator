@@ -241,17 +241,19 @@ All notable changes to SkillEvaluator are documented in this file.
   chained, relative to an earlier `cd` or printed after another command's
   output, such as `ls skills && cat skills/other/SKILL.md`, so these reads of
   another skill also count as a wrong skill. A path in a shell comment is not
-  a read, a read after `||` that runs only when an earlier read fails is not
-  counted as a second file, and a `cd` in a pipeline or in the background
-  does not move later reads. When that folder is not the expected skill, the
-  output counts only if the root `name` in its frontmatter is, and that name
-  identifies a read without a folder, such as `cat ./SKILL.md`. The
-  frontmatter is found as the SKILL.md reader finds it: a byte order mark may
-  lead it, and only a delimiter at column zero opens or closes it. Output
-  that shows no frontmatter, such as a `sed` range, and a path whose skill
-  folder the shell expands, such as a glob, still count by a mention.
-  Activation still gives its documented partial credit when the output cites
-  the expected skill's SKILL.md.
+  a read, and a `cd` in a pipeline or in the background does not move later
+  reads. When that folder is not the expected skill, the output counts only
+  if the root `name` in its frontmatter is, and that name identifies a read
+  without a folder, such as `cat ./SKILL.md`. A read after `||` that runs
+  only when an earlier read fails is not counted as a second file. The
+  frontmatter `name` then shows which read ran, even when the earlier read
+  names the expected skill. When the output shows no name, the earlier read
+  is scored as if it ran alone. The frontmatter is found as the SKILL.md
+  reader finds it: a byte order mark may lead it, and only a delimiter at
+  column zero opens or closes it. Output that shows no frontmatter, such as a
+  `sed` range, and a path whose skill folder the shell expands, such as a
+  glob, still count by a mention. Activation still gives its documented
+  partial credit when the output cites the expected skill's SKILL.md.
 
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and

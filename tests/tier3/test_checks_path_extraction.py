@@ -347,6 +347,7 @@ _SMOKE_OBS = "---\nname: sandbox-smoke\n---\n# Sandbox Smoke Skill\n"
         # A read after `||` runs only when the read before it failed; the frontmatter shows which one ran.
         (f"cat {_SMOKE_DIR}/SKILL.md || cat /workspace/skills/other-skill/SKILL.md", _SMOKE_OBS),
         (f"cat /workspace/skills/other-skill/SKILL.md 2>/dev/null || cat {_SMOKE_DIR}/SKILL.md", _SMOKE_OBS),
+        ("cat /workspace/skills/sandbox-smoke/SKILL.md || cat /workspace/skills/other-skill/SKILL.md", _SMOKE_OBS),
         # Delimiters count at column zero: an indented `---` in a block scalar does not end the frontmatter.
         (f"cat {_SMOKE_DIR}/SKILL.md", "---\ndescription: |\n  Smoke.\n  ---\n  More.\nname: sandbox-smoke\n---\n"),
         (
@@ -740,6 +741,8 @@ _SKILLS_LISTING = "other-skill\nsandbox-smoke\n"
         ("cat ./SKILL.md", f"\ufeff{_OTHER_OBS}For smoke tests use the sandbox-smoke skill instead.\n", 0.0),
         # A read after `||` did not run when the read before it worked.
         (f"cat {_OTHER_SKILL} || cat /workspace/skills/sandbox-smoke/SKILL.md", _OTHER_OBS, 0.0),
+        # When the read before `||` fails, the fallback runs: the frontmatter shows it, whatever the first folder.
+        (f"cat /workspace/skills/sandbox-smoke/SKILL.md 2>/dev/null || cat {_OTHER_SKILL}", _OTHER_OBS, 0.0),
         # A `cd` in a pipeline or in the background runs in a subshell, and one after `||` may not run.
         ("cd /workspace/skills/sandbox-smoke | cat ./SKILL.md", _OTHER_OBS, 0.0),
         ("cd /workspace/skills/sandbox-smoke & cat ./SKILL.md", _OTHER_OBS, 0.0),

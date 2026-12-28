@@ -6019,16 +6019,18 @@ def _skill_md_folder(path: str) -> str:
     return "" if folder in ("", ".", "..") else folder
 
 
-def _shell_reads_that_ran(cmd: str) -> list[_ShellSkillRead]:
-    """Return the SKILL.md reads that ``cmd``'s output may show.
+def _shell_reads_that_ran(cmd: str) -> tuple[list[_ShellSkillRead], bool]:
+    """Return the SKILL.md reads that ``cmd``'s output may show, and whether a fallback was left out.
 
     A command whose SKILL.md operand is not recognised counts as one read the
     shell expands. A read after ``||`` that follows another read ran only if
-    that read failed, so it is left out: the output's frontmatter shows which
+    that read failed, so it is left out and not counted as a second file; the
+    second value is True then, and the output's frontmatter must show which
     one ran.
     """
     reads = _shell_skill_md_reads(cmd) or [_ShellSkillRead("", True)]
-    return [read for read in reads if not read.conditional] or reads
+    ran = [read for read in reads if not read.conditional] or reads
+    return ran, len(ran) < len(reads)
 
 
 def _shell_read_matches(
@@ -6051,8 +6053,12 @@ def _shell_read_matches(
     whose folder the shell expands may have read any skill, so a mention in its
     output counts; expanding only a parent (``$HOME/x/SKILL.md``) keeps the
     folder. For a read without a folder, the pair carries the declared name.
+    When a ``||`` fallback read was left out, it ran if this read failed, so
+    the frontmatter ``name`` decides before the folder: an accepted name
+    matches and any other name is the skill read. When the output shows no
+    name, the read is scored as if it ran alone.
     """
-    reads = _shell_reads_that_ran(cmd)
+    reads, fallback_left_out = _shell_reads_that_ran(cmd)
     # Reading one file in chunks (sed -n '1,3p' f && sed -n '4,20p' f) is still a single file.
     literal_paths = {posixpath.normpath(read.path) for read in reads if not read.expanded}
     one_file = len(reads) == 1 or (len(literal_paths) == 1 and not any(read.expanded for read in reads))
@@ -6063,14 +6069,15 @@ def _shell_read_matches(
         match = _classify_skill_match(folder, expected_skill, acceptable_skills) if folder and not expanded else None
         name = (
             _shell_output_frontmatter_name(observation, after_output=after_output)
-            if not match and not expanded and one_file
+            if (not match or fallback_left_out) and not expanded and one_file
             else None
         )
         # A literal folder decides alone when its output has a block without a name, or holds several files.
         folder_decides = bool(folder) and not expanded and (name == "" or not one_file)
         if name:
             match = _classify_skill_match(name, expected_skill, acceptable_skills)
-            folder = folder or name  # ./SKILL.md: the name its output declares identifies the skill
+            # ./SKILL.md, or a read whose fallback may have run instead: the declared name identifies the skill.
+            folder = name if fallback_left_out and not match else folder or name
         elif not match and not folder_decides:
             match = _classify_skill_match(observation, expected_skill, acceptable_skills, fuzzy=True)
         results.append((folder, match))
@@ -14884,7 +14891,7 @@ def check_activation(
             observation = str(call.get("observation", ""))
             matches = _shell_read_matches(cmd, observation, expected_skill, acceptable_skills)
             match = next((found for _, found in matches if found), None)
-            reads = _shell_reads_that_ran(cmd)
+            reads, _ = _shell_reads_that_ran(cmd)
             # Only a path the shell expands, or one whose folder neither it nor its output names,
             # may name the skill in the command text alone.
             if not match and any(read.expanded or not folder for read, (folder, _) in zip(reads, matches, strict=True)):

@@ -58,6 +58,7 @@ def _stage_setup_task(
         runtime_env=placeholders,
         verifier_env=placeholders,
         pre_agent_setup=harbor.get("pre_agent_setup", []),
+        setup_timeout_multiplier=harbor.get("timeout_multiplier", 1.0),
         task_resources=harbor.get("resources", {}),
         agent_workdir=harbor.get("agent_workdir"),
     )

@@ -943,7 +943,9 @@ this software without specific prior written permission.
     ):
         """The BSD terms identify the license when the file never says BSD."""
         (tmp_path / "SKILL.md").write_text("---\nname: bsd-skill\ndescription: A skill\n---\n")
-        (tmp_path / "LICENSE").write_text(UNTITLED_BSD_LICENSE_TEXT.format(notice=notice, last_clause=last_clause))
+        (tmp_path / "LICENSE").write_text(
+            UNTITLED_BSD_LICENSE_TEXT.format(notice=notice, last_clause=last_clause), encoding="utf-8"
+        )
 
         result = LicenseValidator().validate(tmp_path)
 
@@ -966,6 +968,9 @@ this software without specific prior written permission.
             ("All rights reserved.", "Copyright 2026 Example. All rights reserved. Do not copy."),
             ("All rights reserved.", "All rights reserved.\n\n(c) Military use is prohibited."),
             ("All rights reserved.", "© 2026 Example. SPDX-License-Identifier: GPL-3.0-only\nAll rights reserved."),
+            ("All rights reserved.", "Copyright (c) 2026 Example. GPL-3.0-only\nAll rights reserved."),
+            ("All rights reserved.", "Copyright (c) 2026 Example. MPL-2.0\nAll rights reserved."),
+            ("All rights reserved.", "Copyright (c) 2026 Example, under the GNU Affero GPL v3.\nAll rights reserved."),
             ("ARE\nDISCLAIMED.", "ARE\nDISCLAIMED. MILITARY USE IS PROHIBITED."),
             ("SUCH DAMAGE.", "SUCH DAMAGE.\n\nMilitary use is prohibited."),
         ],
@@ -977,7 +982,7 @@ this software without specific prior written permission.
         )
         assert old in text
         (tmp_path / "SKILL.md").write_text("---\nname: bsd-skill\ndescription: A skill\n---\n")
-        (tmp_path / "LICENSE").write_text(text.replace(old, new))
+        (tmp_path / "LICENSE").write_text(text.replace(old, new), encoding="utf-8")
 
         result = LicenseValidator().validate(tmp_path)
 
@@ -997,7 +1002,7 @@ this software without specific prior written permission.
         bsd_text = UNTITLED_BSD_LICENSE_TEXT.format(
             notice="Copyright (c) 2026 Example. All rights reserved.", last_clause=BSD_NAME_CLAUSE.format(marker="3.")
         )
-        (tmp_path / "LICENSE").write_text(other_text + bsd_text)
+        (tmp_path / "LICENSE").write_text(other_text + bsd_text, encoding="utf-8")
 
         result = LicenseValidator().validate(tmp_path)
 

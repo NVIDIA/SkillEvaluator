@@ -519,7 +519,9 @@ license: MIT
         assert result.metadata.get("license_status") != "allowed"
 
     @pytest.mark.parametrize(
-        ("license_id", "license_text"), [("Apache-2.0", APACHE_2_LICENSE_TEXT), ("MIT-0", MIT_0_LICENSE_TEXT)]
+        ("license_id", "license_text"),
+        [("Apache-2.0", APACHE_2_LICENSE_TEXT), ("MIT-0", MIT_0_LICENSE_TEXT)],
+        ids=["Apache-2.0", "MIT-0"],
     )
     def test_conflicting_allowed_licenses_fail_closed(self, tmp_path: Path, license_id: str, license_text: str):
         """MIT frontmatter vs another allowed LICENSE must not silently pick either side."""
@@ -1080,8 +1082,21 @@ this software without specific prior written permission.
             "Copyright (C) 2026 Example. Licensed under the GNU General Public License, Version 3.\n\n"
             + ZERO_CLAUSE_BSD_LICENSE_TEXT,
             "Copyright 2026 Example. SPDX-License-Identifier: GPL-3.0-only\n\n" + ZERO_CLAUSE_BSD_LICENSE_TEXT,
+            "Copyright 2026 Example. GPL-3.0-only\n\n" + ZERO_CLAUSE_BSD_LICENSE_TEXT,
+            "Copyright 2026 Example. Attribution-NonCommercial 4.0 International: you are free to share it.\n\n"
+            + ZERO_CLAUSE_BSD_LICENSE_TEXT,
         ],
-        ids=["inside", "after", "before", "clause-before", "proprietary-with-notice", "gpl-line", "spdx-line"],
+        ids=[
+            "inside",
+            "after",
+            "before",
+            "clause-before",
+            "proprietary-with-notice",
+            "gpl-line",
+            "spdx-line",
+            "gpl-id-line",
+            "cc-by-nc-line",
+        ],
     )
     def test_short_permissive_text_with_other_terms_fails(self, tmp_path: Path, license_text: str):
         """Terms added to a standard text, or a notice inside other terms, do not pass."""

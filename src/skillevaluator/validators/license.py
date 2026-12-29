@@ -52,9 +52,12 @@ _CC_SITE_FOOTER_PATTERN = re.compile(
     re.IGNORECASE,
 )
 # "(c)" needs a year, because it can also be the letter of a clause. A line that
-# mentions a license or names one, such as GPL-3.0-only, can hold its terms
+# mentions a license or names a blocked one, such as GPL-3.0-only, can hold its terms
 _COPYRIGHT_LINE_PATTERN = re.compile(
-    r"(?!.*(?:licen[cs]|\b[al]?gpl(?:v?\d|\b)|\b[me]pl\b))\W*(?:copyright\b|©|\(c\)\W*(?:\d{4}|year)\b)", re.IGNORECASE
+    r"(?!.*(?:licen[cs]|\b(?:[al]?g|m|e)pl(?:v?\d|\b)|\baffero\b|\b(?:general|mozilla|eclipse)\W+public\b"
+    r"|\bcc\W*by\b|\bby-n[cd]\b|creative\W*commons|attribution\W*no[nd]))"
+    r"\W*(?:copyright\b|©|\(c\)\W*(?:\d{4}|year)\b)",
+    re.IGNORECASE,
 )
 # Parser states where a license name or "(" comes next, and states where the
 # expression may end or continue with AND, OR or ")".

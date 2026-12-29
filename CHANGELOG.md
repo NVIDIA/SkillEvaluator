@@ -464,6 +464,9 @@ All notable changes to SkillEvaluator are documented in this file.
   Docker does; staging used to stop on the first form and read the second as
   one value for `A`.
 
+- The requirements audit no longer warns `Unpinned: https` or `Unpinned: git` for
+  a line that is only an archive or VCS URL. It treats the line as a direct
+  reference, as it already does for `name @ URL`.
 - The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
   without an extension whose `#!` line names Python, such as
   `#!/usr/bin/env python3`. A skill whose only Python was in such a file was

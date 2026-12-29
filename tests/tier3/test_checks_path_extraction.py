@@ -200,17 +200,25 @@ def test_check_routing_detects_wrong_skill_via_file_path():
             {"action": "Read", "action_input": {"file_path": "/workspace/skills/http-client/SKILL.md"}},
         ),
         # Expanding only the parent keeps the literal folder, so the expected name inside it is not a match.
+        # A literal folder after a `..` is still the folder.
         *(
             (
                 "pdf-tools",
                 "pdf-tools-legacy",
                 {
                     "action": "exec_command",
-                    "action_input": {"cmd": f"cat {parent}/pdf-tools-legacy/SKILL.md"},
+                    "action_input": {"cmd": f"{prefix}cat {parent}/pdf-tools-legacy/SKILL.md"},
                     "observation": "---\nname: pdf-tools-legacy\n---\n",
                 },
             )
-            for parent in ("$HOME", "/root")
+            for prefix, parent in (
+                ("", "$HOME"),
+                ("", "/root"),
+                ("", "$PWD/.."),
+                ("", "$HOME/.."),
+                ("", "$PWD/a/.."),
+                ("cd $SKILLS/a && ", ".."),
+            )
         ),
     ),
 )
@@ -372,6 +380,9 @@ _SMOKE_OBS = "---\nname: sandbox-smoke\n---\n# Sandbox Smoke Skill\n"
             f"ls /workspace/skills && sed -n '10,80p' {_SMOKE_DIR}/SKILL.md",
             "other-skill\nsandbox-smoke-skill\nRun the sandbox-smoke checks.\n---\nMore.\n---\n",
         ),
+        # A literal folder after a `..` is the folder; when a `..` hides it, a mention counts.
+        ("cat $PWD/../sandbox-smoke/SKILL.md", "Run the checks.\n"),
+        ("cat $PWD/../SKILL.md", "Run the sandbox-smoke checks.\n"),
     ),
 )
 def test_check_routing_recognizes_codex_exec_command_cat_skill_md_with_frontmatter_name(cmd: str, observation: str):
@@ -777,6 +788,13 @@ _SKILLS_LISTING = "other-skill\nsandbox-smoke\n"
         ("cd /workspace/skills/sandbox-smoke | cat ./SKILL.md", _OTHER_OBS, 0.0),
         ("cd /workspace/skills/sandbox-smoke & cat ./SKILL.md", _OTHER_OBS, 0.0),
         ("false || cd /workspace/skills/sandbox-smoke && cat SKILL.md", _OTHER_OBS, 0.0),
+        # A literal folder after a `..` is still the folder; a `..` out of an expanded part hides it, and then
+        # only a mention counts.
+        *(
+            (cmd, f"{_OTHER_OBS}For smoke tests use the sandbox-smoke skill instead.\n", 0.0)
+            for cmd in ("cat $PWD/../other-skill/SKILL.md", "cd $SKILLS/a && cat ../other-skill/SKILL.md")
+        ),
+        ("cat $PWD/../SKILL.md", _OTHER_OBS, 0.0),
     ),
 )
 def test_routing_rejects_wrong_skill_sed(cmd: str, observation: str, activation: float):

@@ -1815,18 +1815,25 @@ _SHELL_EXPANSION_CHARS = frozenset("{*?[$`")
 def _expansion_reaches_folder(path: str) -> bool:
     """Whether the shell may expand the SKILL.md in ``path`` or its folder, not only a parent directory.
 
-    ``$HOME/pdf-tools/SKILL.md`` still names the pdf-tools folder. A ``..``
-    after an expanded part leaves a directory the command does not show.
+    ``$HOME/pdf-tools/SKILL.md`` still names the pdf-tools folder, and so does
+    ``$PWD/../pdf-tools/SKILL.md``: a literal folder after a ``..`` is still
+    the folder. A ``..`` that climbs out of an expanded part leaves a
+    directory the command does not show, so ``$PWD/../SKILL.md`` and
+    ``$X/a/../SKILL.md`` do not name their folder.
     """
     parts = path.split("/")
     first = next((i for i, part in enumerate(parts) if _SHELL_EXPANSION_CHARS.intersection(part)), None)
     if first is None:
         return False
-    if ".." in parts[first + 1 :]:
-        return True
-    return any(
-        _SHELL_EXPANSION_CHARS.union("}])").intersection(part) for part in posixpath.normpath(path).split("/")[-2:]
-    )
+    shown = []  # the directories from the first expanded part on; "" for one the command does not show
+    for part in parts[first:]:
+        if part == ".." and shown and shown[-1]:
+            shown.pop()
+        elif part == ".." or _SHELL_EXPANSION_CHARS.union("}])").intersection(part):
+            shown.append("")
+        elif part not in ("", "."):
+            shown.append(part)
+    return len(shown) < 2 or not shown[-1] or not shown[-2]
 
 
 def _failed_single_skill_read(call):
@@ -6067,8 +6074,10 @@ def _shell_read_matches(
     without a folder (``cat ./SKILL.md``) is named by its output's frontmatter
     ``name``, and is matched by a mention when the output shows none. A path
     whose folder the shell expands may have read any skill, so a mention in its
-    output counts; expanding only a parent (``$HOME/x/SKILL.md``) keeps the
-    folder. For a read without a folder, the pair carries the declared name.
+    output counts, and without one it is another skill, also when a ``..``
+    hides the folder (``$PWD/../SKILL.md``); expanding only a parent
+    (``$HOME/x/SKILL.md``, ``$PWD/../x/SKILL.md``) keeps the folder. For a
+    read without a folder, the pair carries the declared name.
     When a ``||`` fallback read was left out, it ran if this read failed, so
     the frontmatter ``name`` decides before the folder: an accepted name
     matches and any other name is the skill read. When the output shows no
@@ -6082,7 +6091,9 @@ def _shell_read_matches(
     after_output = reads[0].after_output or fallback_left_out
     results: list[tuple[str, dict[str, Any] | None]] = []
     for read in reads:
-        folder, expanded = _skill_md_folder(read.path), read.expanded
+        expanded = read.expanded
+        # An expanded folder that normalizing drops ($X/../SKILL.md) is still unknown, not missing.
+        folder = _skill_md_folder(read.path) or (read.path if expanded else "")
         match = _classify_skill_match(folder, expected_skill, acceptable_skills) if folder and not expanded else None
         name = (
             _shell_output_frontmatter_name(observation, after_output=after_output)

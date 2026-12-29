@@ -89,6 +89,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 1 dead-link check resolves `${CLAUDE_SKILL_DIR}/...` links against the
+  skill's own folder, so a skill that links its own `guide.md` no longer fails.
+  A missing target, or a path that leaves the skill folder, is still reported.
 - The NVIDIA Build bridge now reports a reply that hit the output-token limit or
   a content filter as cut off (`max_tokens` or `refusal` on Messages,
   `response.incomplete` on Responses) instead of as a finished answer. An agent

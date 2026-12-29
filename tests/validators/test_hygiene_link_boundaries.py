@@ -284,3 +284,36 @@ def test_nested_alias_frontmatter_does_not_block_link_extraction() -> None:
     from tests.yaml_alias_fixtures import alias_bomb_skill_md
 
     assert markdown_link_targets(alias_bomb_skill_md(body="# Demo\n\nSee [guide](guide.md).\n")) == ["guide.md"]
+
+
+def test_skill_dir_links_resolve_inside_the_skill_folder(tmp_path: Path) -> None:
+    result = _validate_document(tmp_path, "[self](${CLAUDE_SKILL_DIR}/guide.md)\n[folder](${CLAUDE_SKILL_DIR}/)")
+    assert result.passed
+    assert not result.errors
+    # One document can be validated on its own; its folder is then the skill folder.
+    assert not HygieneValidator().validate(tmp_path / "guide.md").errors
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "${CLAUDE_SKILL_DIR}/missing.md",
+        "${CLAUDE_SKILL_DIR}/../escape.md",
+        "${CLAUDE_SKILL_DIR}/%2Foutside.md",
+        "${CLAUDE_SKILL_DIR}/" + "a" * 300 + ".md",
+        "${CLAUDE_SKILL_DIR}/link/secret.md",
+    ],
+    ids=["missing", "parent-escape", "encoded-absolute", "overlong-name", "symlink-escape"],
+)
+def test_skill_dir_links_report_missing_and_escaping_targets(tmp_path: Path, href: str) -> None:
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (tmp_path / "escape.md").write_text("Outside the skill folder", encoding="utf-8")
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "secret.md").write_text("Outside the skill folder", encoding="utf-8")
+    (skill / "link").symlink_to(tmp_path / "outside", target_is_directory=True)
+    result = _validate_document(skill, f"[target]({href})")
+    assert not result.passed
+    # The symlink boundary check reports the link itself; count only what the Markdown link produced.
+    links = [e for e in result.errors if e.startswith(("Dead link in guide.md", "Invalid local link in guide.md"))]
+    assert len(links) == 1

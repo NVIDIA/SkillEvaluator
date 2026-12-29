@@ -27,6 +27,7 @@ logger = get_logger(__name__)
 
 _TEST_FILE_PATTERNS = ("test_*.py", "*_test.py")
 _CLAUDE_PLUGIN_ROOT = "${CLAUDE_PLUGIN_ROOT}"
+_CLAUDE_SKILL_DIR = "${CLAUDE_SKILL_DIR}"
 
 
 def _link_display(value: str) -> str:
@@ -134,7 +135,7 @@ class HygieneValidator(ValidatorBase):
                 result.add_warning(f"Could not read {md_file}: {e}")
                 continue
 
-            seen_targets: set[tuple[str, bool]] = set()
+            seen_targets: set[tuple[str, bool, bool]] = set()
             seen_invalid: set[str] = set()
             for link_href in markdown_link_targets(content, include_images=True):
                 try:
@@ -144,6 +145,9 @@ class HygieneValidator(ValidatorBase):
                         reject_anchors=True,
                         root_prefix=_CLAUDE_PLUGIN_ROOT if plugin_root is not None else None,
                     )
+                    skill_rel, skill_rooted = normalized_local_destination(
+                        link_href, allow_directory=True, reject_anchors=True, root_prefix=_CLAUDE_SKILL_DIR
+                    )
                 except ValueError:
                     if link_href in seen_invalid:
                         continue
@@ -152,9 +156,31 @@ class HygieneValidator(ValidatorBase):
                         result, md_file, link_href, skill_path, plugin_root, invalid="absolute or drive-relative path"
                     )
                     continue
-                if local_path is None or (local_path, rooted) in seen_targets:
+                if local_path is None or (local_path, rooted, skill_rooted) in seen_targets:
                     continue
-                seen_targets.add((local_path, rooted))
+                seen_targets.add((local_path, rooted, skill_rooted))
+                if skill_rooted:
+                    # ${CLAUDE_SKILL_DIR} is the folder of the skill that holds the document.
+                    if skill_rel is None or skill_rel.startswith(("/", "../")) or skill_rel == "..":
+                        self._record_link_error(
+                            result,
+                            md_file,
+                            link_href,
+                            skill_path,
+                            plugin_root,
+                            invalid="unsafe path relative to the skill folder",
+                        )
+                        continue
+                    try:
+                        # A single document can be validated on its own; its folder is the skill folder.
+                        folder = skill_path if skill_path.is_dir() else skill_path.parent
+                        target = folder / skill_rel
+                        found = target.exists() and path_resolves_inside(target, folder)
+                    except (OSError, ValueError):
+                        found = False
+                    if not found:
+                        self._record_link_error(result, md_file, link_href, skill_path, plugin_root)
+                    continue
                 try:
                     if rooted and root_reader is not None:
                         # The marker already anchors the path. Preserve literal names such as ~overview.md.

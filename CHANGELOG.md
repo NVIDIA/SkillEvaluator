@@ -33,6 +33,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - The NVIDIA Build bridge now reports a reply that hit the output-token limit or
   a content filter as cut off (`max_tokens` or `refusal` on Messages,
   `response.incomplete` on Responses) instead of as a finished answer.
+- `--timeout-multiplier` and `harbor.timeout_multiplier` now scale the
+  120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.
+  A multiplier of 2 gives setup 240 seconds before the agent starts. A value
+  below 1 can shorten setup too. For example, 0.5 gives setup 60 seconds.
+
 - Tier 3 reserves `OPENSSL_*` settings for the operator. Harbor evaluations
   check [runtime environment settings](docs/configuration.mdx#blocked-runtime_env-names)
   before backend preflight, including references with Windows variable names.

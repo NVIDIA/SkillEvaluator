@@ -6654,7 +6654,6 @@ def _run_harbor_eval_impl(
         return {"error": [str(exc)]}
 
     emitter = stage_native_harbor_tasks if task_source == "native_harbor" else generate_harbor_tasks
-    resource_config = harbor_config.get("resources", {})
     use_base_image = env_mode in HARBOR_DOCKER_ENGINE_ENV_MODES and base_image_mode != "disabled"
     base_image = ""
     if use_base_image:
@@ -6701,7 +6700,8 @@ def _run_harbor_eval_impl(
         "repo_context_exclude_paths": effective_repo_context_exclude_paths,
         "verifier_env": staged_verifier_env,
         "pre_agent_setup": harbor_config.get("pre_agent_setup", []),
-        "task_resources": resource_config,
+        "setup_timeout_multiplier": timeout_multiplier,
+        "task_resources": harbor_config.get("resources", {}),
         "agent_workdir": harbor_config.get("agent_workdir"),
         "evaluator_skill_path": evaluator_skill_path,
     }

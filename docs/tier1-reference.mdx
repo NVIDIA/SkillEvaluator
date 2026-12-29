@@ -111,7 +111,7 @@ for skills. Its Tier 1 LLM checks still run only when requested.
 
   HTML, Markdown, and terminal reports show the recorded verification verdict, confidence, and reasoning beside each finding, together with its reported severity.
 
-  On your own machine, the `--llm` security analysis can run on an agent CLI login: set `SKILLSPECTOR_PROVIDER` to `claude_cli` or `opencode_cli`, and SkillSpector calls the agent CLI you are logged in to. No API key is forwarded by SkillEvaluator. These providers are refused in CI, and `--llm-verify` still needs an API-key provider. See [Local CLI providers](/skills/skillevaluator/environment-variables#local-cli-providers).
+  On your own machine, the `--llm` security analysis can run on an agent CLI login: set `SKILLSPECTOR_PROVIDER` to `claude_cli` or `opencode_cli`, and SkillSpector calls the agent CLI you are logged in to. No API key is forwarded by SkillEvaluator. These providers are refused in CI. With `claude_cli`, `--llm-verify` also runs on that login when no API-key provider is configured; with `opencode_cli` it still needs an API-key provider. See [Local CLI providers](/skills/skillevaluator/environment-variables#local-cli-providers).
 </Steps>
 
 Direct `tier1 PATH` and `tier1 validate PATH` print the terminal report and

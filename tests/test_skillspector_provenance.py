@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from skillevaluator.skillspector_cli import SKILLSPECTOR_CLI_PROVIDERS
 from skillevaluator.skillspector_provenance import (
     SKILLSPECTOR_CLI_PROVIDER_IDS,
     SKILLSPECTOR_LLM_ANALYZERS,
@@ -19,7 +20,7 @@ from skillevaluator.skillspector_provenance import (
     sanitize_skillspector_provenance_metadata,
     skillspector_provenance_records,
 )
-from skillevaluator.validators.security import _SKILLSPECTOR_CLI_PROVIDERS, _SKILLSPECTOR_PROVIDER_MAP
+from skillevaluator.validators.security import _SKILLSPECTOR_PROVIDER_MAP
 
 # ``metadata.llm_provenance`` as SkillSpector v2.12.0 reports it for an
 # ``openai`` scan that forwarded SKILLSPECTOR_REASONING_EFFORT=medium.
@@ -278,7 +279,7 @@ def test_provider_record_without_provenance_is_reported() -> None:
 
 
 def test_provider_ids_match_the_skillspector_bridge() -> None:
-    assert frozenset(_SKILLSPECTOR_CLI_PROVIDERS) == SKILLSPECTOR_CLI_PROVIDER_IDS
+    assert frozenset(SKILLSPECTOR_CLI_PROVIDERS) == SKILLSPECTOR_CLI_PROVIDER_IDS
     assert frozenset(_SKILLSPECTOR_PROVIDER_MAP) | SKILLSPECTOR_CLI_PROVIDER_IDS == SKILLSPECTOR_PROVIDER_IDS
     assert not frozenset(_SKILLSPECTOR_PROVIDER_MAP) & SKILLSPECTOR_CLI_PROVIDER_IDS
 

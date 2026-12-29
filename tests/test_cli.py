@@ -1594,7 +1594,7 @@ def test_pii_scan_requested_llm_verification_without_verdicts_is_incomplete(
 ) -> None:
     monkeypatch.setattr(
         "skillevaluator.inference.FindingVerifier.verify",
-        lambda _self, _findings, _skill_path: {},
+        lambda _self, _findings, _skill_path, **_kwargs: {},
     )
     reports = tmp_path / "reports"
     skill = _medium_pii_skill(tmp_path)
@@ -1652,7 +1652,7 @@ def test_pii_scan_partial_llm_verification_is_incomplete(
 ) -> None:
     monkeypatch.setattr(
         "skillevaluator.inference.FindingVerifier.verify",
-        lambda _self, _findings, _skill_path: {
+        lambda _self, _findings, _skill_path, **_kwargs: {
             0: {
                 "verdict": "true_positive",
                 "confidence": "high",
@@ -1706,7 +1706,7 @@ def test_pii_scan_malformed_llm_verdict_is_incomplete(
 ) -> None:
     monkeypatch.setattr(
         "skillevaluator.inference.FindingVerifier.verify",
-        lambda _self, _findings, _skill_path: {
+        lambda _self, _findings, _skill_path, **_kwargs: {
             0: {
                 "verdict": "true_positive",
                 "confidence": "high",

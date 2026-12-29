@@ -147,8 +147,9 @@ def parse_single_json_reply(reply: str) -> Any:
     it holds a second answer, inside or outside a fence, when a bracket never
     closes, and when a bracketed span that is not itself an answer holds a
     ``{``, as in ``[Final answer: {...}]`` or ``["final", {...}]``, because an
-    answer may be hidden in it. Raises the ``ValueError`` from decoding the
-    reply as a whole.
+    answer may be hidden in it. That includes a bracket around the only
+    answer, such as ``[Assessment: {...}]``. Raises the ``ValueError`` from
+    decoding the reply as a whole.
     """
     content = reply.strip().lstrip("\ufeff")
     if content.startswith("```") and content.endswith("```") and "\n" in content:

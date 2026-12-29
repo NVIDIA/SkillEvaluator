@@ -156,6 +156,7 @@ _REJECTED_REPLY_SHAPES = (
     "list after draft",
     "wrapped final",
     "mixed list wrapper",
+    "nested list wrapper",
 )
 
 
@@ -187,6 +188,7 @@ def test_judges_parse_one_json_object_after_prose(evaluators: dict, judge: type,
         # A bracketed span that is not itself an answer can hide a second answer.
         "wrapped final": f"Draft:\n{answer}\n[Final answer:\n```json\n{answer}\n```\n]",
         "mixed list wrapper": f'Draft:\n{answer}\nFinal answer: ["final", {answer}]',
+        "nested list wrapper": f"Draft:\n{answer}\nFinal answer: [[{answer}]]",
         # A bracketed heading before the only answer is fine.
         "bracketed prose": f"[Assessment follows]\n```json\n{answer}\n```",
     }[shape]

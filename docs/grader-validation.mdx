@@ -212,6 +212,35 @@ details and contract metadata), `judge_attempts.json` and
 `expected-vs-observed.json`. Contract provenance is read from the rich sidecar
 because the shipped verifier intentionally keeps Harbor's reward numeric-only.
 
+## Review re-exported trajectories
+
+An exporter can change a file's bytes and session ID without adding an
+observation. From a source checkout with SkillEvaluator installed, run this
+offline check before freezing a suite. Replace the example directory with
+your own to check both splits together.
+
+```bash
+python scripts/audit_grader_trajectories.py examples/grader-qualification-pilot
+```
+
+The synthetic pilot prints `[]`. Each match lists `assessment` and `tuning`
+case IDs with the same ordered ATIF `steps`. A group with IDs on both sides
+deserves a check for leakage. `variants` counts distinct file contents in
+that group, so a value above one catches matches a byte comparison alone
+would miss. Cases without recordings are skipped.
+
+The comparison ignores fields outside `steps`, JSON layout and object key
+order. It follows consistent renaming of unique, nonblank `tool_call_id`
+strings and their `source_call_id` references in observation results. A
+duplicate call ID or unresolved reference leaves IDs literal throughout the
+recording. Swapping two results between calls changes the comparison.
+Message whitespace, tool arguments, numeric spellings and array order matter.
+Fix duplicate JSON keys or non-finite numbers in a trajectory before retrying.
+
+Review the original provenance. Separate runs can produce identical steps,
+and edits inside a step can hide reuse. This check does not establish
+independence or change qualification.
+
 ## Reproducible qualification procedure
 
 1. Establish outcomes independently using executable assertions and review.

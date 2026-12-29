@@ -15,6 +15,10 @@ All notable changes to SkillEvaluator are documented in this file.
   explicitly: `COMETAPI_API_KEY` does not take part in auto-selection or turn
   on Tier 1 LLM checks by default.
 
+- Run `python scripts/audit_grader_trajectories.py SUITE_DIR` from a checkout
+  to find repeated grader steps across cases, including reformatted files
+  and consistent tool call ID changes.
+
 - Set `SKILLEVALUATOR_TIER2_LARGE_SKILL=1` to compare up to 512 eligible
   files and 2,048 chunks in one standalone Tier 2 scan. The default limits
   remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk

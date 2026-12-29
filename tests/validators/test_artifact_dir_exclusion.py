@@ -733,6 +733,7 @@ class TestEvalInputApplicability:
             ("Sample projects are in `evals/files/`.", {}, True),
             ("In C, use `char *s`.", {}, False),
             # Each way to write the evals folder reaches the fixture; the word in prose does not.
+            ("Read evals/files/c/docs/run.sh.", {}, True),
             ("Read EVALS/FILES/C/DOCS/RUN.SH.", {}, True),
             ("Samples are in ./evals for now.", {}, True),
             ("Samples are in the `evals` folder.", {}, True),

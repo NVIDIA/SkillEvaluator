@@ -102,14 +102,15 @@ def _tool_calls(raw_calls: Any, step_index: int) -> list[dict[str, Any]]:
 def synthetic_trajectory_from_antigravity_jsonl(text: str) -> dict[str, Any] | None:
     """Build the steps ``import-traces`` reads from an Antigravity ``transcript.jsonl``.
 
-    Returns ``None`` when the log has no ``PLANNER_RESPONSE`` record, so a log
-    of another agent, or one cut off before the agent answered, gets the
-    ``unsupported agent log format`` warning. A planner record with status
-    ``ERROR`` is not an answer: its text is dropped and its tool calls are kept
-    on a ``system`` step, so it never replaces the last answer.
+    A planner record with status ``ERROR`` is not an answer: its text is
+    dropped and its tool calls are kept on a ``system`` step, so it never
+    replaces the last answer. Returns ``None`` unless at least one agent step
+    was built, as the other agent log converters do. A log of another agent,
+    one cut off before the agent answered, or one whose planner records all
+    ended in an error or hold neither text nor tool calls therefore gets the
+    ``unsupported agent log format`` warning.
     """
     steps: list[dict[str, Any]] = []
-    planner_records = 0
     for ordinal, record in enumerate(_iter_jsonl_dicts(text.removeprefix("\ufeff"))):
         kind = record.get("type")
         if kind == "USER_INPUT":
@@ -119,7 +120,6 @@ def synthetic_trajectory_from_antigravity_jsonl(text: str) -> dict[str, Any] | N
             continue
         if kind != "PLANNER_RESPONSE":
             continue
-        planner_records += 1
         index = record.get("step_index")
         calls = _tool_calls(record.get("tool_calls"), index if type(index) is int else ordinal)
         if str(record.get("status") or "").upper() == "ERROR":
@@ -129,6 +129,6 @@ def synthetic_trajectory_from_antigravity_jsonl(text: str) -> dict[str, Any] | N
         message = _text(record.get("content")).strip()
         if message or calls:
             steps.append({"source": "agent", "message": message, "tool_calls": calls})
-    if not planner_records:
+    if not any(step["source"] == "agent" for step in steps):
         return None
     return {"schema_version": "ATIF-v1.2-synthetic-antigravity-log", "steps": steps, "final_metrics": {}}

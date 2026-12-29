@@ -35,7 +35,8 @@ All notable changes to SkillEvaluator are documented in this file.
   first. A planner step that ended in an error does not replace the last
   answer. A log with more than one user turn gets a `multi-turn agent log`
   warning, because the prompt and the observed output can come from different
-  turns. A log without an Antigravity planner record gets the
+  turns. A log with no completed Antigravity planner step, such as one whose
+  only planner record ended in an error, gets the
   `unsupported agent log format` warning.
 
 ### Fixed

@@ -84,10 +84,13 @@ The converter follows the record layout of Antigravity CLI 1.0.16:
 - Result, checkpoint and system rows, such as `CODE_ACTION`, `RUN_COMMAND`,
   `CHECKPOINT` and `SYSTEM_MESSAGE`, are not read. Structured content keeps
   only its text parts; an image becomes `[image]`.
-- A log without a `PLANNER_RESPONSE` record, such as another agent's log or
-  one cut off before the agent answered, gets the
-  `unsupported agent log format` warning. Without a `prompt` field, that
-  record is skipped as `incomplete`.
+- A log with no completed planner step gets the
+  `unsupported agent log format` warning, as other agents' logs without an
+  agent record do. This covers another agent's log, a log cut off before the
+  agent answered, and a log whose `PLANNER_RESPONSE` records all have status
+  `ERROR` or hold neither text nor tool calls, such as a run whose first model
+  call failed. Without a `prompt` field, that record is skipped as
+  `incomplete`.
 - A resumed conversation keeps every turn in one transcript. A log with more
   than one `USER_INPUT` turn gets a `multi-turn agent log` warning, because the
   prompt comes from the first turn and the observed output from the last.

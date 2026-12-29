@@ -242,11 +242,12 @@ def test_already_decoded_argument_values_are_kept_as_written():
     ],
 )
 def test_user_request_is_unwrapped_and_keeps_text_parts_only(content, prompt):
-    log = jsonl(record(0, "USER_EXPLICIT", "USER_INPUT", content=content), record(1, "MODEL", "PLANNER_RESPONSE"))
+    log = jsonl(
+        record(0, "USER_EXPLICIT", "USER_INPUT", content=content), record(1, "MODEL", "PLANNER_RESPONSE", content=".")
+    )
 
-    assert synthetic_trajectory_from_antigravity_jsonl(log)["steps"] == [
-        {"source": "user", "message": prompt, "tool_calls": []}
-    ]
+    steps = synthetic_trajectory_from_antigravity_jsonl(log)["steps"]
+    assert steps[0] == {"source": "user", "message": prompt, "tool_calls": []}
 
 
 def test_empty_request_and_non_text_answer_blocks_add_no_text():
@@ -306,17 +307,6 @@ def test_errored_planner_record_keeps_its_calls_but_not_the_last_answer():
     assert [s["message"] for s in steps if s["source"] == "agent"][-1] == "The CSV has 2 rows."
 
 
-def test_errored_only_planner_still_identifies_the_log():
-    log = jsonl(
-        record(0, "USER_EXPLICIT", "USER_INPUT", content=envelope("Summarise the CSV")),
-        record(1, "MODEL", "PLANNER_RESPONSE", status="ERROR", content="Encountered error in step execution"),
-    )
-
-    assert synthetic_trajectory_from_antigravity_jsonl(log)["steps"] == [
-        {"source": "user", "message": "Summarise the CSV", "tool_calls": []}
-    ]
-
-
 def test_leading_byte_order_mark_is_ignored():
     log = tool_using_transcript()
     expected = synthetic_trajectory_from_antigravity_jsonl(log)
@@ -340,8 +330,17 @@ def test_leading_byte_order_mark_is_ignored():
             {"type": "user", "message": {"content": "Summarise the CSV"}},
             {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash"}]}},
         ),
+        jsonl(
+            record(0, "USER_EXPLICIT", "USER_INPUT", content=envelope("Summarise the CSV")),
+            record(1, "MODEL", "PLANNER_RESPONSE", status="ERROR", tool_calls=[{"name": "run_command", "args": {}}]),
+            record(2, "SYSTEM", "ERROR_MESSAGE", content="HTTP 503"),
+        ),
+        jsonl(
+            record(0, "USER_EXPLICIT", "USER_INPUT", content=envelope("Summarise the CSV")),
+            record(1, "MODEL", "PLANNER_RESPONSE", thinking="Read the CSV first.", content=" ", tool_calls=[]),
+        ),
     ],
-    ids=["empty", "blank", "not-json", "no-planner", "cut-off-planner", "claude-code-log"],
+    ids=["empty", "blank", "not-json", "no-planner", "cut-off-planner", "claude-code-log", "errored", "no-text"],
 )
-def test_log_without_a_planner_record_is_not_converted(log):
+def test_log_without_a_completed_planner_step_is_not_converted(log):
     assert synthetic_trajectory_from_antigravity_jsonl(log) is None

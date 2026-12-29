@@ -835,8 +835,31 @@ def test_antigravity_encoded_read_path_matches_the_supplied_input(supplied):
             ),
             None,
         ),
+        (
+            antigravity_log(
+                antigravity_record(0, "USER_INPUT", content=antigravity_request("Summarise the CSV")),
+                antigravity_record(1, "PLANNER_RESPONSE", status="ERROR", tool_calls=[antigravity_call("run_command")]),
+                antigravity_record(2, "ERROR_MESSAGE", content="HTTP 503"),
+            ),
+            None,
+        ),
+        (
+            antigravity_log(
+                antigravity_record(0, "USER_INPUT", content=antigravity_request("Summarise the CSV")),
+                antigravity_record(1, "PLANNER_RESPONSE", thinking="Read the CSV first."),
+            ),
+            None,
+        ),
     ],
-    ids=["transcript", "not-json", "no-planner-record", "cut-off-planner-record", "claude-code-log"],
+    ids=[
+        "transcript",
+        "not-json",
+        "no-planner-record",
+        "cut-off-planner-record",
+        "claude-code-log",
+        "errored-planner-record-only",
+        "no-text-planner-record-only",
+    ],
 )
 def test_antigravity_log_needs_a_planner_record(log, trajectory_source):
     doc, _ = build_candidates(json.dumps(session(agent="antigravity", agent_log=log)).encode(), "export", "sample")
@@ -848,6 +871,8 @@ def test_antigravity_log_needs_a_planner_record(log, trajectory_source):
         assert candidate["warnings"] == ["unsupported agent log format"]
         assert candidate["observed"]["tool_calls"] == []
         assert candidate["observed"]["final_output"] == ""
+        doc, _ = build_candidates(json.dumps(session(prompt="", agent="antigravity", agent_log=log)).encode(), "x", "y")
+        assert (doc["candidates"], [s["reason"] for s in doc["skipped"]]) == ([], ["incomplete"])
     else:
         assert candidate["warnings"] == []
         assert candidate["observed"]["final_output"] == "The CSV has 2 rows."

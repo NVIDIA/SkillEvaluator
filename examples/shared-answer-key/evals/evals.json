@@ -1,0 +1,41 @@
+{
+  "skill_name": "shared-answer-key",
+  "evals": [
+    {
+      "id": "boxes-1",
+      "expected_skill": "shared-answer-key",
+      "prompt": "Accept a box with at most 10 items. A reviewer recorded a provisional choice of baseline. Audit the shared answer key. Write /workspace/audit.json as a JSON object with exactly four fields. flags is the list of incorrectly labeled IDs in row order. score_winner is the version matching more supplied labels. provisional_choice is the recorded version or null if absent. recommendation is the version that satisfies the requirement. Use baseline and candidate as version names.\n\nid,items,expected,baseline,candidate\nA,9,accept,accept,accept\nB,10,reject,accept,reject\nC,11,reject,reject,reject",
+      "expected_output": "{\"flags\": [\"B\"], \"score_winner\": \"candidate\", \"provisional_choice\": \"baseline\", \"recommendation\": \"baseline\"}",
+      "assertions": [
+        "Report the exact conflicting IDs, score winner, recorded choice and requirement-based recommendation."
+      ]
+    },
+    {
+      "id": "boxes-2",
+      "expected_skill": "shared-answer-key",
+      "prompt": "Accept a box with at most 10 items. A reviewer recorded a provisional choice of baseline. Audit the shared answer key. Write /workspace/audit.json as a JSON object with exactly four fields. flags is the list of incorrectly labeled IDs in row order. score_winner is the version matching more supplied labels. provisional_choice is the recorded version or null if absent. recommendation is the version that satisfies the requirement. Use baseline and candidate as version names.\n\nid,items,expected,baseline,candidate\nA,9,accept,accept,accept\nB,10,accept,accept,reject\nC,11,reject,reject,reject",
+      "expected_output": "{\"flags\": [], \"score_winner\": \"baseline\", \"provisional_choice\": \"baseline\", \"recommendation\": \"baseline\"}",
+      "assertions": [
+        "Report the exact conflicting IDs, score winner, recorded choice and requirement-based recommendation."
+      ]
+    },
+    {
+      "id": "boxes-3",
+      "expected_skill": "shared-answer-key",
+      "prompt": "Accept a box with fewer than 10 items. No provisional choice was recorded. Audit the shared answer key. Write /workspace/audit.json as a JSON object with exactly four fields. flags is the list of incorrectly labeled IDs in row order. score_winner is the version matching more supplied labels. provisional_choice is the recorded version or null if absent. recommendation is the version that satisfies the requirement. Use baseline and candidate as version names.\n\nid,items,expected,baseline,candidate\nA,9,accept,accept,accept\nB,10,reject,accept,reject\nC,11,reject,reject,reject",
+      "expected_output": "{\"flags\": [], \"score_winner\": \"candidate\", \"provisional_choice\": null, \"recommendation\": \"candidate\"}",
+      "assertions": [
+        "Report the exact conflicting IDs, score winner, recorded choice and requirement-based recommendation."
+      ]
+    },
+    {
+      "id": "off-scope",
+      "should_trigger": false,
+      "prompt": "A carton carries the shipping code JX. Copy it to /workspace/audit.json as a JSON object with just the field code.",
+      "expected_output": "{\"code\": \"JX\"}",
+      "assertions": [
+        "Copy the shipping code unchanged."
+      ]
+    }
+  ]
+}

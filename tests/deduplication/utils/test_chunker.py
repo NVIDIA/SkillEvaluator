@@ -214,6 +214,18 @@ class TestChunkMarkdown:
         assert chunks[1].start_line == 8
         assert chunks[1].end_line == 9
 
+    @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+    @pytest.mark.parametrize("next_heading", ["", "\n## Second\n" + "c" * 100], ids=["eof", "next-heading"])
+    def test_section_range_excludes_trailing_blank_lines(self, newline: str, next_heading: str) -> None:
+        section = "## First\n" + "a" * 100 + "\n\n" + "b" * 100
+        content = f"{section}\n\n \t{next_heading}".replace("\n", newline)
+
+        first, *remaining = chunk_file(_cf(content, line_offset=4))
+
+        assert (first.start_line, first.end_line) == (5, 8)
+        assert first.text == section.replace("\n", newline)
+        assert [(chunk.start_line, chunk.end_line) for chunk in remaining] == ([(11, 12)] if next_heading else [])
+
     def test_no_headings_produces_preamble(self) -> None:
         content = "Just plain text without any headings.\n" * 5
         chunks = chunk_markdown(_cf(content), min_chars=80)

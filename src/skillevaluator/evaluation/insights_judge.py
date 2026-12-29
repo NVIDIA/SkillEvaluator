@@ -471,12 +471,39 @@ def _claim_text(item: dict) -> str | None:
     return text if len(text) <= _MAX_GROUNDED_CLAIM_TEXT_CHARS else None
 
 
-def _text_case_ids(text: str, known_case_ids: set[str]) -> set[str]:
-    references: set[str] = set()
+def _case_id_pattern(case_id: str) -> str:
+    # An id followed by a dot and a letter or digit is part of a longer id,
+    # known or not, while a sentence-ending period still ends one. A dot before
+    # an id is allowed only for a numeric id after a standalone "No." label, as
+    # in "Case No.2", and not inside an id such as eval-no.2.
+    start = r"(?<![\w.-])"
+    if case_id.isascii() and case_id.isdigit():
+        start = rf"""(?:{start}|(?<=No\.)(?<![^\s(\["'`]No\.))"""
+    return rf"{start}{re.escape(case_id)}(?![\w-]|\.\w)"
 
+
+def _text_case_ids(text: str, known_case_ids: Iterable[str]) -> set[str]:
+    references: set[str] = set()
+    ids_by_length: dict[int, list[str]] = {}
     for case_id in known_case_ids:
-        if re.search(rf"(?<![\w-]){re.escape(case_id)}(?![\w-])", text, re.IGNORECASE):
-            references.add(case_id)
+        ids_by_length.setdefault(len(case_id), []).append(case_id)
+
+    # Longer ids first. A match that lies wholly inside text a longer id
+    # matched, such as 1 in suite/1, does not count. Every id of one length is
+    # matched before its text is marked, so the result does not depend on the
+    # order of known_case_ids.
+    inside_longer_id = bytearray(len(text))
+    for length in sorted(ids_by_length, reverse=True):
+        spans = [
+            (case_id, match.span())
+            for case_id in ids_by_length[length]
+            for match in re.finditer(_case_id_pattern(case_id), text, re.IGNORECASE)
+        ]
+        for case_id, (start, end) in spans:
+            if 0 in inside_longer_id[start:end]:
+                references.add(case_id)
+        for _, (start, end) in spans:
+            inside_longer_id[start:end] = b"\x01" * (end - start)
     return references
 
 

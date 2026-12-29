@@ -380,6 +380,8 @@ _SMOKE_OBS = "---\nname: sandbox-smoke\n---\n# Sandbox Smoke Skill\n"
             f"ls /workspace/skills && sed -n '10,80p' {_SMOKE_DIR}/SKILL.md",
             "other-skill\nsandbox-smoke-skill\nRun the sandbox-smoke checks.\n---\nMore.\n---\n",
         ),
+        (f"ls /workspace/skills && echo '---' && cat {_SMOKE_DIR}/SKILL.md", f"other-skill\n---\n{_SMOKE_OBS}"),
+        (f"echo --- && cat {_SMOKE_DIR}/SKILL.md", f"---\n{_SMOKE_OBS}"),
         # A literal folder after a `..` is the folder; when a `..` hides it, a mention counts.
         ("cat $PWD/../sandbox-smoke/SKILL.md", "Run the checks.\n"),
         ("cat $PWD/../SKILL.md", "Run the sandbox-smoke checks.\n"),
@@ -795,6 +797,15 @@ _SKILLS_LISTING = "other-skill\nsandbox-smoke\n"
             for cmd in ("cat $PWD/../other-skill/SKILL.md", "cd $SKILLS/a && cat ../other-skill/SKILL.md")
         ),
         ("cat $PWD/../SKILL.md", _OTHER_OBS, 0.0),
+        # A `---` that another command printed does not hide the frontmatter that follows it.
+        *(
+            (cmd, f"{_SKILLS_LISTING}---\n{_OTHER_OBS}", 0.0)
+            for cmd in (
+                f"ls /workspace/skills && echo '---' && cat {_OTHER_SKILL}",
+                f"ls /workspace/skills; echo '---'; cat {_OTHER_SKILL}",
+            )
+        ),
+        (f"echo --- && cat {_OTHER_SKILL}", f"---\n{_OTHER_OBS}For smoke tests use the sandbox-smoke skill.\n", 0.0),
     ),
 )
 def test_routing_rejects_wrong_skill_sed(cmd: str, observation: str, activation: float):

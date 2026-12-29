@@ -6004,9 +6004,11 @@ def _shell_output_frontmatter_name(output: str, *, after_output: bool = False) -
     Only a ``---`` block at the start of the output counts, after any runner
     header lines, so a ``name:`` example in a skill's body is never read. With
     ``after_output``, another command may have printed first (``ls && cat
-    x/SKILL.md``), so the first delimiter in the output opens the block; one
-    without a root name there may be a body rule rather than the frontmatter,
-    so it shows no name. Line numbers from ``cat -n`` or ``nl -ba`` are removed
+    x/SKILL.md``), so the first delimiter in the output opens the block. A
+    block there without a root name may be a ``---`` that a command such as
+    ``echo ---`` printed, or a body rule, so the search goes on from the
+    delimiter that closed it; when no block shows a root name, the output
+    shows no name. Line numbers from ``cat -n`` or ``nl -ba`` are removed
     first, and delimiters count only at column zero, as in the SKILL.md reader.
     The block is then read like a SKILL.md, so a ``name`` nested under another
     key does not count. Returns "" for a closed block without a root name, and
@@ -6019,20 +6021,27 @@ def _shell_output_frontmatter_name(output: str, *, after_output: bool = False) -
         not lines[idx].strip() or lines[idx].strip().lower().startswith(_RUNNER_HEADER_PREFIXES)
     ):
         idx += 1
-    numbered = _opens_frontmatter(lines[idx]) if idx < len(lines) else None
-    while after_output and numbered is None and idx + 1 < len(lines):
-        idx += 1
+    while idx < len(lines):
         numbered = _opens_frontmatter(lines[idx])
-    if numbered is None:
-        return None
-    body: list[str] = []
-    for line in lines[idx + 1 :]:
-        if numbered:
-            line = _without_line_number(line) or ""
-        if _FRONTMATTER_CLOSE.fullmatch(line):
-            return _yaml_root_name("\n".join(body)) or (None if after_output else "")
-        body.append(line)
-    return _yaml_root_name("\n".join(body)) or None
+        idx += 1
+        if numbered is None:
+            if not after_output:
+                return None
+            continue
+        body: list[str] = []
+        while idx < len(lines):
+            line = (_without_line_number(lines[idx]) or "") if numbered else lines[idx]
+            if _FRONTMATTER_CLOSE.fullmatch(line):
+                break
+            body.append(line)
+            idx += 1
+        name = _yaml_root_name("\n".join(body))
+        if name or idx >= len(lines):
+            return name or None  # a named block, or one cut off before its end
+        if not after_output:
+            return ""
+        # Go on from the closing line: after `echo ---`, it is the frontmatter's opening `---`.
+    return None
 
 
 def _skill_md_folder(path: str) -> str:

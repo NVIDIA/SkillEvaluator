@@ -30,6 +30,28 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- `tier3 import-traces` accepts `agent: "antigravity"` with an Antigravity CLI
+  `transcript.jsonl` as `agent_log`. The prompt is the request inside the
+  `<USER_REQUEST>` envelope, without the metadata blocks. Tool calls are listed
+  with their JSON-encoded argument values decoded and the path or command
+  first. A planner step that ended in an error does not replace the last
+  answer. A log with more than one user turn gets a `multi-turn agent log`
+  warning, because the prompt and the observed output can come from different
+  turns. A log with no completed Antigravity planner step, such as one whose
+  only planner record ended in an error, gets the
+  `unsupported agent log format` warning.
+
+- Scans that run SkillSpector's LLM stage (`--llm`, or `tier1` with a
+  configured provider) now keep SkillSpector's meta-review verdict on each
+  finding as `metadata.llm_review_outcome`, such as `confirmed`,
+  `low-confidence` or `disagreed`, and `metadata.llm_review_confidence` in the
+  JSON and SARIF reports. A finding that both stages report keeps its static
+  copy and takes the LLM-stage verdict. When several LLM-stage copies match
+  it, it takes the outcome and confidence of the one copy that least suggests
+  dismissing it. The fields are annotations only: severity and the scan result
+  do not change, they are separate from `--llm-verify`, and a `disagreed`
+  verdict is not a waiver.
+
 - `tier3 compare-versions --fail-on-regression` gates CI on a skill-version
   regression. After printing the usual table or `--json` output, it exits `1`
   and writes the reason to stderr when any agent's overall score dropped
@@ -69,6 +91,18 @@ All notable changes to SkillEvaluator are documented in this file.
 - `pii-scan` no longer stops with a traceback, and the reusable CI workflow no
   longer withholds its results, when a skill contains a JWT or another
   credential longer than 512 characters. The value is reported and masked.
+- Multi-agent Tier 3 findings reports now rank agents that have validated
+  not-applicable (`N/A`) metrics, such as `behavior_check` when a dataset omits
+  assertions or `accuracy` and `goal_accuracy` when it omits `expected_output`,
+  so `findings.json`, terminal findings panels, and suggestions follow the
+  canonical best agent instead of being skipped or falling back to a lower-scoring
+  custom-only peer. Unvalidated missing metrics and ineligible metrics such as
+  `security` continue to be rejected.
+- `tier3 validate` now explains that negative cases count toward dataset size
+  even when `custom_only` skips the standard check for unwanted skill activation.
+  This coverage note leaves `--strict` exit codes unchanged.
+- Tier 2 Markdown duplicate findings end their reported line ranges on the last
+  line of the matched text, excluding trailing blank lines.
 - The quality score no longer reports "Description uses first/second person" for
   words inside these quotation marks: `"…"`, `“…”`, `«…»` or `「…」`. A
   description such as `Use when the user says "configure my build"` quotes a
@@ -83,10 +117,16 @@ All notable changes to SkillEvaluator are documented in this file.
   mark. It skipped them without a message at the default log level, so repeated
   docstrings were never compared. It also missed a Markdown heading directly
   after the mark.
+- `report-diff` now exits 2 without overwriting either input report when
+  `--json` points to the same file as `BASE` or `NEW`.
 - `--timeout-multiplier` and `harbor.timeout_multiplier` now scale the
   120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.
   A multiplier of 2 gives setup 240 seconds before the agent starts. A value
   below 1 can shorten setup too. For example, 0.5 gives setup 60 seconds.
+
+- `tier3 migrate-dataset` now reports the entry and field when invalid routing
+  labels, assertions or script references would fail strict validation. Both
+  preview and write stop before producing a dataset.
 
 - Tier 3 reserves `OPENSSL_*` settings for the operator. Harbor evaluations
   check [runtime environment settings](docs/configuration.mdx#blocked-runtime_env-names)
@@ -109,6 +149,15 @@ All notable changes to SkillEvaluator are documented in this file.
   already refused such a file. When the eval dataset cannot be parsed,
   `init-harbor-task`, `tier3 PATH` and `tier3 interact` now start the message
   with its name, such as `evals/evals.json:`.
+- The Tier 1 license check identifies a BSD 2-Clause or 3-Clause license file
+  that never says "BSD", as the license template has no title. Such a file used
+  to fail as `License 'Proprietary' is not allowed` when it said "All rights
+  reserved", and as a license file that could not be identified otherwise. The
+  file has to be the license text and nothing else, below copyright lines
+  without the word "license" or the name of a blocked GPL, MPL, EPL or Creative
+  Commons license. With a project title, another condition or another license
+  text in it, it is read as before. Other words on a copyright line, such as
+  `SSPL-1.0`, and the names in the text are not checked.
 - Script lint and the Reliability error-handling check no longer treat a
   package's `__init__.py` in `scripts/` or `tools/` as a command-line script. An
   empty one used to get three script lint findings (`flat_script`,
@@ -213,6 +262,15 @@ All notable changes to SkillEvaluator are documented in this file.
   `pdf-tools`, as it already did for shell reads and the Skill tool. It used
   to report `Agent read wrong skill(s)` with routing 0.0 while activation
   scored 1.0.
+- The Tier 3 `How to improve` list reports a sandbox tool or dependency error
+  only when the error, after any `bash:`-style prefixes or status symbols,
+  starts a line of tool output. A tool result that is itself JSON is read from
+  its values. Error text in a Markdown table row, inline code, double-quoted
+  prose, a JSON example or a numbered read-tool line, such as a SKILL.md
+  troubleshooting row the agent only read, no longer counts. The environment
+  advice, and the instructions the LLM gets when it writes these fixes, now
+  name `scripts/requirements.txt` and `scripts/apt-packages.txt`, which are
+  installed only when the skill has no custom `evals/environment/Dockerfile`.
 
 - `tier3 validate` reports an error for a case that gives both names of a
   field different values: `prompt` and `question`, `expected_output` and
@@ -249,6 +307,16 @@ All notable changes to SkillEvaluator are documented in this file.
   on its own is still identified, and so is the CC0 legal code or summary next
   to another license.
 
+- The Tier 1 security check no longer treats input fixtures in `evals/files/`
+  as part of the agent. A finding in a fixture in a folder named `agents/`,
+  `resources/` or `scripts/`, in a `.py` or `.sh` fixture, or in one whose file
+  name `SKILL.md` mentions, failed the skill. A bare file name no longer reaches
+  a fixture; name it by its `evals/` path to keep its findings. A `.py` or `.sh`
+  fixture that the skill does not name no longer makes the files it names part
+  of the agent. Supply-chain, malware and artifact-integrity findings still
+  block in any fixture. The JSON report counts the suppressed issues under
+  `eval_input`.
+
 - The Tier 1 license check treats an empty `license:` field in the frontmatter
   as a missing one. It used to read the blank field as a license named `None`,
   so a skill with an MIT `LICENSE` file was sent to manual review and one with a
@@ -265,6 +333,24 @@ All notable changes to SkillEvaluator are documented in this file.
   remote too, instead of writing `[redacted-pii]:acme/repo.git`. A
   `--pii-waivers` entry for a Git remote now matches no finding, so it is
   reported as a LOW `stale-pii-waiver` and can be removed.
+
+- The PII check no longer reports a short signed number as an international phone
+  number. Four digits after a `+` were enough, so a percentage such as
+  `+49.53%`, a count such as `+1700`, a UTC offset such as `+0530` and a code
+  point such as `U+2014` were MEDIUM `phone_numbers` findings. A phone number
+  now needs a country calling code, which never starts with 0, and at least
+  seven digits with that code, as in `+683 4002`. This applies in every scanned
+  file, also to `+3477` and `+1.2345` in a `.csv` or `.tsv`. Only the first phone
+  number on a line is reported, so one that such a value used to hide is
+  reported now. `tier3 import-traces` keeps these values too, instead of writing
+  `[redacted-pii]`. A `--pii-waivers` entry for one now matches no finding, so it
+  is reported as a LOW `stale-pii-waiver` and can be removed. A `(0)` trunk
+  prefix does not end a number early, and neither does a `/` or a spaced `-`
+  after an area code that is set apart from the country code, so
+  `+33 (0)6 12 34 56 78`, `+49 30/1234567` and `+49 30 - 1234567` are still
+  reported. With no separator after the country code, `+4930/1234567` and
+  `+4930 - 1234567` have the form of `U+2028/2029`: they are no longer reported,
+  and `tier3 import-traces` leaves them as they are.
 
 - `create-eval-dataset` keeps a wrapped `EVAL.md` list item whole in template
   generation: a line indented deeper than the line that began a hint continues
@@ -329,6 +415,38 @@ All notable changes to SkillEvaluator are documented in this file.
   Bandit cannot read or parse a file, such as a script in Python 2, the scan
   error now names it. Bandit is no longer given a `.py` or `.pyw` symlink
   whose target is outside the skill.
+
+- The calculator reference skill prints a decimal result of 1e16 or more that
+  was rounded along the way in its shortest round-trip form, such as
+  `Result: 1e+23`. It printed the float's binary value instead, so `1e23` gave
+  `99999999999999991611392` and `12345678901234567890 / 10` gave
+  `1234567890123456768`. A result that is exact, such as `2**64 / 2`,
+  `0x8000000000000000 / 1` or `10**18 / 2`, still prints every digit, and
+  whole-number arithmetic such as `10**23` is unchanged. An expression with a
+  fractional power, such as `4**0.5 * 1e20`, or one too long or too large to
+  check exactly, such as a sum of about 1,000 terms, prints in exponent form
+  even when its result is exact.
+
+- The `accuracy` and `goal_accuracy` judges get the most recent tool results
+  that fit their evidence budget. Their six and twelve most recent results went
+  in together or not at all, so with the default budgets the judge got none of
+  them once those results averaged more than about 1,320 characters for
+  `accuracy` or 990 for `goal_accuracy`, and at smaller sizes when a long final
+  response or file changes took part of the budget. The goal judge, which
+  decides the attempt, then graded the agent's final response alone, and the
+  `omitted` record said that older tool results were dropped. The most recent
+  results that fit now go in, under a section title that says older ones were
+  left out. `truncated` stays `true`, `incomplete_sections` lists
+  `tool results`, and a new `tool_results_included` key in both judges'
+  `omitted` record counts the tool results that went in. A final
+  response longer than the budget was clipped to leave room for the file
+  changes alone when those were shorter than the tool results, so no tool
+  result went in. Room is now left for the newest one as well when both fit
+  in half the budget, and the final response is clipped that much more. The
+  verified facts at the head of both bundles now take their room from the
+  same budget, as they already did for `behavior_check`, so when facts are
+  present a final response, file changes or tool results that went in whole
+  before can be shortened, and the `omitted` record reports it.
 
 - Tier 3 routing, and activation through its SKILL.md path or name match, no
   longer credit a shell read (`cat`, `sed`, `head`) of another skill's

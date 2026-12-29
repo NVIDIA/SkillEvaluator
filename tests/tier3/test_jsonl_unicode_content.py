@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from skillevaluator.tier3.antigravity_trace import synthetic_trajectory_from_antigravity_jsonl
 from skillevaluator.tier3.eval_core.log_converters import (
     load_trajectory_with_fallback,
     synthetic_trajectory_from_claude_stream_jsonl,
@@ -19,6 +20,20 @@ from skillevaluator.tier3.trace_import import build_candidates
 
 
 def _events(format_name: str, content: str) -> list[dict]:
+    if format_name == "antigravity":
+        # The CLI JSON-encodes each argument value, so the separator sits inside an encoded string.
+        return [
+            {"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>\nrun it\n</USER_REQUEST>"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": json.dumps(content, ensure_ascii=False)}}
+                ],
+            },
+            {"step_index": 2, "type": "RUN_COMMAND", "content": content},
+            {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "finished"},
+        ]
     if format_name == "claude":
         return [
             {
@@ -77,6 +92,7 @@ def _events(format_name: str, content: str) -> list[dict]:
         ("opencode", synthetic_trajectory_from_opencode_json),
         ("codex", synthetic_trajectory_from_codex_json),
         ("opencode", synthetic_trajectory_from_codex_txt),
+        ("antigravity", synthetic_trajectory_from_antigravity_jsonl),
     ],
 )
 def test_literal_unicode_separators_preserve_command_and_output(format_name, parser, line_ending, separator):
@@ -86,7 +102,8 @@ def test_literal_unicode_separators_preserve_command_and_output(format_name, par
     literal_log = line_ending.join(json.dumps(event, ensure_ascii=False) for event in events) + line_ending
     expected = parser(escaped_log)
     assert expected is not None
-    assert separator in expected["steps"][0]["tool_calls"][0]["arguments"]["command"]
+    calls = next(step["tool_calls"] for step in expected["steps"] if step["tool_calls"])
+    assert separator in calls[0]["arguments"]["command"]
 
     assert parser(literal_log) == expected
 
@@ -106,7 +123,8 @@ def _joined(format_name: str, line_ending: str) -> str:
 
 @pytest.mark.parametrize(
     ("format_name", "parser"),
-    [(name, parser) for name, parser, _ in _FILE_PARSERS] + [("codex", synthetic_trajectory_from_codex_json)],
+    [(name, parser) for name, parser, _ in _FILE_PARSERS]
+    + [("codex", synthetic_trajectory_from_codex_json), ("antigravity", synthetic_trajectory_from_antigravity_jsonl)],
 )
 def test_parsers_do_not_split_a_cr_only_string_into_records(format_name, parser):
     assert parser(_joined(format_name, "\r")) is None

@@ -271,6 +271,23 @@ Use the `openai-compatible` provider for a gateway that supports OpenAI Chat Com
 
     Name the Codex model explicitly with `--agent-model` so it matches the CometAPI catalog ID. See the [CometAPI quickstart](https://www.cometapi.com/quickstart/) for key setup and check Chat Completions support before choosing another chat model.
   </Tab>
+  <Tab title="MartLLM" language="martllm">
+    ```bash title="MartLLM through openai-compatible"
+    unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \
+      SKILL_EVAL_EMBEDDING_API_KEY SKILL_EVAL_LLM_EXTRA_HEADERS \
+      OPENAI_ORG_ID OPENAI_PROJECT_ID
+    export SKILL_EVAL_LLM_PROVIDER=openai-compatible
+    export SKILL_EVAL_LLM_BASE_URL=https://api.martllm.com/v1
+    export SKILL_EVAL_LLM_API_KEY='your-martllm-key'
+    export SKILL_EVAL_LLM_MODEL=deepseek/deepseek-v4-flash
+    export SKILL_EVAL_EMBEDDING_MODEL=qwen/qwen3-embedding-8b
+    skillevaluator tier3 ./my-skill --agent-model codex=deepseek/deepseek-v4-flash
+    ```
+
+    MartLLM serves Chat Completions, the Responses API that Codex calls, and embeddings on the same base URL and key. Model IDs carry the maker prefix; `skillevaluator models` lists the chat models from the catalog. See the [chat model page](https://martllm.com/models/deepseek/deepseek-v4-flash), the [embedding model page](https://martllm.com/models/qwen/qwen3-embedding-8b), and the [embeddings guide](https://martllm.com/docs/embeddings). Check that another chat model supports structured output before choosing it.
+
+    For Claude Code, use the Shared gateway route below: run `unset CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_BEDROCK ANTHROPIC_BASE_URL ANTHROPIC_API_KEY`. Claude Code then inherits the shared key and calls the Anthropic Messages endpoint at `https://api.martllm.com`, because SkillEvaluator strips the terminal `/v1`. Pass `--agent-model claude-code=MODEL` with a catalog model that calls tools, such as `deepseek/deepseek-v4-pro`. MartLLM does not serve Claude models, so a Claude model ID answers 404 `model_not_found`. See the [Claude Code guide](https://martllm.com/docs/claude-code).
+  </Tab>
   <Tab title="Self-hosted or other gateway" language="gateway">
     ```bash title="Generic OpenAI-compatible gateway"
     unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \

@@ -30,6 +30,28 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- `tier3 import-traces` accepts `agent: "antigravity"` with an Antigravity CLI
+  `transcript.jsonl` as `agent_log`. The prompt is the request inside the
+  `<USER_REQUEST>` envelope, without the metadata blocks. Tool calls are listed
+  with their JSON-encoded argument values decoded and the path or command
+  first. A planner step that ended in an error does not replace the last
+  answer. A log with more than one user turn gets a `multi-turn agent log`
+  warning, because the prompt and the observed output can come from different
+  turns. A log with no completed Antigravity planner step, such as one whose
+  only planner record ended in an error, gets the
+  `unsupported agent log format` warning.
+
+- Scans that run SkillSpector's LLM stage (`--llm`, or `tier1` with a
+  configured provider) now keep SkillSpector's meta-review verdict on each
+  finding as `metadata.llm_review_outcome`, such as `confirmed`,
+  `low-confidence` or `disagreed`, and `metadata.llm_review_confidence` in the
+  JSON and SARIF reports. A finding that both stages report keeps its static
+  copy and takes the LLM-stage verdict. When several LLM-stage copies match
+  it, it takes the outcome and confidence of the one copy that least suggests
+  dismissing it. The fields are annotations only: severity and the scan result
+  do not change, they are separate from `--llm-verify`, and a `disagreed`
+  verdict is not a waiver.
+
 - `tier3 compare-versions --fail-on-regression` gates CI on a skill-version
   regression. After printing the usual table or `--json` output, it exits `1`
   and writes the reason to stderr when any agent's overall score dropped
@@ -61,6 +83,23 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The NVIDIA Build bridge now reports a reply that hit the output-token limit or
+  a content filter as cut off (`max_tokens` or `refusal` on Messages,
+  `response.incomplete` on Responses) instead of as a finished answer. An agent
+  whose model keeps hitting the limit or the filter now stops with an error
+  instead of finishing on a partial or empty reply.
+- Multi-agent Tier 3 findings reports now rank agents that have validated
+  not-applicable (`N/A`) metrics, such as `behavior_check` when a dataset omits
+  assertions or `accuracy` and `goal_accuracy` when it omits `expected_output`,
+  so `findings.json`, terminal findings panels, and suggestions follow the
+  canonical best agent instead of being skipped or falling back to a lower-scoring
+  custom-only peer. Unvalidated missing metrics and ineligible metrics such as
+  `security` continue to be rejected.
+- `tier3 validate` now explains that negative cases count toward dataset size
+  even when `custom_only` skips the standard check for unwanted skill activation.
+  This coverage note leaves `--strict` exit codes unchanged.
+- Tier 2 Markdown duplicate findings end their reported line ranges on the last
+  line of the matched text, excluding trailing blank lines.
 - The quality score no longer reports "Description uses first/second person" for
   words inside these quotation marks: `"…"`, `“…”`, `«…»` or `「…」`. A
   description such as `Use when the user says "configure my build"` quotes a
@@ -75,10 +114,16 @@ All notable changes to SkillEvaluator are documented in this file.
   mark. It skipped them without a message at the default log level, so repeated
   docstrings were never compared. It also missed a Markdown heading directly
   after the mark.
+- `report-diff` now exits 2 without overwriting either input report when
+  `--json` points to the same file as `BASE` or `NEW`.
 - `--timeout-multiplier` and `harbor.timeout_multiplier` now scale the
   120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.
   A multiplier of 2 gives setup 240 seconds before the agent starts. A value
   below 1 can shorten setup too. For example, 0.5 gives setup 60 seconds.
+
+- `tier3 migrate-dataset` now reports the entry and field when invalid routing
+  labels, assertions or script references would fail strict validation. Both
+  preview and write stop before producing a dataset.
 
 - Tier 3 reserves `OPENSSL_*` settings for the operator. Harbor evaluations
   check [runtime environment settings](docs/configuration.mdx#blocked-runtime_env-names)
@@ -101,6 +146,15 @@ All notable changes to SkillEvaluator are documented in this file.
   already refused such a file. When the eval dataset cannot be parsed,
   `init-harbor-task`, `tier3 PATH` and `tier3 interact` now start the message
   with its name, such as `evals/evals.json:`.
+- The Tier 1 license check identifies a BSD 2-Clause or 3-Clause license file
+  that never says "BSD", as the license template has no title. Such a file used
+  to fail as `License 'Proprietary' is not allowed` when it said "All rights
+  reserved", and as a license file that could not be identified otherwise. The
+  file has to be the license text and nothing else, below copyright lines
+  without the word "license" or the name of a blocked GPL, MPL, EPL or Creative
+  Commons license. With a project title, another condition or another license
+  text in it, it is read as before. Other words on a copyright line, such as
+  `SSPL-1.0`, and the names in the text are not checked.
 - Script lint and the Reliability error-handling check no longer treat a
   package's `__init__.py` in `scripts/` or `tools/` as a command-line script. An
   empty one used to get three script lint findings (`flat_script`,
@@ -129,15 +183,35 @@ All notable changes to SkillEvaluator are documented in this file.
   ("Scored 0.396", "lift +0.046"), up to six, and past that name their side
   of the line ("Scored <0.40"). Values away from a threshold print as before.
   Scores and verdicts are unchanged.
+- Tier 3 attempt fail reasons and behavior warnings no longer round a score
+  onto the threshold it missed. An attempt with an overall score of 0.497
+  used to read "overall score 0.50 below pass threshold 0.50" in the
+  terminal, BENCHMARK.md and the HTML report; it now reads "overall score
+  0.497 below pass threshold 0.50". A score that rounds to the same two
+  decimals as its threshold is printed in full, such as 0.4967 or
+  0.9999999999999999, and goal accuracy, security and behavior scores just
+  under 1.0 are printed the same way. The pass threshold in that reason is
+  no longer rounded either, so `--pass-threshold 0.554` prints as 0.554
+  instead of 0.55. Scores and verdicts are unchanged, and the score columns
+  in the terminal and BENCHMARK.md still show two decimals.
 - Tier 3 reports preserve the configured attempt pass threshold, including
   zero. A cutoff of `0.625` appears as `0.625` in pass@k and `62.5%` in the
   benchmark notes. The terminal Cases table and HTML Attempt Details now
   distinguish `0.6249 FAIL` from `0.625 PASS` at that cutoff. The Failed cases
   table in `BENCHMARK.md` also preserves the failing score of `0.6249`.
+- Script lint's `deep_nesting` check now counts `match` statements and
+  `try`/`except*` blocks as nesting levels, as it does `if` and a plain
+  `try`. Code nested inside them was measured one level too shallow per
+  block, so a script past the depth limit could pass without a finding.
 - Script lint no longer counts each `elif` as one more level of nesting. A
   flat `if`/`elif` chain with seven branches used to report `deep_nesting`
   at depth 7; it is now depth 1. An `if` inside an `else:` block still counts
   as nested.
+- `compute_dimensions_deterministic` (also the dimension judge's fallback)
+  no longer reports a dimension as 0.0 and FAIL when the with-skill arm
+  scored none of its evaluators. Such a dimension now has no score, lift or
+  verdict (`None`), and keeps its baseline when the baseline arm scored, as
+  in the Tier 3 report. A real 0.0 still fails.
 - `compute_dimensions_deterministic` now averages each dimension's baseline
   over the baseline's own scored evaluators. It used to divide by the
   with-skill weights, so a baseline missing one source was understated and a
@@ -205,12 +279,38 @@ All notable changes to SkillEvaluator are documented in this file.
   how to raise `SKILL_EVAL_LLM_JUDGE_BUDGET_SEC` and size the verifier timeout
   with `--timeout-multiplier`. The generated-task example uses the default
   verifier timeout. Native tasks use their configured verifier timeout.
+- A Tier 3 write body longer than 1,800 characters, and a result of a write
+  longer than 500, is now masked for credentials before it is cut for the
+  judges, as a long tool result already was. The cut keeps the beginning and
+  the end, and `judge_attempts.json` was masked after it, so the end of a value
+  whose name or key header fell in the dropped middle stayed there in clear,
+  and a key block whose END line was dropped hid the rest of the saved prompt.
+  A body over 1,000,000 characters keeps only its beginning. The behavior
+  judge's file changes and tool history are also masked before its budget cuts
+  them a second time, which left the end of a value from a short write there.
 - Tier 3 routing credits a Read tool read of the expected skill's SKILL.md
   when the folder name differs only in case, such as `PDF-Tools` for
   `pdf-tools`, as it already did for shell reads and the Skill tool. It used
   to report `Agent read wrong skill(s)` with routing 0.0 while activation
   scored 1.0.
+- The Tier 3 `How to improve` list reports a sandbox tool or dependency error
+  only when the error, after any `bash:`-style prefixes or status symbols,
+  starts a line of tool output. A tool result that is itself JSON is read from
+  its values. Error text in a Markdown table row, inline code, double-quoted
+  prose, a JSON example or a numbered read-tool line, such as a SKILL.md
+  troubleshooting row the agent only read, no longer counts. The environment
+  advice, and the instructions the LLM gets when it writes these fixes, now
+  name `scripts/requirements.txt` and `scripts/apt-packages.txt`, which are
+  installed only when the skill has no custom `evals/environment/Dockerfile`.
 
+- The dataset sufficiency check no longer says "pass-rate interval ±0.20 is
+  wider than ±0.20". A failing half-width that rounds to 0.20, such as
+  0.200000001, now prints as ±0.21, so it always reads above the 0.20 limit;
+  other widths still print rounded to the nearest hundredth. A saved pass-rate
+  interval whose bounds are not numbers with `0 <= lower <= upper <= 1` (for
+  example NaN, 1e308 or a lower bound above the upper bound) now marks
+  pass-rate reliability as unavailable and keeps the result provisional,
+  instead of printing "±nan" or counting a reversed interval as met.
 - `tier3 validate` reports an error for a case that gives both names of a
   field different values: `prompt` and `question`, `expected_output` and
   `ground_truth`, or `assertions` and `expected_behavior`. The agent and the
@@ -246,6 +346,21 @@ All notable changes to SkillEvaluator are documented in this file.
   on its own is still identified, and so is the CC0 legal code or summary next
   to another license.
 
+- The `unicode` check no longer reports the flag emoji of England, Scotland and
+  Wales as hidden text. Unicode spells these three flags with Tag characters, so
+  one flag in a skill failed Tier 1 with a CRITICAL `ascii_smuggling_payload`
+  finding such as `'gbeng'`. Any other text in Tag characters is still reported,
+  including text placed inside, before or after a flag.
+- The Tier 1 security check no longer treats input fixtures in `evals/files/`
+  as part of the agent. A finding in a fixture in a folder named `agents/`,
+  `resources/` or `scripts/`, in a `.py` or `.sh` fixture, or in one whose file
+  name `SKILL.md` mentions, failed the skill. A bare file name no longer reaches
+  a fixture; name it by its `evals/` path to keep its findings. A `.py` or `.sh`
+  fixture that the skill does not name no longer makes the files it names part
+  of the agent. Supply-chain, malware and artifact-integrity findings still
+  block in any fixture. The JSON report counts the suppressed issues under
+  `eval_input`.
+
 - The Tier 1 license check treats an empty `license:` field in the frontmatter
   as a missing one. It used to read the blank field as a license named `None`,
   so a skill with an MIT `LICENSE` file was sent to manual review and one with a
@@ -263,12 +378,46 @@ All notable changes to SkillEvaluator are documented in this file.
   `--pii-waivers` entry for a Git remote now matches no finding, so it is
   reported as a LOW `stale-pii-waiver` and can be removed.
 
+- The PII check now reports a password in a `mongodb+srv://` or `rediss://`
+  URL, in a URL that names a driver, such as `postgresql+psycopg2://`, in a
+  Redis URL without a user name and in a Unix socket URL without a host, so a
+  skill with such a password that passed before now fails. It no longer
+  reports a database URL whose password is only a variable, such as
+  `$DB_PASSWORD`, `$db_password`, `${DB_PASSWORD}`, `{password}`,
+  `{{ .Values.password }}`, `%(password)s` or `<password>`, which failed the
+  skill as a CRITICAL. A `$name` that is not all upper case is skipped only
+  when it starts with a lower-case letter or `_` and has a word such as `pass`
+  and no digit, because a password can start with `$`. A password that is
+  partly literal, such as `${DB_PASSWORD:-secret}`, is still reported.
+- The PII check no longer reports a short signed number as an international phone
+  number. Four digits after a `+` were enough, so a percentage such as
+  `+49.53%`, a count such as `+1700`, a UTC offset such as `+0530` and a code
+  point such as `U+2014` were MEDIUM `phone_numbers` findings. A phone number
+  now needs a country calling code, which never starts with 0, and at least
+  seven digits with that code, as in `+683 4002`. This applies in every scanned
+  file, also to `+3477` and `+1.2345` in a `.csv` or `.tsv`. Only the first phone
+  number on a line is reported, so one that such a value used to hide is
+  reported now. `tier3 import-traces` keeps these values too, instead of writing
+  `[redacted-pii]`. A `--pii-waivers` entry for one now matches no finding, so it
+  is reported as a LOW `stale-pii-waiver` and can be removed. A `(0)` trunk
+  prefix does not end a number early, and neither does a `/` or a spaced `-`
+  after an area code that is set apart from the country code, so
+  `+33 (0)6 12 34 56 78`, `+49 30/1234567` and `+49 30 - 1234567` are still
+  reported. With no separator after the country code, `+4930/1234567` and
+  `+4930 - 1234567` have the form of `U+2028/2029`: they are no longer reported,
+  and `tier3 import-traces` leaves them as they are.
+
 - `create-eval-dataset` keeps a wrapped `EVAL.md` list item whole in template
   generation: a line indented deeper than the line that began a hint continues
   it, so a long question is no longer cut off as the test prompt, and its second
   half no longer becomes a prompt of its own in `--full` mode. HTML comments in
   `EVAL.md` are skipped instead of read as questions or behaviors.
 
+- Tier 3 reads an eval dataset that starts with a UTF-8 byte order mark.
+  `json.loads` rejects the mark, so `tier3 validate`, dataset loading,
+  `tier3 migrate-dataset` and `tier3 accept-traces` failed with
+  `Unexpected UTF-8 BOM` for a JSON or JSONL file saved that way. YAML
+  datasets already loaded.
 - `tier3 evaluate PATH` now applies the dataset checks of `skillevaluator
   tier3 PATH` before it generates any task, and stops with the error instead
   of running the dataset. It checks a private snapshot before any prompt. On
@@ -303,7 +452,23 @@ All notable changes to SkillEvaluator are documented in this file.
   `eval-no.2`, a score written as `.2`, and an id inside a longer known id,
   such as `1` in `suite/1`, no longer count as a separate case either. A
   `Case No.2` label still names case `2`.
+- The Tier 3 dimension and insights judges accept a reply with a line of text
+  before its fenced JSON object, as the rubric judge and the duplicate check
+  already do for models without structured output. Such a reply used to be
+  rejected, so the report used the deterministic dimensions and lost every LLM
+  conclusion and recommendation. A reply is rejected when it holds more than
+  one JSON answer (an object or a list of objects), when a bracket in it never
+  closes, or when a bracketed span that is not itself an answer holds a `{`,
+  such as `[Final answer: {...}]` or `["final", {...}]`, because the last two
+  can hide a second answer. That now includes a fenced answer followed by text
+  with another JSON object, an unclosed bracket or a bracketed note that holds
+  a `{`, such as `Note [see {x}].`, which used to be read from the fence alone.
 
+- Tier 1 dependency vulnerability audits now strip a leading UTF-8 byte order
+  mark when reading `requirements*.txt` files, matching `pip` and Tier 1
+  hygiene checks. A BOM-prefixed requirements file no longer drops the first
+  line's pin or marks `pip-audit` incomplete when line 1 starts with a pin,
+  blank line, or comment.
 - Tier 3 accepts a custom Dockerfile that declares `ARG` instructions before
   its first `FROM`, as Docker allows. `tier3 validate` reported that the
   Dockerfile must start with a FROM instruction, generated tasks dropped it for
@@ -316,6 +481,9 @@ All notable changes to SkillEvaluator are documented in this file.
   Docker does; staging used to stop on the first form and read the second as
   one value for `A`.
 
+- The requirements audit no longer warns `Unpinned: https` or `Unpinned: git` for
+  a line that is only an archive or VCS URL. It treats the line as a direct
+  reference, as it already does for `name @ URL`.
 - The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
   without an extension whose `#!` line names Python, such as
   `#!/usr/bin/env python3`. A skill whose only Python was in such a file was
@@ -327,6 +495,48 @@ All notable changes to SkillEvaluator are documented in this file.
   error now names it. Bandit is no longer given a `.py` or `.pyw` symlink
   whose target is outside the skill.
 
+- The api-caller reference skill's `parse_openapi.py` lists the declared
+  `type` of a Swagger 2.0 path, query, header or form parameter, such as
+  `integer` for a `petId` path parameter. Swagger 2.0 puts `type` on the
+  parameter rather than under `schema`, so each such parameter was listed
+  as `string`.
+- The calculator reference skill prints a decimal result of 1e16 or more that
+  was rounded along the way in its shortest round-trip form, such as
+  `Result: 1e+23`. It printed the float's binary value instead, so `1e23` gave
+  `99999999999999991611392` and `12345678901234567890 / 10` gave
+  `1234567890123456768`. A result that is exact, such as `2**64 / 2`,
+  `0x8000000000000000 / 1` or `10**18 / 2`, still prints every digit, and
+  whole-number arithmetic such as `10**23` is unchanged. An expression with a
+  fractional power, such as `4**0.5 * 1e20`, or one too long or too large to
+  check exactly, such as a sum of about 1,000 terms, prints in exponent form
+  even when its result is exact.
+
+- The `accuracy` and `goal_accuracy` judges get the most recent tool results
+  that fit their evidence budget. Their six and twelve most recent results went
+  in together or not at all, so with the default budgets the judge got none of
+  them once those results averaged more than about 1,320 characters for
+  `accuracy` or 990 for `goal_accuracy`, and at smaller sizes when a long final
+  response or file changes took part of the budget. The goal judge, which
+  decides the attempt, then graded the agent's final response alone, and the
+  `omitted` record said that older tool results were dropped. The most recent
+  results that fit now go in, under a section title that says older ones were
+  left out. `truncated` stays `true`, `incomplete_sections` lists
+  `tool results`, and a new `tool_results_included` key in both judges'
+  `omitted` record counts the tool results that went in. A final
+  response longer than the budget was clipped to leave room for the file
+  changes alone when those were shorter than the tool results, so no tool
+  result went in. Room is now left for the newest one as well when both fit
+  in half the budget, and the final response is clipped that much more. The
+  verified facts at the head of both bundles now take their room from the
+  same budget, as they already did for `behavior_check`, so when facts are
+  present a final response, file changes or tool results that went in whole
+  before can be shortened, and the `omitted` record reports it.
+
+- Tier 3 `command_succeeded` no longer credits a script with shell success
+  when `||` could have skipped it. When `!` negates the script's pipeline,
+  the check no longer uses the shell exit code to mark that run as passed
+  or failed. Without other evidence, the check is excluded from the
+  `behavior_check` mean.
 - Tier 3 routing, and activation through its SKILL.md path or name match, no
   longer credit a shell read (`cat`, `sed`, `head`) of another skill's
   SKILL.md because its text mentions the expected skill. Such a read scored
@@ -356,6 +566,10 @@ All notable changes to SkillEvaluator are documented in this file.
   run was starting could give the with-skill and baseline arms different
   cases. A skill that changes while the snapshot is made stops the run.
 
+- When a dataset is empty or its configuration is invalid, `tier3 PATH` and
+  `tier3 interact` now point to the original file under `evals/` in the
+  error message. The temporary copy used for validation is already gone
+  when the command exits.
 - `skillevaluator tier3 validate`, `skillevaluator tier3 PATH`,
   `tier3 evaluate`, the Tier 3 step of `validate` for a skill and CI's dataset
   preflight report a `should_trigger` that is not `true` or `false` as an
@@ -364,6 +578,9 @@ All notable changes to SkillEvaluator are documented in this file.
   cases, and `null` was scored as a negative case. Datasets that use `0` or
   `1`, which used to work, need `false` or `true` instead. Bundle runs
   (`tier3 evaluate-plugin`, and `validate` on a bundle) do not run this check.
+- The schema check no longer reports conventional license and attribution files
+  in the skill root, such as `LICENSE.txt`, `COPYING` or `NOTICE`, as
+  unexpected files.
 - The Tier 1 license check now identifies a `LICENSE` file that is the MIT-0,
   0BSD or Zlib text. All three are allowed licenses, but a 0BSD or Zlib file was
   rejected as unidentified and an MIT-0 file was read as MIT, which conflicted
@@ -380,6 +597,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Documentation
 
+- The provider recipes in Configuration add a MartLLM tab for the
+  `openai-compatible` provider: chat, embeddings and Codex on one base URL
+  and key, and the Anthropic Messages endpoint for Claude Code.
 - The GitHub Actions and GitLab CI guides explain how to update pinned CI
   workflows between releases: copy every pin from one release bundle, or
   follow the stable channel. Other commits, including the commit a release

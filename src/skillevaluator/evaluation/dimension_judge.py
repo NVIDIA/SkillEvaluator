@@ -15,7 +15,6 @@ unavailable.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from skillevaluator.constants import (
@@ -31,6 +30,7 @@ from skillevaluator.constants import (
 )
 from skillevaluator.inference.client import LLMClient
 from skillevaluator.inference.diagnostics import safe_llm_model
+from skillevaluator.inference.json_span import parse_single_json_reply
 from skillevaluator.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -174,11 +174,7 @@ class DimensionJudge(LLMClient):
         return "\n".join(lines)
 
     def parse_response(self, response_text: str, **_kwargs: Any) -> list[dict]:
-        content = response_text.strip().lstrip("\ufeff")
-        if content.startswith("```"):
-            content = content.split("\n", 1)[1]
-            content = content.rsplit("```", 1)[0].strip()
-        data = json.loads(content)
+        data = parse_single_json_reply(response_text)
         dims = data.get("dimensions", data) if isinstance(data, dict) else data
         if not isinstance(dims, list) or len(dims) < 5:
             raise ValueError(f"Expected 5 dimensions, got {len(dims) if isinstance(dims, list) else type(dims)}")
@@ -238,8 +234,13 @@ def _normalise_reasoning_fields(dim: dict) -> None:
 
 def _aggregate_weighted(
     evaluators: dict, mapped_evals: list[str], weights: list[float]
-) -> tuple[float, float | None, list[str]]:
-    """Compute weighted with_skill / baseline / parts for one dimension."""
+) -> tuple[float | None, float | None, list[str]]:
+    """Compute weighted with_skill / baseline / parts for one dimension.
+
+    Each arm is a weighted mean over the evaluators that arm scored. An arm
+    with no scored evaluator (all missing, errored, or zero-weighted) is
+    ``None``, not 0.0.
+    """
     ws_sum = 0.0
     bl_sum = 0.0
     weight_total = 0.0
@@ -262,10 +263,8 @@ def _aggregate_weighted(
             bl_sum += bl * weight
             bl_weight_total += weight
 
-    with_skill = ws_sum / weight_total if weight_total > 0 else 0.0
-    # Each arm is a weighted mean over its own scored evaluators. A baseline
-    # is reported only when the with-skill arm has a score to compare it to.
-    baseline = (bl_sum / bl_weight_total) if (weight_total > 0 and bl_weight_total > 0) else None
+    with_skill = ws_sum / weight_total if weight_total > 0 else None
+    baseline = bl_sum / bl_weight_total if bl_weight_total > 0 else None
     return with_skill, baseline, parts
 
 
@@ -304,6 +303,10 @@ def compute_dimensions_deterministic(evaluators: dict) -> list[dict]:
     Uses weighted averages per the SADD Section 5.2 mapping. Also computes
     dimension-level with_skill/baseline/lift for the Skill Lift table.
     When baseline is absent (--skip-baseline), baseline and lift are None.
+    When the with-skill arm scored none of a dimension's evaluators, that
+    dimension's ``score``, ``with_skill``, ``lift`` and ``verdict`` are None
+    rather than 0.0 and FAIL; its baseline is still reported if it has one.
+    The Tier 3 report treats an unscored with-skill arm the same way.
 
     Each arm is a weighted mean over the evaluators *that arm* scored, with the
     remaining weights renormalized, and ``lift`` is the difference of those two
@@ -327,22 +330,27 @@ def compute_dimensions_deterministic(evaluators: dict) -> list[dict]:
     for dim_name, cfg in DIMENSION_MAPPING.items():
         mapped_evals, weights = _resolved_dimension_mapping(evaluators, cfg)
         with_skill, baseline, parts = _aggregate_weighted(evaluators, mapped_evals, weights)
-        lift = (with_skill - baseline) if baseline is not None else None
-        bullets = _human_reasoning_bullets(
-            with_skill=with_skill,
-            baseline=baseline,
-            lift=lift,
-            parts=parts,
-        )
+        if with_skill is None:
+            # Nothing was scored with the skill: no score to judge, so no verdict.
+            lift = None
+            bullets = _unscored_reasoning_bullets(baseline)
+        else:
+            lift = (with_skill - baseline) if baseline is not None else None
+            bullets = _human_reasoning_bullets(
+                with_skill=with_skill,
+                baseline=baseline,
+                lift=lift,
+                parts=parts,
+            )
 
         dimensions.append(
             {
                 "id": dim_name,
-                "score": round(with_skill, 2),
-                "with_skill": round(with_skill, 2),
+                "score": round(with_skill, 2) if with_skill is not None else None,
+                "with_skill": round(with_skill, 2) if with_skill is not None else None,
                 "baseline": round(baseline, 2) if baseline is not None else None,
                 "lift": round(lift, 4) if lift is not None else None,
-                "verdict": _verdict_for_score(with_skill),
+                "verdict": _verdict_for_score(with_skill) if with_skill is not None else None,
                 "reasoning_bullets": bullets,
                 "explanation": " ".join(bullets),
                 "evaluators": mapped_evals,
@@ -372,6 +380,19 @@ def _beside_thresholds(value: float, thresholds: tuple[float, ...], *, sign: boo
             return shown
     nearest = min(thresholds, key=lambda threshold: abs(value - threshold))
     return f"{'<' if value < nearest else '>'}{nearest:{flag}.2f}"
+
+
+def _unscored_reasoning_bullets(baseline: float | None) -> list[str]:
+    """Reasoning bullets for a dimension with no with-skill score.
+
+    The Tier 3 report uses these bullets too, so both read the same.
+    """
+    bullets = ["With-skill score unavailable; no verdict was computed."]
+    if baseline is not None:
+        bullets.append(f"Baseline score {baseline:.2f}; lift cannot be computed without a with-skill score.")
+    else:
+        bullets.append("No baseline run available; lift cannot be computed.")
+    return bullets
 
 
 def _human_reasoning_bullets(
@@ -466,7 +487,8 @@ def compute_dimensions(
     Returns:
         List of 5 dimension dicts with id, score, verdict, explanation. A
         dimension the LLM wrote also names the model that wrote it as
-        ``model``; deterministic dimensions have no ``model``.
+        ``model``; deterministic dimensions have no ``model``. A deterministic
+        dimension with no with-skill score has ``score`` and ``verdict`` None.
     """
     if not use_llm:
         return compute_dimensions_deterministic(evaluators)

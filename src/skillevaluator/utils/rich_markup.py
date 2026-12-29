@@ -39,6 +39,12 @@ def strip_terminal_controls(text: str) -> str:
     return _TERMINAL_CONTROL_RE.sub("", text)
 
 
+def single_line_text(text: str) -> str:
+    """Strip terminal controls and escape line breaks in text shown on one line."""
+    breaks = {"\r": "\\r", "\n": "\\n", "\u2028": "\\u2028", "\u2029": "\\u2029"}
+    return strip_terminal_controls(text).translate(str.maketrans(breaks))
+
+
 def _escape_bracket(match: re.Match[str]) -> str:
     backslashes, tag = match.group(1), match.group(2)
     if tag is not None:

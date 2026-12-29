@@ -14894,8 +14894,10 @@ def check_activation(
             match = next((found for _, found in matches if found), None)
             reads, _ = _shell_reads_that_ran(cmd)
             # Only a path the shell expands, or one whose folder neither it nor its output names,
-            # may name the skill in the command text alone.
-            if not match and any(read.expanded or not folder for read, (folder, _) in zip(reads, matches, strict=True)):
+            # may name the skill in the command text alone. matches has one entry per read; no
+            # zip(strict=) on the verifier's Python 3.9.
+            pairs = zip(reads, matches)  # noqa: B905 -- zip(strict=) needs Python 3.10
+            if not match and any(read.expanded or not folder for read, (folder, _) in pairs):
                 match = _classify_skill_match(cmd, expected_skill, acceptable_skills, fuzzy=True)
             if match:
                 score = min(0.75, float(match["score"]))

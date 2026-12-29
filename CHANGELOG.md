@@ -515,6 +515,11 @@ All notable changes to SkillEvaluator are documented in this file.
   present a final response, file changes or tool results that went in whole
   before can be shortened, and the `omitted` record reports it.
 
+- Tier 3 `command_succeeded` no longer credits a script with shell success
+  when `||` could have skipped it. When `!` negates the script's pipeline,
+  the check no longer uses the shell exit code to mark that run as passed
+  or failed. Without other evidence, the check is excluded from the
+  `behavior_check` mean.
 - Tier 3 routing, and activation through its SKILL.md path or name match, no
   longer credit a shell read (`cat`, `sed`, `head`) of another skill's
   SKILL.md because its text mentions the expected skill. Such a read scored

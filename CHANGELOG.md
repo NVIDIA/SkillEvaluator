@@ -356,6 +356,17 @@ All notable changes to SkillEvaluator are documented in this file.
   `--pii-waivers` entry for a Git remote now matches no finding, so it is
   reported as a LOW `stale-pii-waiver` and can be removed.
 
+- The PII check now reports a password in a `mongodb+srv://` or `rediss://`
+  URL, in a URL that names a driver, such as `postgresql+psycopg2://`, in a
+  Redis URL without a user name and in a Unix socket URL without a host, so a
+  skill with such a password that passed before now fails. It no longer
+  reports a database URL whose password is only a variable, such as
+  `$DB_PASSWORD`, `$db_password`, `${DB_PASSWORD}`, `{password}`,
+  `{{ .Values.password }}`, `%(password)s` or `<password>`, which failed the
+  skill as a CRITICAL. A `$name` that is not all upper case is skipped only
+  when it starts with a lower-case letter or `_` and has a word such as `pass`
+  and no digit, because a password can start with `$`. A password that is
+  partly literal, such as `${DB_PASSWORD:-secret}`, is still reported.
 - The PII check no longer reports a short signed number as an international phone
   number. Four digits after a `+` were enough, so a percentage such as
   `+49.53%`, a count such as `+1700`, a UTC offset such as `+0530` and a code

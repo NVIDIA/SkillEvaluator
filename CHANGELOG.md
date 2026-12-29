@@ -72,6 +72,13 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Multi-agent Tier 3 findings reports now rank agents that have validated
+  not-applicable (`N/A`) metrics, such as `behavior_check` when a dataset omits
+  assertions or `accuracy` and `goal_accuracy` when it omits `expected_output`,
+  so `findings.json`, terminal findings panels, and suggestions follow the
+  canonical best agent instead of being skipped or falling back to a lower-scoring
+  custom-only peer. Unvalidated missing metrics and ineligible metrics such as
+  `security` continue to be rejected.
 - `tier3 validate` now explains that negative cases count toward dataset size
   even when `custom_only` skips the standard check for unwanted skill activation.
   This coverage note leaves `--strict` exit codes unchanged.

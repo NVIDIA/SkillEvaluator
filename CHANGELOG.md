@@ -83,6 +83,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The NVIDIA Build bridge now reports a reply that hit the output-token limit or
+  a content filter as cut off (`max_tokens` or `refusal` on Messages,
+  `response.incomplete` on Responses) instead of as a finished answer. An agent
+  whose model keeps hitting the limit or the filter now stops with an error
+  instead of finishing on a partial or empty reply.
 - Multi-agent Tier 3 findings reports now rank agents that have validated
   not-applicable (`N/A`) metrics, such as `behavior_check` when a dataset omits
   assertions or `accuracy` and `goal_accuracy` when it omits `expected_output`,

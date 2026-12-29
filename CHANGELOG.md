@@ -89,6 +89,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 dataset migration and bundle preparation now preserve Unicode line
+  and paragraph separators (U+2028, U+2029 and U+0085) inside JSONL strings,
+  matching single-skill dataset loading.
+
 - The NVIDIA Build bridge now reports a reply that hit the output-token limit or
   a content filter as cut off (`max_tokens` or `refusal` on Messages,
   `response.incomplete` on Responses) instead of as a finished answer. An agent

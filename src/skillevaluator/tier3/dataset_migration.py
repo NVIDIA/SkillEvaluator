@@ -14,6 +14,7 @@ from typing import Any
 import yaml
 
 from skillevaluator.tier3.case_ids import validate_case_ids
+from skillevaluator.tier3.dataset_utils import split_jsonl_records
 from skillevaluator.tier3.eval_core.optional_reference import normalize_optional_reference
 from skillevaluator.tier3.evals_spec import dataset_field_type_errors
 
@@ -60,7 +61,11 @@ def _read_source(source: Path) -> Any:
     text = source.read_text(encoding="utf-8").removeprefix("\ufeff")
     try:
         if source.suffix.lower() == ".jsonl":
-            return [json.loads(line, object_pairs_hook=_unique_mapping) for line in text.splitlines() if line.strip()]
+            return [
+                json.loads(line, object_pairs_hook=_unique_mapping)
+                for line in split_jsonl_records(text)
+                if line.strip()
+            ]
         if source.suffix.lower() == ".json":
             return json.loads(text, object_pairs_hook=_unique_mapping)
         if source.suffix.lower() in {".yaml", ".yml"}:

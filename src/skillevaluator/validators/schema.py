@@ -22,6 +22,7 @@ from skillevaluator.constants import (
     DESCRIPTION_TRIGGER_PATTERN,
     DESCRIPTION_TRIGGER_WINDOW,
     KEBAB_CASE_PATTERN,
+    LICENSE_FILE_NAMES,
     MAX_SKILL_MD_LINES,
     RECOMMENDED_BODY_SECTIONS,
     REQUIRED_BODY_SECTIONS,
@@ -1291,7 +1292,7 @@ class SchemaValidator(ValidatorBase):
         allowed_hint = ", ".join(f"{d}/" for d in sorted(allowed_dirs))
         unexpected_items = []
         for item in skill_path.iterdir():
-            if matches_filesystem_name(item, SCAN_EXCLUDED_FILES):
+            if matches_filesystem_name(item, SCAN_EXCLUDED_FILES) or matches_filesystem_name(item, LICENSE_FILE_NAMES):
                 continue
             if item.name not in expected and not item.name.startswith("."):
                 unexpected_items.append(item.name)

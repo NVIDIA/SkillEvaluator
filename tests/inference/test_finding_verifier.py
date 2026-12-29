@@ -417,7 +417,7 @@ def test_verify_refuses_a_claude_supplied_by_the_reviewed_content(tmp_path, monk
     if target == "folder":
         (root / "bin").rename(root / "skills" / "bin")
         monkeypatch.setenv("PATH", str(root / "skills" / "bin"))
-    run = CliRunner().invoke(cli, argv)
+    run = CliRunner().invoke(cli, [*argv, "-o", str(tmp_path / "reports")])
 
     assert not started.exists(), run.output
     assert run.exit_code != 0, run.output

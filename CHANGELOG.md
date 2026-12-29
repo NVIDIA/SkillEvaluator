@@ -450,6 +450,18 @@ All notable changes to SkillEvaluator are documented in this file.
   `[redacted-pii]`. A `--pii-waivers` entry for a service account now matches no
   finding, so it is reported as a LOW `stale-pii-waiver` and can be removed.
 
+- The PII check no longer reports a no-reply address as an email address. A skill
+  that tells the agent to end a commit message with
+  `Co-Authored-By: Claude <noreply@anthropic.com>` had a HIGH `emails` finding and
+  failed the check. `noreply@`, `no-reply@` and `donotreply@` on any domain and
+  GitHub's private commit addresses under `users.noreply.github.com` are no longer
+  reported. An address with a longer name, such as `jane-noreply@company.com`, still
+  is. Only the first address on a line is reported, so an email address after a
+  no-reply address that used to be hidden is reported now. `tier3 import-traces`
+  keeps no-reply addresses too, instead of writing `[redacted-pii]`. A
+  `--pii-waivers` entry for one now matches no finding, so it is reported as a LOW
+  `stale-pii-waiver` and can be removed.
+
 - The PII check now reports a password in a `mongodb+srv://` or `rediss://`
   URL, in a URL that names a driver, such as `postgresql+psycopg2://`, in a
   Redis URL without a user name and in a Unix socket URL without a host, so a

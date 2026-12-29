@@ -452,6 +452,19 @@ def test_accept_retry_reports_an_accepted_case_that_fails_validation(workspace):
     assert CliRunner().invoke(cli, accept).exit_code == 0  # a run that only skips stays quiet
 
 
+def test_accept_traces_reads_a_dataset_that_starts_with_a_utf8_bom(workspace):
+    skill, _, review = workspace
+    reviewed(workspace)
+    (skill / "evals").mkdir()
+    target = skill / "evals/evals.json"
+    original = {"id": "original", "prompt": "Original", "expected_output": "Expected"}
+    dataset = {"skill_name": "sample", "evals": [original]}
+    target.write_bytes(b"\xef\xbb\xbf" + json.dumps(dataset).encode("utf-8"))
+
+    assert accept_traces(skill, review)["added"]
+    assert json.loads(target.read_text(encoding="utf-8"))["evals"][0] == original
+
+
 @pytest.mark.parametrize("extension", ["json", "yaml"])
 def test_legacy_dataset_refused(workspace, extension):
     skill, _, review = workspace
@@ -690,3 +703,329 @@ def test_read_and_open_tools_report_missing_inputs(tool):
         "sample",
     )
     assert "missing replay input: missing.txt" in doc["candidates"][0]["warnings"]
+
+
+def antigravity_record(step_index, kind, **fields):
+    """One ``transcript.jsonl`` row in the Antigravity CLI 1.0.16 layout."""
+    source = {"USER_INPUT": "USER_EXPLICIT", "CONVERSATION_HISTORY": "SYSTEM", "SYSTEM_MESSAGE": "SYSTEM"}.get(
+        kind, "MODEL"
+    )
+    return {"step_index": step_index, "source": source, "type": kind, "status": "DONE", **fields}
+
+
+def antigravity_request(text):
+    return (
+        f"<USER_REQUEST>\n{text}\n</USER_REQUEST>\n"
+        "<ADDITIONAL_METADATA>\nThe current local time is: 2026-07-05T11:14:21+02:00.\n</ADDITIONAL_METADATA>"
+    )
+
+
+def antigravity_call(name, **args):
+    """A tool call as the CLI writes it: no id, and each argument value JSON-encoded."""
+    return {"name": name, "args": {key: json.dumps(value) for key, value in args.items()}}
+
+
+def antigravity_log(*records):
+    return "".join(json.dumps(r) + "\n" for r in records)
+
+
+def antigravity_candidate(log, **fields):
+    doc, _ = build_candidates(
+        json.dumps(session(prompt="", agent="antigravity", agent_log=log, **fields)).encode(), "export", "sample"
+    )
+    return doc["candidates"][0]
+
+
+def test_antigravity_agent_log_end_to_end_redaction_and_cli(workspace):
+    skill, export, review = workspace
+    leaked = "sk-abcdefghijklmno"
+    sensitive = f"{leaked} person@real-domain.com /home/privateperson/report.csv"
+    log = antigravity_log(
+        antigravity_record(0, "USER_INPUT", content=antigravity_request(f"Summarize {sensitive}")),
+        antigravity_record(1, "CONVERSATION_HISTORY"),
+        antigravity_record(
+            2,
+            "PLANNER_RESPONSE",
+            tool_calls=[
+                antigravity_call("view_file", AbsolutePath="SKILL.md"),
+                antigravity_call("view_file", AbsolutePath="/home/privateperson/report.csv"),
+                antigravity_call("run_command", CommandLine=f"curl -H 'X-Api-Key: {leaked}' example.test"),
+            ],
+        ),
+        antigravity_record(3, "RUN_COMMAND", content=f"Output:\n{sensitive}"),
+        antigravity_record(4, "PLANNER_RESPONSE", content=f"Summary for {sensitive}"),
+    )
+    write_export(
+        export,
+        [
+            {
+                "session_id": "antigravity-session-1",
+                "skill": "sample",
+                "agent": "antigravity",
+                "outcome": "success",
+                "agent_log": log,
+                "files": [{"path": "input.txt", "content": f"Payload {sensitive}"}],
+            }
+        ],
+    )
+
+    result = CliRunner().invoke(cli, ["tier3", "import-traces", str(skill), str(export), "-o", str(review)])
+    assert result.exit_code == 0, result.output
+    assert "candidate: 1" in result.output
+
+    for written in review.rglob("*"):
+        if written.is_file():
+            content = written.read_text(encoding="utf-8")
+            for raw in ("sk-abcdefghijklmno", "person@real-domain.com", "privateperson"):
+                assert raw not in content
+
+    doc = json.loads((review / "candidates.json").read_text(encoding="utf-8"))
+    candidate = doc["candidates"][0]
+    assert candidate["observed"]["trajectory_source"] == "antigravity log"
+    assert candidate["prompt"].startswith("Summarize ")
+    assert "/home/<user>/report.csv" in candidate["prompt"]
+    assert "USER_REQUEST" not in candidate["prompt"]
+    assert "ADDITIONAL_METADATA" not in candidate["prompt"]
+    assert candidate["observed"]["final_output"].startswith("Summary for ")
+    tool_calls = candidate["observed"]["tool_calls"]
+    assert tool_calls[0].startswith('read: {"path": "SKILL.md"')
+    assert tool_calls[1].startswith('read: {"path": "/home/<user>/report.csv"')
+    assert tool_calls[2].startswith('bash: {"command": "curl -H ')
+    assert any("SKILL.md" in item for item in candidate["review"]["suggested_assertions"])
+    assert "missing replay input: /home/<user>/report.csv" in candidate["warnings"]
+    assert not any(w.startswith("missing replay input: SKILL.md") for w in candidate["warnings"])
+    assert candidate["redactions"]["secrets"] >= 4
+    assert candidate["redactions"]["pii"] >= 6
+    assert redact(doc)[0] == doc
+
+    candidate["review"].update(decision="accept", expected_output="Redacted summary verified")
+    save_review(review, doc)
+    accepted = accept_traces(skill, review)
+    assert accepted["added"] == [candidate["id"]]
+
+
+@pytest.mark.parametrize("supplied", [True, False])
+def test_antigravity_encoded_read_path_matches_the_supplied_input(supplied):
+    log = antigravity_log(
+        antigravity_record(0, "USER_INPUT", content=antigravity_request("Summarise the inventory")),
+        antigravity_record(
+            1, "PLANNER_RESPONSE", tool_calls=[antigravity_call("view_file", AbsolutePath="inputs/inventory.csv")]
+        ),
+        antigravity_record(2, "PLANNER_RESPONSE", content="Two items."),
+    )
+    files = [{"path": "inputs/inventory.csv", "content": "item,count\n"}] if supplied else []
+
+    candidate = antigravity_candidate(log, files=files)
+
+    missing = [w for w in candidate["warnings"] if w.startswith("missing replay input")]
+    assert missing == ([] if supplied else ["missing replay input: inputs/inventory.csv"])
+    assert candidate["observed"]["tool_calls"] == [
+        'read: {"path": "inputs/inventory.csv", "AbsolutePath": "inputs/inventory.csv"}'
+    ]
+
+
+@pytest.mark.parametrize(
+    ("log", "trajectory_source"),
+    [
+        (
+            antigravity_log(
+                antigravity_record(0, "USER_INPUT", content=antigravity_request("Summarise the CSV")),
+                antigravity_record(1, "PLANNER_RESPONSE", content="The CSV has 2 rows."),
+            ),
+            "antigravity log",
+        ),
+        ("not valid jsonl\n", None),
+        (
+            antigravity_log(
+                antigravity_record(0, "USER_INPUT", content=antigravity_request("Summarise the CSV")),
+                antigravity_record(1, "CONVERSATION_HISTORY"),
+            ),
+            None,
+        ),
+        (
+            antigravity_log(antigravity_record(0, "USER_INPUT", content=antigravity_request("Summarise the CSV")))
+            + '{"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_c\n',
+            None,
+        ),
+        (
+            antigravity_log(
+                {"type": "user", "message": {"content": [{"type": "tool_result", "content": "secret output"}]}},
+                {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash"}]}},
+            ),
+            None,
+        ),
+        (
+            antigravity_log(
+                antigravity_record(0, "USER_INPUT", content=antigravity_request("Summarise the CSV")),
+                antigravity_record(1, "PLANNER_RESPONSE", status="ERROR", tool_calls=[antigravity_call("run_command")]),
+                antigravity_record(2, "ERROR_MESSAGE", content="HTTP 503"),
+            ),
+            None,
+        ),
+        (
+            antigravity_log(
+                antigravity_record(0, "USER_INPUT", content=antigravity_request("Summarise the CSV")),
+                antigravity_record(1, "PLANNER_RESPONSE", thinking="Read the CSV first."),
+            ),
+            None,
+        ),
+    ],
+    ids=[
+        "transcript",
+        "not-json",
+        "no-planner-record",
+        "cut-off-planner-record",
+        "claude-code-log",
+        "errored-planner-record-only",
+        "no-text-planner-record-only",
+    ],
+)
+def test_antigravity_log_needs_a_planner_record(log, trajectory_source):
+    doc, _ = build_candidates(json.dumps(session(agent="antigravity", agent_log=log)).encode(), "export", "sample")
+    candidate = doc["candidates"][0]
+
+    assert candidate["observed"]["trajectory_source"] == trajectory_source
+    assert candidate["prompt"] == "Analyze the input"
+    if trajectory_source is None:
+        assert candidate["warnings"] == ["unsupported agent log format"]
+        assert candidate["observed"]["tool_calls"] == []
+        assert candidate["observed"]["final_output"] == ""
+        doc, _ = build_candidates(json.dumps(session(prompt="", agent="antigravity", agent_log=log)).encode(), "x", "y")
+        assert (doc["candidates"], [s["reason"] for s in doc["skipped"]]) == ([], ["incomplete"])
+    else:
+        assert candidate["warnings"] == []
+        assert candidate["observed"]["final_output"] == "The CSV has 2 rows."
+
+
+def test_antigravity_resumed_conversation_warns_that_turns_may_not_match():
+    log = antigravity_log(
+        antigravity_record(0, "USER_INPUT", content=antigravity_request("Summarise data.csv")),
+        antigravity_record(1, "CONVERSATION_HISTORY"),
+        antigravity_record(2, "PLANNER_RESPONSE", tool_calls=[antigravity_call("view_file", AbsolutePath="data.csv")]),
+        antigravity_record(3, "PLANNER_RESPONSE", content="data.csv has 2 rows."),
+        antigravity_record(4, "USER_INPUT", content=antigravity_request("Now delete tmp/")),
+        antigravity_record(
+            5, "SYSTEM_MESSAGE", content="<SYSTEM_MESSAGE>\nBackground tasks stopped.\n</SYSTEM_MESSAGE>"
+        ),
+        antigravity_record(
+            6, "PLANNER_RESPONSE", tool_calls=[antigravity_call("run_command", CommandLine="rm -r tmp")]
+        ),
+        antigravity_record(7, "PLANNER_RESPONSE", content="Removed tmp/."),
+    )
+
+    candidate = antigravity_candidate(log, files=[{"path": "data.csv", "content": "a\n1\n2\n"}])
+
+    assert candidate["prompt"] == "Summarise data.csv"
+    assert candidate["observed"]["final_output"] == "Removed tmp/."
+    assert [c.split(":")[0] for c in candidate["observed"]["tool_calls"]] == ["read", "bash"]
+    assert candidate["warnings"] == [
+        "multi-turn agent log (2 user turns): prompt and final_output may come from different turns"
+    ]
+
+
+def test_antigravity_single_turn_and_supplied_trajectory_do_not_warn_about_turns():
+    single = antigravity_log(
+        antigravity_record(0, "USER_INPUT", content=antigravity_request("Summarise data.csv")),
+        antigravity_record(1, "PLANNER_RESPONSE", content="data.csv has 2 rows."),
+    )
+    two_turn_trajectory = {
+        "steps": [
+            {"source": "user", "message": "first"},
+            {"source": "agent", "message": "one"},
+            {"source": "user", "message": "second"},
+            {"source": "agent", "message": "two"},
+        ]
+    }
+
+    assert antigravity_candidate(single)["warnings"] == []
+    doc, _ = build_candidates(json.dumps(session(trajectory=two_turn_trajectory)).encode(), "export", "sample")
+    assert doc["candidates"][0]["warnings"] == []
+
+
+def test_antigravity_write_summary_keeps_the_target_path():
+    body = "\n".join(["line of file content"] * 30)
+    log = antigravity_log(
+        antigravity_record(0, "USER_INPUT", content=antigravity_request("Write the Q3 report")),
+        antigravity_record(
+            1,
+            "PLANNER_RESPONSE",
+            tool_calls=[
+                antigravity_call("write_to_file", CodeContent=body, TargetFile="reports/q3.md"),
+                antigravity_call("replace_file_content", ReplacementContent=body, TargetFile="reports/q2.md"),
+            ],
+        ),
+    )
+
+    tool_calls = antigravity_candidate(log)["observed"]["tool_calls"]
+
+    assert all(len(summary) == 250 for summary in tool_calls)
+    assert tool_calls[0].startswith('write: {"path": "reports/q3.md", "CodeContent": "line of file content')
+    assert tool_calls[1].startswith('edit: {"path": "reports/q2.md", "ReplacementContent": ')
+
+
+def test_antigravity_structured_content_keeps_text_parts_only():
+    log = antigravity_log(
+        antigravity_record(
+            0,
+            "USER_INPUT",
+            content=[
+                {"type": "text", "text": "Describe this chart for person@real-domain.com"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJDRA=="}},
+            ],
+        ),
+        antigravity_record(
+            1,
+            "PLANNER_RESPONSE",
+            content=[
+                {"type": "text", "text": "A bar chart."},
+                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "cat sk-abcdefghijklmno"}},
+            ],
+        ),
+    )
+
+    candidate = antigravity_candidate(log)
+
+    assert candidate["prompt"] == "Describe this chart for [redacted-pii]\n[image]"
+    assert candidate["observed"]["final_output"] == "A bar chart."
+    serialized = json.dumps(candidate)
+    for raw in ("QUJDRA==", "base64", "tool_use", "sk-abcdefghijklmno", "person@real-domain.com"):
+        assert raw not in serialized
+
+
+def test_antigravity_errored_planner_keeps_the_observed_answer_for_accept_observed(workspace):
+    skill, export, review = workspace
+    log = "\ufeff" + antigravity_log(
+        antigravity_record(0, "USER_INPUT", content=antigravity_request("Summarise data.csv")),
+        antigravity_record(1, "PLANNER_RESPONSE", content="data.csv has 2 rows."),
+        antigravity_record(
+            2,
+            "PLANNER_RESPONSE",
+            status="ERROR",
+            thinking="Count the rows again.",
+            content="Created At: 2026-07-05T11:14:22+02:00\nEncountered error in step execution: HTTP 503",
+            tool_calls=[antigravity_call("run_command", CommandLine="wc -l data.csv")],
+        ),
+        antigravity_record(3, "ERROR_MESSAGE", content="HTTP 503"),
+    )
+    write_export(
+        export,
+        [{"session_id": "antigravity-errored", "agent": "antigravity", "outcome": "success", "agent_log": log}],
+    )
+
+    result = CliRunner().invoke(cli, ["tier3", "import-traces", str(skill), str(export), "-o", str(review)])
+    assert result.exit_code == 0, result.output
+    doc = json.loads((review / "candidates.json").read_text(encoding="utf-8"))
+    candidate = doc["candidates"][0]
+    assert candidate["prompt"] == "Summarise data.csv"
+    assert candidate["observed"]["final_output"] == "data.csv has 2 rows."
+    assert candidate["observed"]["tool_calls"] == [
+        'bash: {"command": "wc -l data.csv", "CommandLine": "wc -l data.csv"}'
+    ]
+    assert candidate["warnings"] == []
+
+    candidate["review"]["decision"] = "accept_observed"
+    save_review(review, doc)
+    assert accept_traces(skill, review)["added"] == [candidate["id"]]
+    dataset = json.loads((skill / "evals" / "evals.json").read_text(encoding="utf-8"))
+    assert dataset["evals"][0]["prompt"] == "Summarise data.csv"
+    assert dataset["evals"][0]["expected_output"] == "data.csv has 2 rows."

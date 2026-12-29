@@ -235,7 +235,7 @@ def try_percentage(expr: str) -> str | None:
     pct = _parse_number(m.group(1))
     base = _parse_number(m.group(2))
     result = _check_result(pct / 100 * base)
-    return f"Result: {result:g}"
+    return f"Result: {result:.15g}"
 
 
 def main():
@@ -256,14 +256,17 @@ def main():
 
     try:
         result = safe_eval(expr)
-        if isinstance(result, float) and abs(result) >= 1e16 and _exact_value(expr) != result:
+        exact = _exact_value(expr) if isinstance(result, float) else None
+        if isinstance(result, float) and abs(result) >= 1e16 and exact != result:
             # Rounded on the way, as 1e23 is: print the shortest round-trip form (1e+23),
             # not the binary value int() would print (99999999999999991611392).
             print(f"Result: {result!r}")
         elif result == int(result):
             print(f"Result: {int(result)}")
         else:
-            print(f"Result: {result:g}")
+            # A float holds any 15 significant digits. The exact value, when known, is free of
+            # rounding along the way: 1000.1 - 1000 is 0.1, not 0.100000000000023.
+            print(f"Result: {float(result if exact is None else exact):.15g}")
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)

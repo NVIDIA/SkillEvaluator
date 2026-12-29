@@ -328,6 +328,10 @@ def test_check_routing_ignores_non_skill_md_reads():
 _SMOKE_DIR = "/tmp/agent-home/.agents/skills/sandbox-smoke-skill"
 _TWO_SKILLS_OBS = "---\nname: other-skill\n---\n# Other\n---\nname: sandbox-smoke\n---\n"
 _SMOKE_OBS = "---\nname: sandbox-smoke\n---\n# Sandbox Smoke Skill\n"
+# A body rule, then a YAML example of a new skill: a `sed` range past the frontmatter.
+_RULE_THEN_EXAMPLE = (
+    "Run the sandbox-smoke checks.\n\n---\n\nStart a new skill with:\n```yaml\n---\nname: my-new-skill\n---\n```\n"
+)
 
 
 @pytest.mark.parametrize(
@@ -382,6 +386,19 @@ _SMOKE_OBS = "---\nname: sandbox-smoke\n---\n# Sandbox Smoke Skill\n"
         ),
         (f"ls /workspace/skills && echo '---' && cat {_SMOKE_DIR}/SKILL.md", f"other-skill\n---\n{_SMOKE_OBS}"),
         (f"echo --- && cat {_SMOKE_DIR}/SKILL.md", f"---\n{_SMOKE_OBS}"),
+        # Only an empty block, as `echo ---` prints, is passed over: a YAML example after a body rule is no name.
+        (
+            "sed -n '10,80p' sandbox-smoke/SKILL.md 2>/dev/null || sed -n '10,80p' other-skill/SKILL.md",
+            _RULE_THEN_EXAMPLE,
+        ),
+        (
+            f"ls /workspace/skills && sed -n '10,80p' {_SMOKE_DIR}/SKILL.md",
+            f"other-skill\nsandbox-smoke-skill\n{_RULE_THEN_EXAMPLE}",
+        ),
+        (
+            f"ls /workspace/skills && sed -n '10,80p' {_SMOKE_DIR}/SKILL.md",
+            "other-skill\nsandbox-smoke-skill\nRun the sandbox-smoke checks.\n---\nExample:\n---\nname: my-new-skill\n",
+        ),
         # A literal folder after a `..` is the folder; when a `..` hides it, a mention counts.
         ("cat $PWD/../sandbox-smoke/SKILL.md", "Run the checks.\n"),
         ("cat $PWD/../SKILL.md", "Run the sandbox-smoke checks.\n"),

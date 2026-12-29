@@ -6004,16 +6004,16 @@ def _shell_output_frontmatter_name(output: str, *, after_output: bool = False) -
     Only a ``---`` block at the start of the output counts, after any runner
     header lines, so a ``name:`` example in a skill's body is never read. With
     ``after_output``, another command may have printed first (``ls && cat
-    x/SKILL.md``), so the first delimiter in the output opens the block. A
-    block there without a root name may be a ``---`` that a command such as
-    ``echo ---`` printed, or a body rule, so the search goes on from the
-    delimiter that closed it; when no block shows a root name, the output
-    shows no name. Line numbers from ``cat -n`` or ``nl -ba`` are removed
-    first, and delimiters count only at column zero, as in the SKILL.md reader.
-    The block is then read like a SKILL.md, so a ``name`` nested under another
-    key does not count. Returns "" for a closed block without a root name, and
-    None when the output shows no frontmatter name at all, such as a block cut
-    off before it.
+    x/SKILL.md``), so the first delimiter in the output opens the block. An
+    empty block there is a ``---`` that a command such as ``echo ---``
+    printed, so the search goes on from the delimiter that closed it; any
+    other block without a root name may be a body rule rather than the
+    frontmatter, so the output shows no name. Line numbers from ``cat -n``
+    or ``nl -ba`` are removed first, and delimiters count only at column
+    zero, as in the SKILL.md reader. The block is then read like a SKILL.md,
+    so a ``name`` nested under another key does not count. Returns "" for a
+    closed block without a root name, and None when the output shows no
+    frontmatter name at all, such as a block cut off before it.
     """
     lines = output[:_SHELL_OUTPUT_SCAN_CHARS].splitlines()
     idx = 0
@@ -6040,6 +6040,8 @@ def _shell_output_frontmatter_name(output: str, *, after_output: bool = False) -
             return name or None  # a named block, or one cut off before its end
         if not after_output:
             return ""
+        if any(line.strip() for line in body):
+            return None  # a body rule: a later `---` block may be a YAML example, not the frontmatter
         # Go on from the closing line: after `echo ---`, it is the frontmatter's opening `---`.
     return None
 

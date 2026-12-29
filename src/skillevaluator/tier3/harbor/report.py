@@ -127,7 +127,7 @@ def _pick_best_agent(
     persisted_agents: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """Select the same best agent identity as the canonical Tier 3 report."""
-    from skillevaluator.evaluation.tier3_report import _canonical_agent_rank_from_info
+    from skillevaluator.evaluation.tier3_report import _arm_not_applicable, _canonical_agent_rank_from_info
     from skillevaluator.tier3.harbor.baseline_timeouts import kept_with_failed_baseline
 
     # Keyed by whether the agent was kept with a failed baseline, which the
@@ -150,13 +150,19 @@ def _pick_best_agent(
             continue
         standard_metrics = report_data.metrics_for_condition(ranking_data, "with_skill")
         with_scores = ranking_data.get("with_skill")
-        if standard_metrics and (
-            not isinstance(with_scores, dict)
-            or any(metric_value(with_scores, metric) is None for metric in standard_metrics)
-        ):
-            if not tolerated:
-                skipped_complete.append(ranking_data)
-            continue
+        if standard_metrics:
+            if not isinstance(with_scores, dict):
+                if with_scores is None and not tolerated:
+                    skipped_complete.append(ranking_data)
+                continue
+            not_applicable = set(_arm_not_applicable(ranking_data, "with_skill"))
+            applicable_metrics = [metric for metric in standard_metrics if metric not in not_applicable]
+            if not applicable_metrics or any(
+                metric_value(with_scores, metric) is None for metric in applicable_metrics
+            ):
+                if not tolerated:
+                    skipped_complete.append(ranking_data)
+                continue
         rank = _canonical_agent_rank_from_info(ranking_data)
         if rank is None:
             continue

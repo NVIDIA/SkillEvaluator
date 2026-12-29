@@ -258,33 +258,42 @@ def _script_exit_status(call: dict[str, Any], script: str) -> int | None:
             segments[-1].append(token)
     if not segments[-1]:
         return None
-    if len(segments) == 1:
-        # A negated shell pipeline records the inverse of the script status.
-        words = segments[0]
-        start = 0
-        if words[0] == "time":
-            start = 1
-            # Newer Bash also accepts ``--`` to end the options of ``time``.
-            while start < len(words) and words[start] in {"-p", "--"}:
-                start += 1
-        if start < len(words) and words[start] == "!":
-            return None
-        # Joining decoded tokens would lose quoted argument boundaries.
-        return status if _cmd_executes_script(command, script, _shell=shell) is True else None
-    invocations = [
-        index
-        for index, segment in enumerate(segments)
-        if _cmd_executes_script(" ".join(segment), script, _shell=shell) is True
-    ]
-    if not invocations:
-        return None
-    last_invocation = invocations[-1]
-    following = separators[last_invocation:]
-    if any(separator != "&&" for separator in following):
-        return None
-    if last_invocation < len(segments) - 1 and status != 0:
-        return None
-    return status
+
+    # Trace the recorded status backwards through the shell list.
+    index = len(segments) - 1
+    while True:
+        # Keep the original quoting for a single command.
+        candidate = command if len(segments) == 1 else " ".join(segments[index])
+        if _cmd_executes_script(candidate, script, _shell=shell) is not True:
+            # Only a successful && chain proves that earlier commands succeeded.
+            if status != 0 or index == 0 or separators[index - 1] != "&&":
+                return None
+            index -= 1
+            continue
+
+        # Short-circuiting and negation apply to the whole pipeline.
+        while index > 0 and separators[index - 1] in {"|", "|&"}:
+            index -= 1
+        if _pipeline_is_negated(segments[index]):
+            # Skip the negated run, but check for an earlier success in the && chain.
+            if status != 0 or index == 0 or separators[index - 1] != "&&":
+                return None
+            index -= 1
+            continue
+        if status != 0 or index == 0 or separators[index - 1] != "||":
+            return status
+        # The script may have been skipped. The left side must also prove success.
+        index -= 1
+
+
+def _pipeline_is_negated(words: list[str]) -> bool:
+    start = 0
+    if words[0] == "time":
+        start = 1
+        # Newer Bash also accepts ``--`` to end the options of ``time``.
+        while start < len(words) and words[start] in {"-p", "--"}:
+            start += 1
+    return start < len(words) and words[start] == "!"
 
 
 def _file_exists(path: str, roots: list[Path]) -> bool | None:

@@ -12,7 +12,11 @@ as a dict mapping finding index to a verdict object.
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import tempfile
+from collections.abc import Iterable
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -21,6 +25,17 @@ from skillevaluator.constants import LLM_VERIFY_MAX_TOKENS, LLM_VERIFY_REASONING
 from skillevaluator.inference.client import LLMClient
 from skillevaluator.inference.json_span import reject_duplicate_object_pairs
 from skillevaluator.logging_config import get_logger
+from skillevaluator.provider_config import ProviderConfigurationError, resolve_llm_provider
+from skillevaluator.skillspector_cli import (
+    SKILLSPECTOR_CLI_PROVIDERS,
+    SKILLSPECTOR_CLI_RUNTIME_ENV_NAMES,
+    ci_environment_marker,
+    copy_selected_environment,
+    inside_scanned_tree,
+    locate_agent_cli,
+    skillspector_absolute_path_env,
+    skillspector_process_env,
+)
 
 if TYPE_CHECKING:
     from skillevaluator.validators.base import Finding
@@ -29,11 +44,46 @@ logger = get_logger(__name__)
 
 Verdict = dict[str, Any]
 
+_CLI_PROVIDER = "claude_cli"
+_CLI_TIMEOUT_SECONDS = 120
+CLI_WORKDIR_IN_SCANNED_TREE = "the temporary directory is inside the directory being scanned"
+# The prompt holds text from the skill under review, so the CLI runs with no
+# tools, MCP servers, settings or hooks. Same flags as SkillSpector's claude_cli.
+_CLAUDE_ARGS = (
+    "-p",
+    "--output-format",
+    "text",
+    "--allowed-tools",
+    "",
+    "--permission-mode",
+    "dontAsk",
+    "--strict-mcp-config",
+    "--setting-sources=",
+    "--disable-slash-commands",
+    "--tools",
+    "",
+    "--no-session-persistence",
+)
+_MODEL_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]*")
+
 # Characters that start a new line in the prompt. Skill-controlled fields are
 # kept to one line each so they cannot forge a header or an instruction line.
 _LINE_BREAKS = re.compile(r"[\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029]")
 _BACKTICK_RUNS = re.compile(r"`+")
 _MIN_FENCE = 3
+
+
+def cli_verification_selected() -> bool:
+    """Whether the environment puts verification on the local ``claude`` login: opted in, no API-key provider."""
+    if os.environ.get("SKILLSPECTOR_PROVIDER", "").strip().lower() != _CLI_PROVIDER:
+        return False
+    if os.environ.get("SKILL_EVAL_LLM_PROVIDER", "").strip():
+        return False
+    try:
+        resolve_llm_provider()
+    except ProviderConfigurationError:
+        return True
+    return False
 
 
 class FindingVerifier(LLMClient):
@@ -278,6 +328,80 @@ class FindingVerifier(LLMClient):
 
     # -- High-level entry point -------------------------------------------
 
-    def verify(self, findings: list[Finding], skill_path: Path) -> dict[int, Verdict]:
-        """Convenience wrapper around ``process()``."""
+    def _uses_cli_provider(self) -> bool:
+        """Whether to run on the local ``claude`` login; an explicitly configured client never does."""
+        if self._api_key or self._base_url or self._http_client is not None:
+            return False
+        return cli_verification_selected()
+
+    @property
+    def provider(self) -> str:
+        return _CLI_PROVIDER if self._uses_cli_provider() else super().provider
+
+    def _verify_with_cli(
+        self, findings: list[Finding], skill_path: Path, scanned_roots: Iterable[Path]
+    ) -> dict[int, Verdict]:
+        def fail(reason: str) -> dict[int, Verdict]:
+            self.last_failure = f"SKILLSPECTOR_PROVIDER={_CLI_PROVIDER}: {reason}"
+            return {}
+
+        self.last_failure = None
+        self._call_state.model_used = None
+        # A single-file target counts as the directory that holds it.
+        roots = (skill_path if skill_path.is_dir() else skill_path.parent, *scanned_roots)
+        cli = SKILLSPECTOR_CLI_PROVIDERS[_CLI_PROVIDER]
+        ci_marker = ci_environment_marker(os.environ)
+        if ci_marker is not None:
+            return fail(f"a local login is refused in CI ({ci_marker} is set); use an API-key provider")
+        binary, issue = locate_agent_cli(cli.binary, os.environ.get("PATH"), roots)
+        if issue is not None:
+            return fail(f"the {cli.binary} on PATH {issue}")
+        if binary is None:
+            return fail(f"{cli.binary} was not found on PATH; install it and run `{cli.login_command}`")
+        model = os.environ.get("SKILLSPECTOR_MODEL", "").strip()
+        if model and not _MODEL_LABEL.fullmatch(model):
+            return fail("SKILLSPECTOR_MODEL is not a valid model name")
+
+        env = skillspector_process_env(os.environ)
+        env.update(copy_selected_environment(os.environ, cli.login_env | SKILLSPECTOR_CLI_RUNTIME_ENV_NAMES))
+        env = skillspector_absolute_path_env(env)
+        prompt = f"{self.get_system_prompt()}\n\n{self.create_user_prompt(findings=findings, skill_path=skill_path)}"
+        timeout = self._timeout or _CLI_TIMEOUT_SECONDS
+        try:
+            with tempfile.TemporaryDirectory(prefix="skillevaluator-verify-") as workdir:
+                if inside_scanned_tree(workdir, roots, include_self=True):
+                    return fail(CLI_WORKDIR_IN_SCANNED_TREE)
+                proc = subprocess.run(
+                    [binary, *_CLAUDE_ARGS, *(("--model", model) if model else ())],
+                    input=prompt,
+                    capture_output=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=env,
+                    cwd=workdir,
+                    timeout=timeout,
+                    check=False,
+                )
+        except subprocess.TimeoutExpired:
+            return fail(f"{cli.binary} timed out after {timeout}s")
+        except OSError:
+            return fail(f"{cli.binary} could not be started")
+        if proc.returncode != 0:
+            return fail(f"{cli.binary} exited with status {proc.returncode}; check `{cli.login_command}`")
+        verdicts = self.parse_response(proc.stdout)
+        if not verdicts:
+            return fail(f"{cli.binary} returned no valid verdicts")
+        self._call_state.model_used = model or "redacted"
+        return verdicts
+
+    def verify(
+        self, findings: list[Finding], skill_path: Path, *, scanned_roots: Iterable[Path] = ()
+    ) -> dict[int, Verdict]:
+        """Verify *findings* on the local CLI login when selected, else through ``process()``.
+
+        *scanned_roots* are directories under review besides *skill_path*, such as
+        the folder or plugin it belongs to. No CLI inside any of them is started.
+        """
+        if self._uses_cli_provider():
+            return self._verify_with_cli(findings, skill_path, scanned_roots)
         return self.process(findings=findings, skill_path=skill_path)

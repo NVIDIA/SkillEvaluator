@@ -94,11 +94,15 @@ def audit(directory):
     ]
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         print(json.dumps(audit(args.directory), indent=2))
     except (ValueError, OSError) as error:
         parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()

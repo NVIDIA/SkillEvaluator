@@ -442,7 +442,7 @@ def run_public_plugin_validation(
             )
 
         security = make_security(skillspector_baseline if reviewed else mapped_option(skillspector_baseline))
-        pii = public.SecurityValidator(use_llm=False, verify_llm=llm_verify)
+        pii = SnapshotSecurityValidator(use_llm=False, verify_llm=llm_verify, target_root=target_root)
         if pii_waivers is not None and "pii" in selected:
             loaded_waivers = PIIWaiverSet.load(pii_waivers, configured_pii_categories(pii.pii_patterns))
         source_by_view = {view: source_root / unit for unit, view in views.items()}

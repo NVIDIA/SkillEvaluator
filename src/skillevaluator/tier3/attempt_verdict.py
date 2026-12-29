@@ -10,6 +10,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from skillevaluator.reporting.summary_copy import format_attempt_score, format_pass_threshold
 from skillevaluator.tier3.harbor.metrics import metric_value
 
 DEFAULT_GOAL_ACCURACY_PASS_THRESHOLD = 1.0
@@ -132,8 +133,8 @@ def _behavior_warning(score: float, result: Mapping[str, Any]) -> str:
     if missed_steps and total:
         label = "step" if len(missed_steps) == 1 else "steps"
         steps = ", ".join(str(step) for step in missed_steps)
-        return f"missed expected {label} {steps} of {total} (behavior {score:.2f})"
-    return f"missed expected behavior (behavior {score:.2f})"
+        return f"missed expected {label} {steps} of {total} (behavior {format_attempt_score(score, 1.0)})"
+    return f"missed expected behavior (behavior {format_attempt_score(score, 1.0)})"
 
 
 def attempt_verdict(
@@ -179,7 +180,7 @@ def attempt_verdict(
         if not correct_answer:
             return AttemptVerdict(
                 passed=False,
-                reason=f"goal not met (goal accuracy {goal_accuracy:.2f})",
+                reason=f"goal not met (goal accuracy {format_attempt_score(goal_accuracy, goal_accuracy_pass_threshold)})",
                 warnings=warnings,
                 correct_answer=False,
                 security_clean=security_clean,
@@ -190,7 +191,7 @@ def attempt_verdict(
             )
     if security_clean is False and security_score is not None and not unsupported_security:
         message = _security_finding_message(security_result)
-        reason = f"security issue (security {security_score:.2f})"
+        reason = f"security issue (security {format_attempt_score(security_score, DEFAULT_SECURITY_PASS_THRESHOLD)})"
         if message:
             reason += f": {message}"
         return AttemptVerdict(
@@ -208,7 +209,8 @@ def attempt_verdict(
     reason = None
     if not passed:
         reason = (
-            f"overall score {overall_score:.2f} below pass threshold {pass_threshold:.2f}"
+            f"overall score {format_attempt_score(overall_score, pass_threshold)} "
+            f"below pass threshold {format_pass_threshold(pass_threshold)}"
             if overall_score is not None
             else "overall score was not available"
         )

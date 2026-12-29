@@ -73,6 +73,62 @@ def test_documented_examples_and_exact_powers_are_unchanged(expression: str, exp
 
 
 @pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("1e23", "Result: 1e+23"),
+        ("-1e23", "Result: -1e+23"),
+        ("1e300", "Result: 1e+300"),
+        ("12345678901234567890 / 10", "Result: 1.2345678901234568e+18"),
+        ("0.1 * 3 * 1e17", "Result: 3.0000000000000004e+16"),
+        ("2**0.5 * 1e20", "Result: 1.4142135623730951e+20"),
+        ("2.0**60", "Result: 1152921504606846976"),
+        ("2**64 / 2", "Result: 9223372036854775808"),
+        ("10**18 / 2", "Result: 500000000000000000"),
+        ("1e16", "Result: 10000000000000000"),
+        ("9007199254740992.0", "Result: 9007199254740992"),
+        ("10**23", "Result: 100000000000000000000000"),
+        ("0x8000000000000000 / 1", "Result: 9223372036854775808"),
+        ("1e20 + 0e-10000000", "Result: 1e+20"),
+        ("(1 + 1e-300) ** 100000 * 1e20", "Result: 1e+20"),
+        ("4**0.5 * 1e20", "Result: 2e+20"),
+        # Each power is inside the 10,000-bit exact budget and their product is not, so the
+        # check gives up and the exact result 2**64 prints in exponent form.
+        pytest.param(
+            "(1 + 1e-300)**10 * (1 + 1e-300)**10 * 0 + 2**64",
+            "Result: 1.8446744073709552e+19",
+            id="intermediate-over-exact-budget",
+        ),
+        pytest.param("(2**64  # half\n/ 2.0)", "Result: 9223372036854775808", id="literal-on-a-later-line"),
+        pytest.param("(2**64\r\n/ 2.0)", "Result: 9223372036854775808", id="literal-after-crlf"),
+    ],
+)
+def test_large_float_results_print_only_the_digits_they_hold(expression: str, expected: str) -> None:
+    result = _calc(expression)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+
+
+def test_long_sum_does_not_fail_the_exact_check() -> None:
+    result = _calc("1e16" + "+2" * 993)
+
+    assert result.returncode == 0, result.stderr
+    assert "RecursionError" not in result.stderr
+    assert result.stdout.strip() == "Result: 1.0000000000001986e+16"
+
+
+def test_exact_check_of_a_wide_expression_finishes_quickly() -> None:
+    # 16,000 decimal literals, about 80 KB. Re-splitting the whole source for each
+    # literal made the exact check quadratic: this took more than 30 s.
+    expression = "+".join("(" + "+".join(["1e13"] * 400) + ")" for _ in range(40))
+
+    result = _calc(expression, timeout=10)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "Result: 160000000000000000"
+
+
+@pytest.mark.parametrize(
     "expression",
     [
         "10% of 50 + 5",

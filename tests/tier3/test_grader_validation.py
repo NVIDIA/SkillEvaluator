@@ -9,6 +9,7 @@ import json
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -1300,3 +1301,26 @@ def test_audit_rejects_ambiguous_json(invalid):
 
     with pytest.raises(ValueError, match=r"duplicate JSON key|non-finite JSON number"):
         _step_digest('{"steps":[{' + invalid + "}]}")
+
+
+def test_audit_cli_pilot(capsys):
+    from scripts.audit_grader_trajectories import main
+
+    main([str(Path(__file__).resolve().parents[2] / "examples/grader-qualification-pilot")])
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "[]"
+    assert not captured.err
+
+
+def test_audit_cli_names_case_on_bad_trajectory(suite_dir, capsys):
+    from scripts.audit_grader_trajectories import main
+
+    case = gv.load_suite(suite_dir)["cases"][0]
+    path = suite_dir / case["trajectory"]
+    path.write_text(path.read_text().replace("{", '{"x":1,"x":2,', 1))
+    with pytest.raises(SystemExit) as error:
+        main([str(suite_dir)])
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert f"{case['id']}: duplicate JSON key" in captured.err

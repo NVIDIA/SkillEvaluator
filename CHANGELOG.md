@@ -89,6 +89,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `tier3 validate-grader` now stops if a trajectory changes between label
+  validation and an attempt, or if any suite file differs when the report
+  is built. This prevents reporting grades against a different suite.
+
 - The NVIDIA Build bridge now reports a reply that hit the output-token limit or
   a content filter as cut off (`max_tokens` or `refusal` on Messages,
   `response.incomplete` on Responses) instead of as a finished answer. An agent

@@ -475,6 +475,11 @@ All notable changes to SkillEvaluator are documented in this file.
   error now names it. Bandit is no longer given a `.py` or `.pyw` symlink
   whose target is outside the skill.
 
+- The api-caller reference skill's `parse_openapi.py` lists the declared
+  `type` of a Swagger 2.0 path, query, header or form parameter, such as
+  `integer` for a `petId` path parameter. Swagger 2.0 puts `type` on the
+  parameter rather than under `schema`, so each such parameter was listed
+  as `string`.
 - The calculator reference skill prints a decimal result of 1e16 or more that
   was rounded along the way in its shortest round-trip form, such as
   `Result: 1e+23`. It printed the float's binary value instead, so `1e23` gave

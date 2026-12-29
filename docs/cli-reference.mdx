@@ -720,15 +720,42 @@ skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR
 ```
 
 Read-only comparison of two retained runs; no agent execution, credentials,
-or artifact writes. Without `--json`, prints the prior/current score table.
-Unavailable comparisons print reasons and exit nonzero.
+or artifact writes. Without `--json`, prints the resolved current run id and
+the prior/current score table; the JSON names the current run as
+`current_run_id` and the prior run as `source_run_id`. Unavailable comparisons
+print reasons and exit nonzero. Available comparisons exit 0 unless
+`--fail-on-regression` is set.
+
+`--prior latest` picks the newest comparable completed run of a different
+skill revision that is older than the current run, which may not be the
+previous revision. With `--json`, `rejected_candidates` lists the runs it
+skipped and why.
+
+`--fail-on-regression` makes the command a CI gate. It prints the same output,
+then exits 1 and writes one line per reason to stderr when:
+
+- any agent's overall score dropped. Only the per-agent overall with-skill
+  score counts, and any negative delta after rounding to four decimals fails,
+  with no tolerance. A drop in one metric or one case passes while the
+  overall score holds;
+- the comparison is unavailable, which exits 1 with or without the flag;
+- `--current` and `--prior` resolve to the same run, so nothing was compared;
+- `--current latest` resolved to a run while a newer run directory has no
+  completed result, such as an interrupted or still-running evaluation.
+
+A rerun of the same skill revision is gated by its overall score like any
+other pair, and the output flags it as not a version change. Exit 1 covers
+both a regression and an unavailable comparison; to tell them apart, use
+`--json` and read `status` and `regression`. In CI, pass the id of the run the
+job just produced as `--current` instead of `latest`.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--current RUN` | required | Current retained run id, or `latest` completed run. |
-| `--prior RUN` | required | Prior retained run id, or `latest` eligible different skill revision. |
+| `--prior RUN` | required | Prior retained run id, or `latest`: the newest comparable completed run of a different skill revision. |
 | `--results-dir DIRECTORY` | normal results-root resolution | External results root containing the per-skill directory. |
 | `--json` | off | Print the complete comparison block as JSON. |
+| `--fail-on-regression` | off | After printing output, exit 1 when any agent's overall score dropped (overall score only, any drop), the comparison is unavailable, both selectors resolve to the same run, or `--current latest` skipped a newer unfinished run. The reason goes to stderr. |
 
 ## tier3 evaluate
 

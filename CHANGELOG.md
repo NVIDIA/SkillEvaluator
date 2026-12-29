@@ -6,6 +6,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Added a shared answer key example with an offline Tier 3 grader that
+  separates score winners from recorded reviewer decisions.
 - `cometapi` provider for CometAPI: set `SKILL_EVAL_LLM_PROVIDER=cometapi` and
   `COMETAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
   and model discovery against the fixed `https://api.cometapi.com/v1` endpoint.
@@ -28,8 +30,47 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- `tier3 compare-versions --fail-on-regression` gates CI on a skill-version
+  regression. After printing the usual table or `--json` output, it exits `1`
+  and writes the reason to stderr when any agent's overall score dropped
+  (overall score only, any drop), when the comparison is unavailable, when
+  `--current` and `--prior` resolve to the same run, or when `--current latest`
+  skipped a newer run that has no completed result. Without the flag,
+  available comparisons still exit `0` and unavailable ones exit `1`. The
+  output now names the resolved current run (`current_run_id` in the JSON),
+  and with `--prior latest` the JSON keeps `rejected_candidates`, the runs it
+  skipped.
+
+- Add the last four Efficiency rules to the `--quality-config` file, so all
+  eight Efficiency rules are configurable. Each sets `points`, `message` and
+  `suggestion`, and `points: 0` turns it off. `efficiency.line_repetition`
+  adds `min_unique_ratio` (packaged `0.7`), `efficiency.list_format` adds
+  `headings`, separate from `action_verbs.headings`, and
+  `efficiency.non_doc_reference` adds `suffixes`. `efficiency.nested_references`
+  has no other settings. Scores do not change. The line-repetition message
+  now appends the share of unique lines and the minimum, as in `High line
+  repetition detected: 63% unique lines, minimum 70%`, so its `finding_id`
+  now changes with the measured share: an edit that moves the share by a
+  whole percent gives the finding a new `finding_id`, as for the token
+  budget. The other three rules keep their messages and `finding_id`s. When
+  several files in `references/` qualify, the nested-reference and non-doc
+  findings now name the first in name order rather than in the file
+  system's listing order, so the named file and the `finding_id` no longer
+  depend on the machine. The packaged `quality_config` digest changes once.
+  A custom file keeps its digest.
+
 ### Fixed
 
+- The quality score no longer reports "Description uses first/second person" for
+  words inside these quotation marks: `"…"`, `“…”`, `«…»` or `「…」`. A
+  description such as `Use when the user says "configure my build"` quotes a
+  user request but lost 15 Discoverability points. The same words outside
+  quotation marks are still reported, and so are words in single quotes, since
+  a single quote can be an apostrophe. A straight quote right after a digit, as
+  in `5"`, is an inch mark and opens no quotation. A `“`, `«` or `「` that is
+  never closed hides nothing. A quotation may hold others of its own kind, as
+  in `«a «b» c»`, if they hold none themselves. The plugin quality score
+  follows the same rule.
 - Context deduplication reads Python scripts that start with a UTF-8 byte order
   mark. It skipped them without a message at the default log level, so repeated
   docstrings were never compared. It also missed a Markdown heading directly
@@ -62,6 +103,12 @@ All notable changes to SkillEvaluator are documented in this file.
   already refused such a file. When the eval dataset cannot be parsed,
   `init-harbor-task`, `tier3 PATH` and `tier3 interact` now start the message
   with its name, such as `evals/evals.json:`.
+- Script lint and the Reliability error-handling check no longer treat a
+  package's `__init__.py` in `scripts/` or `tools/` as a command-line script. An
+  empty one used to get three script lint findings (`flat_script`,
+  `missing_shebang` and `no_input_validation`) and lose 5 Reliability points with
+  "Scripts may lack error handling: `__init__.py`".
+  Script lint still checks it for deep nesting and magic numbers.
 - Script lint no longer reports `magic_numbers` for a number assigned to an
   UPPER_CASE name at module or class level, such as `TIMEOUT = 30`, including
   one under an `if`, `try`, `with` or loop block at that level. The finding
@@ -79,6 +126,11 @@ All notable changes to SkillEvaluator are documented in this file.
   ("Scored 0.396", "lift +0.046"), up to six, and past that name their side
   of the line ("Scored <0.40"). Values away from a threshold print as before.
   Scores and verdicts are unchanged.
+- Tier 3 reports preserve the configured attempt pass threshold, including
+  zero. A cutoff of `0.625` appears as `0.625` in pass@k and `62.5%` in the
+  benchmark notes. The terminal Cases table and HTML Attempt Details now
+  distinguish `0.6249 FAIL` from `0.625 PASS` at that cutoff. The Failed cases
+  table in `BENCHMARK.md` also preserves the failing score of `0.6249`.
 - Script lint no longer counts each `elif` as one more level of nesting. A
   flat `if`/`elif` chain with seven branches used to report `deep_nesting`
   at depth 7; it is now depth 1. An `if` inside an `else:` block still counts
@@ -191,6 +243,11 @@ All notable changes to SkillEvaluator are documented in this file.
   on its own is still identified, and so is the CC0 legal code or summary next
   to another license.
 
+- The Tier 1 license check treats an empty `license:` field in the frontmatter
+  as a missing one. It used to read the blank field as a license named `None`,
+  so a skill with an MIT `LICENSE` file was sent to manual review and one with a
+  blocked `GPL-3.0-only` SPDX header in its scripts passed.
+
 - The PII check no longer reports the SSH login of a Git remote as an email
   address. `git clone git@github.com:acme/repo.git` in a skill was a HIGH
   `emails` finding and failed the check. `git@<host>:<path>` is accepted on any
@@ -269,6 +326,11 @@ All notable changes to SkillEvaluator are documented in this file.
   cases, and `null` was scored as a negative case. Datasets that use `0` or
   `1`, which used to work, need `false` or `true` instead. Bundle runs
   (`tier3 evaluate-plugin`, and `validate` on a bundle) do not run this check.
+- The Tier 1 license check now identifies a `LICENSE` file that is the MIT-0,
+  0BSD or Zlib text. All three are allowed licenses, but a 0BSD or Zlib file was
+  rejected as unidentified and an MIT-0 file was read as MIT, which conflicted
+  with `license: MIT-0` in `SKILL.md`. An MIT-0 file next to `license: MIT` is
+  now reported as a conflict; change the field to `MIT-0`.
 
 - Tier 3 now admits attempts whose projected cost exactly fits `--max-cost-usd`.
   Adding repeated decimal costs could previously stop a run early, for example

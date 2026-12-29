@@ -6,6 +6,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Added a shared answer key example with an offline Tier 3 grader that
+  separates score winners from recorded reviewer decisions.
 - `cometapi` provider for CometAPI: set `SKILL_EVAL_LLM_PROVIDER=cometapi` and
   `COMETAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
   and model discovery against the fixed `https://api.cometapi.com/v1` endpoint.

@@ -15,7 +15,6 @@ unavailable.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from skillevaluator.constants import (
@@ -31,6 +30,7 @@ from skillevaluator.constants import (
 )
 from skillevaluator.inference.client import LLMClient
 from skillevaluator.inference.diagnostics import safe_llm_model
+from skillevaluator.inference.json_span import parse_single_json_reply
 from skillevaluator.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -174,11 +174,7 @@ class DimensionJudge(LLMClient):
         return "\n".join(lines)
 
     def parse_response(self, response_text: str, **_kwargs: Any) -> list[dict]:
-        content = response_text.strip().lstrip("\ufeff")
-        if content.startswith("```"):
-            content = content.split("\n", 1)[1]
-            content = content.rsplit("```", 1)[0].strip()
-        data = json.loads(content)
+        data = parse_single_json_reply(response_text)
         dims = data.get("dimensions", data) if isinstance(data, dict) else data
         if not isinstance(dims, list) or len(dims) < 5:
             raise ValueError(f"Expected 5 dimensions, got {len(dims) if isinstance(dims, list) else type(dims)}")

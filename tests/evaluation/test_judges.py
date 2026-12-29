@@ -17,6 +17,7 @@ import pytest
 
 from skillevaluator.constants import DIMENSION_MAPPING
 from skillevaluator.evaluation import (
+    DimensionJudge,
     InsightsJudge,
     build_insights,
     compute_dimensions,
@@ -138,6 +139,70 @@ class TestInsightsJudgeFallback:
         canonical = {"dimensions": compute_dimensions_deterministic(evaluators)}
         out = build_insights(canonical, deterministic, use_llm=False)
         assert out == {"conclusions": [], "recommendations": []}
+
+
+_ACCEPTED_REPLY_SHAPES = (
+    "fenced",
+    "fenced then sentence",
+    "prose",
+    "citation",
+    "note in brackets",
+    "bracketed prose",
+)
+_REJECTED_REPLY_SHAPES = (
+    "second object",
+    "fenced draft",
+    "stray bracket",
+    "list after draft",
+    "wrapped final",
+    "mixed list wrapper",
+    "nested list wrapper",
+)
+
+
+@pytest.mark.parametrize("judge", [DimensionJudge, InsightsJudge])
+@pytest.mark.parametrize("shape", _ACCEPTED_REPLY_SHAPES + _REJECTED_REPLY_SHAPES)
+def test_judges_parse_one_json_object_after_prose(evaluators: dict, judge: type, shape: str) -> None:
+    # Models without structured output can put a line of prose before the fenced object.
+    if judge is DimensionJudge:
+        payload: dict = {"dimensions": compute_dimensions_deterministic(evaluators)}
+    else:
+        claim = {"claim_type": "general", "title": "Skill helped", "message": "Case pos-1 met its goal."}
+        payload = {"conclusions": [{**claim, "severity": "pass", "evidence_case_ids": ["pos-1"]}]}
+    answer = json.dumps(payload)
+    reply = {
+        # Replies that parsed before this change still parse.
+        "fenced": f"```json\n{answer}\n```",
+        "fenced then sentence": f"```json\n{answer}\n```\nLet me know if you need more.",
+        "prose": f"Here is the assessment:\n```json\n{answer}\n```",
+        "second object": f'Here is the assessment:\n```json\n{answer}\n```\n{{"draft": true}}',
+        # A fenced draft followed by a final answer is ambiguous.
+        "fenced draft": f"```text\nDraft:\n{answer}\n```\nFinal answer\n{answer}",
+        # A citation such as [1] is not an answer.
+        "citation": f"Here is the assessment [1]:\n```json\n{answer}\n```",
+        "note in brackets": f"Here is the assessment [see the table]:\n```json\n{answer}\n```",
+        # A bracket that never closes stops the scan, so the reply is not known to hold one answer.
+        "stray bracket": f"Draft:\n{answer}\nCorrection: explain the literal '[' character.\nFinal answer:\n{answer}",
+        # A list of objects, such as a bare dimensions list, is also an answer.
+        "list after draft": f"Draft:\n{answer}\nFinal answer:\n{json.dumps(next(iter(payload.values())))}",
+        # A bracketed span that is not itself an answer can hide a second answer.
+        "wrapped final": f"Draft:\n{answer}\n[Final answer:\n```json\n{answer}\n```\n]",
+        "mixed list wrapper": f'Draft:\n{answer}\nFinal answer: ["final", {answer}]',
+        "nested list wrapper": f"Draft:\n{answer}\nFinal answer: [[{answer}]]",
+        # A bracketed heading before the only answer is fine.
+        "bracketed prose": f"[Assessment follows]\n```json\n{answer}\n```",
+    }[shape]
+    canonical = {"dataset": [{"id": "pos-1", "expected_skill": "calc"}], "trials": []}
+
+    if shape in _REJECTED_REPLY_SHAPES:
+        with pytest.raises(ValueError):
+            judge().parse_response(reply, canonical=canonical)
+        return
+    parsed = judge().parse_response(reply, canonical=canonical)
+    if judge is DimensionJudge:
+        assert [dim["id"] for dim in parsed] == list(DIMENSION_MAPPING)
+    else:
+        assert [item["title"] for item in parsed["conclusions"]] == ["Skill helped"]
 
 
 class TestInsightsJudgeNegativeControls:

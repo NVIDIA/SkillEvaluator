@@ -409,6 +409,17 @@ All notable changes to SkillEvaluator are documented in this file.
   `eval-no.2`, a score written as `.2`, and an id inside a longer known id,
   such as `1` in `suite/1`, no longer count as a separate case either. A
   `Case No.2` label still names case `2`.
+- The Tier 3 dimension and insights judges accept a reply with a line of text
+  before its fenced JSON object, as the rubric judge and the duplicate check
+  already do for models without structured output. Such a reply used to be
+  rejected, so the report used the deterministic dimensions and lost every LLM
+  conclusion and recommendation. A reply is rejected when it holds more than
+  one JSON answer (an object or a list of objects), when a bracket in it never
+  closes, or when a bracketed span that is not itself an answer holds a `{`,
+  such as `[Final answer: {...}]` or `["final", {...}]`, because the last two
+  can hide a second answer. That now includes a fenced answer followed by text
+  with another JSON object, an unclosed bracket or a bracketed note that holds
+  a `{`, such as `Note [see {x}].`, which used to be read from the fence alone.
 
 - Tier 1 dependency vulnerability audits now strip a leading UTF-8 byte order
   mark when reading `requirements*.txt` files, matching `pip` and Tier 1

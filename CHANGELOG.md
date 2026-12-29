@@ -30,6 +30,16 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The quality score no longer reports "Description uses first/second person" for
+  words inside these quotation marks: `"…"`, `“…”`, `«…»` or `「…」`. A
+  description such as `Use when the user says "configure my build"` quotes a
+  user request but lost 15 Discoverability points. The same words outside
+  quotation marks are still reported, and so are words in single quotes, since
+  a single quote can be an apostrophe. A straight quote right after a digit, as
+  in `5"`, is an inch mark and opens no quotation. A `“`, `«` or `「` that is
+  never closed hides nothing. A quotation may hold others of its own kind, as
+  in `«a «b» c»`, if they hold none themselves. The plugin quality score
+  follows the same rule.
 - Context deduplication reads Python scripts that start with a UTF-8 byte order
   mark. It skipped them without a message at the default log level, so repeated
   docstrings were never compared. It also missed a Markdown heading directly

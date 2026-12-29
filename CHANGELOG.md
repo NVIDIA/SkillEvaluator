@@ -329,6 +329,11 @@ All notable changes to SkillEvaluator are documented in this file.
   on its own is still identified, and so is the CC0 legal code or summary next
   to another license.
 
+- The `unicode` check no longer reports the flag emoji of England, Scotland and
+  Wales as hidden text. Unicode spells these three flags with Tag characters, so
+  one flag in a skill failed Tier 1 with a CRITICAL `ascii_smuggling_payload`
+  finding such as `'gbeng'`. Any other text in Tag characters is still reported,
+  including text placed inside, before or after a flag.
 - The Tier 1 security check no longer treats input fixtures in `evals/files/`
   as part of the agent. A finding in a fixture in a folder named `agents/`,
   `resources/` or `scripts/`, in a `.py` or `.sh` fixture, or in one whose file

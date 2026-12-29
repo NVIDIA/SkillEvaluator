@@ -921,7 +921,7 @@ def test_judge_failure_does_not_change_genuine_scored_failure_advice(tmp_path: P
 @pytest.mark.parametrize(
     ("errors", "reason", "action_text"),
     [
-        ({"environment": "required dependency unavailable"}, "required dependency unavailable", "environment"),
+        ({"environment": "required dependency unavailable"}, "required dependency unavailable", "apt-packages.txt"),
         ({"collector": "Judge sidecar could not be read; trial was not scored"}, "could not be read", "verifier"),
     ],
 )

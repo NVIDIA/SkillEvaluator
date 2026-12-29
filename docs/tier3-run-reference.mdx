@@ -633,6 +633,7 @@ with-skill against no-skill. It can be combined with `--reuse-baseline latest`:
 skillevaluator tier3 evaluate ./my-skill --compare-to RUN --reuse-baseline latest
 skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR
 skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR --json
+skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR --fail-on-regression
 ```
 
 Both runs must have compatible datasets/cases, agents and resolved models
@@ -650,7 +651,14 @@ A negative available delta is marked as a regression; missing or unscored
 evidence is unavailable, never zero or a regression. Reports show the source
 run/revision and prior-to-current score transition. `compare-versions` is
 read-only, needs no provider credentials, and uses the same results-root
-resolution via `--results-dir`. It exits nonzero when comparison is unavailable.
+resolution via `--results-dir`. It exits nonzero when comparison is unavailable,
+and exits 0 for available comparisons unless `--fail-on-regression` is passed.
+With that flag it prints the full human or JSON output, then exits 1 when any
+agent's overall score dropped (overall score only, any drop, no tolerance),
+when both selectors resolve to the same run, or when `--current latest` skipped
+a newer run that has no completed result. In CI, pass the id of the run the job
+just produced as `--current` instead of `latest`. See
+[`tier3 compare-versions`](/skills/skillevaluator/cli-reference#tier3-compare-versions).
 The static semver option `--previous-version` is unrelated and unchanged.
 
 ### Baseline-only runs

@@ -20,6 +20,10 @@ All notable changes to SkillEvaluator are documented in this file.
   remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
   ceilings.
 
+- `tier3 import-traces` compares outcomes, final outputs, tool calls and
+  results on skipped duplicate inputs with the first retained candidate.
+  Review differences in the dry run or `candidates.json` before promotion.
+
 - Add `discoverability.name_convention` to the `--quality-config` file. It sets
   `points`, `message` and `suggestion` for the check that a skill's folder name
   starts with a lowercase letter and has only lowercase letters, digits, hyphens

@@ -31,7 +31,10 @@ All notable changes to SkillEvaluator are documented in this file.
 ### Fixed
 
 - Tier 3 `command_succeeded` no longer credits a script with shell success
-  when `||` could have skipped it or `!` inverted its exit status.
+  when `||` could have skipped it. When `!` negates the script's pipeline,
+  neither a zero nor a nonzero shell exit code proves the script passed or
+  failed. Without other evidence, the check is excluded from the
+  `behavior_check` mean.
 
 - `--timeout-multiplier` and `harbor.timeout_multiplier` now scale the
   120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.

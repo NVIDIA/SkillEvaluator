@@ -102,6 +102,7 @@ def test_command_succeeded_uses_anchored_shared_exit_status():
         ("python scripts/x.py; echo done", "Process exited with code 0"),
         ("bash -c 'python scripts/x.py; echo done'", "Process exited with code 0"),
         ("python scripts/x.py && pytest -q", "Process exited with code 1"),
+        ("cd /workspace && ! python scripts/x.py bad.json", "Exit code: 1"),
     ],
 )
 def test_command_succeeded_does_not_attribute_ambiguous_shell_status(command, observation):

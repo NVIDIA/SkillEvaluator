@@ -32,8 +32,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Tier 3 `command_succeeded` no longer credits a script with shell success
   when `||` could have skipped it. When `!` negates the script's pipeline,
-  neither a zero nor a nonzero shell exit code proves the script passed or
-  failed. Without other evidence, the check is excluded from the
+  the check no longer uses the shell exit code to mark that run as passed
+  or failed. Without other evidence, the check is excluded from the
   `behavior_check` mean.
 
 - Context deduplication reads Python scripts that start with a UTF-8 byte order

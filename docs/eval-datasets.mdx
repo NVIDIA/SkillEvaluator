@@ -234,8 +234,8 @@ checked and are excluded from its mean.
 `script_invoked` checks command evidence in the trajectory. `command_succeeded`
 requires a recorded exit code attributable to the script. In the unreleased
 checkout, a zero exit code cannot prove success if `||` could have skipped
-the script. When `!` negates the script's pipeline, the shell status cannot
-establish success or failure. For example, if
+the script. When `!` negates the script's pipeline, the check does not use
+the shell exit code to judge that run. For example, if
 `cd /workspace && ! python scripts/x.py bad.json` exits 1, the directory
 change may have failed or the script may have succeeded. The check remains
 unevaluated unless another invocation proves success. An invocation without

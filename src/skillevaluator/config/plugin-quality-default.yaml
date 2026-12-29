@@ -93,7 +93,9 @@ discoverability:
     terms: [something, things, stuff, various, general,
             что-то, разное, всякое, общее,
             一些, 各种, 各種]
-  # The description contains one of the terms (whole word or phrase, any case).
+  # The description contains one of the terms (whole word or phrase, any case) outside these
+  # quotation marks: "…", “…”, «…» or 「…」. A " right after a digit is an inch mark and opens
+  # no quotation. Words in single quotes are still checked, since a single quote can be an apostrophe.
   description_person:
     points: 15
     message: "Plugin description uses first/second person"

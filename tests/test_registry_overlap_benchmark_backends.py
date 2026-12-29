@@ -81,6 +81,28 @@ def test_benchmark_reports_pgvector_setup_rejection(tmp_path, monkeypatch, capsy
     }
 
 
+@pytest.mark.parametrize(
+    ("best", "cutoff", "recall_without_best"),
+    [
+        (0.500002, 0.5, 1.0),  # The best score equals the rounded float32 upper bound.
+        (2e-15, -2e-6, 0.5),  # The float32 upper bound is zero, so the best score is required.
+    ],
+)
+def test_backend_recall_matches_the_float32_tie_boundary(best, cutoff, recall_without_best) -> None:
+    np = pytest.importorskip("numpy")
+    from scripts.benchmark_registry_overlap import _measure_recall, exact_workload
+
+    scores = np.array([1, best, cutoff, cutoff], dtype=np.float32)
+    vectors = np.column_stack((scores, np.sqrt(1 - scores**2)))
+    workload = exact_workload(vectors, [0], k=2)
+    backend = Mock()
+
+    backend.search.return_value = [1, 2]
+    assert _measure_recall(backend, vectors, workload)["mean"] == 1.0
+    backend.search.return_value = [2, 3]
+    assert _measure_recall(backend, vectors, workload)["mean"] == recall_without_best
+
+
 @pytest.fixture(params=["postgres", "qdrant"])
 def prepared_backend(request):
     if request.param == "postgres":

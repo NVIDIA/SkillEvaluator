@@ -187,8 +187,10 @@ def recall_for_results(corpus: VectorCorpus, workload: Workload, query: int, fou
     _validate_results(found, workload.k, own_id, id_limit=workload.size)
     scores = corpus[found] @ corpus[own_id]
     threshold = workload.cutoffs[query]
-    strict_hits = int(np.count_nonzero(scores > threshold + TIE_TOLERANCE))
-    tie_hits = int(np.count_nonzero(np.abs(scores - threshold) <= TIE_TOLERANCE))
+    # Match the float32 upper bound used by exact_workload, even after loading a saved cutoff.
+    strict = scores > np.add(threshold, TIE_TOLERANCE, dtype=np.float32)
+    strict_hits = int(np.count_nonzero(strict))
+    tie_hits = int(np.count_nonzero(~strict & (threshold - scores <= TIE_TOLERANCE)))
     strict_count = workload.strict_counts[query]
     return (min(strict_hits, strict_count) + min(tie_hits, workload.k - strict_count)) / workload.k
 

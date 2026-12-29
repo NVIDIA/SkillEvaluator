@@ -30,6 +30,17 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- `tier3 import-traces` accepts `agent: "antigravity"` with an Antigravity CLI
+  `transcript.jsonl` as `agent_log`. The prompt is the request inside the
+  `<USER_REQUEST>` envelope, without the metadata blocks. Tool calls are listed
+  with their JSON-encoded argument values decoded and the path or command
+  first. A planner step that ended in an error does not replace the last
+  answer. A log with more than one user turn gets a `multi-turn agent log`
+  warning, because the prompt and the observed output can come from different
+  turns. A log with no completed Antigravity planner step, such as one whose
+  only planner record ended in an error, gets the
+  `unsupported agent log format` warning.
+
 - Scans that run SkillSpector's LLM stage (`--llm`, or `tier1` with a
   configured provider) now keep SkillSpector's meta-review verdict on each
   finding as `metadata.llm_review_outcome`, such as `confirmed`,

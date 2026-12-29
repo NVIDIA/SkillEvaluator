@@ -194,6 +194,10 @@ All notable changes to SkillEvaluator are documented in this file.
   benchmark notes. The terminal Cases table and HTML Attempt Details now
   distinguish `0.6249 FAIL` from `0.625 PASS` at that cutoff. The Failed cases
   table in `BENCHMARK.md` also preserves the failing score of `0.6249`.
+- Script lint's `deep_nesting` check now counts `match` statements and
+  `try`/`except*` blocks as nesting levels, as it does `if` and a plain
+  `try`. Code nested inside them was measured one level too shallow per
+  block, so a script past the depth limit could pass without a finding.
 - Script lint no longer counts each `elif` as one more level of nesting. A
   flat `if`/`elif` chain with seven branches used to report `deep_nesting`
   at depth 7; it is now depth 1. An `if` inside an `else:` block still counts

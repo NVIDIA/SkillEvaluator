@@ -298,6 +298,14 @@ All notable changes to SkillEvaluator are documented in this file.
   name `scripts/requirements.txt` and `scripts/apt-packages.txt`, which are
   installed only when the skill has no custom `evals/environment/Dockerfile`.
 
+- The dataset sufficiency check no longer says "pass-rate interval ±0.20 is
+  wider than ±0.20". A failing half-width that rounds to 0.20, such as
+  0.200000001, now prints as ±0.21, so it always reads above the 0.20 limit;
+  other widths still print rounded to the nearest hundredth. A saved pass-rate
+  interval whose bounds are not numbers with `0 <= lower <= upper <= 1` (for
+  example NaN, 1e308 or a lower bound above the upper bound) now marks
+  pass-rate reliability as unavailable and keeps the result provisional,
+  instead of printing "±nan" or counting a reversed interval as met.
 - `tier3 validate` reports an error for a case that gives both names of a
   field different values: `prompt` and `question`, `expected_output` and
   `ground_truth`, or `assertions` and `expected_behavior`. The agent and the

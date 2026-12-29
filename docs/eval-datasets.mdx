@@ -237,9 +237,9 @@ checkout, a zero exit code cannot prove success if `||` could have skipped
 the script. When `!` negates the script's pipeline, the check does not use
 the shell exit code to judge that run. For example, if
 `cd /workspace && ! python scripts/x.py bad.json` exits 1, the directory
-change may have failed or the script may have succeeded. The check remains
-unevaluated unless another invocation proves success. An invocation without
-a recorded exit code also remains unevaluated.
+change may have failed or the script may have succeeded. The check is
+reported as not checked unless another invocation proves success. An
+invocation without a recorded exit code is also not checked.
 
 `file_exists` inspects the post-run workspace, not a path merely
 mentioned in the response. `output_matches` uses a regular expression and

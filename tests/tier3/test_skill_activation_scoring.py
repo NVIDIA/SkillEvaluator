@@ -144,3 +144,26 @@ def test_negative_case_without_any_skill_identity_is_not_applicable(scorer: Modu
     assert result["score"] is None
     assert result["details"]["status"] == "not_applicable"
     assert result["details"]["reason"] == "N/A: negative case with no skill under test to check"
+
+
+@pytest.mark.parametrize("observed", ["demo-helper", "pkg:demo"])
+def test_native_skill_names_require_an_exact_match(scorer: ModuleType, observed: str) -> None:
+    call = {"action": "Skill", "action_input": {"skill": observed}}
+
+    result = scorer.score_skill_execution([call], "demo", skill_tool_names=[observed])
+
+    assert result["details"]["activation"]["score"] == 0.0
+    assert result["score"] == 0.0
+
+
+def test_native_skill_name_matches_an_acceptable_alternate_exactly(scorer: ModuleType) -> None:
+    call = {"action": "Skill", "action_input": {"skill": "demo-helper"}}
+
+    result = scorer.score_skill_execution(
+        [call],
+        "demo",
+        skill_tool_names=["demo-helper"],
+        acceptable_skills=["demo-helper"],
+    )
+
+    assert result["details"]["activation"]["score"] == 0.75

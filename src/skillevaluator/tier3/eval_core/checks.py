@@ -5679,7 +5679,7 @@ def _tool_mentions_any_skill(
     action = str(tool_call.get("action", "")).lower()
     args = _action_args(tool_call)
     skill_name = str(args.get("skill") or args.get("name") or "")
-    if action == "skill" and _classify_skill_match(skill_name, expected_skill, acceptable_skills, fuzzy=True):
+    if action == "skill" and _classify_skill_match(skill_name, expected_skill, acceptable_skills):
         return True
     return (
         _classify_skill_match(
@@ -14889,7 +14889,7 @@ def check_activation(
     # Check 1: Claude Code Skill tool
     if skill_tool_names:
         for s in skill_tool_names:
-            match = _classify_skill_match(str(s), expected_skill, acceptable_skills, fuzzy=True)
+            match = _classify_skill_match(str(s), expected_skill, acceptable_skills)
             if match:
                 reason = f"Activated via Skill tool: {s}"
                 if match["match_type"] == "acceptable_alternate":
@@ -15815,7 +15815,7 @@ def check_routing(
     if skill_tool_names:
         for s in skill_tool_names:
             skills_read.append(f"Skill({s})")
-            match = _classify_skill_match(str(s), expected_skill, acceptable_skills, fuzzy=True)
+            match = _classify_skill_match(str(s), expected_skill, acceptable_skills)
             if match and match["match_type"] == "expected":
                 matched_expected = True
             elif match and match["match_type"] == "acceptable_alternate":

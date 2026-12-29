@@ -252,6 +252,16 @@ All notable changes to SkillEvaluator are documented in this file.
   on its own is still identified, and so is the CC0 legal code or summary next
   to another license.
 
+- The Tier 1 security check no longer treats input fixtures in `evals/files/`
+  as part of the agent. A finding in a fixture in a folder named `agents/`,
+  `resources/` or `scripts/`, in a `.py` or `.sh` fixture, or in one whose file
+  name `SKILL.md` mentions, failed the skill. A bare file name no longer reaches
+  a fixture; name it by its `evals/` path to keep its findings. A `.py` or `.sh`
+  fixture that the skill does not name no longer makes the files it names part
+  of the agent. Supply-chain, malware and artifact-integrity findings still
+  block in any fixture. The JSON report counts the suppressed issues under
+  `eval_input`.
+
 - The Tier 1 license check treats an empty `license:` field in the frontmatter
   as a missing one. It used to read the blank field as a license named `None`,
   so a skill with an MIT `LICENSE` file was sent to manual review and one with a

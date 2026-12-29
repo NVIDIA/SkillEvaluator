@@ -75,6 +75,8 @@ def test_judge_call_and_priced_cost_caps():
     assert cost_budget.admit(agent="a", arm="with_skill", case_id="c1", attempt=1)
     cost_budget.record_usage({"input_tokens": 1000, "output_tokens": 0}, model="model")
     assert not cost_budget.admit(agent="a", arm="with_skill", case_id="c2", attempt=1)
+    with pytest.raises(BudgetConfigurationError, match="max_cost_usd must be a number, not a boolean"):
+        BudgetController(max_cost_usd=True, price_book=prices)
 
 
 def test_price_file_requires_each_used_model(tmp_path):

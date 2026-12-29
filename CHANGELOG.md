@@ -173,6 +173,17 @@ All notable changes to SkillEvaluator are documented in this file.
   ("Scored 0.396", "lift +0.046"), up to six, and past that name their side
   of the line ("Scored <0.40"). Values away from a threshold print as before.
   Scores and verdicts are unchanged.
+- Tier 3 attempt fail reasons and behavior warnings no longer round a score
+  onto the threshold it missed. An attempt with an overall score of 0.497
+  used to read "overall score 0.50 below pass threshold 0.50" in the
+  terminal, BENCHMARK.md and the HTML report; it now reads "overall score
+  0.497 below pass threshold 0.50". A score that rounds to the same two
+  decimals as its threshold is printed in full, such as 0.4967 or
+  0.9999999999999999, and goal accuracy, security and behavior scores just
+  under 1.0 are printed the same way. The pass threshold in that reason is
+  no longer rounded either, so `--pass-threshold 0.554` prints as 0.554
+  instead of 0.55. Scores and verdicts are unchanged, and the score columns
+  in the terminal and BENCHMARK.md still show two decimals.
 - Tier 3 reports preserve the configured attempt pass threshold, including
   zero. A cutoff of `0.625` appears as `0.625` in pass@k and `62.5%` in the
   benchmark notes. The terminal Cases table and HTML Attempt Details now

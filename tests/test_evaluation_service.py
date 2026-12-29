@@ -10,7 +10,6 @@ import inspect
 import json
 import re
 import shutil
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import get_type_hints
@@ -245,7 +244,6 @@ def test_cli_evaluate_runs_a_trace_case_whose_reference_awaits_review(
 ) -> None:
     from skillevaluator.tier3 import commands, generate_dataset
 
-    monkeypatch.setattr(sys, "path", sys.path.copy())  # the generator prepends src/skillevaluator
     skill = tmp_path / "sample-skill"
     (skill / "evals").mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: sample-skill\ndescription: Reconcile invoices\n---\n", encoding="utf-8")

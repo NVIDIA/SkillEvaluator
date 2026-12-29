@@ -220,11 +220,16 @@ class ScriptLintValidator(ValidatorBase):
                 result.add_success(check_name="lint", message=f"No Python scripts found in scripts/ or tools/{suffix}")
             return result
 
-        for script in py_files:
-            self._lint_script(script, result)
+        checked = sum(self._lint_script(script, result) for script in py_files)
 
         if not result.findings:
-            result.add_success(check_name="lint", message=f"All {len(py_files)} script(s) passed lint checks{suffix}")
+            skipped = len(py_files) - checked
+            message = (
+                f"Checked {checked} script(s); skipped {skipped} due to syntax errors"
+                if skipped
+                else f"All {checked} script(s) passed lint checks"
+            )
+            result.add_success(check_name="lint", message=f"{message}{suffix}")
         elif node_files:
             # The findings carry the verdict. Keep the Node note as an informational finding:
             # unlike a message it survives folder aggregation and the JSON report, and it does
@@ -240,8 +245,8 @@ class ScriptLintValidator(ValidatorBase):
             )
         return result
 
-    def _lint_script(self, script: Path, result: ValidationResult) -> None:
-        """Run all lint checks on a single Python script."""
+    def _lint_script(self, script: Path, result: ValidationResult) -> bool:
+        """Run lint checks on one Python script and return whether it was checked."""
         try:
             content = script.read_text(encoding="utf-8")
         except Exception as e:
@@ -254,13 +259,13 @@ class ScriptLintValidator(ValidatorBase):
                     file_path=str(script),
                 )
             )
-            return
+            return False
 
         source = content.removeprefix("\ufeff")
         try:
             tree = ast.parse(source, filename=script.name)
         except SyntaxError:
-            return
+            return False
         except RecursionError:
             result.add_finding(
                 Finding(
@@ -272,7 +277,7 @@ class ScriptLintValidator(ValidatorBase):
                     suggestion="Split complex expressions into smaller intermediate values",
                 )
             )
-            return
+            return False
 
         fname = script.name
         # A package's __init__.py is imported, not run, so the command-line checks do not apply.
@@ -347,3 +352,4 @@ class ScriptLintValidator(ValidatorBase):
                     suggestion="Add argument checks and raise descriptive errors",
                 )
             )
+        return True

@@ -256,6 +256,14 @@ class TestScriptLintValidator:
         v = ScriptLintValidator()
         result = v.validate(skill_with_scripts)
         assert not result.findings
+        assert result.success_details[0].message == "All 1 script(s) passed lint checks"
+
+        (scripts / "broken.py").write_text("def broken(:\n    pass\n")
+        for target in (skill_with_scripts, skill_with_scripts.parent):
+            result = v.validate(target)
+            assert result.passed
+            assert not result.findings
+            assert result.success_details[0].message == "Checked 1 script(s); skipped 1 due to syntax errors"
 
     @pytest.mark.parametrize(
         "source",
@@ -273,6 +281,7 @@ class TestScriptLintValidator:
 
         assert result.findings == []
         assert result.passed
+        assert result.success_details[0].message == "Checked 0 script(s); skipped 1 due to syntax errors"
 
     def test_validator_name(self):
         v = ScriptLintValidator()

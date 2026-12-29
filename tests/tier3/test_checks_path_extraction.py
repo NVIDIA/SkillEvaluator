@@ -13,6 +13,7 @@ via ``Read({file_path: ...})``.
 from __future__ import annotations
 
 import pytest
+from tests.tier3.test_security_finding_evidence import _grows_linearly, _masking_seconds
 
 from skillevaluator.tier3.eval_core.checks import (
     _extract_path,
@@ -786,6 +787,34 @@ def test_routing_rejects_wrong_skill_sed(cmd: str, observation: str, activation:
     assert "wrong skill" in result["reason"].lower()
     assert result["details"]["wrong_skills"] == [cmd]
     assert check_activation(tool_calls, "sandbox-smoke")["score"] == activation
+
+
+_LONG_QUOTED_WHITESPACE = {
+    "name-double-quoted-spaces": lambda size: '---\nname: "x' + " " * size + 'y"\n---\n',
+    "name-single-quoted-tabs-over-two-lines": lambda size: (
+        "---\nname: 'x" + "\t" * size + "y\n" + "\t" * size + "z'\n---\n"
+    ),
+    "description-double-quoted-tabs": lambda size: (
+        '---\nname: other-skill\ndescription: "x' + "\t" * size + 'y"\n---\n'
+    ),
+    "description-single-quoted-spaces-over-two-lines": lambda size: (
+        "---\nname: other-skill\ndescription: 'x" + " " * size + "y\n" + " " * size + "z'\n---\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("make_output", _LONG_QUOTED_WHITESPACE.values(), ids=_LONG_QUOTED_WHITESPACE.keys())
+def test_quoted_frontmatter_value_with_a_long_whitespace_run_is_scored_in_linear_time(make_output):
+    # Folding the line breaks of a quoted value with a regex read a run of spaces or tabs again from each of its
+    # positions: 20,000 spaces took about 2 s in each check, four times as long for each doubling. Scoring the
+    # output whole now takes about as long as scoring it in ten pieces.
+    def score(output: str) -> None:
+        tool_calls = [{"action": "exec_command", "action_input": {"cmd": f"cat {_OTHER_SKILL}"}, "observation": output}]
+        assert check_routing(tool_calls, "sandbox-smoke")["score"] == 0.0
+        assert check_activation(tool_calls, "sandbox-smoke")["score"] == 0.0
+
+    in_pieces, whole = _masking_seconds(score, make_output, 2_000, 20_000)
+    assert _grows_linearly(in_pieces, whole), (in_pieces, whole)
 
 
 def test_routing_rejects_dir_listing():

@@ -5751,9 +5751,25 @@ def _yaml_line_end(text: str, position: int) -> int:
     return len(text) if end < 0 else end
 
 
+def _yaml_fold_lines(body: str) -> str:
+    """Join the lines of a quoted scalar with one space, dropping the spaces and tabs around each line break.
+
+    Each line is stripped once, so a long run of spaces or tabs is read in
+    linear time; a regex that matches the spaces before a line break would
+    read the run again from each of its positions.
+    """
+    lines = body.split("\n")
+    for index in range(len(lines)):
+        line = lines[index].lstrip(" \t") if index else lines[index]
+        if index < len(lines) - 1:
+            line = line.removesuffix("\r").rstrip(" \t")
+        lines[index] = line
+    return " ".join(lines)
+
+
 def _yaml_unquote(raw: str) -> str:
     """Return the value of the single- or double-quoted scalar ``raw`` (quotes included)."""
-    body = re.sub(r"[ \t]*\r?\n[ \t]*", " ", raw[1:-1])
+    body = _yaml_fold_lines(raw[1:-1])
     return _YAML_ESCAPE.sub(_yaml_unescape, body) if raw[0] == '"' else body.replace("''", "'")
 
 

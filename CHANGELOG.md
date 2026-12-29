@@ -83,6 +83,18 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Multi-agent Tier 3 findings reports now rank agents that have validated
+  not-applicable (`N/A`) metrics, such as `behavior_check` when a dataset omits
+  assertions or `accuracy` and `goal_accuracy` when it omits `expected_output`,
+  so `findings.json`, terminal findings panels, and suggestions follow the
+  canonical best agent instead of being skipped or falling back to a lower-scoring
+  custom-only peer. Unvalidated missing metrics and ineligible metrics such as
+  `security` continue to be rejected.
+- `tier3 validate` now explains that negative cases count toward dataset size
+  even when `custom_only` skips the standard check for unwanted skill activation.
+  This coverage note leaves `--strict` exit codes unchanged.
+- Tier 2 Markdown duplicate findings end their reported line ranges on the last
+  line of the matched text, excluding trailing blank lines.
 - The quality score no longer reports "Description uses first/second person" for
   words inside these quotation marks: `"…"`, `“…”`, `«…»` or `「…」`. A
   description such as `Use when the user says "configure my build"` quotes a
@@ -97,10 +109,16 @@ All notable changes to SkillEvaluator are documented in this file.
   mark. It skipped them without a message at the default log level, so repeated
   docstrings were never compared. It also missed a Markdown heading directly
   after the mark.
+- `report-diff` now exits 2 without overwriting either input report when
+  `--json` points to the same file as `BASE` or `NEW`.
 - `--timeout-multiplier` and `harbor.timeout_multiplier` now scale the
   120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.
   A multiplier of 2 gives setup 240 seconds before the agent starts. A value
   below 1 can shorten setup too. For example, 0.5 gives setup 60 seconds.
+
+- `tier3 migrate-dataset` now reports the entry and field when invalid routing
+  labels, assertions or script references would fail strict validation. Both
+  preview and write stop before producing a dataset.
 
 - Tier 3 reserves `OPENSSL_*` settings for the operator. Harbor evaluations
   check [runtime environment settings](docs/configuration.mdx#blocked-runtime_env-names)
@@ -371,6 +389,17 @@ All notable changes to SkillEvaluator are documented in this file.
   Bandit cannot read or parse a file, such as a script in Python 2, the scan
   error now names it. Bandit is no longer given a `.py` or `.pyw` symlink
   whose target is outside the skill.
+
+- The calculator reference skill prints a decimal result of 1e16 or more that
+  was rounded along the way in its shortest round-trip form, such as
+  `Result: 1e+23`. It printed the float's binary value instead, so `1e23` gave
+  `99999999999999991611392` and `12345678901234567890 / 10` gave
+  `1234567890123456768`. A result that is exact, such as `2**64 / 2`,
+  `0x8000000000000000 / 1` or `10**18 / 2`, still prints every digit, and
+  whole-number arithmetic such as `10**23` is unchanged. An expression with a
+  fractional power, such as `4**0.5 * 1e20`, or one too long or too large to
+  check exactly, such as a sum of about 1,000 terms, prints in exponent form
+  even when its result is exact.
 
 - The `accuracy` and `goal_accuracy` judges get the most recent tool results
   that fit their evidence budget. Their six and twelve most recent results went

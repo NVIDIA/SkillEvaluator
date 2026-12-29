@@ -56,7 +56,7 @@ from skillevaluator.reporting.harbor_viewer import (
 )
 from skillevaluator.reporting.presentation import FinalRenderContext, build_final_render_context, trial_coverage
 from skillevaluator.reporting.run_status import Status, result_status
-from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION, pass_at_k_summary
+from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION, format_case_score, pass_at_k_summary
 from skillevaluator.reporting.terminal_styles import AMBER, FAINT, GREEN, RED, TEXT, grade_style, lift_style
 from skillevaluator.reporting.tier2_views import tier2_target_label
 from skillevaluator.subject_wording import reword
@@ -533,7 +533,9 @@ class CLIReporter(ReporterBase):
         )
         if scored_lift:
             console.print(Text(reword(SKILL_LIFT_DEFINITION), style="dim"), soft_wrap=True)
-        if pass_summary := pass_at_k_summary(agent_eval.get("pass_at_k"), agent_eval.get("attempt_policy")):
+        pass_at_k = agent_eval.get("pass_at_k")
+        attempt_policy = agent_eval.get("attempt_policy")
+        if pass_summary := pass_at_k_summary(pass_at_k, attempt_policy):
             console.print(f"  [dim]{pass_summary}[/dim]")
         for label, count_data, numerator in (
             ("Required checks passed", agent_eval.get("required_checks"), "passed"),
@@ -595,13 +597,12 @@ class CLIReporter(ReporterBase):
             )
             console.print(f"  [{style}]{line}[/{style}]")
         CLIReporter._print_harbor_artifacts(agent_eval, console)
-        pass_at_k = agent_eval.get("pass_at_k")
-        with_skill_pass = pass_at_k.get("with_skill") if isinstance(pass_at_k, dict) else None
+        case_arm = pass_at_k.get("with_skill") if isinstance(pass_at_k, dict) else None
         case_arm_label = "with skill"
-        case_summaries = with_skill_pass.get("cases") if isinstance(with_skill_pass, dict) else None
+        case_summaries = case_arm.get("cases") if isinstance(case_arm, dict) else None
         if not isinstance(case_summaries, dict) or not case_summaries:
-            without_skill_pass = pass_at_k.get("without_skill") if isinstance(pass_at_k, dict) else None
-            case_summaries = without_skill_pass.get("cases") if isinstance(without_skill_pass, dict) else None
+            case_arm = pass_at_k.get("without_skill") if isinstance(pass_at_k, dict) else None
+            case_summaries = case_arm.get("cases") if isinstance(case_arm, dict) else None
             case_arm_label = "without skill"
         if isinstance(case_summaries, dict) and case_summaries:
             title = reword("Tier 3 Cases" if case_arm_label == "with skill" else "Tier 3 Cases (without skill)")
@@ -613,8 +614,7 @@ class CLIReporter(ReporterBase):
             for case_id, case in case_summaries.items():
                 if not isinstance(case, dict):
                     continue
-                score = case.get("best_score")
-                score_text = f"{score:.2f}" if isinstance(score, int | float) and not isinstance(score, bool) else "N/A"
+                score_text = format_case_score(case.get("best_score"), case_arm, attempt_policy)
                 if case.get("passed") is True:
                     result_text = "[green]PASS[/green]"
                 elif (

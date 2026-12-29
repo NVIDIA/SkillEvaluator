@@ -30,6 +30,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The PII scan reports credential formats that it passed as clean: GitHub
+  fine-grained, OAuth, app user and refresh tokens, the roughly 520-character
+  GitHub App installation tokens, Discord webhooks with a 19-digit ID (every
+  webhook created since July 2022), a `discordapp.com` or versioned API URL, and
+  Slack webhooks with longer workspace or service IDs. A skill that contains one now fails.
+- `pii-scan` no longer stops with a traceback, and the reusable CI workflow no
+  longer withholds its results, when a skill contains a JWT or another
+  credential longer than 512 characters. The value is reported and masked.
 - Context deduplication reads Python scripts that start with a UTF-8 byte order
   mark. It skipped them without a message at the default log level, so repeated
   docstrings were never compared. It also missed a Markdown heading directly

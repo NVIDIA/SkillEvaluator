@@ -38,7 +38,7 @@ RUN apt-get update \
 RUN pip install --no-cache-dir service-cli==1.4.2
 ```
 
-The first non-comment line must be `FROM`, and the build context is
+The first instruction must be `FROM`; `ARG` instructions may come before it, each on one line. The build context is
 `evals/environment/`. A custom Dockerfile keeps its own base image, so it
 installs `procps` itself; see
 [Dataset Format and Policy](/skills/skillevaluator/eval-datasets#fixtures-and-custom-environments).

@@ -513,7 +513,9 @@ def run_validation(
         return [_run_result("security", "Security Scan", v.description, v.validate_security_only)]
 
     def _pii_results() -> list[ValidationResult]:
-        v = SecurityValidator(use_llm=False, verify_llm=llm_verify, pii_waiver_path=pii_waivers)
+        v = SecurityValidator(
+            use_llm=False, verify_llm=llm_verify, pii_waiver_path=pii_waivers, target_root=target_root
+        )
         return [_run_result("pii", "PII Scan", "Detect PII and local identifiers", v.validate_pii_only)]
 
     def _code_integrity_results() -> list[ValidationResult]:

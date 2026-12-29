@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
+
 import pytest
 from test_behavior_evidence import _evidence_section, _load_harbor_template_module, _trajectory_with_late_write
 
@@ -740,6 +743,7 @@ def test_tool_calls_that_print_the_same_text_are_counted_one_by_one(calls: int, 
         for metric, kept in (("accuracy", 6), ("goal_accuracy", 12)):
             assert bundles[metric]["prompt_evidence"].count("check passed.") == min(calls, kept)
             assert bundles[metric]["omitted"]["incomplete_sections"] == older
+            assert bundles[metric]["omitted"]["tool_results_included"] == min(calls, kept)
 
 
 def test_tool_result_repeated_in_the_final_response_does_not_hide_a_dropped_section(
@@ -758,6 +762,107 @@ def test_tool_result_repeated_in_the_final_response_does_not_hide_a_dropped_sect
             assert bundles[metric]["prompt_evidence"].count("check passed.") == 1
             assert bundles[metric]["omitted"]["truncated"] is True
             assert bundles[metric]["omitted"]["incomplete_sections"] == ["tool results"]
+            assert bundles[metric]["omitted"]["tool_results_included"] == 0
+
+
+def test_accuracy_and_goal_bundles_keep_the_newest_tool_results_that_fit() -> None:
+    # Beside a short final response, the default budgets hold five excerpts of
+    # 1,500 characters for accuracy and seven for goal accuracy, not the six
+    # and twelve newest they read. The judges get the newest that fit, each
+    # whole. A short older result that would fit as well stays out, so an
+    # older result never stands in for a newer one that was left out. The
+    # section title tells the judge that older results were left out, and the
+    # omitted record says how many went in.
+    results = [f"RESULT_{idx:02d} begins\n" + "log line\n" * 300 + f"RESULT_{idx:02d} ends" for idx in range(13)]
+    results[4] = "RESULT_04 ends: 3 passed"
+    traj = _tool_result_steps(results)
+    titles = {"accuracy": "KEY OBSERVATIONS", "goal_accuracy": "RECENT TOOL RESULTS (newest first)"}
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        bundles = module.build_metric_evidence_bundles(traj, "Run the checks and report.")
+        for metric, kept in (("accuracy", 5), ("goal_accuracy", 7)):
+            evidence = bundles[metric]["prompt_evidence"]
+            assert f"\n\n{titles[metric]}, older ones left out\nRESULT_12 begins" in evidence
+            assert bundles[metric]["omitted"]["tool_results_included"] == kept
+            found = [idx for idx in range(12, -1, -1) if f"RESULT_{idx:02d} ends" in evidence]
+            assert found == list(range(12, 12 - kept, -1))
+            assert found == sorted(found, key=lambda idx: evidence.index(f"RESULT_{idx:02d} ends"))
+            assert evidence.count("...[truncated]...") == kept
+            assert bundles[metric]["omitted"]["count"] == 1
+            assert bundles[metric]["omitted"]["truncated"] is True
+            assert bundles[metric]["omitted"]["incomplete_sections"] == ["tool results", "older tool results"]
+
+
+@pytest.mark.parametrize("ground_truth", ["", "It prints `zeta`."], ids=["no-facts", "one-verified-fact"])
+@pytest.mark.parametrize("over", [0, 1], ids=["fills-the-budget", "one-character-over"])
+def test_partly_kept_tool_results_fill_the_budget_to_the_character(
+    monkeypatch: pytest.MonkeyPatch, over: int, ground_truth: str
+) -> None:
+    # No result is longer than its excerpt, so none is cut. Each budget holds
+    # the final response and the three newest results to the character, or is
+    # one character short of that and holds two. The section goes in partly
+    # either way, under a title that says older ones were left out, and that
+    # alone lists it as incomplete. A verified fact heads the evidence and
+    # takes its room from the same budget.
+    newest = [f"RESULT_{idx} begins\n" + "log line\n" * 100 + f"RESULT_{idx} ends" for idx in range(3, -1, -1)]
+    traj = _tool_result_steps(newest[::-1])
+    facts = "VERIFIED FACTS (deterministic):\n- [NOT OBSERVED] zeta\n\n" if ground_truth else ""
+    sections = (
+        ("accuracy", "SKILL_EVAL_ACCURACY_BUDGET", "KEY OBSERVATIONS"),
+        ("goal_accuracy", "SKILL_EVAL_GOAL_ACCURACY_BUDGET", "RECENT TOOL RESULTS (newest first)"),
+    )
+
+    def evidence(title: str, count: int) -> str:
+        return f"{facts}FINAL RESPONSE\nDone.\n\n{title}, older ones left out\n" + "\n---\n".join(newest[:count])
+
+    budgets = {metric: len(evidence(title, 3)) - over for metric, _name, title in sections}
+    for metric, name, _title in sections:
+        monkeypatch.setenv(name, str(budgets[metric]))
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        bundles = module.build_metric_evidence_bundles(traj, "Run the checks and report.", ground_truth=ground_truth)
+        for metric, _name, title in sections:
+            assert bundles[metric]["prompt_evidence"] == evidence(title, 3 - over)
+            assert len(bundles[metric]["prompt_evidence"]) <= budgets[metric]
+            assert bundles[metric]["omitted"]["incomplete_sections"] == ["tool results"]
+            assert bundles[metric]["omitted"]["tool_results_included"] == 3 - over
+
+
+@pytest.mark.parametrize("budget", [8000, 2000], ids=["room-for-both", "no-room-for-both"])
+def test_clipped_final_response_leaves_room_for_a_write_and_the_newest_tool_result(
+    monkeypatch: pytest.MonkeyPatch, budget: int
+) -> None:
+    # A final response longer than the budget is clipped to leave room for the
+    # smallest later section, here a short write, and that alone left no room
+    # for any tool result. Room for the newest one is left as well when the
+    # two take no more than half of the budget. When they take more, the
+    # final response is clipped as before and no tool result goes in.
+    steps: list[dict] = [{"source": "user", "message": "Run the checks and report."}]
+    for idx in range(8):
+        if idx == 7:
+            write = {"path": "report.txt", "content": "w" * 300}
+            call = {"tool_call_id": "write", "function_name": "write_file", "arguments": write}
+            steps.append({"source": "agent", "tool_calls": [call], "observation": {"results": []}})
+        content = f"RESULT_{idx} begins " + "z" * 2000 + f" RESULT_{idx} ends"
+        call = {"tool_call_id": f"check-{idx}", "function_name": "bash", "arguments": {"command": f"./check.sh {idx}"}}
+        steps.append({"source": "agent", "tool_calls": [call], "observation": {"results": [{"content": content}]}})
+    steps.append({"source": "agent", "message": "A" * 13000})
+    for name in ("SKILL_EVAL_ACCURACY_BUDGET", "SKILL_EVAL_GOAL_ACCURACY_BUDGET"):
+        monkeypatch.setenv(name, str(budget))
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        bundles = module.build_metric_evidence_bundles({"steps": steps}, "Run the checks and report.")
+        for metric in ("accuracy", "goal_accuracy"):
+            evidence = bundles[metric]["prompt_evidence"]
+            final, write_block = evidence.split("\n\n")[:2]
+            assert final.startswith("FINAL RESPONSE\nAAAA") and final.endswith(" …[clipped]")
+            assert "w" * 300 in write_block
+            found = [idx for idx in range(8) if f"RESULT_{idx} ends" in evidence]
+            assert found == ([7] if budget == 8000 else [])
+            assert bundles[metric]["omitted"]["tool_results_included"] == len(found)
+            assert len(evidence) == budget
+            if budget == 2000:
+                assert len(final) == budget - len(write_block) - 2
 
 
 @pytest.mark.parametrize("length", [3000, 60_000], ids=["over-the-allowance", "far-over-the-allowance"])
@@ -868,6 +973,175 @@ def test_accuracy_and_goal_bundles_report_a_write_body_cut_to_its_allowance() ->
             assert bundle["omitted"]["incomplete_sections"] == ["file changes"]
 
 
+def _write_steps(*writes: tuple[str, str]) -> dict:
+    steps: list[dict] = []
+    for idx, (content, result) in enumerate(writes):
+        arguments = {"file_path": f"/workspace/output/file-{idx}.txt", "content": content}
+        call = {"tool_call_id": f"write-{idx}", "function_name": "Write", "arguments": arguments}
+        observation = {"results": [{"source_call_id": f"write-{idx}", "content": result}]}
+        steps.append({"source": "agent", "tool_calls": [call], "observation": observation})
+    steps.append({"source": "agent", "message": "Done, wrote the files."})
+    return {"steps": steps}
+
+
+@pytest.mark.parametrize("length", [3000, 60_000], ids=["over-the-allowance", "far-over-the-allowance"])
+def test_long_write_body_is_masked_before_it_is_cut(length: int) -> None:
+    # A long write body keeps its beginning and its end, and so does the long
+    # result of a write. A value that a cut would go through is masked while it
+    # is still whole: where the kept beginning of the body ends, where its kept
+    # end starts and where the kept end of the result starts. A body that fits
+    # its allowance is left as it is, because it reaches the saved evidence
+    # whole and is masked there.
+    first, second, third = "S3CRET-" + "v" * 40, "T0KEN-" + "w" * 40, "K3Y-" + "x" * 40
+    outcome = "end of the written file"
+    marker = "\n...[truncated]...\n"
+    head, result_head = (1800 - len(marker)) * 2 // 3, (500 - len(marker)) * 2 // 3
+    tail, result_tail = 1800 - len(marker) - head, 500 - len(marker) - result_head
+    beginning = "a" * (head - 20 - len("content:\n")) + first
+    ending = second + "c" * (tail - len(second) + 20 - len(outcome) - 1) + "\n" + outcome
+    content = beginning + "b" * (length - len(beginning) - len(ending)) + ending
+    result = "d" * (3000 - result_tail - 20) + third + "e" * (result_tail + 20 - len(third))
+    traj = _write_steps((content, result), (f"short file with {first}", "ok"))
+    masked: list[str] = []
+
+    def redact(text: str) -> str:
+        masked.append(text)
+        return text.replace(first, "<masked>").replace(second, "<masked>").replace(third, "<masked>")
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        masked.clear()
+        bundles = module.build_metric_evidence_bundles(traj, "Write the files.", redact=redact)
+        for metric in METRICS:
+            evidence = bundles[metric]["prompt_evidence"]
+            assert "a" + first[:8] not in evidence
+            assert "w" * 8 not in evidence
+            assert "x" * 8 not in evidence
+            assert f"short file with {first}" in evidence
+            assert outcome in evidence
+            assert "file changes" in bundles[metric]["omitted"]["incomplete_sections"]
+        assert masked == [f"content:\n{content}", result]
+    # The masking also trims a text. A long body with nothing to mask is cut
+    # the way it is without masking, last line break included.
+    plain = _write_steps(("file line\n" * 400, "ok"))
+    built = atif_helpers.build_metric_evidence_bundles(plain, "Write the files.", redact=str.strip)
+    assert built == atif_helpers.build_metric_evidence_bundles(plain, "Write the files.")
+
+
+@pytest.mark.parametrize(("lines", "masked"), [(150, True), (100, False)], ids=["fits-once-masked", "fits-as-written"])
+def test_long_write_body_that_fits_once_masked_is_not_reported_cut(lines: int, masked: bool) -> None:
+    # The body is over its allowance as the agent wrote it and under it once
+    # the value in it is masked, so the judges read all of what is left. A
+    # body that fits as written reaches them as it is.
+    secret = "S3CRET-" + "v" * 400
+    content = f"first line\n{secret}\n" + "file line\n" * lines + "end of file."
+    assert (len(f"content:\n{content}") > 1800) is masked
+    assert len(f"content:\n{content}") - len(secret) < 1800
+    traj = _write_steps((content, "ok"))
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        bundles = module.build_metric_evidence_bundles(
+            traj, "Write the files.", redact=lambda text: text.replace(secret, "<masked>")
+        )
+        for metric in METRICS:
+            assert (content.replace(secret, "<masked>") if masked else content) in bundles[metric]["prompt_evidence"]
+            assert "file changes" not in bundles[metric]["omitted"]["incomplete_sections"]
+
+
+@pytest.mark.parametrize(("writes", "cut"), [(40, True), (1, False)], ids=["over-once-masked", "fits-once-masked"])
+def test_behavior_sections_are_masked_before_the_budget_cuts_them(writes: int, cut: bool, monkeypatch) -> None:
+    # Every write is under its own allowance, so no entry is masked or cut by
+    # itself. The behavior budget is too small for the file changes as
+    # written, and with 40 writes for the tool history as well, so it cuts
+    # those sections a second time. Each is masked whole before that cut. With
+    # one write the file changes fit once they are masked, and nothing is cut.
+    secrets = ["S3CRET-" + f"{index:02d}" + "v" * 1000 for index in range(writes)]
+    traj = _write_steps(*((f"TOKEN={secret}\n" + "file line\n" * 60, "ok") for secret in secrets))
+    assert all(len(f"content:\nTOKEN={secret}\n" + "file line\n" * 60) < 1800 for secret in secrets)
+    monkeypatch.setenv("SKILL_EVAL_BEHAVIOR_CHECK_BUDGET", "1900")
+
+    def redact(text: str) -> str:
+        return re.sub(r"S3CRET-\d\dv*", "<masked>", text)
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        bundle = module.build_metric_evidence_bundles(traj, "Write the files.", redact=redact)["behavior_check"]
+        assert bundle["omitted"]["truncated"] is cut
+        assert ("file changes" in bundle["omitted"]["incomplete_sections"]) is cut
+        if cut:
+            assert "S3CRET-" not in bundle["prompt_evidence"]
+        else:
+            assert "TOKEN=<masked>\n" + "file line\n" * 60 in bundle["prompt_evidence"]
+
+
+_HISTORY_VALUE = "pass-" + "p" * 24
+_HISTORY_TOKEN = "token-" + "t" * 24
+
+
+@pytest.mark.parametrize(
+    ("answer", "complete"),
+    [
+        (lambda text: f"{text[:480]} I set DB_PASSWORD={_HISTORY_VALUE} in .env as asked. {text[480:980]}", True),
+        (
+            lambda text: (
+                f"{text[:480]} I set DB_PASSWORD={_HISTORY_VALUE} in .env as asked. {text[480:1540]}"
+                f" Summary: API_TOKEN={_HISTORY_TOKEN} done."
+            ),
+            True,
+        ),
+        (
+            lambda text: (
+                f"I set DB_PASSWORD={_HISTORY_VALUE} in .env. {text[:1560]} Reminder: DB_PASSWORD={_HISTORY_VALUE}"
+            ),
+            True,
+        ),
+        (lambda text: f"{text[:480]} I set DB_PASSWORD={_HISTORY_VALUE} in .env as asked. {text[480:]}", False),
+    ],
+    ids=["in-the-history", "history-and-section-end", "same-value-at-both-ends", "middle-dropped"],
+)
+def test_final_answer_masked_in_the_tool_history_still_reaches_the_judge(
+    answer: Callable[[str], str], complete: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A lowered final-response limit cuts the middle of the answer out of its
+    # own section, and the compact tool history repeats the first 1,500
+    # characters of a text-only final step. The history is over its share of
+    # the budget, so it is masked whole, and it holds the answer with each
+    # value masked. The section keeps the end of the answer as written, so an
+    # answer can reach the judge split between the masked history and the
+    # clear end of its section, with a value in either part or in both. The
+    # judge reads all of the answer that is left, so the score is not
+    # withheld. When neither the history nor the section keeps the middle of
+    # the answer, the gate still withholds it.
+    monkeypatch.delenv("SKILL_EVAL_BEHAVIOR_CHECK_BUDGET", raising=False)
+    monkeypatch.setenv("SKILL_EVAL_BEHAVIOR_FINAL_RESPONSE_LIMIT", "600")
+    text = _distinct_text(2500)
+    final = answer(text)
+    steps: list[dict] = []
+    for idx in range(60):
+        call = {"tool_call_id": f"run-{idx}", "function_name": "bash", "arguments": {"command": f"echo step {idx}"}}
+        result = {"source_call_id": f"run-{idx}", "content": f"step {idx:02d} " + "z" * 350}
+        steps.append({"source": "agent", "tool_calls": [call], "observation": {"results": [result]}})
+    steps.append({"source": "agent", "message": final})
+    template = _load_harbor_template_module()
+
+    for module in (atif_helpers, template):
+        bundle = module.build_metric_evidence_bundles(
+            {"steps": steps},
+            "Configure the app.",
+            expected_behavior=["ran the tests"],
+            redact=template._redact_tool_result,
+        )["behavior_check"]
+        omitted = bundle["omitted"]
+        history = _evidence_section(bundle["prompt_evidence"], "COMPACT TOOL HISTORY")
+        assert text[:480] in history
+        assert _HISTORY_VALUE not in history
+        assert _HISTORY_TOKEN not in history
+        assert final[-150:] in _evidence_section(bundle["prompt_evidence"], "FINAL RESPONSE")
+        assert omitted["required_complete"] is complete
+        assert omitted["required_missing"] == ([] if complete else ["final response"])
+        assert ("final response" in omitted["incomplete_sections"]) is not complete
+        assert (_LIMIT_REASON in omitted["reason"]) is not complete
+        assert (module.behavior_evidence_gap(omitted) == "") is complete
+
+
 @pytest.mark.parametrize(
     ("replacements", "reported"),
     [
@@ -939,4 +1213,5 @@ def test_accuracy_and_goal_bundles_with_complete_evidence_report_nothing_incompl
                 "truncated": False,
                 "reason": "",
                 "incomplete_sections": [],
+                "tool_results_included": 1,
             }

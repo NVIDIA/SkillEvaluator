@@ -15,6 +15,7 @@ skillevaluator/config/unicode_smuggle_patterns.yaml.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from skillevaluator.config import load_unicode_smuggle_patterns
@@ -24,6 +25,14 @@ from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.validators.base import ValidatorBase, iter_scannable_files
 
 logger = get_logger(__name__)
+
+# The flags of England, Scotland and Wales are a black flag, a region code in Tag characters and CANCEL TAG.
+# Unicode recommends no other flag of this kind, so any other text in Tag characters is still reported.
+_SUBDIVISION_FLAG_RE = re.compile(
+    "\U0001f3f4(?:{})\U000e007f".format(
+        "|".join("".join(chr(0xE0000 + ord(char)) for char in region) for region in ("gbeng", "gbsct", "gbwls"))
+    )
+)
 
 
 class UnicodeSmuggleValidator(ValidatorBase):
@@ -173,8 +182,11 @@ class UnicodeSmuggleValidator(ValidatorBase):
 
         for line_num, line in enumerate(lines, 1):
             line_chars: list[dict] = []
+            flag_cols = {col for flag in _SUBDIVISION_FLAG_RE.finditer(line) for col in range(*flag.span())}
 
             for col, char in enumerate(line):
+                if col in flag_cols:
+                    continue
                 match = self._classify_char(char)
                 if match is not None:
                     cat_name, char_name = match

@@ -226,6 +226,20 @@ class TestScriptLintValidator:
         checks = [f.check_name for f in result.findings]
         assert "no_input_validation" in checks
 
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            ("", set()),
+            ("from .report import build\n", set()),
+            ("def wait(seconds=45):\n    pass\n", {"magic_numbers"}),
+        ],
+        ids=["empty", "re-export", "code"],
+    )
+    def test_package_init_gets_no_command_line_findings(self, skill_with_scripts, source, expected):
+        (skill_with_scripts / "scripts" / "__init__.py").write_text(source)
+        result = ScriptLintValidator().validate(skill_with_scripts)
+        assert {f.check_name for f in result.findings} == expected
+
     def test_clean_script_no_findings(self, skill_with_scripts):
         scripts = skill_with_scripts / "scripts"
         (scripts / "clean.py").write_text(
@@ -397,6 +411,8 @@ def test_unexpected_parser_failure_is_not_hidden(skill_with_scripts, monkeypatch
         # An indentation-only line continuation moves the next keyword to column 0.
         ("if a: pass\nelse:\n    \\\nif b:\n        pass\n", 2),
         ("if a:\n    pass\n\\\nelif b:\n    pass\n", 1),
+        ("match value:\n    case 1:\n        if a:\n            pass\n    case _:\n        pass\n", 2),
+        ("try:\n    pass\nexcept* ValueError:\n    if a:\n        pass\n", 2),
     ],
     ids=[
         "flat",
@@ -408,6 +424,8 @@ def test_unexpected_parser_failure_is_not_hidden(skill_with_scripts, monkeypatch
         "if-inside-else",
         "if-inside-else-after-continuation",
         "elif-after-continuation",
+        "match-cases",
+        "except-star",
     ],
 )
 def test_control_flow_depth_keeps_existing_branch_semantics(source, expected):

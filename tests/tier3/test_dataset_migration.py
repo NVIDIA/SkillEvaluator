@@ -145,7 +145,13 @@ def test_preferred_wrapper_metadata_survives_idempotent_conversion(tmp_path: Pat
         ([_case()], " ", "skill-name"),
         ({"skill_name": "one", "evals": [_case()]}, "two", "conflicting.*skill"),
         ([_case(expected_skill=42)], "demo", "expected_skill"),
-        ([_case(question=None)], "demo", "prompt"),
+        ([_case(expected_skill="   ")], "demo", "entry 0.*expected_skill"),
+        ([_case(), _case(id=8, expected_skill="  ")], None, "entry 1.*expected_skill"),
+        ([_case(should_trigger="false")], "demo", "entry 0.*should_trigger"),
+        ([_case(expected_behavior="done")], "demo", "entry 0.*expected_behavior"),
+        ([_case(assertions=[42])], "demo", "entry 0.*assertions"),
+        ([_case(expected_script=42)], "demo", "entry 0.*expected_script"),
+        ([_case(question=None)], "demo", "question"),
     ],
 )
 def test_invalid_or_ambiguous_input_is_rejected_before_writing(

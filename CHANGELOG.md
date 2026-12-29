@@ -30,6 +30,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Context deduplication reads Python scripts that start with a UTF-8 byte order
+  mark. It skipped them without a message at the default log level, so repeated
+  docstrings were never compared. It also missed a Markdown heading directly
+  after the mark.
 - `--timeout-multiplier` and `harbor.timeout_multiplier` now scale the
   120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.
   A multiplier of 2 gives setup 240 seconds before the agent starts. A value
@@ -279,6 +283,14 @@ All notable changes to SkillEvaluator are documented in this file.
   cases, and `null` was scored as a negative case. Datasets that use `0` or
   `1`, which used to work, need `false` or `true` instead. Bundle runs
   (`tier3 evaluate-plugin`, and `validate` on a bundle) do not run this check.
+
+- Tier 3 now admits attempts whose projected cost exactly fits `--max-cost-usd`.
+  Adding repeated decimal costs could previously stop a run early, for example
+  after 99 one-cent attempts on a one-dollar budget. Charges worked out from the
+  price file and costs the provider reports, including one reported in several
+  trajectory segments, are now added exactly. A run whose costs add up to
+  exactly the limit, such as $0.10 and $0.20 under $0.30, is no longer reported
+  as "Budget overrun observed".
 
 ### Documentation
 

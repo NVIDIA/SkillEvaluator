@@ -480,6 +480,103 @@ def test_bundled_check_suite_and_usage(monkeypatch):
         assert runner.invoke(cli, ["tier3", "validate-grader", "--check-suite", *args]).exit_code == 2
 
 
+@pytest.mark.parametrize("same_source", [False, True])
+@pytest.mark.parametrize("same_bytes", [False, True])
+def test_check_suite_distinguishes_source_and_trajectory_overlap(suite_dir, monkeypatch, same_source, same_bytes):
+    monkeypatch.setattr(gv, "resolve_llm_provider", lambda: pytest.fail("provider accessed"))
+    suite = gv.load_suite(suite_dir)
+    original = suite["cases"][0]
+    other = copy.deepcopy(original)
+    other.update(id="second", trajectory="copy.json")
+    if not same_source:
+        other["source"]["origin"] = "another producer"
+    data = (suite_dir / original["trajectory"]).read_bytes()
+    (suite_dir / "copy.json").write_bytes(data if same_bytes else data + b"\n")
+    suite["cases"] = [original, other]
+    write_suite(suite_dir, suite)
+    args = ["tier3", "validate-grader", str(suite_dir), "--check-suite"]
+    runner = CliRunner()
+    result = runner.invoke(cli, [*args, "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["evidence_overlap"] == {
+        "repeated_sources": int(same_source),
+        "repeated_trajectories": int(same_bytes),
+        "repeated_source_trajectory_pairs": int(same_source and same_bytes),
+        "sources_shared_with_tuning": 0,
+        "trajectories_shared_with_tuning": 0,
+    }
+    text = runner.invoke(cli, args)
+    assert ("Evidence overlap" in text.output) == (same_source or same_bytes)
+
+
+def test_equal_source_and_trajectory_counts_can_hide_different_pairings(suite_dir):
+    suite = gv.load_suite(suite_dir)
+    a, b = suite["cases"][:2]
+    missing = next(case for case in suite["cases"] if case["trajectory"] is None)
+    args = ["tier3", "validate-grader", str(suite_dir), "--check-suite", "--json"]
+
+    def audit(left, right):
+        suite["cases"] = [
+            a,
+            b,
+            dict(a, id="third", source=left),
+            dict(b, id="fourth", source=right),
+            missing,
+            dict(missing, id="another-missing"),
+        ]
+        write_suite(suite_dir, suite)
+        result = CliRunner().invoke(cli, args)
+        assert result.exit_code == 0, result.output
+        return json.loads(result.output)["evidence_overlap"]
+
+    aligned = audit(a["source"], b["source"])
+    crossed = audit(b["source"], a["source"])
+    assert aligned["repeated_sources"] == aligned["repeated_trajectories"] == 2
+    assert aligned["repeated_source_trajectory_pairs"] == 2
+    assert crossed == {**aligned, "repeated_source_trajectory_pairs": 0}
+
+
+def test_selected_assessment_checks_unselected_tuning_evidence(suite_dir, qualification_policy, tmp_path, monkeypatch):
+    monkeypatch.setattr(gv, "resolve_llm_provider", lambda: pytest.fail("provider accessed"))
+    suite = gv.load_suite(suite_dir)
+    original = suite["cases"][0]
+    suite["cases"].extend([dict(original, id=f"tune-{i}", split="tuning") for i in range(2)])
+    write_suite(suite_dir, suite)
+    output = tmp_path / "receipt"
+    args = [
+        "tier3",
+        "validate-grader",
+        str(suite_dir),
+        "--case",
+        original["id"],
+        "--qualification-policy",
+        str(qualification_policy),
+        "--json",
+        "-o",
+        str(output),
+    ]
+    runner = CliRunner()
+    offline = runner.invoke(cli, [*args, "--check-suite"])
+    assert offline.exit_code == 1, offline.output
+    assert not output.exists()
+    receipt = runner.invoke(cli, args)
+    assert receipt.exit_code == 1, receipt.output
+    report = json.loads((output / "grader-validation.json").read_text())
+    assert report["execution_status"] == "not_run"
+    assert report["coverage"]["cases"] == 1
+    assert (
+        report["coverage"]["evidence_overlap"]
+        == json.loads(offline.output)["evidence_overlap"]
+        == {
+            "repeated_sources": 0,
+            "repeated_trajectories": 0,
+            "repeated_source_trajectory_pairs": 0,
+            "sources_shared_with_tuning": 1,
+            "trajectories_shared_with_tuning": 1,
+        }
+    )
+
+
 def test_suite_default_is_portable_and_documented():
     argument = next(param for param in gv.validate_grader.params if param.name == "suite_dir")
     assert argument.default is None

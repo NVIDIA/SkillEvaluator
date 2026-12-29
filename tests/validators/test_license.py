@@ -442,7 +442,11 @@ license: MIT
         assert result.metadata.get("license") == "MIT"
         assert result.metadata.get("license_status") == "allowed"
 
-    @pytest.mark.parametrize("empty_value", ["", "~", '""'], ids=["blank", "null", "empty-string"])
+    @pytest.mark.parametrize(
+        "empty_value",
+        ["", "~", '""', '"  "', "[]", "{}"],
+        ids=["blank", "null", "empty-string", "whitespace", "empty-list", "empty-mapping"],
+    )
     @pytest.mark.parametrize(
         ("filename", "text", "license_id", "passed"),
         [

@@ -343,7 +343,7 @@ class LicenseValidator(ValidatorBase):
             try:
                 parsed, _ = parse_frontmatter(manifest)
                 declared = parsed.yaml_data.get("license") if parsed and parsed.yaml_data else None
-                license_id = "" if declared is None else str(declared).strip()
+                license_id = "" if declared in (None, [], {}) else str(declared).strip()
                 # An empty field declares nothing, so license files and SPDX headers decide.
                 if license_id:
                     return LicenseDetection(

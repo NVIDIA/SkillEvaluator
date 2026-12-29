@@ -321,7 +321,7 @@ def test_reference_evidence_advisory_is_not_sent_for_llm_finding_verification(tm
         SecurityValidator(verify_llm=True)._verify_findings_with_llm(result, tmp_path)
 
     if with_issue:
-        verifier_cls.return_value.verify.assert_called_once_with([issue], tmp_path)
+        verifier_cls.return_value.verify.assert_called_once_with([issue], tmp_path, scanned_roots=[tmp_path])
         assert issue.metadata["llm_verdict"] == "true_positive"
         assert result.errors
     else:

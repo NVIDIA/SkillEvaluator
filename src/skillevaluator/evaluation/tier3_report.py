@@ -2942,10 +2942,10 @@ def _deterministic_reasoning(
 ) -> tuple[list[str], str]:
     """Build deterministic reasoning bullets for a dimension (SkillEvaluator parity).
 
-    Reuses the ported dimension-judge helper so the Reasoning column reads
+    Reuses the ported dimension-judge helpers so the Reasoning column reads
     identically to SkillEvaluator when no LLM explanation is available.
     """
-    from skillevaluator.evaluation.dimension_judge import _human_reasoning_bullets
+    from skillevaluator.evaluation.dimension_judge import _human_reasoning_bullets, _unscored_reasoning_bullets
 
     parts: list[str] = []
     for signal in signals:
@@ -2955,13 +2955,7 @@ def _deterministic_reasoning(
     numeric_with_skill = _finite_float(ws)
     numeric_baseline = _finite_float(bl)
     if numeric_with_skill is None:
-        bullets = ["With-skill score unavailable; no verdict was computed."]
-        if numeric_baseline is not None:
-            bullets.append(
-                f"Baseline score {numeric_baseline:.2f}; lift cannot be computed without a with-skill score."
-            )
-        else:
-            bullets.append("No baseline run available; lift cannot be computed.")
+        bullets = _unscored_reasoning_bullets(numeric_baseline)
         return bullets, " ".join(bullets)
     bullets = _human_reasoning_bullets(
         with_skill=numeric_with_skill,

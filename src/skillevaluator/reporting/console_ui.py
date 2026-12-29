@@ -77,6 +77,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from skillevaluator.models.result import ValidationResult
+    from skillevaluator.skillspector_cli import SkillSpectorCliProviderStatus
 
 _TIER2_SCAN_FAILURE_CHECKS = frozenset(
     {
@@ -1552,13 +1553,32 @@ def _llm_fix(results: list[ValidationResult]) -> FixItem:
     direct = _skillspector_adapter_fix(results) if "skillspector-llm" in scans else None
     parts = [direct] if direct else []
     if direct is None or "llm-verification" in scans:
-        reason, fixes = _public_provider_fix()
+        reason, fixes = _cli_verification_fix(results) or _public_provider_fix()
         parts.append((f"--llm-verify: {reason}" if direct else reason, fixes))
     reasons = "; ".join(reason for reason, _ in parts)
-    actions = [action for _, fixes in parts for action in fixes]
+    actions = list(dict.fromkeys(action for _, fixes in parts for action in fixes))
     return FixItem(
         "setup", f"{checks} LLM review didn't run: {reasons}", [*actions, f"or rerun without {flags or '--llm'}"]
     )
+
+
+def _cli_verification_fix(results: list[ValidationResult]) -> tuple[str, list[str]] | None:
+    """Describe a failed ``--llm-verify`` on the local ``claude`` login, or ``None`` when it uses an API key."""
+    from skillevaluator.inference.finding_verifier import CLI_WORKDIR_IN_SCANNED_TREE, cli_verification_selected
+    from skillevaluator.skillspector_cli import skillspector_cli_provider_status
+
+    if not cli_verification_selected() or (cli := skillspector_cli_provider_status()) is None:
+        return None
+    messages = [str(message) for result in results for message in result.messages]
+    if refusal := _cli_provider_refusal(cli, messages):
+        return refusal
+    if any(CLI_WORKDIR_IN_SCANNED_TREE in message for message in messages):
+        return CLI_WORKDIR_IN_SCANNED_TREE, ["point TMPDIR at a directory outside the target"]
+    selected = f"SKILLSPECTOR_PROVIDER={cli.provider}"
+    # The verifier records why the call failed, such as its exit status or a timeout.
+    recorded = (re.search(rf"{selected}: (.+)\)$", message) for message in messages)
+    reason = next((match[1] for match in recorded if match), f"the {cli.binary} call failed")
+    return f"{selected}: {reason}", [_cli_login_action(cli)]
 
 
 def _public_provider_fix() -> tuple[str, list[str]]:
@@ -1583,14 +1603,49 @@ def _public_provider_fix() -> tuple[str, list[str]]:
     ]
 
 
+def _cli_login_action(cli: SkillSpectorCliProviderStatus) -> str:
+    return (
+        f"check the {cli.binary} login ({cli.login_command}) and SKILLSPECTOR_MODEL "
+        f"for SKILLSPECTOR_PROVIDER={cli.provider}"
+    )
+
+
+def _cli_provider_refusal(cli: SkillSpectorCliProviderStatus, diagnostics: list[str]) -> tuple[str, list[str]] | None:
+    """Why the selected local CLI may not start here (CI, or the CLI on ``PATH``), or ``None`` when it may."""
+    from skillevaluator.skillspector_cli import CLI_BINARY_IN_SCANNED_TREE
+
+    selected = f"SKILLSPECTOR_PROVIDER={cli.provider}"
+    if cli.ci_marker is not None:
+        return f"{selected} runs on a local {cli.binary} login and is refused in CI ({cli.ci_marker} is set)", [
+            "use an API-key provider in CI: unset SKILLSPECTOR_PROVIDER and set SKILL_EVAL_LLM_PROVIDER with its key"
+        ]
+    # Only the scan knows its directories, so its own refusal names a CLI found inside them.
+    issue = cli.binary_issue or next(
+        (
+            CLI_BINARY_IN_SCANNED_TREE
+            for text in diagnostics
+            if selected in text and f"on PATH {CLI_BINARY_IN_SCANNED_TREE}" in text
+        ),
+        None,
+    )
+    if issue is not None:
+        return f"the {cli.binary} on PATH for {selected} {issue} and is not used", [
+            f"put a {cli.binary} installed elsewhere first on PATH through an absolute entry"
+        ]
+    if cli.binary_path is None:
+        return f"the {cli.binary} CLI for {selected} is not on PATH", [
+            f"install {cli.binary}, then log in with: {cli.login_command}"
+        ]
+    return None
+
+
 def _skillspector_adapter_fix(results: list[ValidationResult]) -> tuple[str, list[str]] | None:
     """Describe a SkillSpector workdir refusal or explicit adapter failure."""
+    from skillevaluator.skillspector_cli import skillspector_cli_provider_status
     from skillevaluator.validators.security import (
-        _CLI_BINARY_IN_SCANNED_TREE,
         _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV,
         _SKILLSPECTOR_LLM_WORKDIR_CREATE_FAILED,
         _SKILLSPECTOR_LLM_WORKDIR_INSIDE_SCAN,
-        _skillspector_cli_provider_status,
     )
 
     # Folder results prefix errors with the skill name. Workdir refusals apply to every provider.
@@ -1605,32 +1660,12 @@ def _skillspector_adapter_fix(results: list[ValidationResult]) -> tuple[str, lis
         ]
 
     adapter = os.environ.get("SKILLSPECTOR_PROVIDER", "").strip().lower()
-    cli = _skillspector_cli_provider_status()
+    cli = skillspector_cli_provider_status()
     if cli is not None:
         # SkillEvaluator forwards no key to a local CLI provider: name the CLI and its login instead.
-        selected = f"SKILLSPECTOR_PROVIDER={cli.provider}"
-        if cli.ci_marker is not None:
-            return f"{selected} runs on a local {cli.binary} login and is refused in CI ({cli.ci_marker} is set)", [
-                "use an API-key provider in CI: unset SKILLSPECTOR_PROVIDER and set SKILL_EVAL_LLM_PROVIDER with its key"
-            ]
-        # Only the scan knows its directories, so its own refusal names a CLI found inside them.
-        issue = cli.binary_issue or next(
-            (
-                _CLI_BINARY_IN_SCANNED_TREE
-                for error in errors
-                if selected in error and _CLI_BINARY_IN_SCANNED_TREE in error
-            ),
-            None,
-        )
-        if issue is not None:
-            return f"the {cli.binary} on PATH for {selected} {issue} and is not used", [
-                f"put a {cli.binary} installed elsewhere first on PATH through an absolute entry"
-            ]
-        if cli.binary_path is None:
-            return f"the {cli.binary} CLI for {selected} is not on PATH", [
-                f"install {cli.binary}, then log in with: {cli.login_command}"
-            ]
-        actions = [f"check the {cli.binary} login ({cli.login_command}) and SKILLSPECTOR_MODEL for {selected}"]
+        if refusal := _cli_provider_refusal(cli, errors):
+            return refusal
+        actions = [_cli_login_action(cli)]
         if cli.provider == "opencode_cli":
             actions.append("check that the installed OpenCode release is supported by SkillSpector")
         return f"SkillSpector's {cli.provider} provider call failed", actions

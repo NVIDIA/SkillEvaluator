@@ -62,7 +62,12 @@ from skillevaluator.reporting.declarative_coverage import (
     declarative_coverage_groups,
 )
 from skillevaluator.reporting.run_status import resolve_run_status
-from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION, pass_at_k_summary
+from skillevaluator.reporting.summary_copy import (
+    SKILL_LIFT_DEFINITION,
+    format_case_score,
+    format_pass_threshold,
+    pass_at_k_summary,
+)
 from skillevaluator.reporting.tier3_coverage import IncompleteArm, incomplete_arms
 from skillevaluator.reporting.tier3_scope import (
     completed_agent_result,
@@ -719,7 +724,8 @@ class BenchmarkReporter(ReporterBase):
                 )
             lines.append("| " + " | ".join(_md_cell(value, private_labels) for value in row) + " |")
 
-        failed_cases: list[tuple[str, object, str]] = []
+        attempt_policy = (ae or {}).get("attempt_policy")
+        failed_cases: list[tuple[str, str, str]] = []
         warning_cases: list[tuple[str, str]] = []
         for agent_name, agent in agents.items():
             pass_at_k = _mapping(agent.get("pass_at_k"))
@@ -739,7 +745,8 @@ class BenchmarkReporter(ReporterBase):
                         ),
                         "required check failed",
                     )
-                    failed_cases.append((label, case.get("best_score"), str(reason)))
+                    score = format_case_score(case.get("best_score"), with_skill, attempt_policy)
+                    failed_cases.append((label, score, str(reason)))
                 warning_cases.extend(
                     (label, str(warning))
                     for warning in case.get("warnings", [])
@@ -748,18 +755,8 @@ class BenchmarkReporter(ReporterBase):
         if failed_cases:
             lines.extend(["", "### Failed cases", "", "| Case | Score | Reason |", "|---|---:|---|"])
             for case_id, score, reason in failed_cases:
-                score_text = f"{score:.2f}" if isinstance(score, int | float) and not isinstance(score, bool) else "N/A"
-                lines.append(
-                    "| "
-                    + " | ".join(
-                        (
-                            _md_cell(case_id, private_labels),
-                            _md_cell(score_text, private_labels),
-                            _md_cell(_publication_safe_inline(reason, private_labels), private_labels),
-                        )
-                    )
-                    + " |"
-                )
+                row = (case_id, score, _publication_safe_inline(reason, private_labels))
+                lines.append("| " + " | ".join(_md_cell(value, private_labels) for value in row) + " |")
         if warning_cases:
             lines.extend(["", "### Warnings", ""])
             lines.extend(
@@ -1045,8 +1042,8 @@ class BenchmarkReporter(ReporterBase):
         )
         if attempt_threshold is not None:
             lines.append(
-                f"- The {attempt_threshold:.0%} attempt pass threshold is a separate per-task gate; "
-                "it is not the dimension pass threshold."
+                f"- The {format_pass_threshold(attempt_threshold, percent=True)} attempt pass threshold "
+                "is a separate per-task gate; it is not the dimension pass threshold."
             )
 
         lines.extend(

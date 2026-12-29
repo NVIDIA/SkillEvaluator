@@ -74,8 +74,9 @@ The converter follows the record layout of Antigravity CLI 1.0.16:
   `<ADDITIONAL_METADATA>` and settings blocks after it are dropped. A request
   without the envelope is used as written.
 - Without a `final_output` field, the observed output is the text of the last
-  `PLANNER_RESPONSE` record, or empty when that record only calls tools. A
-  planner record with status `ERROR` never replaces it.
+  `PLANNER_RESPONSE` record that holds text or tool calls, or empty when that
+  record only calls tools. A planner record with status `ERROR` never replaces
+  it.
 - Tool calls come from the `tool_calls` of `PLANNER_RESPONSE` records, with
   each JSON-encoded argument value decoded. `view_file`, `run_command`,
   `write_to_file`, `replace_file_content` and `multi_replace_file_content` are

@@ -261,6 +261,14 @@ All notable changes to SkillEvaluator are documented in this file.
   `1`, which used to work, need `false` or `true` instead. Bundle runs
   (`tier3 evaluate-plugin`, and `validate` on a bundle) do not run this check.
 
+- Tier 3 now admits attempts whose projected cost exactly fits `--max-cost-usd`.
+  Adding repeated decimal costs could previously stop a run early, for example
+  after 99 one-cent attempts on a one-dollar budget. Charges worked out from the
+  price file and costs the provider reports, including one reported in several
+  trajectory segments, are now added exactly. A run whose costs add up to
+  exactly the limit, such as $0.10 and $0.20 under $0.30, is no longer reported
+  as "Budget overrun observed".
+
 ### Documentation
 
 - The GitHub Actions and GitLab CI guides explain how to update pinned CI

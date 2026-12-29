@@ -485,14 +485,15 @@ def diff_args(tmp_path: Path) -> list[str]:
     return ["report-diff", str(base), str(new), "--json"]
 
 
-@pytest.mark.parametrize("output", ["before.json", "after.json"])
-@pytest.mark.parametrize("relative", [False, True])
+@pytest.mark.parametrize("output", ["before.json", "after.json", "~/before.json", "{}/before.json", "{}/after.json"])
 def test_json_preserves_inputs(
-    tmp_path: Path, diff_args: list[str], output: str, relative: bool, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, diff_args: list[str], output: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     inputs = {p: p.read_bytes() for p in tmp_path.iterdir()}
-    result = CliRunner().invoke(cli, [*diff_args, output if relative else str(tmp_path / output)])
+    result = CliRunner().invoke(cli, [*diff_args, output.format(tmp_path)])
     assert result.exit_code == 2 and "input report" in result.output
     assert {p: p.read_bytes() for p in tmp_path.iterdir()} == inputs
 

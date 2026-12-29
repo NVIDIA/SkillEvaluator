@@ -23,7 +23,7 @@ from skillevaluator.evaluation import (
     compute_dimensions_deterministic,
 )
 from skillevaluator.evaluation.dimension_judge import _aggregate_weighted
-from skillevaluator.evaluation.insights_judge import _weakens_requirements
+from skillevaluator.evaluation.insights_judge import _text_case_ids, _weakens_requirements
 from skillevaluator.evaluation.tier3_report import _normalize_trials
 from skillevaluator.tier3.dataset_utils import normalize_dataset_entries
 from skillevaluator.tier3.harbor.metrics import DIMENSION_DEFINITIONS
@@ -891,6 +891,72 @@ class TestInsightsJudgeNegativeControls:
 
         assert parsed[0]["claim_type"] == "general"
         assert parsed[0]["evidence_case_ids"] == ["positive-002", "positive-001"]
+
+    @pytest.mark.parametrize(
+        ("case_ids", "evidence", "message"),
+        [
+            ([1, 2], ["1"], "Case 1 accuracy fell to 0.2 versus a baseline of 0.8."),
+            ([1, 2], ["1"], "Case 1 scored .2."),
+            ([1, 2], ["2"], "Accuracy fell to 0.5 in case 2."),
+            (["v1.2", "2"], ["v1.2"], "Accuracy fell in case v1.2."),
+            (["eval", "eval.2", "2"], ["eval.2"], "Accuracy fell in case eval.2."),
+            (["eval", "eval.2", "2"], ["eval.2", "2"], "Accuracy fell in case eval.2 and case 2."),
+            (["eval", "eval.x", "x"], ["eval.x"], "Accuracy fell in case eval.x."),
+            (["eval", "eval.x", "x"], ["eval", "eval.x"], "Case eval.x fell and case eval held."),
+            ([1, 2], ["2"], "Case No.2 accuracy fell."),
+            ([1, 2], ["2"], "Case 2 reached 1.0 accuracy."),
+            (["eval-no", "eval-no.2", "2"], ["eval-no.2"], "Accuracy fell in case eval-no.2."),
+            (["suite/1", "1"], ["suite/1"], "Accuracy fell in case suite/1."),
+        ],
+    )
+    def test_parse_does_not_read_a_decimal_as_a_case_id(self, case_ids: list, evidence: list, message: str) -> None:
+        claim = {"claim_type": "general", "title": "Accuracy", "message": message, "evidence_case_ids": evidence}
+        response = json.dumps({"conclusions": [claim], "recommendations": [claim]})
+        canonical = {"dataset": [{"id": case_id, "expected_skill": "calculator"} for case_id in case_ids]}
+
+        parsed = InsightsJudge().parse_response(response, canonical=canonical)
+
+        assert [sorted(item["evidence_case_ids"]) for item in parsed["conclusions"]] == [sorted(evidence)]
+        assert [sorted(item["evidence_case_ids"]) for item in parsed["recommendations"]] == [sorted(evidence)]
+
+    @pytest.mark.parametrize(
+        ("case_ids", "evidence", "message"),
+        [
+            # Without eval.x in the dataset, eval.x does not name eval.
+            (["eval", "x"], ["eval"], "Accuracy fell in case eval.x."),
+            # Without eval-no.2 or eval.no.2 in the dataset, the no.2 inside them is not a Case No.2 label.
+            (["eval-no", "2"], ["2"], "Accuracy fell in case eval-no.2."),
+            (["eval.no", "2"], ["2"], "Accuracy fell in case eval.no.2."),
+            (["suite/no", "2"], ["2"], "Accuracy fell in case suite/no.2."),
+            # Only a numeric id follows the compact No. label.
+            (["eval", "2"], ["eval"], "Case No.eval accuracy fell."),
+            # pos-A also names pos-a, since ids match without regard to case.
+            (["pos-A", "pos-a"], ["pos-a"], "Accuracy fell in case pos-A."),
+        ],
+    )
+    def test_parse_drops_a_claim_whose_case_id_is_only_part_of_another_id(
+        self, case_ids: list, evidence: list, message: str
+    ) -> None:
+        claim = {"claim_type": "general", "title": "Accuracy", "message": message, "evidence_case_ids": evidence}
+        response = json.dumps({"conclusions": [claim], "recommendations": [claim]})
+        canonical = {"dataset": [{"id": case_id, "expected_skill": "calculator"} for case_id in case_ids]}
+
+        parsed = InsightsJudge().parse_response(response, canonical=canonical)
+
+        assert parsed["conclusions"] == []
+        assert parsed["recommendations"] == []
+
+    @pytest.mark.parametrize(
+        ("case_ids", "text", "expected"),
+        [
+            (["pos-A", "pos-a"], "Accuracy fell in case pos-A.", {"pos-A", "pos-a"}),
+            (["a+b", "b+c"], "Accuracy fell in case a+b+c.", {"a+b", "b+c"}),
+            (["suite/1", "suite/2", "1"], "Case suite/1 fell and case suite/2 held.", {"suite/1", "suite/2"}),
+        ],
+    )
+    def test_text_case_ids_do_not_depend_on_id_order(self, case_ids: list, text: str, expected: set) -> None:
+        for ordered in (case_ids, case_ids[::-1]):
+            assert _text_case_ids(text, ordered) == expected
 
 
 def test_regressed_dimension_reasoning_names_the_weakest_signal() -> None:

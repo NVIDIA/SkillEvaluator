@@ -18,7 +18,10 @@ from skillevaluator.evaluation import EvaluationService
 
 
 @pytest.mark.parametrize("command", [["evaluate", "--autopilot"], ["tier3"]])
-@pytest.mark.parametrize(("provider", "key_env"), [("openai", "OPENAI_API_KEY"), ("aimlapi", "AIMLAPI_API_KEY")])
+@pytest.mark.parametrize(
+    ("provider", "key_env"),
+    [("openai", "OPENAI_API_KEY"), ("aimlapi", "AIMLAPI_API_KEY"), ("cometapi", "COMETAPI_API_KEY")],
+)
 def test_keyed_gym_generates_with_its_endpoint_and_one_compatibility_probe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str], provider: str, key_env: str
 ) -> None:

@@ -178,7 +178,7 @@ errors, such as an option the workflow does not accept, exit `2`.
 | `--skip CHECKS` | none | Comma-separated checks to leave out, e.g. `secrets` for the Gitleaks scan. Skipped checks are shown and reported as skipped, nothing is installed for them, and the run cannot certify Tier 1 for publication |
 | `--llm / --no-llm` | Enabled when a provider is configured | Enable or skip rubric, LLM security, and finding verification; explicit `--llm` requires valid provider configuration |
 | `--min-score INTEGER RANGE` | `70` | Minimum passing quality and rubric score, from 0 to 100; quality severity overrides cannot waive the minimum |
-| `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the quality check's expected headings, error-handling rules, token budget, description length limits, keyword lists, and reserved name words; settings it omits keep their packaged values. See [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks). |
+| `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the quality check's expected headings, error-handling rules, token budget, description length limits, folder-name rules, keyword lists, and reserved name words; settings it omits keep their packaged values. See [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks). |
 | `--pii-waivers PATH` | none | Reviewed, expiring PII waivers applied by the `pii` check. See [PII waivers](/skills/skillevaluator/tier1-reference#pii-waivers). |
 | `--profile TEXT` | `SKILLEVALUATOR_PROFILE`, then `default` | Validation policy: `default` or `registry`. `external` is a compatibility alias for `default`. |
 | `--policy FILE` | none | Explicit policy overlay, including reviewed ownership-contact severity. See [Tier 1 policies](/skills/skillevaluator/tier1-reference#validation-profiles-and-policies). |
@@ -344,7 +344,7 @@ Static checks; LLM-free by default. Tier 1 gates the exit code and always runs.
 | `--skillspector-baseline-for UNIT FILE` | unset | Repeat to apply a reviewed baseline to each named bundle scan unit. Use `.` for bundle-owned content or the exact bundle-relative member path. See [Audited SkillSpector baselines](/skills/skillevaluator/tier1-reference#audited-skillspector-baselines). |
 | `--hook-waivers FILE` | none | Reviewed command hook waivers for eligible hooks in a packaged bundle. See [Reviewed command hook waivers](/skills/skillevaluator/tier1-reference#reviewed-command-hook-waivers). |
 | `--min-score INTEGER RANGE` | `70` | Minimum quality score (0–100) required per skill when the `quality` check runs; policy severity overrides cannot waive this gate. A plugin's own quality score is report-only: it records this value as `min_score` and `meets_min_score` and is not gated by it. |
-| `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the quality check's expected headings, error-handling rules, token budget, description length limits, keyword lists, and reserved name words; settings it omits keep their packaged values. See [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks). |
+| `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the quality check's expected headings, error-handling rules, token budget, description length limits, folder-name rules, keyword lists, and reserved name words; settings it omits keep their packaged values. See [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks). |
 | `--plugin-quality-config PATH` | packaged `plugin-quality-default.yaml` | YAML file that adjusts the rules of a plugin's own quality score, including point deductions, description limits, README headings, the context budget, and hook events. Settings it omits keep their packaged values. The score is report-only, and its context budget counts the plugin's own always-on text, not its bundled skills, which keep their own scores. Plugin targets only: for any other target the option is a usage error (exit code 2). A standalone skill and the skills in a catalog use `--quality-config`. See [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks). |
 | `--pii-waivers PATH` | none | Reviewed, expiring PII waivers applied by the `pii` check; forwarded to each skill of a catalog run. See [PII waivers](/skills/skillevaluator/tier1-reference#pii-waivers). |
 | `--repo-root DIRECTORY` | unset | Repository root used to resolve same-repository plugin component references. A bundle's Tier 3 run gets it too. |
@@ -400,7 +400,7 @@ For a bundle, Tier 3 is off unless you ask for it with `--tiers 1,3`, `--tier3` 
 | `--results-dir DIRECTORY` | unset | Directory for Harbor live-eval results. A bundle's runs go to `<dir>/<bundle folder>/<run ID>`, by default under `<bundle>/results`; use a folder outside the bundle in CI. |
 | `--include-skills PATH` | none | Additional skill(s) to mount into the eval environment (repeatable; paths must exist). Requires group workspace mode, set via `skill_workspace.mode: group` in `evals/config.yml`. Not offered for a bundle. |
 | `--copy-repo` | off | Copy the surrounding repo into the eval environment. Not offered for a bundle. |
-| `--timeout-multiplier FLOAT` | unset | Scale Harbor's agent, agent-setup, verifier, and environment-build timeouts, but not the judge budget (built-in default `1.0`). Must be a finite number greater than 0. See [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). |
+| `--timeout-multiplier FLOAT` | unset | Scale Harbor's environment build, skill setup, agent setup, agent run, and verifier timeouts. The judge budget stays fixed. Use a finite multiplier greater than 0 (default `1.0`). See [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). |
 | `--harbor-keep-jobs` | off | Retain Harbor job dirs and artifacts after the run for inspection. |
 | `--agent-runtime-preflight / --no-agent-runtime-preflight` | disabled | Opt into an extra agent-only execution of the first staged task before the measured A/B matrix. The CLI value overrides `harbor.agent_runtime_preflight`; without either, no extra agent runs. |
 | `--tolerate-baseline-timeouts / --no-tolerate-baseline-timeouts` | disabled | Keep an agent scored on its clean with-skill arm when only baseline attempts hit the agent execution timeout; its baseline and Skill Lift are not reported, and the run is not complete publication evidence. The CLI value overrides `harbor.tolerate_baseline_timeouts`. See [Baseline timeouts](/skills/skillevaluator/tier3-run-reference#baseline-timeouts). |
@@ -437,7 +437,7 @@ skillevaluator quality-check ./my-skill
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--min-score INTEGER RANGE` | `70` | Minimum composite score (0–100) required per skill; passing also requires no HIGH or CRITICAL quality findings. |
-| `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the expected headings, error-handling rules, token budget, description length limits, keyword lists, and reserved name words used for grading; settings it omits keep their packaged values. |
+| `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the expected headings, error-handling rules, token budget, description length limits, folder-name rules, keyword lists, and reserved name words used for grading; settings it omits keep their packaged values. |
 
 Plus the standard report options. A collection's displayed average does not
 replace the minimum required of each skill. Scoring weights, grade bands, the
@@ -720,15 +720,42 @@ skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR
 ```
 
 Read-only comparison of two retained runs; no agent execution, credentials,
-or artifact writes. Without `--json`, prints the prior/current score table.
-Unavailable comparisons print reasons and exit nonzero.
+or artifact writes. Without `--json`, prints the resolved current run id and
+the prior/current score table; the JSON names the current run as
+`current_run_id` and the prior run as `source_run_id`. Unavailable comparisons
+print reasons and exit nonzero. Available comparisons exit 0 unless
+`--fail-on-regression` is set.
+
+`--prior latest` picks the newest comparable completed run of a different
+skill revision that is older than the current run, which may not be the
+previous revision. With `--json`, `rejected_candidates` lists the runs it
+skipped and why.
+
+`--fail-on-regression` makes the command a CI gate. It prints the same output,
+then exits 1 and writes one line per reason to stderr when:
+
+- any agent's overall score dropped. Only the per-agent overall with-skill
+  score counts, and any negative delta after rounding to four decimals fails,
+  with no tolerance. A drop in one metric or one case passes while the
+  overall score holds;
+- the comparison is unavailable, which exits 1 with or without the flag;
+- `--current` and `--prior` resolve to the same run, so nothing was compared;
+- `--current latest` resolved to a run while a newer run directory has no
+  completed result, such as an interrupted or still-running evaluation.
+
+A rerun of the same skill revision is gated by its overall score like any
+other pair, and the output flags it as not a version change. Exit 1 covers
+both a regression and an unavailable comparison; to tell them apart, use
+`--json` and read `status` and `regression`. In CI, pass the id of the run the
+job just produced as `--current` instead of `latest`.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--current RUN` | required | Current retained run id, or `latest` completed run. |
-| `--prior RUN` | required | Prior retained run id, or `latest` eligible different skill revision. |
+| `--prior RUN` | required | Prior retained run id, or `latest`: the newest comparable completed run of a different skill revision. |
 | `--results-dir DIRECTORY` | normal results-root resolution | External results root containing the per-skill directory. |
 | `--json` | off | Print the complete comparison block as JSON. |
+| `--fail-on-regression` | off | After printing output, exit 1 when any agent's overall score dropped (overall score only, any drop), the comparison is unavailable, both selectors resolve to the same run, or `--current latest` skipped a newer unfinished run. The reason goes to stderr. |
 
 ## tier3 evaluate
 
@@ -778,7 +805,7 @@ Use `skillevaluator tier3 PATH` for the complete workflow with automatic missing
 | `--verbose` | off | Also print the per-evaluator and per-dimension tables and the metric findings after the case summary. |
 | `--agent-runtime-preflight / --no-agent-runtime-preflight` | disabled | Opt into an extra agent-only execution of the first staged task before the full A/B evaluation matrix. |
 | `--tolerate-baseline-timeouts / --no-tolerate-baseline-timeouts` | disabled | Keep an agent scored on its clean with-skill arm when only baseline attempts hit the agent execution timeout; its baseline and Skill Lift are not reported. The CLI value overrides `harbor.tolerate_baseline_timeouts`. See [Baseline timeouts](/skills/skillevaluator/tier3-run-reference#baseline-timeouts). |
-| `--timeout-multiplier FLOAT` | unset | Scale Harbor's agent, agent-setup, verifier, and environment-build timeouts, but not the judge budget (built-in default `1.0`). Must be a finite number greater than 0. See [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). |
+| `--timeout-multiplier FLOAT` | unset | Scale Harbor's environment build, skill setup, agent setup, agent run, and verifier timeouts. The judge budget stays fixed. Use a finite multiplier greater than 0 (default `1.0`). See [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). |
 | `--override-cpus INTEGER` | unset | Override eval-environment CPU allocation (passed through to Harbor). |
 | `--override-memory-mb INTEGER` | unset | Override eval-environment memory in MB (passed through to Harbor). |
 | `--override-storage-mb INTEGER` | unset | Override eval-environment storage in MB (passed through to Harbor). |
@@ -1276,8 +1303,8 @@ skillevaluator report-diff before.json after.json --fail-on-new --min-severity h
 
 Exit 0 when no new finding meets the threshold. Severity increases at matched
 locations appear under `changed`. Use that JSON field to gate on escalations.
-Exit 2 when an input is unreadable or invalid, when a scan is incomplete, or
-when `--json` cannot be written. Incomplete evidence includes a validator or
+Exit 2 for invalid or unreadable inputs, incomplete scans, or a `--json` path
+that is unwritable or points to either input. Incomplete evidence includes a validator or
 run with status `incomplete`, an entry in `incomplete_scans`, a failed rubric
 judging stage, a Tier 3 run that did not finish, a quality result with no score,
 or catalog members listed in `quality_unscored`.

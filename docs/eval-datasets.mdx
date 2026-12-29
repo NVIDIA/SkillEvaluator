@@ -404,7 +404,12 @@ alternate skills, `files` selectors, extension fields, and generation/check
 metadata. It renames only the aliases in the table above. Re-converting a preferred
 object preserves its content. Conflicting aliases, duplicate keys, invalid or
 colliding IDs, malformed cases, and ambiguous target identities stop conversion
-before writing. `--skill-name` may be omitted when the object declares its identity
+before writing. Both preview and write check the original field values. Use a
+boolean for `should_trigger` (for example, `false`, not `"false"`) and an array of
+strings for `expected_behavior` or `assertions`. A whitespace-only `expected_skill`
+or a numeric script reference such as `expected_script: 42` also stops migration.
+
+`--skill-name` may be omitted when the object declares its identity
 or legacy cases identify exactly one expected skill. A conflicting object identity
 must be resolved in the source.
 
@@ -869,7 +874,7 @@ documents. An eval entry's `files` string or list selects only those paths
 
 | File | Rules |
 | --- | --- |
-| `Dockerfile` | At most 20 KB; the first non-comment line must be `FROM`. The build context is `environment/` itself, so `COPY` paths are relative to it (`COPY skills/`, not `COPY environment/skills/`). If absent, an image is auto-generated from `scripts/requirements.txt` and `scripts/apt-packages.txt` on a `python:3.12-slim` base. |
+| `Dockerfile` | At most 20 KB; the first instruction must be `FROM`; `ARG` instructions may come before it, each on one line. The build context is `environment/` itself, so `COPY` paths are relative to it (`COPY skills/`, not `COPY environment/skills/`). If absent, an image is auto-generated from `scripts/requirements.txt` and `scripts/apt-packages.txt` on a `python:3.12-slim` base. |
 | `docker-compose.yaml` | Sidecar services only (databases, APIs, mock servers) launched alongside the agent container. Not supported with `--env-mode kata`, where services cannot resolve each other by name, or with `--env-mode mosaic`, which runs one VM per trial. A strict allowlist applies: host port mappings are removed, and host mounts, privileged access, and unrecognized keys are rejected. Also accepted as `docker-compose.yml`. |
 | `mcp_servers.toml` | MCP servers injected into the container. TOML array-of-tables `[[mcp_servers]]`; each entry needs `name` plus `url` or `command`. Command-based servers use `transport = "stdio"` (auto-inferred); URL-based servers default to `sse`. |
 | Subdirectories | Copied into the container environment (config files, seed data for sidecars). Any name except `__pycache__` and `.git`. |
@@ -946,6 +951,12 @@ field normalization and trigger resolution as evaluation. Gaps name missing
 negative or positive examples and missing judge references: without an expected
 output, accuracy and goal_accuracy are N/A; without assertions, expected
 behaviors or valid nonempty declarative checks, behavior_check is N/A.
+
+When `evals/config.yml` selects `custom_only`, negative cases still count
+toward dataset size. The coverage block flags that the standard check for
+unwanted skill activation is skipped. A correct output alone cannot tell
+you whether the agent loaded the skill. Use `default_plus_custom` to run
+the standard checks alongside your grader.
 
 A single-case dataset gets a starter label in the coverage block. Review task
 diversity, failure modes, and outcomes alongside the counts and gaps.

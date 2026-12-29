@@ -31,6 +31,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, as_c
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from functools import wraps
 from pathlib import Path
 from queue import SimpleQueue
@@ -46,8 +47,10 @@ from skillevaluator.provider_config import (
     AIMLAPI_BASE_URL,
     CHAT_DEFAULT_AIMLAPI,
     CHAT_DEFAULT_ANTHROPIC,
+    CHAT_DEFAULT_COMETAPI,
     CHAT_DEFAULT_NVIDIA,
     CHAT_DEFAULT_OPENAI,
+    COMETAPI_BASE_URL,
     CREDENTIAL_EXPIRY_ENV,
     CREDENTIAL_SOURCE_ADC,
     CREDENTIAL_SOURCE_ENV,
@@ -389,6 +392,13 @@ AIMLAPI_HARBOR_AGENT_ERROR = (
     f"{AIMLAPI_BASE_URL}, SKILL_EVAL_LLM_API_KEY set to your AI/ML API key, and "
     f"SKILL_EVAL_LLM_MODEL={CHAT_DEFAULT_AIMLAPI}. Pass --agents codex "
     f"--agent-model codex={CHAT_DEFAULT_AIMLAPI}."
+)
+COMETAPI_HARBOR_AGENT_ERROR = (
+    "cometapi does not support live agents. For Tier 3 use "
+    "SKILL_EVAL_LLM_PROVIDER=openai-compatible with SKILL_EVAL_LLM_BASE_URL set to "
+    f"{COMETAPI_BASE_URL}, SKILL_EVAL_LLM_API_KEY set to your CometAPI key, and "
+    f"SKILL_EVAL_LLM_MODEL={CHAT_DEFAULT_COMETAPI}. Pass --agents codex "
+    f"--agent-model codex={CHAT_DEFAULT_COMETAPI}."
 )
 
 
@@ -2139,7 +2149,7 @@ def _provider_environment(config: ProviderConfig) -> dict[str, str]:
     else:
         environment["OPENAI_API_KEY"] = api_key
         environment["OPENAI_BASE_URL"] = config.base_url or ""
-        if config.provider == "aimlapi":
+        if config.provider in {"aimlapi", "cometapi"}:
             # The judge reads SKILL_EVAL_LLM_BASE_URL before OPENAI_BASE_URL and
             # SKILL_EVAL_LLM_API_KEY before OPENAI_API_KEY. Pin both, so a leftover
             # host value never receives this key and a leftover key never reaches
@@ -2958,38 +2968,26 @@ def _is_operator_owned_runtime_name(name: str, *, env_mode: str = DEFAULT_ENV_MO
         or is_operator_owned_or_provider_secret(name)
     ):
         return True
-    if not is_sensitive_key(name):
+    if not (is_sensitive_key(name) or is_sensitive_key(normalized)):
         return False
     return name.strip() not in McpSecurityPolicy.from_environ().allowed_secrets
 
 
-# The references a template names. A literal fallback may be empty.
-# Match expandvars' ASCII word boundary for a legacy unbraced reference.
-_RUNTIME_REFERENCE = re.compile(
-    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^${}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)\b|%([A-Za-z_][A-Za-z0-9_]*)%",
-    re.ASCII,
-)
+# Bare names end at the first non-ASCII word character, as in expandvars.
+_RUNTIME_REFERENCE = re.compile(r"\$\{([A-Za-z_]\w*)(?::-([^${}]*))?\}|\$([A-Za-z_]\w*)", re.ASCII)
 
 
-def _expand_runtime_template(template: str) -> str:
-    """Replace each ``${NAME:-default}`` once and expand the text around it as ``os.path.expandvars`` does.
-
-    What a default form gives is not expanded again. The rest keeps the platform's rules, which on Windows
-    cover a name with punctuation such as ``%ProgramFiles(x86)%``, a quoted span and a doubled percent sign.
-    """
+def _expand_runtime_template(template: str, tokens: list[re.Match[str]]) -> str:
+    """Expand only the text between defaults with platform rules. Never expand a substitution twice."""
     parts, end = [], 0
-    for match in _RUNTIME_REFERENCE.finditer(template):
+    for match in tokens:
         if match[2] is not None:
             parts += [os.path.expandvars(template[end : match.start()]), os.environ.get(match[1]) or match[2]]
             end = match.end()
     return "".join(parts) + os.path.expandvars(template[end:])
 
 
-def _resolve_runtime_env(
-    templates: dict[str, str] | None,
-    *,
-    env_mode: str,
-) -> tuple[dict[str, str], list[str]]:
+def _resolve_runtime_env(templates: dict[str, str] | None, *, env_mode: str) -> tuple[dict[str, str], list[str]]:
     resolved: dict[str, str] = {}
     errors: list[str] = []
     for name, raw in (templates or {}).items():
@@ -2998,10 +2996,10 @@ def _resolve_runtime_env(
             errors.append(f"harbor.runtime_env.{name} controls the host process and is not allowed")
             continue
         tokens = list(_RUNTIME_REFERENCE.finditer(template))
-        references = {m[1] or m[3] or m[4] for m in tokens}
-        # Every name between two percent signs, also one that shares a sign with its neighbour: Windows
-        # reads ``%%X%NAME%`` as a literal percent, ``X`` and then ``%NAME%``.
-        references.update(re.findall(r"(?<=%)([A-Za-z_][A-Za-z0-9_]*)(?=%)", template))
+        references = {m[1] or m[3] for m in tokens}
+        # Adjacent names can share a percent sign, as in %%X%NAME%.
+        candidates = set(re.findall(r"(?<=%)[^%]+(?=%)", template))
+        references.update(ref for ref in candidates if ref.isascii() and ref.isidentifier())
         # A credential comes from the environment only. A default, even an empty one, would let
         # literal text stand in for it, or pass an empty credential where the variable is unset.
         if is_sensitive_key(name) and (not references or any(m[2] is not None for m in tokens)):
@@ -3016,7 +3014,24 @@ def _resolve_runtime_env(
                 f"harbor.runtime_env.{name} references operator-owned credential(s): " + ", ".join(owned_references)
             )
             continue
-        value = _expand_runtime_template(template)
+        # expandvars accepts punctuation inside braces and Windows uppercases names on lookup.
+        # Check both bare-name rules (only Windows includes hyphens), and read a braced name from every ${,
+        # nested ones included, up to the next }. Uppercasing never shortens a name, so no set variable is
+        # longer than the longest one, which keeps this scan linear. Never echo the text in a diagnostic.
+        for pattern in (r"\$(\w+)", r"\$([-\w]+)"):
+            candidates.update(re.findall(pattern, template, re.ASCII))
+        longest = max(map(len, os.environ), default=0)
+        for brace in re.finditer(r"\$\{", template):
+            close = template.find("}", brace.end(), brace.end() + longest + 1)
+            if close != -1:
+                candidates.add(template[brace.end() : close])
+        if any(
+            ref in os.environ and _is_operator_owned_runtime_name(ref, env_mode=env_mode)
+            for ref in candidates - references
+        ):
+            errors.append(f"harbor.runtime_env.{name} references an operator-owned credential")
+            continue
+        value = _expand_runtime_template(template, tokens)
         if "$" in value:
             errors.append(f"harbor.runtime_env.{name} references an unset environment variable")
         else:
@@ -5079,6 +5094,8 @@ def _budget_usage(job_dir: Path) -> dict[str, Any]:
     usage: dict[str, Any] = {}
     tokens_complete = True
     cost_complete = True
+    # Sum cost segments in decimal so 0.01 + 0.17 reaches the budget as 0.18, not 0.18000000000000002.
+    cost_subtotal: Decimal | None = None
     trajectory_paths = (
         path
         for pattern in ("*/agent/trajectory.json", "*/steps/*/agent/trajectory.json", "*/trajectory.json")
@@ -5104,11 +5121,13 @@ def _budget_usage(job_dir: Path) -> dict[str, Any]:
             else:
                 tokens_complete = False
             if _valid_budget_metric(cost):
-                usage["cost_usd"] = usage.get("cost_usd", 0.0) + float(cost)
+                cost_subtotal = (cost_subtotal or Decimal(0)) + Decimal(str(cost))
             else:
                 cost_complete = False
         else:
             tokens_complete = cost_complete = False
+    if cost_subtotal is not None:
+        usage["cost_usd"] = float(cost_subtotal)
 
     token_keys = ("input_tokens", "output_tokens", "cached_input_tokens")
     if not tokens_complete or any(
@@ -5981,6 +6000,8 @@ def _run_harbor_eval_impl(
         provider = resolve_llm_provider()
         if provider.provider == "aimlapi":
             raise ProviderConfigurationError(AIMLAPI_HARBOR_AGENT_ERROR)
+        if provider.provider == "cometapi":
+            raise ProviderConfigurationError(COMETAPI_HARBOR_AGENT_ERROR)
         config, config_path = load_evals_config(evaluator_skill_path)
     except (ProviderConfigurationError, EvalsConfigError) as exc:
         reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=str(exc)))
@@ -6124,6 +6145,10 @@ def _run_harbor_eval_impl(
         reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=detail))
         return {"error": [detail]}
 
+    configured_runtime_env, runtime_errors = _resolve_runtime_env(harbor_config.get("runtime_env"), env_mode=env_mode)
+    if runtime_errors:
+        reporter.emit(ProgressEvent(stage="configuration", state="failed", detail="; ".join(runtime_errors)))
+        return {"error": runtime_errors}
     reporter.emit(ProgressEvent(stage="configuration", state="ready", detail="evaluation config validated"))
     reporter.emit(ProgressEvent(stage="model-resolution", state="running"))
 
@@ -6154,10 +6179,6 @@ def _run_harbor_eval_impl(
         }
 
     provider_env = _provider_environment(provider)
-    configured_runtime_env, runtime_errors = _resolve_runtime_env(
-        harbor_config.get("runtime_env"),
-        env_mode=env_mode,
-    )
     runtime_values = {value for value in configured_runtime_env.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
     reporter.set_secret_values(secret_values_from_environment(provider_env) | runtime_values)
     reporter.emit(ProgressEvent(stage="model-resolution", state="complete", detail="agent models resolved"))
@@ -6232,9 +6253,6 @@ def _run_harbor_eval_impl(
     dataset_provenance = _dataset_generation_provenance(evaluator_skill_path) if task_source == "evals_json" else None
 
     reporter.emit(ProgressEvent(stage="credential-validation", state="running"))
-    if runtime_errors:
-        reporter.emit(ProgressEvent(stage="credential-validation", state="failed", detail="; ".join(runtime_errors)))
-        return {"error": runtime_errors}
     try:
         runtime_plans = _resolve_agent_runtime_plan(
             provider=provider,
@@ -6641,7 +6659,6 @@ def _run_harbor_eval_impl(
         return {"error": [str(exc)]}
 
     emitter = stage_native_harbor_tasks if task_source == "native_harbor" else generate_harbor_tasks
-    resource_config = harbor_config.get("resources", {})
     use_base_image = env_mode in HARBOR_DOCKER_ENGINE_ENV_MODES and base_image_mode != "disabled"
     base_image = ""
     if use_base_image:
@@ -6688,7 +6705,8 @@ def _run_harbor_eval_impl(
         "repo_context_exclude_paths": effective_repo_context_exclude_paths,
         "verifier_env": staged_verifier_env,
         "pre_agent_setup": harbor_config.get("pre_agent_setup", []),
-        "task_resources": resource_config,
+        "setup_timeout_multiplier": timeout_multiplier,
+        "task_resources": harbor_config.get("resources", {}),
         "agent_workdir": harbor_config.get("agent_workdir"),
         "evaluator_skill_path": evaluator_skill_path,
     }

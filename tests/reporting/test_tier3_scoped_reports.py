@@ -5,13 +5,16 @@
 from __future__ import annotations
 
 import copy
+import io
 
 import pytest
+from rich.console import Console
 
 from skillevaluator.evaluation.tier3_report import build_agent_eval_payload
 from skillevaluator.models import ValidationResult
 from skillevaluator.reporting import BenchmarkReporter, HTMLReporter
 from skillevaluator.reporting.base import UnsafeReportPathError, assess_publication
+from skillevaluator.reporting.cli import CLIReporter
 from skillevaluator.reporting.tier3_scope import completed_agent_result
 from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS
 
@@ -132,6 +135,37 @@ def test_attempt_details_preserve_scores_just_below_the_threshold(threshold, bes
     assert "A1: 0.43 FAIL" in table
     assert f"A2: {best} FAIL" in table
     assert f">{best}</span>" in table
+
+
+@pytest.mark.parametrize(
+    "arm_threshold,policy_threshold,passing,failing",
+    [(0.625, 0.5, 0.625, 0.6249), (None, 0.626, 0.626, 0.6259), (None, None, 0.5001, 0.4999)],
+)
+def test_case_tables_preserve_scores_near_the_pass_threshold(arm_threshold, policy_threshold, passing, failing):
+    result = result_with_completed_peer(peer_failed=False)
+    payload = result.metadata["agent_eval"]
+    payload["attempt_policy"]["pass_threshold"] = policy_threshold
+    arm = {
+        "k": 1,
+        "rate": 0.5,
+        "cases": {
+            "case-a": {"passed": True, "attempts_used": 1, "best_score": passing},
+            "case-b": {"passed": False, "attempts_used": 1, "best_score": failing},
+        },
+    }
+    if arm_threshold is not None:
+        arm["pass_threshold"] = arm_threshold
+    payload["pass_at_k"]["with_skill"] = arm
+    payload["agents"]["opencode"]["pass_at_k"] = payload["pass_at_k"]
+
+    output = io.StringIO()
+    CLIReporter._print_agent_eval_tables(payload, Console(file=output, width=220, color_system=None))
+    for case_id, score, verdict in (("case-a", passing, "PASS"), ("case-b", failing, "FAIL")):
+        row = next(line for line in output.getvalue().splitlines() if case_id in line)
+        assert [cell.strip() for cell in row.split("│")[2:4]] == [str(score), verdict]
+
+    benchmark = BenchmarkReporter(report_scope="tier3").render(result)
+    assert f"| case-b | {failing} |" in benchmark
 
 
 @pytest.mark.parametrize("peer_failed,quality_failed", [(True, True), (False, False)])

@@ -6,6 +6,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- The custom grader guide shows how identical arm means can yield a gain,
+  a tie, a loss or no paired score in `tier3 import-metrics`.
+
 - `cometapi` provider for CometAPI: set `SKILL_EVAL_LLM_PROVIDER=cometapi` and
   `COMETAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
   and model discovery against the fixed `https://api.cometapi.com/v1` endpoint.

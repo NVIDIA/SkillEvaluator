@@ -3,10 +3,12 @@
 
 """Tests for license compliance validator."""
 
+import re
 from pathlib import Path
 
 import pytest
 
+from skillevaluator.config import load_license_config
 from skillevaluator.validators.license import LicenseDetection, LicenseValidator
 
 GPL_V3_LICENSE_TEXT = """
@@ -67,6 +69,11 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 """
+# The entries without a version are words such as "Proprietary"
+BLOCKED_LICENSE_NAMES = [name for name in load_license_config()["blocked_licenses"] if re.search(r"\d", name)] + [
+    *("GNU Affero GPL v3", "GNU General Public v3", "MPLv2", "CC BY-NC-SA 4.0"),
+    *("Creative Commons Attribution-NonCommercial 4.0", "Attribution-NoDerivatives 4.0 International"),
+]
 BSD_NAME_CLAUSE = """{marker} Neither the name of the copyright holder nor the names of its contributors
    may be used to endorse or promote products derived from this software without
    specific prior written permission.
@@ -968,11 +975,12 @@ this software without specific prior written permission.
             ("All rights reserved.", "Copyright 2026 Example. All rights reserved. Do not copy."),
             ("All rights reserved.", "All rights reserved.\n\n(c) Military use is prohibited."),
             ("All rights reserved.", "© 2026 Example. SPDX-License-Identifier: GPL-3.0-only\nAll rights reserved."),
-            ("All rights reserved.", "Copyright (c) 2026 Example. GPL-3.0-only\nAll rights reserved."),
-            ("All rights reserved.", "Copyright (c) 2026 Example. MPL-2.0\nAll rights reserved."),
-            ("All rights reserved.", "Copyright (c) 2026 Example, under the GNU Affero GPL v3.\nAll rights reserved."),
             ("ARE\nDISCLAIMED.", "ARE\nDISCLAIMED. MILITARY USE IS PROHIBITED."),
             ("SUCH DAMAGE.", "SUCH DAMAGE.\n\nMilitary use is prohibited."),
+            *(
+                ("All rights reserved.", f"Copyright (c) 2026 Example. {name}\nAll rights reserved.")
+                for name in BLOCKED_LICENSE_NAMES
+            ),
         ],
     )
     def test_untitled_license_file_with_other_terms_is_not_bsd(self, tmp_path: Path, old: str, new: str):

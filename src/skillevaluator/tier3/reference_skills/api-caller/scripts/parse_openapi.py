@@ -48,7 +48,7 @@ def parse_parameters(params: list) -> list:
             # OpenAPI 3 puts type under schema; Swagger 2.0 puts it on the parameter.
             schema_type = schema.get("type")
             if schema_type is None:
-                schema_type = p.get("type", "string")
+                schema_type = p.get("type") or "string"
             param_info["type"] = schema_type
         else:
             param_info["type"] = "string"

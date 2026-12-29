@@ -597,6 +597,7 @@ def test_swagger2_parameter_types_come_from_the_parameter() -> None:
                         },
                         {"name": "verbose", "in": "query", "type": "boolean"},
                         {"name": "tags", "in": "query", "type": "array", "items": {"type": "string"}},
+                        {"name": "limit", "in": "query", "type": None},
                     ],
                     "responses": {"200": {"description": "OK"}},
                 },
@@ -610,6 +611,7 @@ def test_swagger2_parameter_types_come_from_the_parameter() -> None:
         {"name": "petId", "in": "path", "required": True, "type": "integer", "description": "ID of pet"},
         {"name": "verbose", "in": "query", "required": False, "type": "boolean", "description": ""},
         {"name": "tags", "in": "query", "required": False, "type": "array", "description": ""},
+        {"name": "limit", "in": "query", "required": False, "type": "string", "description": ""},
     ]
 
 

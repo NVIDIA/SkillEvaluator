@@ -30,6 +30,17 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- `tier3 import-traces` accepts `agent: "antigravity"` with an Antigravity CLI
+  `transcript.jsonl` as `agent_log`. The prompt is the request inside the
+  `<USER_REQUEST>` envelope, without the metadata blocks. Tool calls are listed
+  with their JSON-encoded argument values decoded and the path or command
+  first. A planner step that ended in an error does not replace the last
+  answer. A log with more than one user turn gets a `multi-turn agent log`
+  warning, because the prompt and the observed output can come from different
+  turns. A log with no completed Antigravity planner step, such as one whose
+  only planner record ended in an error, gets the
+  `unsupported agent log format` warning.
+
 - Scans that run SkillSpector's LLM stage (`--llm`, or `tier1` with a
   configured provider) now keep SkillSpector's meta-review verdict on each
   finding as `metadata.llm_review_outcome`, such as `confirmed`,
@@ -72,10 +83,13 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- When a dataset is empty or its configuration is invalid, `tier3 PATH` and
-  `tier3 interact` now point to the original file under `evals/` in the
-  error message. The temporary copy used for validation is already gone
-  when the command exits.
+- Multi-agent Tier 3 findings reports now rank agents that have validated
+  not-applicable (`N/A`) metrics, such as `behavior_check` when a dataset omits
+  assertions or `accuracy` and `goal_accuracy` when it omits `expected_output`,
+  so `findings.json`, terminal findings panels, and suggestions follow the
+  canonical best agent instead of being skipped or falling back to a lower-scoring
+  custom-only peer. Unvalidated missing metrics and ineligible metrics such as
+  `security` continue to be rejected.
 - `tier3 validate` now explains that negative cases count toward dataset size
   even when `custom_only` skips the standard check for unwanted skill activation.
   This coverage note leaves `--strict` exit codes unchanged.
@@ -127,6 +141,15 @@ All notable changes to SkillEvaluator are documented in this file.
   already refused such a file. When the eval dataset cannot be parsed,
   `init-harbor-task`, `tier3 PATH` and `tier3 interact` now start the message
   with its name, such as `evals/evals.json:`.
+- The Tier 1 license check identifies a BSD 2-Clause or 3-Clause license file
+  that never says "BSD", as the license template has no title. Such a file used
+  to fail as `License 'Proprietary' is not allowed` when it said "All rights
+  reserved", and as a license file that could not be identified otherwise. The
+  file has to be the license text and nothing else, below copyright lines
+  without the word "license" or the name of a blocked GPL, MPL, EPL or Creative
+  Commons license. With a project title, another condition or another license
+  text in it, it is read as before. Other words on a copyright line, such as
+  `SSPL-1.0`, and the names in the text are not checked.
 - Script lint and the Reliability error-handling check no longer treat a
   package's `__init__.py` in `scripts/` or `tools/` as a command-line script. An
   empty one used to get three script lint findings (`flat_script`,
@@ -231,6 +254,15 @@ All notable changes to SkillEvaluator are documented in this file.
   `pdf-tools`, as it already did for shell reads and the Skill tool. It used
   to report `Agent read wrong skill(s)` with routing 0.0 while activation
   scored 1.0.
+- The Tier 3 `How to improve` list reports a sandbox tool or dependency error
+  only when the error, after any `bash:`-style prefixes or status symbols,
+  starts a line of tool output. A tool result that is itself JSON is read from
+  its values. Error text in a Markdown table row, inline code, double-quoted
+  prose, a JSON example or a numbered read-tool line, such as a SKILL.md
+  troubleshooting row the agent only read, no longer counts. The environment
+  advice, and the instructions the LLM gets when it writes these fixes, now
+  name `scripts/requirements.txt` and `scripts/apt-packages.txt`, which are
+  installed only when the skill has no custom `evals/environment/Dockerfile`.
 
 - `tier3 validate` reports an error for a case that gives both names of a
   field different values: `prompt` and `question`, `expected_output` and
@@ -376,6 +408,17 @@ All notable changes to SkillEvaluator are documented in this file.
   error now names it. Bandit is no longer given a `.py` or `.pyw` symlink
   whose target is outside the skill.
 
+- The calculator reference skill prints a decimal result of 1e16 or more that
+  was rounded along the way in its shortest round-trip form, such as
+  `Result: 1e+23`. It printed the float's binary value instead, so `1e23` gave
+  `99999999999999991611392` and `12345678901234567890 / 10` gave
+  `1234567890123456768`. A result that is exact, such as `2**64 / 2`,
+  `0x8000000000000000 / 1` or `10**18 / 2`, still prints every digit, and
+  whole-number arithmetic such as `10**23` is unchanged. An expression with a
+  fractional power, such as `4**0.5 * 1e20`, or one too long or too large to
+  check exactly, such as a sum of about 1,000 terms, prints in exponent form
+  even when its result is exact.
+
 - The `accuracy` and `goal_accuracy` judges get the most recent tool results
   that fit their evidence budget. Their six and twelve most recent results went
   in together or not at all, so with the default budgets the judge got none of
@@ -426,6 +469,10 @@ All notable changes to SkillEvaluator are documented in this file.
   run was starting could give the with-skill and baseline arms different
   cases. A skill that changes while the snapshot is made stops the run.
 
+- When a dataset is empty or its configuration is invalid, `tier3 PATH` and
+  `tier3 interact` now point to the original file under `evals/` in the
+  error message. The temporary copy used for validation is already gone
+  when the command exits.
 - `skillevaluator tier3 validate`, `skillevaluator tier3 PATH`,
   `tier3 evaluate`, the Tier 3 step of `validate` for a skill and CI's dataset
   preflight report a `should_trigger` that is not `true` or `false` as an

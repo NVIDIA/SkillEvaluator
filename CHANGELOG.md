@@ -380,6 +380,11 @@ All notable changes to SkillEvaluator are documented in this file.
   half no longer becomes a prompt of its own in `--full` mode. HTML comments in
   `EVAL.md` are skipped instead of read as questions or behaviors.
 
+- Tier 3 reads an eval dataset that starts with a UTF-8 byte order mark.
+  `json.loads` rejects the mark, so `tier3 validate`, dataset loading,
+  `tier3 migrate-dataset` and `tier3 accept-traces` failed with
+  `Unexpected UTF-8 BOM` for a JSON or JSONL file saved that way. YAML
+  datasets already loaded.
 - `tier3 evaluate PATH` now applies the dataset checks of `skillevaluator
   tier3 PATH` before it generates any task, and stops with the error instead
   of running the dataset. It checks a private snapshot before any prompt. On

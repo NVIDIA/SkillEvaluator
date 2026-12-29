@@ -977,21 +977,14 @@ Example usage.
         assert all(f.check_name != "frontmatter_format" for f in result.findings)
 
     def test_license_name_case_follows_the_filesystem(self, tmp_path: Path):
-        """A differently cased license file is flagged only if it is a separate file."""
         (tmp_path / "SKILL.md").write_text("---\nname: case-skill\ndescription: Case test.\n---\n\n# Case\n")
         (tmp_path / "license.txt").write_text("MIT License\n")
-
-        result = SchemaValidator().validate(tmp_path)
-
-        flagged = any(f.check_name == "unexpected_file" and "license.txt" in f.message for f in result.findings)
+        findings = SchemaValidator().validate(tmp_path).findings
+        flagged = any(f.check_name == "unexpected_file" and "license.txt" in f.message for f in findings)
         assert flagged is not (tmp_path / "LICENSE.txt").exists()
 
     def test_canonical_support_dirs_accepted(self, tmp_path: Path):
-        """Canonical support directories and license files must not be flagged.
-
-        Skills may carry agent metadata, tests, helpers, config and a license
-        without producing an ``unexpected_file`` finding.
-        """
+        """Canonical support directories and license files must not be flagged."""
         skill_dir = tmp_path / "spec-layout-skill"
         skill_dir.mkdir()
         for name in LICENSE_FILE_NAMES:
@@ -1019,7 +1012,6 @@ Example usage.
 """)
 
         result = SchemaValidator().validate(skill_dir)
-
         unexpected = [f.message for f in result.findings if f.check_name == "unexpected_file"]
         assert not unexpected, f"Canonical support directories should be allowed, got: {unexpected}"
 

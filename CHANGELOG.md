@@ -33,6 +33,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - The NVIDIA Build bridge now reports a reply that hit the output-token limit or
   a content filter as cut off (`max_tokens` or `refusal` on Messages,
   `response.incomplete` on Responses) instead of as a finished answer.
+- Context deduplication reads Python scripts that start with a UTF-8 byte order
+  mark. It skipped them without a message at the default log level, so repeated
+  docstrings were never compared. It also missed a Markdown heading directly
+  after the mark.
 - `--timeout-multiplier` and `harbor.timeout_multiplier` now scale the
   120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.
   A multiplier of 2 gives setup 240 seconds before the agent starts. A value
@@ -233,6 +237,13 @@ All notable changes to SkillEvaluator are documented in this file.
   does not parse, and a `tests/grader.py` that does not compile now stop the
   command. A dataset beside a native task is not checked.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
+- LLM insights no longer drop a conclusion or recommendation that quotes a
+  decimal score when case ids are integers. A score such as `0.2` used to count
+  as naming case `2`, so a claim citing only case `1` was discarded as
+  ungrounded. Part of a dotted case id such as `v1.2`, `eval.2`, `eval.x` or
+  `eval-no.2`, a score written as `.2`, and an id inside a longer known id,
+  such as `1` in `suite/1`, no longer count as a separate case either. A
+  `Case No.2` label still names case `2`.
 
 - The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
   without an extension whose `#!` line names Python, such as
@@ -259,6 +270,14 @@ All notable changes to SkillEvaluator are documented in this file.
   cases, and `null` was scored as a negative case. Datasets that use `0` or
   `1`, which used to work, need `false` or `true` instead. Bundle runs
   (`tier3 evaluate-plugin`, and `validate` on a bundle) do not run this check.
+
+- Tier 3 now admits attempts whose projected cost exactly fits `--max-cost-usd`.
+  Adding repeated decimal costs could previously stop a run early, for example
+  after 99 one-cent attempts on a one-dollar budget. Charges worked out from the
+  price file and costs the provider reports, including one reported in several
+  trajectory segments, are now added exactly. A run whose costs add up to
+  exactly the limit, such as $0.10 and $0.20 under $0.30, is no longer reported
+  as "Budget overrun observed".
 
 ### Documentation
 

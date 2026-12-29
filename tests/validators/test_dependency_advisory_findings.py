@@ -32,6 +32,7 @@ def _skill(tmp_path: Path, files: dict[str, str], name: str = "demo-skill") -> P
     skill.mkdir()
     (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Demo\n---\n", encoding="utf-8")
     for filename, text in files.items():
+        (skill / filename).parent.mkdir(exist_ok=True)
         (skill / filename).write_text(text, encoding="utf-8")
     return skill
 
@@ -162,6 +163,8 @@ def test_package_names_use_pep_503_normalization(tmp_path, pip_audit):
         ("requirements-lint.txt", "dev"),
         ("requirements-latest.txt", "runtime"),
         ("requirements-docker.txt", "runtime"),
+        ("scripts/requirements.txt", "runtime"),
+        ("tools/requirements-dev.txt", "dev"),
     ],
 )
 def test_requirement_filename_sets_dependency_role(tmp_path, pip_audit, filename, role):

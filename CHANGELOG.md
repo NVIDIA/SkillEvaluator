@@ -89,6 +89,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The dependency audit now also reads `requirements*.txt` in a skill's `scripts/`
+  and `tools/` folders. A vulnerable pin in `scripts/requirements.txt`, the file
+  that Tier 3 installs from, was reported as "No dependency files found". Findings
+  name the file by its path inside the skill. A file there with a version range or
+  another unsupported line now leaves the audit `INCOMPLETE`, as one in the skill
+  folder does.
 - The NVIDIA Build bridge now reports a reply that hit the output-token limit or
   a content filter as cut off (`max_tokens` or `refusal` on Messages,
   `response.incomplete` on Responses) instead of as a finished answer. An agent

@@ -1232,7 +1232,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
   </Accordion>
 
   <Accordion title="dependency — CVE audit (opt-in)">
-    Scans `requirements*.txt` for known Python package vulnerabilities. For
+    Scans `requirements*.txt` in the skill folder, `scripts/` and `tools/` for known Python package vulnerabilities. For
     `pyproject.toml`, reads static PEP 621 dependencies and every optional group,
     then audits their exact version pins without installing the target or
     executing its build scripts. This covers direct declarations only;

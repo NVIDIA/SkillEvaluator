@@ -1045,7 +1045,7 @@ def _skill_identity_names(skill_path: Path) -> tuple[str, ...]:
     return tuple(names)
 
 
-def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
+def dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
     """Report invalid authored field types before runtime normalization.
 
     ``expected_skill`` decides whether a case is positive, so a number, list or
@@ -1189,7 +1189,7 @@ def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_
     authored_type_errors: list[list[str]] = []
 
     def inspect_authored_entry(entry: dict[str, Any]) -> None:
-        authored_type_errors.append(_dataset_field_type_errors(entry) + _dataset_alias_conflict_errors(entry))
+        authored_type_errors.append(dataset_field_type_errors(entry) + _dataset_alias_conflict_errors(entry))
 
     try:
         entries, dataset_format = load_dataset_entries_with_format(path, inspect_authored_entry=inspect_authored_entry)

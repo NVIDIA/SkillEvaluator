@@ -3,10 +3,12 @@
 
 """Tests for license compliance validator."""
 
+import re
 from pathlib import Path
 
 import pytest
 
+from skillevaluator.config import load_license_config
 from skillevaluator.validators.license import LicenseDetection, LicenseValidator
 
 GPL_V3_LICENSE_TEXT = """
@@ -62,6 +64,11 @@ CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFT
 OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 """
 
+# The entries without a version are words such as "Proprietary"
+BLOCKED_LICENSE_NAMES = [name for name in load_license_config()["blocked_licenses"] if re.search(r"\d", name)] + [
+    *("GNU Affero GPL v3", "GNU General Public v3", "MPLv2", "CC BY-NC-SA 4.0"),
+    *("Creative Commons Attribution-NonCommercial 4.0", "Attribution-NoDerivatives 4.0 International"),
+]
 ZERO_CLAUSE_BSD_LICENSE_TEXT = """Zero-Clause BSD
 =============
 
@@ -1055,8 +1062,13 @@ this software without specific prior written permission.
     @pytest.mark.parametrize("declared", [True, False], ids=["frontmatter", "file-only"])
     @pytest.mark.parametrize(
         ("license_id", "license_text"),
-        [("MIT-0", MIT_0_LICENSE_TEXT), ("0BSD", ZERO_CLAUSE_BSD_LICENSE_TEXT), ("Zlib", ZLIB_LICENSE_TEXT)],
-        ids=["MIT-0", "0BSD", "Zlib"],
+        [
+            ("MIT-0", MIT_0_LICENSE_TEXT),
+            ("0BSD", ZERO_CLAUSE_BSD_LICENSE_TEXT),
+            ("Zlib", ZLIB_LICENSE_TEXT),
+            ("CC0-1.0", "Copyright 2026 Example. CC0 1.0, public domain.\n\n" + ZERO_CLAUSE_BSD_LICENSE_TEXT),
+        ],
+        ids=["MIT-0", "0BSD", "Zlib", "0BSD-below-CC0-line"],
     )
     def test_detects_short_permissive_license_file(
         self, tmp_path: Path, license_id: str, license_text: str, declared: bool
@@ -1082,9 +1094,9 @@ this software without specific prior written permission.
             "Copyright (C) 2026 Example. Licensed under the GNU General Public License, Version 3.\n\n"
             + ZERO_CLAUSE_BSD_LICENSE_TEXT,
             "Copyright 2026 Example. SPDX-License-Identifier: GPL-3.0-only\n\n" + ZERO_CLAUSE_BSD_LICENSE_TEXT,
-            "Copyright 2026 Example. GPL-3.0-only\n\n" + ZERO_CLAUSE_BSD_LICENSE_TEXT,
             "Copyright 2026 Example. Attribution-NonCommercial 4.0 International: you are free to share it.\n\n"
             + ZERO_CLAUSE_BSD_LICENSE_TEXT,
+            *(f"Copyright 2026 Example. {name}\n\n{ZERO_CLAUSE_BSD_LICENSE_TEXT}" for name in BLOCKED_LICENSE_NAMES),
         ],
         ids=[
             "inside",
@@ -1094,8 +1106,8 @@ this software without specific prior written permission.
             "proprietary-with-notice",
             "gpl-line",
             "spdx-line",
-            "gpl-id-line",
             "cc-by-nc-line",
+            *BLOCKED_LICENSE_NAMES,
         ],
     )
     def test_short_permissive_text_with_other_terms_fails(self, tmp_path: Path, license_text: str):

@@ -28,6 +28,24 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- Add the last four Efficiency rules to the `--quality-config` file, so all
+  eight Efficiency rules are configurable. Each sets `points`, `message` and
+  `suggestion`, and `points: 0` turns it off. `efficiency.line_repetition`
+  adds `min_unique_ratio` (packaged `0.7`), `efficiency.list_format` adds
+  `headings`, separate from `action_verbs.headings`, and
+  `efficiency.non_doc_reference` adds `suffixes`. `efficiency.nested_references`
+  has no other settings. Scores do not change. The line-repetition message
+  now appends the share of unique lines and the minimum, as in `High line
+  repetition detected: 63% unique lines, minimum 70%`, so its `finding_id`
+  now changes with the measured share: an edit that moves the share by a
+  whole percent gives the finding a new `finding_id`, as for the token
+  budget. The other three rules keep their messages and `finding_id`s. When
+  several files in `references/` qualify, the nested-reference and non-doc
+  findings now name the first in name order rather than in the file
+  system's listing order, so the named file and the `finding_id` no longer
+  depend on the machine. The packaged `quality_config` digest changes once.
+  A custom file keeps its digest.
+
 ### Fixed
 
 - The quality score no longer reports "Description uses first/second person" for

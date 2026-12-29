@@ -14,6 +14,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from skillevaluator.config import load_pii_patterns
+from skillevaluator.tier3 import antigravity_trace
 from skillevaluator.tier3.dataset_utils import find_eval_file, parse_dataset_text
 from skillevaluator.tier3.eval_core import log_converters
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text, recorded_mcp_identity
@@ -22,6 +23,7 @@ from skillevaluator.tier3.generate_dataset import _parse_skill
 from skillevaluator.utils.redaction import redact_sensitive_data, redact_sensitive_text
 
 _CONVERTERS = {
+    "antigravity": antigravity_trace.synthetic_trajectory_from_antigravity_jsonl,
     "claude-code": log_converters.synthetic_trajectory_from_claude_stream_jsonl,
     "cursor-cli": log_converters.synthetic_trajectory_from_cursor_cli,
     "cline": log_converters.synthetic_trajectory_from_cline_cli,
@@ -295,6 +297,12 @@ def build_candidates(
                 warnings.append("unsupported agent log format")
         steps = trajectory.get("steps", []) if isinstance(trajectory, dict) else []
         steps = [s for s in steps if isinstance(s, dict)] if isinstance(steps, list) else []
+        user_turns = sum(1 for s in steps if s.get("source") == "user")
+        if source not in (None, "trajectory") and user_turns > 1:
+            # A resumed conversation keeps every turn in one log.
+            warnings.append(
+                f"multi-turn agent log ({user_turns} user turns): prompt and final_output may come from different turns"
+            )
         prompt = session.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
             prompt = next((atif_content_text(s.get("message")) for s in steps if s.get("source") == "user"), "")

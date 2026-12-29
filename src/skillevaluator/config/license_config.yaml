@@ -135,7 +135,7 @@ license_patterns:
       - &bsd_text |-
         (?x) BSD | \A
         (?: (?= [^\w\n©]* (?:
-          (?: copyright\b | © | \(c\)\W*\d{4} ) (?: (?!reserved\b|licen[cs]) [^\n] )* (?: reserved [^\w\n]* )?
+          (?: copyright\b | © | \(c\)\W*\d{4} ) (?: (?!reserved\b|licen[cs]|\b[al]?gpl(?:v?\d|\b)|\b[me]pl\b) [^\n] )* (?: reserved [^\w\n]* )?
           | all\W+rights\W+reserved [^\w\n]*
         )? \n ) [^\n]* \n )* [^\w\n]*
         Redistribution\W+and\W+use\W+in\W+source\W+and\W+binary\W+forms\W+with\W+or\W+without\W+

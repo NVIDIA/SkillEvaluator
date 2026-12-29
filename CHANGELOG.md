@@ -480,6 +480,10 @@ All notable changes to SkillEvaluator are documented in this file.
   run was starting could give the with-skill and baseline arms different
   cases. A skill that changes while the snapshot is made stops the run.
 
+- When a dataset is empty or its configuration is invalid, `tier3 PATH` and
+  `tier3 interact` now point to the original file under `evals/` in the
+  error message. The temporary copy used for validation is already gone
+  when the command exits.
 - `skillevaluator tier3 validate`, `skillevaluator tier3 PATH`,
   `tier3 evaluate`, the Tier 3 step of `validate` for a skill and CI's dataset
   preflight report a `should_trigger` that is not `true` or `false` as an

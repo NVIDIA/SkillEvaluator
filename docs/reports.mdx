@@ -1007,7 +1007,8 @@ completed run directly:
   `incomplete_sections`, `required_complete` and `required_missing` say which
   evidence did not reach the judge whole. For `accuracy` and `goal_accuracy`,
   `incomplete_sections` names the sections that did not reach the judge
-  whole. A `behavior_check` whose required
+  whole and `tool_results_included` counts the tool results that did. A
+  `behavior_check` whose required
   evidence is incomplete is reported as an evaluation error with no score,
   which also leaves the trial's `overall_score` null; see
   [evidence budgets](/skills/skillevaluator/tier3-grading#evidence-budgets).

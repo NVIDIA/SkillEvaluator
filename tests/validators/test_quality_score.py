@@ -1593,7 +1593,7 @@ class TestReliabilityErrorHandlingConfig:
 
     def test_scripts_points_zero_skips_the_finding(self, tmp_path: Path):
         skill_dir = _write_script_skill(tmp_path, "print('hi')\n")
-
+        (skill_dir / "scripts" / "__init__.py").write_text("")
         packaged = _validate_with(skill_dir, tmp_path)
         disabled = _validate_with(skill_dir, tmp_path, "expected_headers: []\nerror_handling: {scripts: {points: 0}}\n")
 

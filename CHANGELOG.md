@@ -322,6 +322,27 @@ All notable changes to SkillEvaluator are documented in this file.
   error now names it. Bandit is no longer given a `.py` or `.pyw` symlink
   whose target is outside the skill.
 
+- The `accuracy` and `goal_accuracy` judges get the most recent tool results
+  that fit their evidence budget. Their six and twelve most recent results went
+  in together or not at all, so with the default budgets the judge got none of
+  them once those results averaged more than about 1,320 characters for
+  `accuracy` or 990 for `goal_accuracy`, and at smaller sizes when a long final
+  response or file changes took part of the budget. The goal judge, which
+  decides the attempt, then graded the agent's final response alone, and the
+  `omitted` record said that older tool results were dropped. The most recent
+  results that fit now go in, under a section title that says older ones were
+  left out. `truncated` stays `true`, `incomplete_sections` lists
+  `tool results`, and a new `tool_results_included` key in both judges'
+  `omitted` record counts the tool results that went in. A final
+  response longer than the budget was clipped to leave room for the file
+  changes alone when those were shorter than the tool results, so no tool
+  result went in. Room is now left for the newest one as well when both fit
+  in half the budget, and the final response is clipped that much more. The
+  verified facts at the head of both bundles now take their room from the
+  same budget, as they already did for `behavior_check`, so when facts are
+  present a final response, file changes or tool results that went in whole
+  before can be shortened, and the `omitted` record reports it.
+
 - Tier 3 routing, and activation through its SKILL.md path or name match, no
   longer credit a shell read (`cat`, `sed`, `head`) of another skill's
   SKILL.md because its text mentions the expected skill. Such a read scored

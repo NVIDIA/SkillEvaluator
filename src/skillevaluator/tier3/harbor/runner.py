@@ -31,6 +31,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, as_c
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from functools import wraps
 from pathlib import Path
 from queue import SimpleQueue
@@ -5093,6 +5094,8 @@ def _budget_usage(job_dir: Path) -> dict[str, Any]:
     usage: dict[str, Any] = {}
     tokens_complete = True
     cost_complete = True
+    # Sum cost segments in decimal so 0.01 + 0.17 reaches the budget as 0.18, not 0.18000000000000002.
+    cost_subtotal: Decimal | None = None
     trajectory_paths = (
         path
         for pattern in ("*/agent/trajectory.json", "*/steps/*/agent/trajectory.json", "*/trajectory.json")
@@ -5118,11 +5121,13 @@ def _budget_usage(job_dir: Path) -> dict[str, Any]:
             else:
                 tokens_complete = False
             if _valid_budget_metric(cost):
-                usage["cost_usd"] = usage.get("cost_usd", 0.0) + float(cost)
+                cost_subtotal = (cost_subtotal or Decimal(0)) + Decimal(str(cost))
             else:
                 cost_complete = False
         else:
             tokens_complete = cost_complete = False
+    if cost_subtotal is not None:
+        usage["cost_usd"] = float(cost_subtotal)
 
     token_keys = ("input_tokens", "output_tokens", "cached_input_tokens")
     if not tokens_complete or any(
@@ -6654,7 +6659,6 @@ def _run_harbor_eval_impl(
         return {"error": [str(exc)]}
 
     emitter = stage_native_harbor_tasks if task_source == "native_harbor" else generate_harbor_tasks
-    resource_config = harbor_config.get("resources", {})
     use_base_image = env_mode in HARBOR_DOCKER_ENGINE_ENV_MODES and base_image_mode != "disabled"
     base_image = ""
     if use_base_image:
@@ -6701,7 +6705,8 @@ def _run_harbor_eval_impl(
         "repo_context_exclude_paths": effective_repo_context_exclude_paths,
         "verifier_env": staged_verifier_env,
         "pre_agent_setup": harbor_config.get("pre_agent_setup", []),
-        "task_resources": resource_config,
+        "setup_timeout_multiplier": timeout_multiplier,
+        "task_resources": harbor_config.get("resources", {}),
         "agent_workdir": harbor_config.get("agent_workdir"),
         "evaluator_skill_path": evaluator_skill_path,
     }

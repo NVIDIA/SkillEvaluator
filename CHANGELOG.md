@@ -6,13 +6,53 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `cometapi` provider for CometAPI: set `SKILL_EVAL_LLM_PROVIDER=cometapi` and
+  `COMETAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
+  and model discovery against the fixed `https://api.cometapi.com/v1` endpoint.
+  `tier3 validate-grader` and `--backend nemo-gym` use it for the judge at the
+  same endpoint; Tier 3 Harbor agents do not accept it, so use the
+  `openai-compatible` recipe for them. The provider is used only when selected
+  explicitly: `COMETAPI_API_KEY` does not take part in auto-selection or turn
+  on Tier 1 LLM checks by default.
+
 - Set `SKILLEVALUATOR_TIER2_LARGE_SKILL=1` to compare up to 512 eligible
   files and 2,048 chunks in one standalone Tier 2 scan. The default limits
   remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
   ceilings.
 
+- Add `discoverability.name_convention` to the `--quality-config` file. It sets
+  `points`, `message` and `suggestion` for the check that a skill's folder name
+  starts with a lowercase letter and has only lowercase letters, digits, hyphens
+  and underscores. The pattern stays in code, and `points: 0` turns the rule off.
+  Scores, deductions, severities and `finding_id`s do not change, because the
+  packaged message and suggestion are the same. The packaged `quality_config`
+  digest changes once. A custom file keeps its digest.
+
 ### Fixed
 
+- The quality score no longer reports "Description uses first/second person" for
+  words inside these quotation marks: `"…"`, `“…”`, `«…»` or `「…」`. A
+  description such as `Use when the user says "configure my build"` quotes a
+  user request but lost 15 Discoverability points. The same words outside
+  quotation marks are still reported, and so are words in single quotes, since
+  a single quote can be an apostrophe. A straight quote right after a digit, as
+  in `5"`, is an inch mark and opens no quotation. A `“`, `«` or `「` that is
+  never closed hides nothing. A quotation may hold others of its own kind, as
+  in `«a «b» c»`, if they hold none themselves. The plugin quality score
+  follows the same rule.
+- Context deduplication reads Python scripts that start with a UTF-8 byte order
+  mark. It skipped them without a message at the default log level, so repeated
+  docstrings were never compared. It also missed a Markdown heading directly
+  after the mark.
+- `--timeout-multiplier` and `harbor.timeout_multiplier` now scale the
+  120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.
+  A multiplier of 2 gives setup 240 seconds before the agent starts. A value
+  below 1 can shorten setup too. For example, 0.5 gives setup 60 seconds.
+
+- Tier 3 reserves `OPENSSL_*` settings for the operator. Harbor evaluations
+  check [runtime environment settings](docs/configuration.mdx#blocked-runtime_env-names)
+  before backend preflight, including references with Windows variable names.
+  In local mode, `tier3 evaluate` reports an invalid setting before offering to install an agent CLI.
 - `init-harbor-task` and `init-custom-grader` now report invalid input as a
   single `Error:` line instead of a Python traceback, for example two eval
   datasets, an `evals/config.yml` that cannot be read or an `evals/` folder
@@ -209,6 +249,24 @@ All notable changes to SkillEvaluator are documented in this file.
   does not parse, and a `tests/grader.py` that does not compile now stop the
   command. A dataset beside a native task is not checked.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
+- LLM insights no longer drop a conclusion or recommendation that quotes a
+  decimal score when case ids are integers. A score such as `0.2` used to count
+  as naming case `2`, so a claim citing only case `1` was discarded as
+  ungrounded. Part of a dotted case id such as `v1.2`, `eval.2`, `eval.x` or
+  `eval-no.2`, a score written as `.2`, and an id inside a longer known id,
+  such as `1` in `suite/1`, no longer count as a separate case either. A
+  `Case No.2` label still names case `2`.
+
+- The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
+  without an extension whose `#!` line names Python, such as
+  `#!/usr/bin/env python3`. A skill whose only Python was in such a file was
+  reported as having no code files, and a script without an extension next to
+  a `.py` file was never read, so `shell=True` or `pickle.loads` in it passed
+  the check. The scripts are found as the PII check finds them and are given
+  to Bandit by name, so a skill that ships them can now fail Tier 1. When
+  Bandit cannot read or parse a file, such as a script in Python 2, the scan
+  error now names it. Bandit is no longer given a `.py` or `.pyw` symlink
+  whose target is outside the skill.
 
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and
@@ -224,6 +282,14 @@ All notable changes to SkillEvaluator are documented in this file.
   cases, and `null` was scored as a negative case. Datasets that use `0` or
   `1`, which used to work, need `false` or `true` instead. Bundle runs
   (`tier3 evaluate-plugin`, and `validate` on a bundle) do not run this check.
+
+- Tier 3 now admits attempts whose projected cost exactly fits `--max-cost-usd`.
+  Adding repeated decimal costs could previously stop a run early, for example
+  after 99 one-cent attempts on a one-dollar budget. Charges worked out from the
+  price file and costs the provider reports, including one reported in several
+  trajectory segments, are now added exactly. A run whose costs add up to
+  exactly the limit, such as $0.10 and $0.20 under $0.30, is no longer reported
+  as "Budget overrun observed".
 
 ### Documentation
 

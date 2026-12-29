@@ -79,6 +79,9 @@ All notable changes to SkillEvaluator are documented in this file.
   canonical best agent instead of being skipped or falling back to a lower-scoring
   custom-only peer. Unvalidated missing metrics and ineligible metrics such as
   `security` continue to be rejected.
+- `tier3 validate` now explains that negative cases count toward dataset size
+  even when `custom_only` skips the standard check for unwanted skill activation.
+  This coverage note leaves `--strict` exit codes unchanged.
 - Tier 2 Markdown duplicate findings end their reported line ranges on the last
   line of the matched text, excluding trailing blank lines.
 - The quality score no longer reports "Description uses first/second person" for

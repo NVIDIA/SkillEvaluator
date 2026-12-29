@@ -269,6 +269,24 @@ All notable changes to SkillEvaluator are documented in this file.
   `--pii-waivers` entry for a Git remote now matches no finding, so it is
   reported as a LOW `stale-pii-waiver` and can be removed.
 
+- The PII check no longer reports a short signed number as an international phone
+  number. Four digits after a `+` were enough, so a percentage such as
+  `+49.53%`, a count such as `+1700`, a UTC offset such as `+0530` and a code
+  point such as `U+2014` were MEDIUM `phone_numbers` findings. A phone number
+  now needs a country calling code, which never starts with 0, and at least
+  seven digits with that code, as in `+683 4002`. This applies in every scanned
+  file, also to `+3477` and `+1.2345` in a `.csv` or `.tsv`. Only the first phone
+  number on a line is reported, so one that such a value used to hide is
+  reported now. `tier3 import-traces` keeps these values too, instead of writing
+  `[redacted-pii]`. A `--pii-waivers` entry for one now matches no finding, so it
+  is reported as a LOW `stale-pii-waiver` and can be removed. A `(0)` trunk
+  prefix does not end a number early, and neither does a `/` or a spaced `-`
+  after an area code that is set apart from the country code, so
+  `+33 (0)6 12 34 56 78`, `+49 30/1234567` and `+49 30 - 1234567` are still
+  reported. With no separator after the country code, `+4930/1234567` and
+  `+4930 - 1234567` have the form of `U+2028/2029`: they are no longer reported,
+  and `tier3 import-traces` leaves them as they are.
+
 - `create-eval-dataset` keeps a wrapped `EVAL.md` list item whole in template
   generation: a line indented deeper than the line that began a hint continues
   it, so a long question is no longer cut off as the test prompt, and its second

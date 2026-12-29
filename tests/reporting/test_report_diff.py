@@ -477,49 +477,59 @@ def test_fail_on_new_threshold(tmp_path: Path, threshold: str | None, severity: 
     assert "Findings: 1 new, 0 fixed, 1 unchanged" in result.output
 
 
-def test_json_write_failure_exits_2_and_leaves_no_temp_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import skillevaluator.reporting.base as reporting_base
+@pytest.fixture
+def diff_args(tmp_path: Path) -> list[str]:
+    base, new = tmp_path / "before.json", tmp_path / "after.json"
+    for path in (base, new):
+        _write(path, {"version": "1", "finding_groups": []})
+    return ["report-diff", str(base), str(new), "--json"]
 
-    base = tmp_path / "before.json"
-    new = tmp_path / "after.json"
-    destination = tmp_path / "diff.json"
-    _write(base, {"version": "1", "finding_groups": []})
-    _write(new, {"version": "1", "finding_groups": []})
+
+@pytest.mark.parametrize("output", ["before.json", "after.json", "~/before.json", "{}/before.json", "{}/after.json"])
+def test_json_preserves_inputs(
+    tmp_path: Path, diff_args: list[str], output: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    inputs = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    result = CliRunner().invoke(cli, [*diff_args, output.format(tmp_path)])
+    assert result.exit_code == 2 and "input report" in result.output
+    assert {p: p.read_bytes() for p in tmp_path.iterdir()} == inputs
+
+
+def test_json_write_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, diff_args: list[str]) -> None:
+    import skillevaluator.reporting.base as reporting_base
 
     def refuse_write(descriptor: int, payload: bytes) -> None:
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(reporting_base, "_write_all", refuse_write)
 
-    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--json", str(destination)])
+    destination = tmp_path / "diff.json"
+    result = CliRunner().invoke(cli, [*diff_args, str(destination)])
     error_lines = [line for line in result.output.splitlines() if "cannot write diff" in line]
 
     assert result.exit_code == 2, result.output
     assert "Traceback" not in result.output
     assert error_lines == [f"Error: cannot write diff {destination}: No space left on device"]
-    assert not destination.exists()
     assert sorted(path.name for path in tmp_path.iterdir()) == ["after.json", "before.json"]
 
 
-def test_json_output_refuses_symlinked_parent_directory(tmp_path: Path) -> None:
-    if not hasattr(os, "symlink"):
-        pytest.skip("os.symlink is unavailable")
-    base = tmp_path / "before.json"
-    new = tmp_path / "after.json"
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="os.symlink is unavailable")
+def test_json_output_refuses_symlinked_parent_directory(tmp_path: Path, diff_args: list[str]) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
     victim = outside / "diff.json"
     victim.write_text("keep me\n", encoding="utf-8")
     reports = tmp_path / "checkout" / "reports"
     reports.parent.mkdir()
-    _write(base, {"version": "1", "finding_groups": []})
-    _write(new, {"version": "1", "finding_groups": []})
     try:
         reports.symlink_to(outside, target_is_directory=True)
     except (OSError, NotImplementedError) as exc:
         pytest.skip(f"symlinks unavailable: {exc}")
 
-    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--json", str(reports / "diff.json")])
+    result = CliRunner().invoke(cli, [*diff_args, str(reports / "diff.json")])
 
     assert result.exit_code == 2, result.output
     assert "Traceback" not in result.output
@@ -529,36 +539,25 @@ def test_json_output_refuses_symlinked_parent_directory(tmp_path: Path) -> None:
     assert sorted(path.name for path in outside.iterdir()) == ["diff.json"]
 
 
-def test_json_output_ignores_planted_temp_symlink(tmp_path: Path) -> None:
-    if not hasattr(os, "symlink"):
-        pytest.skip("os.symlink is unavailable")
-    base = tmp_path / "before.json"
-    new = tmp_path / "after.json"
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="os.symlink is unavailable")
+def test_json_output_ignores_planted_temp_symlink(tmp_path: Path, diff_args: list[str]) -> None:
     destination = tmp_path / "diff.json"
     victim = tmp_path / "victim.txt"
     planted = tmp_path / ".diff.json.tmp"
-    _write(base, {"version": "1", "finding_groups": []})
-    _write(new, {"version": "1", "finding_groups": []})
     victim.write_text("keep me\n", encoding="utf-8")
     try:
         planted.symlink_to(victim)
     except (OSError, NotImplementedError) as exc:
         pytest.skip(f"symlinks unavailable: {exc}")
 
-    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--json", str(destination)])
+    result = CliRunner().invoke(cli, [*diff_args, str(destination)])
 
     assert result.exit_code == 0, result.output
     assert victim.read_text(encoding="utf-8") == "keep me\n"
     assert not destination.is_symlink()
     assert destination.is_file()
-    assert json.loads(destination.read_text(encoding="utf-8")) == {
-        "new": [],
-        "fixed": [],
-        "changed": [],
-        "unchanged_count": 0,
-        "warnings": [],
-        "skills": [],
-    }
+    expected = {"new": [], "fixed": [], "changed": [], "unchanged_count": 0, "warnings": [], "skills": []}
+    assert json.loads(destination.read_text(encoding="utf-8")) == expected
     assert planted.is_symlink()
     assert planted.resolve() == victim.resolve()
 

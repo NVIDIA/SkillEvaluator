@@ -404,7 +404,12 @@ alternate skills, `files` selectors, extension fields, and generation/check
 metadata. It renames only the aliases in the table above. Re-converting a preferred
 object preserves its content. Conflicting aliases, duplicate keys, invalid or
 colliding IDs, malformed cases, and ambiguous target identities stop conversion
-before writing. `--skill-name` may be omitted when the object declares its identity
+before writing. Both preview and write check the original field values. Use a
+boolean for `should_trigger` (for example, `false`, not `"false"`) and an array of
+strings for `expected_behavior` or `assertions`. A whitespace-only `expected_skill`
+or a numeric script reference such as `expected_script: 42` also stops migration.
+
+`--skill-name` may be omitted when the object declares its identity
 or legacy cases identify exactly one expected skill. A conflicting object identity
 must be resolved in the source.
 
@@ -946,6 +951,12 @@ field normalization and trigger resolution as evaluation. Gaps name missing
 negative or positive examples and missing judge references: without an expected
 output, accuracy and goal_accuracy are N/A; without assertions, expected
 behaviors or valid nonempty declarative checks, behavior_check is N/A.
+
+When `evals/config.yml` selects `custom_only`, negative cases still count
+toward dataset size. The coverage block flags that the standard check for
+unwanted skill activation is skipped. A correct output alone cannot tell
+you whether the agent loaded the skill. Use `default_plus_custom` to run
+the standard checks alongside your grader.
 
 A single-case dataset gets a starter label in the coverage block. Review task
 diversity, failure modes, and outcomes alongside the counts and gaps.

@@ -209,6 +209,9 @@ def chunk_markdown(
 
     result: list[ContentChunk] = []
     for section in sections:
+        # The reported range ends where the retained text ends, before section padding.
+        if section.text:
+            section.end_line = section.start_line + _count_line_breaks(section.text, 0, len(section.text))
         if len(section.text) > CONTENT_DEDUP_MAX_CHUNK_CHARS:
             result.extend(_pack_paragraphs(section, min_chars))
         else:

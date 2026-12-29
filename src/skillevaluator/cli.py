@@ -4761,6 +4761,12 @@ def evaluate(
             require_valid_tier3_source(skill_path)
         if backend == "harbor" and env_mode == "local":
             if not local_runtime_offered:
+                # Report a bad harbor.runtime_env setting before offering to install an agent CLI.
+                from skillevaluator.tier3.harbor.runner import _resolve_runtime_env
+
+                _, runtime_errors = _resolve_runtime_env(harbor_config.get("runtime_env"), env_mode=env_mode)
+                if runtime_errors:
+                    raise click.ClickException("; ".join(runtime_errors))
                 prepare_local_runtime()
             from rich.panel import Panel
             from rich.text import Text
@@ -5367,20 +5373,46 @@ def tier3_validate(skill_path: Path, as_json: bool, strict: bool, harbor_contrac
 @click.option("--prior", required=True, metavar="RUN", help="Prior retained run id or latest different revision.")
 @click.option("--results-dir", type=click.Path(file_okay=False, path_type=Path), default=None)
 @click.option("--json", "as_json", is_flag=True, help="Print the comparison as JSON.")
+@click.option(
+    "--fail-on-regression",
+    is_flag=True,
+    default=False,
+    help=(
+        "After printing output, exit 1 when any agent's overall score dropped (overall score only, any drop), "
+        "the comparison is unavailable, --current and --prior resolve to the same run, or --current latest "
+        "skipped a newer unfinished run. The reason goes to stderr."
+    ),
+)
 def compare_versions_command(
-    skill_path: Path, current: str, prior: str, results_dir: Path | None, as_json: bool
+    skill_path: Path,
+    current: str,
+    prior: str,
+    results_dir: Path | None,
+    as_json: bool,
+    fail_on_regression: bool,
 ) -> None:
-    """Compare two retained skill versions without execution or writes."""
-    from skillevaluator.tier3.results_location import resolve_results_root
-    from skillevaluator.tier3.version_comparison import compare_retained_runs, version_comparison_lines
+    """Compare two retained skill versions without execution or writes.
 
-    comparison = compare_retained_runs(resolve_results_root(skill_path, results_dir), current, prior)
+    Exits 1 when the comparison is unavailable, or when --fail-on-regression
+    is set and its gate fails.
+    """
+    from skillevaluator.tier3.results_location import resolve_results_root
+    from skillevaluator.tier3.version_comparison import (
+        compare_retained_runs,
+        regression_gate_failures,
+        version_comparison_lines,
+    )
+
+    root = resolve_results_root(skill_path, results_dir)
+    comparison = compare_retained_runs(root, current, prior)
     if as_json:
         click.echo(json.dumps(comparison, indent=2))
     else:
         from rich.table import Table
         from rich.text import Text
 
+        if comparison.get("current_run_id"):
+            console.print(Text(f"Current run: {comparison['current_run_id']}"))
         for line in version_comparison_lines(comparison):
             console.print(Text(line))
         if comparison.get("status") == "available":
@@ -5394,7 +5426,10 @@ def compare_versions_command(
                     str(values["regression"]),
                 )
             console.print(table)
-    if comparison.get("status") != "available":
+    gate_failures = regression_gate_failures(root, comparison, current=current) if fail_on_regression else []
+    for failure in gate_failures:
+        click.echo(failure, err=True)
+    if comparison.get("status") != "available" or gate_failures:
         raise click.exceptions.Exit(1)
 
 

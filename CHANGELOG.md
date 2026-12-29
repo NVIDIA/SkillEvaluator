@@ -401,6 +401,11 @@ All notable changes to SkillEvaluator are documented in this file.
   such as `1` in `suite/1`, no longer count as a separate case either. A
   `Case No.2` label still names case `2`.
 
+- Tier 1 dependency vulnerability audits now strip a leading UTF-8 byte order
+  mark when reading `requirements*.txt` files, matching `pip` and Tier 1
+  hygiene checks. A BOM-prefixed requirements file no longer drops the first
+  line's pin or marks `pip-audit` incomplete when line 1 starts with a pin,
+  blank line, or comment.
 - Tier 3 accepts a custom Dockerfile that declares `ARG` instructions before
   its first `FROM`, as Docker allows. `tier3 validate` reported that the
   Dockerfile must start with a FROM instruction, generated tasks dropped it for

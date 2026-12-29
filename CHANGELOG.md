@@ -68,10 +68,10 @@ All notable changes to SkillEvaluator are documented in this file.
   reports a database URL whose password is only a variable, such as
   `$DB_PASSWORD`, `$db_password`, `${DB_PASSWORD}`, `{password}`,
   `{{ .Values.password }}`, `%(password)s` or `<password>`, which failed the
-  skill as a CRITICAL. A lower-case `$name` is skipped only when it has a word
-  such as `pass` and no digit, because a password can start with `$`. A
-  password that is partly literal, such as `${DB_PASSWORD:-secret}`, is still
-  reported.
+  skill as a CRITICAL. A `$name` that is not all upper case is skipped only
+  when it starts with a lower-case letter or `_` and has a word such as `pass`
+  and no digit, because a password can start with `$`. A password that is
+  partly literal, such as `${DB_PASSWORD:-secret}`, is still reported.
 - The quality score no longer reports "Description uses first/second person" for
   words inside these quotation marks: `"…"`, `“…”`, `«…»` or `「…」`. A
   description such as `Use when the user says "configure my build"` quotes a

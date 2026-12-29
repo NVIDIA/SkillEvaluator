@@ -126,10 +126,10 @@ ip_addresses:
 # postgresql+psycopg2, and without a host for a Unix socket. A password that is only a variable is not reported:
 # $NAME, $db_password, ${name}, {name}, {{ name }}, {{ .Values.name | filter }}, ${{ secrets.NAME }}, {quote(name)},
 # {environ['NAME']}, {getenv('NAME')}, %(name)s or <name>. One with a literal part is, and so are %s and {}, because
-# their values can sit on the same line. A lower-case $name needs a word such as "pass" and no digit, because a password
-# can start with "$".
+# their values can sit on the same line. A $name that is not all upper case must start with a lower-case letter or "_",
+# and needs a word such as "pass" and no digit, because a password can start with "$".
 database_credentials:
-  - pattern: '(postgres|postgresql|mysql|mariadb|mongodb|rediss?)(?:\+\w+)?://[^:]*:(?!(?:\$(?:(?-i:[A-Z_][A-Z0-9_]*)|[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32})|\$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["'']\w+["'']\]|\((?:[\w.]+|["''](?-i:[A-Z][A-Z0-9_]*)["''])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w -]+>)@)(?:[^@]+@[^/\s]+|[^@/\s]+@/)'
+  - pattern: '(postgres|postgresql|mysql|mariadb|mongodb|rediss?)(?:\+\w+)?://[^:]*:(?!(?:\$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32})|\$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["'']\w+["'']\]|\((?:[\w.]+|["''](?-i:[A-Z][A-Z0-9_]*)["''])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w -]+>)@)(?:[^@]+@[^/\s]+|[^@/\s]+@/)'
     severity: critical
     description: Database connection string with credentials
     suggestion: "Use environment variable like $DATABASE_URL or config file reference"

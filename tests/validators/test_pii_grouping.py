@@ -203,6 +203,8 @@ class TestPiiGroupingByValue:
             "postgresql://$DB_USER:$DB_PASSWORD@a/app postgresql://svc:hunter2@b/app",
             "postgresql://svc:$ecrethunter@db.internal/app",
             "postgresql://svc:$password1@db.internal/app",
+            "postgresql://svc:$Password@db.internal/app",
+            "postgresql://svc:$SuperSecret@db.internal/app",
             "postgresql://svc:%(prefix)shunter2@db.internal/app",
             "postgresql://svc:{{ .Values.password | default 'hunter2' }}@db.internal/app",
             # The value of a positional template can sit on the same line.
@@ -233,6 +235,7 @@ class TestPiiGroupingByValue:
             "<your-password>",
             "$db_password",
             "$dbPassword",
+            "$_secret",
             "{{ .Values.password }}",
             "{{- $.Values.db.password | urlquery -}}",
             "%(password)s",

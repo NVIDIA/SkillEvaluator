@@ -141,7 +141,14 @@ class TestInsightsJudgeFallback:
         assert out == {"conclusions": [], "recommendations": []}
 
 
-_ACCEPTED_REPLY_SHAPES = ("fenced", "fenced then sentence", "prose", "citation", "note in brackets")
+_ACCEPTED_REPLY_SHAPES = (
+    "fenced",
+    "fenced then sentence",
+    "prose",
+    "citation",
+    "note in brackets",
+    "bracketed prose",
+)
 _REJECTED_REPLY_SHAPES = (
     "second object",
     "fenced draft",
@@ -180,6 +187,8 @@ def test_judges_parse_one_json_object_after_prose(evaluators: dict, judge: type,
         # A bracketed span that is not itself an answer can hide a second answer.
         "wrapped final": f"Draft:\n{answer}\n[Final answer:\n```json\n{answer}\n```\n]",
         "mixed list wrapper": f'Draft:\n{answer}\nFinal answer: ["final", {answer}]',
+        # A bracketed heading before the only answer is fine.
+        "bracketed prose": f"[Assessment follows]\n```json\n{answer}\n```",
     }[shape]
     canonical = {"dataset": [{"id": "pos-1", "expected_skill": "calc"}], "trials": []}
 

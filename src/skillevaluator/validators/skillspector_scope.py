@@ -138,9 +138,8 @@ _ARTIFACT_WIDE_CATEGORIES = frozenset({"supply chain"})
 EVAL_INPUT_ROLE = "eval_input"
 # ``evals`` as a folder of a path, import or quoted name.
 _EVALS_FOLDER = re.compile(r"(?:^|[/.`'\"])evals(?:[/.`'\"]|$)")
-# The same in the text of a file the walk reads: beside a slash, quote or dot,
-# as in ``evals/``, ``../evals``, ``"evals"`` or ``evals.files``. The word in
-# prose, such as "Run the evals." with a sentence-final dot, is not a folder.
+# The same in a file the walk reads, as in ``evals/``, ``../evals``, ``"evals"`` or ``evals.files``. The word
+# in prose, such as "Run the evals." with a sentence-final dot, is not a folder.
 _EVALS_FOLDER_TEXT = re.compile(r"[/.`'\"]evals(?!\w)|(?<!\w)evals(?:/|\.(?!\s|$))")
 # A raster image extension on a file whose content is not an image.
 UNVERIFIED_IMAGE_ROLE = "unverified_image"
@@ -174,8 +173,7 @@ _REFERENCE_TEXT_EXTENSIONS = _REFERENCE_TEXT_EXTENSIONS_LOWER | {
     extension.upper() for extension in _REFERENCE_TEXT_EXTENSIONS_LOWER if extension
 }
 _REFERENCE_FILE_LIMIT = 10_000
-# Files in ``evals/`` matter only to a source that can name one, so they have
-# a limit of their own instead of using up the artifact's.
+# Files in ``evals/`` matter only to a source that can name one, so they do not use up the artifact's limit.
 _REFERENCE_EVALS_FILE_LIMIT = 10_000
 _REFERENCE_FILE_SIZE_LIMIT = 1_000_000
 # Source and candidate pairs the walk may consider. Most pairs are rejected
@@ -570,8 +568,7 @@ def scope_skillspector_issues(
                 # analysis-evasion finding says is misleading.
                 role = UNVERIFIED_IMAGE_ROLE
             elif fixture:
-                # A fixture mirrors a user's project, so its folder names and
-                # file type say nothing about this agent.
+                # A fixture mirrors a user's project: its folder names and file type say nothing about the agent.
                 role = EVAL_INPUT_ROLE
             roles[file_path] = role
         return roles[file_path]
@@ -759,9 +756,8 @@ def _spells_evals(part: str, letters: int) -> bool:
 def _glob_names_evals(pattern: str, path: str, letters: int) -> bool:
     """Whether *pattern* expands to *path* or a folder above it, and spells the ``evals`` folder.
 
-    ``eval*/files/*`` spells it. ``**/*s/guide.md`` does not: there ``**``
-    stands for ``evals`` and ``*s`` for a folder inside the fixture. The part
-    that spells it has at least *letters* characters that are not wildcards.
+    ``eval*/files/*`` spells it. ``**/*s/guide.md`` does not: there ``**`` stands for ``evals`` and ``*s`` for a
+    folder inside the fixture. The part that spells it has at least *letters* characters that are not wildcards.
     """
     parts = pattern.split("/")
     spells = [_spells_evals(part, letters) for part in parts]
@@ -788,12 +784,7 @@ def _glob_names_evals(pattern: str, path: str, letters: int) -> bool:
 
 
 def _code_span_reference_text(
-    text: str,
-    source_path: str,
-    candidate_paths: Mapping[str, str],
-    unnamed_inputs: Collection[str] = (),
-    *,
-    inputs_left_out: bool = False,
+    text: str, source_path: str, candidate_paths: Mapping[str, str], unnamed_inputs: Collection[str], left_out: bool
 ) -> str | None:
     """Return extra reference text for names only a shell command or glob spells.
 
@@ -804,9 +795,8 @@ def _code_span_reference_text(
     restated as the paths it matches (``candidate_paths`` maps a lowercase
     path to its walk key). A glob matches one of *unnamed_inputs* only when it
     names the ``evals`` folder. Prose outside code stays excluded. None means
-    a budget was exceeded, or, with *inputs_left_out*, that a glob names the
-    ``evals`` folder whose files the caller did not list, and the caller fails
-    closed.
+    a budget was exceeded, or with *left_out* that a glob names the ``evals``
+    folder whose files the caller left out, and the caller fails closed.
     """
     words: set[str] = set()
     globs: set[str] = set()
@@ -828,7 +818,7 @@ def _code_span_reference_text(
         # A lone ``*s`` in code is more often an operator than a glob.
         letters = 1 if "/" in bare else 2
         patterns = {bare, posixpath.normpath(posixpath.join(source_directory, bare))}
-        if inputs_left_out and any(_spells_evals(part, letters) for p in patterns for part in p.split("/")):
+        if left_out and any(_spells_evals(part, letters) for p in patterns for part in p.split("/")):
             return None
         extra.extend(
             key
@@ -1144,9 +1134,8 @@ def referenced_report_paths(
     referenceable_files = list(dict.fromkeys(referenceable_files))
     if len(referenceable_files) > _REFERENCE_FILE_LIMIT:
         return None
-    # The walk above leaves ``evals/`` out. Its files are added so that a chain
-    # through one without a finding is followed, but they never start a walk or
-    # a skill root. Generated output such as ``evals/results/`` stays out.
+    # The walk above leaves ``evals/`` out. Its files are added so that a chain through one without a finding is
+    # followed, but they never start a walk or a skill root. Generated output such as ``evals/results/`` stays out.
     listed_files = set(referenceable_files)
     skill_folders = {lexical_base, *(file.parent for file in listed_files if file.name.lower() == "skill.md")}
     unlisted_evals_files: set[Path] = set()
@@ -1157,8 +1146,7 @@ def referenced_report_paths(
             iter_scannable_files(folder / "evals/files", _REFERENCE_TEXT_EXTENSIONS, SKILL_NOT_SHIPPED_DIRS, ())
         )
     unlisted_evals_files -= listed_files
-    # Past their own limit they are left out, and a source that could name one
-    # fails the walk closed.
+    # Past their own limit they are left out, and a source that could name one fails the walk closed.
     evals_files_left_out = len(unlisted_evals_files) > _REFERENCE_EVALS_FILE_LIMIT
     if evals_files_left_out:
         unlisted_evals_files = set()
@@ -1337,12 +1325,9 @@ def referenced_report_paths(
     lowered_candidate_paths = {path.lower(): path for path in local_files}
     prefixed_executable_paths = {_prefixed(path) for path in executable_paths if path != "unknown"}
     eval_inputs = {path for path in local_files if _is_eval_input(path, lexical_base)} | reference_only
-    # A source that does not name ``evals`` cannot reach these, so it does not pay for them.
-    files_outside_evals = {path: target for path, target in local_files.items() if path not in eval_inputs}
+    outside_evals = {path: target for path, target in local_files.items() if path not in eval_inputs}
     reachable = {
-        path
-        for path in local_files.keys() - eval_inputs
-        if roles[path] in AGENT_CONTROL_PATH_ROLES or path in prefixed_executable_paths
+        path for path in outside_evals if roles[path] in AGENT_CONTROL_PATH_ROLES or path in prefixed_executable_paths
     }
     pending = list(reachable)
     inspected: set[str] = set()
@@ -1367,10 +1352,9 @@ def referenced_report_paths(
                 # matches under the real file's name. Reaching the alias
                 # therefore reaches its target.
                 target_path = resolved_file.relative_to(resolved_base).as_posix()
-                if target_path not in local_files:
-                    if evals_files_left_out and "evals" in target_path.lower().split("/"):
-                        return None
-                elif target_path not in reachable:
+                if evals_files_left_out and target_path not in local_files and "/evals/" in f"/{target_path.lower()}/":
+                    return None
+                if target_path in local_files and target_path not in reachable:
                     reachable.add(target_path)
                     pending.append(target_path)
             source_files_read += 1
@@ -1405,15 +1389,14 @@ def referenced_report_paths(
         text = _PLUGIN_ROOT_PATTERN.sub(f"{_PLUGIN_ROOT_MARKER}/", text)
         text = _SKILL_ROOT_PATTERN.sub(f"{_SKILL_ROOT_MARKER}/", text)
         source_skill_root = enclosing_skill_roots[source_path]
-        # The skill reaches a fixture only by its ``evals/`` path. A bare name
-        # or glob, such as ``index.md`` or ``*.md``, means the user's files. A
-        # file in the skill's own ``evals/`` can name a fixture without it.
+        # The skill reaches a fixture only by its ``evals/`` path: a bare name or glob, such as ``index.md`` or
+        # ``*.md``, means the user's files. A file in the skill's own ``evals/`` can name a fixture without it.
         unnamed_inputs = eval_inputs
         source_in_own_evals = Path(source_path).is_relative_to((source_skill_root or Path()) / "evals")
         if source_in_own_evals:
             unnamed_inputs = {path for path in eval_inputs if enclosing_skill_roots[path] != source_skill_root}
         code_references = _code_span_reference_text(
-            text, source_path, lowered_candidate_paths, unnamed_inputs, inputs_left_out=evals_files_left_out
+            text, source_path, lowered_candidate_paths, unnamed_inputs, evals_files_left_out
         )
         if code_references is None:
             return None
@@ -1441,7 +1424,7 @@ def referenced_report_paths(
         if evals_files_left_out and (names_evals or source_in_own_evals):
             # This source could name a file in ``evals/`` that the walk left out.
             return None
-        candidate_files = local_files if names_evals or source_in_own_evals else files_outside_evals
+        candidate_files = local_files if names_evals or source_in_own_evals else outside_evals
         for candidate, target_file in candidate_files.items():
             if candidate in reachable or (candidate in unnamed_inputs and not names_evals):
                 continue

@@ -85,6 +85,7 @@ from skillevaluator.skillspector_references import (
     REFERENCE_SUMMARY_KEY,
     ReportNormalizer,
     combine_reference_summaries,
+    diagnostic_text,
     index_legacy_reference_reasons,
     issue_diagnostics,
     reference_suggestion,
@@ -255,6 +256,13 @@ _SKILLSPECTOR_SEVERITY_POINTS = {"CRITICAL": 50, "HIGH": 25, "MEDIUM": 10, "LOW"
 _SKILLSPECTOR_EXECUTABLE_MULTIPLIER = 1.3
 _SKILLSPECTOR_RISK_SCORE_FLOORS_BY_RULE_ID = {"SC8": 51}
 _SKILLSPECTOR_DIMINISHING_WEIGHTS = (1.0, 0.5, 0.25)
+# SkillSpector meta-review annotations copied onto findings, and its review
+# outcomes ranked by how strongly they say a finding is real. Any other outcome
+# (such as ``missing`` or ``failed``) or none is no verdict, ranked between
+# ``low-confidence`` and ``disagreed``.
+_LLM_REVIEW_FIELDS = ("llm_review_outcome", "llm_review_confidence")
+_LLM_REVIEW_OUTCOME_RANKS = {"confirmed": 3, "low-confidence": 2, "disagreed": 0}
+_LLM_REVIEW_NO_VERDICT_RANK = 1
 # Ledger exceptions quoted in an incomplete-analysis error, and the length of each quoted field.
 _SKILLSPECTOR_INCOMPLETE_EXAMPLES = 3
 _SKILLSPECTOR_REPORT_TEXT_MAX_CHARS = 200
@@ -4149,20 +4157,62 @@ class SecurityValidator(ValidatorBase):
 
     @staticmethod
     def _deduplicate_skillspector_findings(result: ValidationResult) -> None:
-        """Deduplicate findings repeated by static and enriched reports."""
-        unique = []
-        seen: set[tuple[str, str, int | None, str]] = set()
+        """Deduplicate findings repeated by static and enriched reports.
+
+        The first copy of each finding is kept. When its copies carry
+        SkillSpector meta-review annotations, it takes the outcome and
+        confidence of the one copy :meth:`_preferred_llm_review` picks, so the
+        annotation does not depend on report order.
+        """
+        copies_by_key: dict[tuple[str, str, int | None, str], list[Finding]] = {}
         for finding in result.findings:
             key = (finding.check_name, finding.file_path, finding.line_number, finding.message)
-            if key not in seen:
-                seen.add(key)
-                unique.append(finding)
+            copies_by_key.setdefault(key, []).append(finding)
+        unique = [copies[0] for copies in copies_by_key.values()]
+        for kept, *repeats in copies_by_key.values():
+            if not repeats or not isinstance(kept.metadata, dict):
+                continue
+            review = SecurityValidator._preferred_llm_review([kept, *repeats])
+            if review is not None:
+                for field in _LLM_REVIEW_FIELDS:
+                    kept.metadata.pop(field, None)
+                kept.metadata.update(review)
         if len(unique) != len(result.findings):
             errors = result.independent_errors()
             warnings = result.independent_warnings()
             result.findings = unique
             # Dropping a repeated finding lowers nothing, so every error stays.
             result.recalculate_keeping_independent(errors, warnings, keep_all_errors=True)
+
+    @staticmethod
+    def _preferred_llm_review(copies: Sequence[Finding]) -> dict | None:
+        """Return the meta-review annotation of the copy that least suggests dismissal.
+
+        Outcome and confidence always come from the same copy. Outcomes rank
+        ``confirmed``, ``low-confidence``, no verdict (such as ``missing`` or
+        ``failed``), then ``disagreed``. Among equal ranks a stated confidence
+        beats none, the highest confidence wins (the lowest for ``disagreed``),
+        and then the outcome name, so the choice does not depend on the order
+        of *copies*.
+        """
+
+        def preference(review: dict) -> tuple[int, float, str]:
+            outcome = review.get("llm_review_outcome")
+            outcome = outcome if isinstance(outcome, str) else ""
+            confidence = review.get("llm_review_confidence")
+            if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+                score = -math.inf
+            else:
+                score = -float(confidence) if outcome == "disagreed" else float(confidence)
+            return _LLM_REVIEW_OUTCOME_RANKS.get(outcome, _LLM_REVIEW_NO_VERDICT_RANK), score, outcome
+
+        reviews = [
+            review
+            for copy in copies
+            if isinstance(copy.metadata, dict)
+            and (review := {field: copy.metadata[field] for field in _LLM_REVIEW_FIELDS if field in copy.metadata})
+        ]
+        return max(reviews, key=preference) if reviews else None
 
     @staticmethod
     def _drop_repeated_hook_reports(result: ValidationResult, enrichment: ValidationResult) -> None:
@@ -6522,7 +6572,7 @@ class SecurityValidator(ValidatorBase):
 
     @staticmethod
     def _build_issue_metadata(issue: dict) -> dict:
-        """Extract optional confidence and intent into a metadata dict."""
+        """Extract optional confidence, intent, and LLM review annotations into a metadata dict."""
         metadata: dict = {}
         sp_confidence = issue.get("confidence")
         if sp_confidence is not None:
@@ -6530,6 +6580,24 @@ class SecurityValidator(ValidatorBase):
         intent = issue.get("intent")
         if intent:
             metadata["intent"] = intent
+        evidence = issue.get("evidence")
+        evidence_dict = evidence if isinstance(evidence, dict) else {}
+        raw_review_outcome = evidence_dict.get("llm_review_outcome")
+        if raw_review_outcome is None:
+            raw_review_outcome = issue.get("llm_review_outcome")
+        review_outcome = diagnostic_text(raw_review_outcome, max_length=64)
+        if review_outcome is not None:
+            metadata["llm_review_outcome"] = review_outcome
+        review_confidence = evidence_dict.get("llm_review_confidence")
+        if review_confidence is None:
+            review_confidence = issue.get("llm_review_confidence")
+        if (
+            not isinstance(review_confidence, bool)
+            and isinstance(review_confidence, (int, float))
+            and math.isfinite(review_confidence)
+            and 0 <= review_confidence <= 1
+        ):
+            metadata["llm_review_confidence"] = review_confidence
         return metadata
 
     @staticmethod
@@ -6994,10 +7062,8 @@ class SecurityValidator(ValidatorBase):
             return not any(word in cls._PAYMENT_LABEL_WORDS for word in words)
 
         if category == "phone_numbers":
-            # International phone syntax can begin at the ``+00`` exponent of a
-            # scientific-notation value and run into the next column. Only a
-            # candidate that starts inside such a literal is dropped, so a real
-            # phone number elsewhere on the line is still reported.
+            # The pattern can start at the ``+10`` exponent of a scientific-notation value. Only a candidate that starts
+            # inside such a literal is dropped, so a real phone number elsewhere on the line is still reported.
             window = (max(0, match.start() - 64), match.start() + 64)
             return any(
                 literal.start() <= match.start() < literal.end()
@@ -7420,6 +7486,8 @@ class SecurityValidator(ValidatorBase):
             matches = list(regex.finditer(scan_line))
             if matches and columns is not None and category in ("credit_cards", "phone_numbers"):
                 matches = columns.cell_matches(regex, line_num, line, matches)
+            if min_digits := pattern_def.get("min_digits"):
+                matches = [match for match in matches if sum(map(str.isdecimal, match.group())) >= min_digits]
             if excepted_card_digits:
                 matches = [
                     match for match in matches if re.sub(r"[\s-]", "", match.group()) not in excepted_card_digits

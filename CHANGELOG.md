@@ -28,6 +28,17 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- `tier3 compare-versions --fail-on-regression` gates CI on a skill-version
+  regression. After printing the usual table or `--json` output, it exits `1`
+  and writes the reason to stderr when any agent's overall score dropped
+  (overall score only, any drop), when the comparison is unavailable, when
+  `--current` and `--prior` resolve to the same run, or when `--current latest`
+  skipped a newer run that has no completed result. Without the flag,
+  available comparisons still exit `0` and unavailable ones exit `1`. The
+  output now names the resolved current run (`current_run_id` in the JSON),
+  and with `--prior latest` the JSON keeps `rejected_candidates`, the runs it
+  skipped.
+
 - Add the last four Efficiency rules to the `--quality-config` file, so all
   eight Efficiency rules are configurable. Each sets `points`, `message` and
   `suggestion`, and `points: 0` turns it off. `efficiency.line_repetition`

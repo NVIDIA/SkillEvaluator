@@ -61,6 +61,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The api-caller reference skill's `parse_openapi.py` lists the declared
+  `type` of a Swagger 2.0 path, query, header or form parameter, such as
+  `integer` for a `petId` path parameter. Swagger 2.0 puts `type` on the
+  parameter rather than under `schema`, so each such parameter was listed
+  as `string`.
 - The quality score no longer reports "Description uses first/second person" for
   words inside these quotation marks: `"…"`, `“…”`, `«…»` or `「…」`. A
   description such as `Use when the user says "configure my build"` quotes a

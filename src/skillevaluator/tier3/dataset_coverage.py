@@ -86,6 +86,10 @@ def dataset_coverage_result(skill_path: Path) -> dict[str, Any] | None:
         coverage = summarize_dataset(load_dataset_entries(dataset))
     except Exception:
         return None
+    if coverage["negative_cases"] and config.get("grading", {}).get("mode") == "custom_only":
+        coverage["gaps"].append(
+            "negative cases count toward dataset size, but custom_only skips the standard check for unwanted skill activation"
+        )
     return {
         "path": f"{dataset.relative_to(skill_path)}#coverage",
         "status": "ok",

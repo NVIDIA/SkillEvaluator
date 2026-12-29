@@ -452,6 +452,19 @@ def test_accept_retry_reports_an_accepted_case_that_fails_validation(workspace):
     assert CliRunner().invoke(cli, accept).exit_code == 0  # a run that only skips stays quiet
 
 
+def test_accept_traces_reads_a_dataset_that_starts_with_a_utf8_bom(workspace):
+    skill, _, review = workspace
+    reviewed(workspace)
+    (skill / "evals").mkdir()
+    target = skill / "evals/evals.json"
+    original = {"id": "original", "prompt": "Original", "expected_output": "Expected"}
+    dataset = {"skill_name": "sample", "evals": [original]}
+    target.write_bytes(b"\xef\xbb\xbf" + json.dumps(dataset).encode("utf-8"))
+
+    assert accept_traces(skill, review)["added"]
+    assert json.loads(target.read_text(encoding="utf-8"))["evals"][0] == original
+
+
 @pytest.mark.parametrize("extension", ["json", "yaml"])
 def test_legacy_dataset_refused(workspace, extension):
     skill, _, review = workspace

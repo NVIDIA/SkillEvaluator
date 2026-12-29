@@ -142,6 +142,8 @@ match. Three copies of one file contribute one repeated trajectory.
   repeated sources, two repeated trajectories and zero repeated pairs.
 - `sources_shared_with_tuning` and `trajectories_shared_with_tuning` compare
   selected assessment cases with **all** tuning cases, even with `--case`.
+  Both counts are `null` when no selected assessment case has a trajectory,
+  including with `--split tuning`. A zero means the comparison found no match.
 
 Cases with no trajectory and verifier repeats do not contribute. Review
 matches before interpreting coverage. Identical outputs can arise separately,

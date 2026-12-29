@@ -509,6 +509,25 @@ def test_check_suite_distinguishes_source_and_trajectory_overlap(suite_dir, monk
     assert ("Evidence overlap" in text.output) == (same_source or same_bytes)
 
 
+@pytest.mark.parametrize("split", ["tuning", "assessment"])
+def test_overlap_distinguishes_unselected_assessment_from_zero_matches(suite_dir, split):
+    suite = gv.load_suite(suite_dir)
+    first = dict(suite["cases"][0], split=split)
+    suite["cases"] = [first, dict(first, id="another")]
+    write_suite(suite_dir, suite)
+    args = ["tier3", "validate-grader", str(suite_dir), "--check-suite", "--split", split]
+    runner = CliRunner()
+    text = runner.invoke(cli, args)
+    assert text.exit_code == 0, text.output
+    assert "1 repeated sources" in text.output
+    assert ("Selected assessment cases share" in text.output) == (split == "assessment")
+    result = runner.invoke(cli, [*args, "--json"])
+    assert result.exit_code == 0, result.output
+    overlap = json.loads(result.output)["evidence_overlap"]
+    expected = 0 if split == "assessment" else None
+    assert overlap["sources_shared_with_tuning"] == overlap["trajectories_shared_with_tuning"] == expected
+
+
 def test_equal_source_and_trajectory_counts_can_hide_different_pairings(suite_dir):
     suite = gv.load_suite(suite_dir)
     a, b = suite["cases"][:2]

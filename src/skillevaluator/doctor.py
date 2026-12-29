@@ -60,9 +60,9 @@ def _probe_run_options(command: str) -> dict[str, Any]:
     """Launch a version probe with the environment the scanner's validator uses."""
     if command == "skillspector":
         # The static SkillSpector scan runs without provider credentials.
-        from skillevaluator.validators.security import _skillspector_process_env
+        from skillevaluator.skillspector_cli import skillspector_process_env
 
-        return {"env": _skillspector_process_env(), "replace_env": True}
+        return {"env": skillspector_process_env(), "replace_env": True}
     if command == "semgrep":
         # The scan passes --disable-version-check; keep the probe offline too.
         return {"env": {"SEMGREP_ENABLE_VERSION_CHECK": "0"}}
@@ -122,9 +122,9 @@ def _skillspector_cli_provider_row() -> Row | None:
     static scan does not use the provider, so a CLI that cannot run here is a
     warning, not a failure.
     """
-    from skillevaluator.validators.security import _skillspector_cli_provider_status
+    from skillevaluator.skillspector_cli import skillspector_cli_provider_status
 
-    cli = _skillspector_cli_provider_status()
+    cli = skillspector_cli_provider_status()
     if cli is None:
         return None
     label = "SkillSpector LLM provider"

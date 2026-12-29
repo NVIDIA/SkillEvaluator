@@ -518,19 +518,24 @@ def _evidence_overlap(suite, cases, trajectory_hashes):
         counts = Counter(map(key, selected))
         assessment = {key(case) for case in selected if case["split"] == "assessment"}
         result[f"repeated_{name}"] = sum(count > 1 for count in counts.values())
-        result[f"{name}_shared_with_tuning"] = len(assessment.intersection(map(key, tuning)))
+        result[f"{name}_shared_with_tuning"] = len(assessment.intersection(map(key, tuning))) if assessment else None
     return result
 
 
 def _print_overlap(overlap):
-    if any(overlap.values()):
-        click.echo(
-            f"Evidence overlap among selected cases: {overlap['repeated_sources']} repeated sources, "
-            f"{overlap['repeated_trajectories']} repeated trajectories, "
-            f"{overlap['repeated_source_trajectory_pairs']} repeated source/trajectory pairs. "
-            f"Selected assessment cases share {overlap['sources_shared_with_tuning']} sources and "
+    if not any(overlap.values()):
+        return
+    message = (
+        f"Evidence overlap among selected cases: {overlap['repeated_sources']} repeated sources, "
+        f"{overlap['repeated_trajectories']} repeated trajectories, "
+        f"{overlap['repeated_source_trajectory_pairs']} repeated source/trajectory pairs."
+    )
+    if overlap["sources_shared_with_tuning"] is not None:
+        message += (
+            f" Selected assessment cases share {overlap['sources_shared_with_tuning']} sources and "
             f"{overlap['trajectories_shared_with_tuning']} trajectories with tuning."
         )
+    click.echo(message)
 
 
 def qualify(

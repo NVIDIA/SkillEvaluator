@@ -814,6 +814,53 @@ def test_finding_line_follows_editor_line_breaks(tmp_path, pip_audit):
     assert [(finding.file_path, finding.line_number) for finding in result.findings] == [("requirements.txt", 2)]
 
 
+@pytest.mark.parametrize(
+    ("content", "expected_pins", "expected_line", "with_advisory"),
+    [
+        ("idna==3.10\n", ["idna==3.10"], None, False),
+        ("pyyaml==5.3\nidna==3.10\n", ["idna==3.10", "pyyaml==5.3"], 1, True),
+        ("# runtime \\\npyyaml==5.3\n", ["pyyaml==5.3"], 2, True),
+        ("\npyyaml==5.3\n", ["pyyaml==5.3"], 2, True),
+    ],
+    ids=["clean-first-line", "advisory-first-line", "comment-continuation-first-line", "blank-first-line"],
+)
+def test_requirements_with_utf8_bom_are_audited_completely(
+    tmp_path, pip_audit, content, expected_pins, expected_line, with_advisory
+):
+    """A leading UTF-8 BOM does not drop line 1 or mark a valid requirements audit incomplete."""
+    advisories, calls = pip_audit
+    if with_advisory:
+        advisories["pyyaml"] = [PYYAML_ADVISORY]
+    skill = _skill(tmp_path, {})
+    (skill / "requirements.txt").write_bytes(b"\xef\xbb\xbf" + content.encode("utf-8"))
+
+    result = DependencySecurityValidator(use_safety=False).validate(skill)
+
+    assert calls == [expected_pins]
+    assert not result.is_incomplete
+    assert result.warnings == []
+    assert result.passed is (not with_advisory)
+    if with_advisory:
+        assert [(finding.file_path, finding.check_name, finding.line_number) for finding in result.findings] == [
+            ("requirements.txt", "PYSEC-2020-176", expected_line)
+        ]
+    else:
+        assert result.findings == []
+
+
+def test_mid_file_utf8_bom_keeps_requirements_audit_incomplete(tmp_path, pip_audit):
+    """Only a leading UTF-8 BOM is stripped; a mid-file BOM remains an unsupported declaration."""
+    _, calls = pip_audit
+    skill = _skill(tmp_path, {})
+    (skill / "requirements.txt").write_bytes(b"idna==3.10\n\xef\xbb\xbfpyyaml==5.3\n")
+
+    result = DependencySecurityValidator(use_safety=False).validate(skill)
+
+    assert calls == [["idna==3.10"]]
+    assert result.is_incomplete and not result.passed
+    assert any(warning.startswith("requirements.txt: line 2 requires an exact") for warning in result.warnings)
+
+
 def test_cli_report_keeps_the_incomplete_reason_next_to_an_advisory(tmp_path, pip_audit):
     """A confirmed advisory fails the check, and the CLI still says why the audit was incomplete."""
     advisories, _ = pip_audit

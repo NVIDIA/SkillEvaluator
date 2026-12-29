@@ -162,3 +162,38 @@ def test_reference_starter_and_calculator():
     calculator = dataset_coverage_result(references / "calculator")["coverage"]
     assert calculator["case_count"] == 2
     assert calculator["starter"] is False
+
+
+@pytest.mark.parametrize(
+    ("mode", "route", "negative"),
+    [
+        ("custom_only", {"should_trigger": False}, True),
+        ("custom_only", {"expected_skill": None}, True),
+        ("custom_only", {"should_trigger": True, "expected_skill": None}, False),
+        ("default_plus_custom", {"should_trigger": False}, True),
+        ("default", {"should_trigger": False}, True),
+    ],
+)
+def test_validate_negative_activation_gap(skill, mode, route, negative):
+    cases = [
+        {"id": str(i), "prompt": f"Add {i} and 1.", "expected_output": str(i + 1), "assertions": ["Return a number."]}
+        for i in range(10)
+    ]
+    cases[-1].update(route)
+    write_dataset(skill, cases)
+    (skill / "evals/config.yml").write_text(f"schema_version: 1\ngrading:\n  mode: {mode}\n")
+    args = ["tier3", "validate", str(skill), "--strict"]
+    runner = CliRunner()
+    result = runner.invoke(cli, [*args, "--json"])
+    assert result.exit_code == 0, result.output
+    rows = json.loads(result.output)
+    size = next(row for row in rows if row["path"] == "Dataset size")
+    assert ("Dataset size: sufficient" in size["message"]) is negative
+    row = next(row for row in rows if row["path"].endswith("#coverage"))
+    assert row["status"] == "ok"
+    assert row["coverage"]["negative_cases"] == int(negative)
+    expected = mode == "custom_only" and negative
+    assert any("unwanted skill activation" in gap for gap in row["coverage"]["gaps"]) is expected
+    text = runner.invoke(cli, args)
+    assert text.exit_code == 0, text.output
+    assert ("unwanted skill activation" in " ".join(text.output.split())) is expected

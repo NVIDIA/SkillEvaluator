@@ -103,7 +103,7 @@ from skillevaluator.utils.helpers import resolve_git_root
 from skillevaluator.utils.json_output import json_needs_ascii
 from skillevaluator.utils.path_security import canonicalize_trusted_root_alias, resolve_repo_context_root
 from skillevaluator.utils.redaction import redact_printable_text
-from skillevaluator.utils.rich_markup import escape_markup, strip_terminal_controls
+from skillevaluator.utils.rich_markup import escape_markup, single_line_text, strip_terminal_controls
 from skillevaluator.utils.tier2_paths import (
     is_link_or_reparse,
     paths_refer_to_same_location,
@@ -1372,23 +1372,15 @@ def _ensure_autopilot_dataset(
         else:
             no_llm = False
             if evaluation_params is not None:
-                from skillevaluator.tier3.workflow import (
-                    _preflight_environment,
-                    _preflight_nemo_gym,
-                    _preflight_options,
-                    _source_snapshot,
-                )
+                from skillevaluator.tier3.workflow import _preflight_environment, _preflight_source, _source_snapshot
 
                 # Match the direct Tier 3 workflow before spending a generation
                 # request. Keep keyless deterministic starters available, and
                 # leave existing authored sources untouched above.
                 params = {**evaluation_params, "skill_path": skill_path}
                 with _source_snapshot(skill_path) as source_path:
-                    if params.get("backend") == "nemo-gym":
-                        _preflight_nemo_gym(source_path, params)
-                    else:
-                        environment_kwargs = _preflight_options(source_path, params)
-                if params.get("backend") != "nemo-gym":
+                    environment_kwargs = _preflight_source(source_path, params)
+                if environment_kwargs is not None:
                     if prepare_environment is not None:
                         prepare_environment()
                     _preflight_environment(params, environment_kwargs=environment_kwargs)
@@ -4926,12 +4918,6 @@ def create_dataset(
         raise click.ClickException(str(exc)) from exc
 
 
-def _one_line_error(exc: Exception) -> str:
-    """Error text for one terminal line: controls stripped, and line breaks from user input escaped."""
-    breaks = {"\r": "\\r", "\n": "\\n", "\u2028": "\\u2028", "\u2029": "\\u2029"}
-    return strip_terminal_controls(str(exc)).translate(str.maketrans(breaks))
-
-
 @cli.command("init-custom-grader")
 @_skill_argument
 @click.option("--mode", type=CUSTOM_GRADING_MODE_CHOICE, default="default_plus_custom", show_default=True)
@@ -4947,7 +4933,7 @@ def init_custom_grader(skill_path: Path, mode: str, language: str, force: bool, 
     try:
         exit_code = tier3_init_custom_grader(skill_path, mode=mode, language=language, force=force, no_config=no_config)
     except (ValueError, OSError) as exc:
-        raise click.ClickException(_one_line_error(exc)) from exc
+        raise click.ClickException(single_line_text(str(exc))) from exc
     raise SystemExit(exit_code)
 
 
@@ -4979,7 +4965,7 @@ def init_harbor_task(
             skill_path, force=force, case_id=case_id, mode=mode, language=language, with_config=with_config
         )
     except (ValueError, OSError) as exc:
-        raise click.ClickException(_one_line_error(exc)) from exc
+        raise click.ClickException(single_line_text(str(exc))) from exc
     raise SystemExit(exit_code)
 
 
@@ -5373,20 +5359,46 @@ def tier3_validate(skill_path: Path, as_json: bool, strict: bool, harbor_contrac
 @click.option("--prior", required=True, metavar="RUN", help="Prior retained run id or latest different revision.")
 @click.option("--results-dir", type=click.Path(file_okay=False, path_type=Path), default=None)
 @click.option("--json", "as_json", is_flag=True, help="Print the comparison as JSON.")
+@click.option(
+    "--fail-on-regression",
+    is_flag=True,
+    default=False,
+    help=(
+        "After printing output, exit 1 when any agent's overall score dropped (overall score only, any drop), "
+        "the comparison is unavailable, --current and --prior resolve to the same run, or --current latest "
+        "skipped a newer unfinished run. The reason goes to stderr."
+    ),
+)
 def compare_versions_command(
-    skill_path: Path, current: str, prior: str, results_dir: Path | None, as_json: bool
+    skill_path: Path,
+    current: str,
+    prior: str,
+    results_dir: Path | None,
+    as_json: bool,
+    fail_on_regression: bool,
 ) -> None:
-    """Compare two retained skill versions without execution or writes."""
-    from skillevaluator.tier3.results_location import resolve_results_root
-    from skillevaluator.tier3.version_comparison import compare_retained_runs, version_comparison_lines
+    """Compare two retained skill versions without execution or writes.
 
-    comparison = compare_retained_runs(resolve_results_root(skill_path, results_dir), current, prior)
+    Exits 1 when the comparison is unavailable, or when --fail-on-regression
+    is set and its gate fails.
+    """
+    from skillevaluator.tier3.results_location import resolve_results_root
+    from skillevaluator.tier3.version_comparison import (
+        compare_retained_runs,
+        regression_gate_failures,
+        version_comparison_lines,
+    )
+
+    root = resolve_results_root(skill_path, results_dir)
+    comparison = compare_retained_runs(root, current, prior)
     if as_json:
         click.echo(json.dumps(comparison, indent=2))
     else:
         from rich.table import Table
         from rich.text import Text
 
+        if comparison.get("current_run_id"):
+            console.print(Text(f"Current run: {comparison['current_run_id']}"))
         for line in version_comparison_lines(comparison):
             console.print(Text(line))
         if comparison.get("status") == "available":
@@ -5400,7 +5412,10 @@ def compare_versions_command(
                     str(values["regression"]),
                 )
             console.print(table)
-    if comparison.get("status") != "available":
+    gate_failures = regression_gate_failures(root, comparison, current=current) if fail_on_regression else []
+    for failure in gate_failures:
+        click.echo(failure, err=True)
+    if comparison.get("status") != "available" or gate_failures:
         raise click.exceptions.Exit(1)
 
 

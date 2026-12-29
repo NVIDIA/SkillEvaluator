@@ -110,10 +110,13 @@ blocked_licenses:
 # =============================================================================
 # Short licenses that are often bundled as the notice of third-party code. A file
 # has one of them only when it is this text and nothing else, below lines that are
-# blank, start with a copyright notice or use only words of the title. A copyright line
-# with the word "license" or a blocked GPL, MPL, EPL or Creative Commons name does not
-# count; other words on it are not checked. Case and punctuation are ignored. Checked
-# before license_patterns.
+# blank, start with a copyright notice or use only words of the title. Case and
+# punctuation are ignored. Checked before license_patterns.
+#
+# A copyright line with the word "license" or a blocked GPL, MPL, EPL or Creative Commons
+# name does not count. Other words on the skipped lines are matched only against
+# license_patterns, so an id those patterns lack (such as SSPL-1.0) or a word such as
+# Proprietary still passes.
 
 license_texts:
   MIT-0:

@@ -5,13 +5,16 @@
 from __future__ import annotations
 
 import copy
+import io
 
 import pytest
+from rich.console import Console
 
 from skillevaluator.evaluation.tier3_report import build_agent_eval_payload
 from skillevaluator.models import ValidationResult
 from skillevaluator.reporting import BenchmarkReporter, HTMLReporter
 from skillevaluator.reporting.base import UnsafeReportPathError, assess_publication
+from skillevaluator.reporting.cli import CLIReporter
 from skillevaluator.reporting.tier3_scope import completed_agent_result
 from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS
 
@@ -74,6 +77,95 @@ def test_scoped_reports_show_completed_agent_and_signed_lift(baseline, lift):
     assert result == original
     assert assess_publication([result]) == assessment
     assert assessment.status != "pass"
+
+
+@pytest.mark.parametrize(
+    "threshold,score_text,percent_text",
+    [(0.5, "0.50", "50%"), (0.625, "0.625", "62.5%"), (0.554, "0.554", "55.4%"), (0.0, "0.00", "0%")],
+)
+def test_reports_preserve_attempt_pass_threshold(threshold, score_text, percent_text):
+    result = result_with_completed_peer(peer_failed=False)
+    payload = result.metadata["agent_eval"]
+    payload["attempt_policy"].update(max_attempts=2, stop_on_pass=True, pass_threshold=threshold)
+    payload["verdict_policy"]["attempt_pass_threshold"] = threshold
+    payload["trials"] = [{"agent": "opencode", "trial_id": "case-a__1", "overall": threshold}]
+    case = {
+        "passed": True,
+        "attempts_used": 1,
+        "best_score": threshold,
+        "attempts": [{"attempt": 1, "score": threshold, "passed": True}],
+    }
+    payload["pass_at_k"]["with_skill"] = {"k": 2, "rate": 1.0, "cases": {"case-a": case}}
+    payload["agents"]["opencode"]["pass_at_k"] = payload["pass_at_k"]
+
+    html = HTMLReporter(report_scope="tier3").render(result)
+    benchmark = BenchmarkReporter(report_scope="tier3").render(result)
+    for report in (html, benchmark):
+        assert f"attempt passes at Overall ≥ {score_text} when" in report
+    assert f"{score_text} counts as passed for Pass@2" in html
+    assert f"pass threshold &ge; {score_text}," in html
+    assert f"The {percent_text} attempt pass threshold" in benchmark
+    table = html.split('id="t3-attempts-table"', 1)[1].split("</table>", 1)[0]
+    assert f"A1: {score_text} PASS" in table
+    assert f">{score_text}</span>" in table
+
+
+@pytest.mark.parametrize("threshold,best", [(0.5, 0.4999), (0.625, 0.6249)])
+def test_attempt_details_preserve_scores_just_below_the_threshold(threshold, best):
+    result = result_with_completed_peer(peer_failed=False)
+    payload = result.metadata["agent_eval"]
+    payload["attempt_policy"].update(max_attempts=2, pass_threshold=threshold)
+    payload["verdict_policy"]["attempt_pass_threshold"] = threshold
+    payload["trials"] = [
+        {"agent": "opencode", "trial_id": "case-a__1", "overall": 0.4321},
+        {"agent": "opencode", "trial_id": "case-a__2", "overall": best},
+    ]
+    case = {
+        "passed": False,
+        "best_score": best,
+        "attempts": [
+            {"attempt": 1, "score": 0.4321, "passed": False},
+            {"attempt": 2, "score": best, "passed": False},
+        ],
+    }
+    payload["agents"]["opencode"]["pass_at_k"]["with_skill"] = {"k": 2, "rate": 0.0, "cases": {"case-a": case}}
+
+    html = HTMLReporter(report_scope="tier3").render(result)
+    table = html.split('id="t3-attempts-table"', 1)[1].split("</table>", 1)[0]
+    assert "A1: 0.43 FAIL" in table
+    assert f"A2: {best} FAIL" in table
+    assert f">{best}</span>" in table
+
+
+@pytest.mark.parametrize(
+    "arm_threshold,policy_threshold,passing,failing",
+    [(0.625, 0.5, 0.625, 0.6249), (None, 0.626, 0.626, 0.6259), (None, None, 0.5001, 0.4999)],
+)
+def test_case_tables_preserve_scores_near_the_pass_threshold(arm_threshold, policy_threshold, passing, failing):
+    result = result_with_completed_peer(peer_failed=False)
+    payload = result.metadata["agent_eval"]
+    payload["attempt_policy"]["pass_threshold"] = policy_threshold
+    arm = {
+        "k": 1,
+        "rate": 0.5,
+        "cases": {
+            "case-a": {"passed": True, "attempts_used": 1, "best_score": passing},
+            "case-b": {"passed": False, "attempts_used": 1, "best_score": failing},
+        },
+    }
+    if arm_threshold is not None:
+        arm["pass_threshold"] = arm_threshold
+    payload["pass_at_k"]["with_skill"] = arm
+    payload["agents"]["opencode"]["pass_at_k"] = payload["pass_at_k"]
+
+    output = io.StringIO()
+    CLIReporter._print_agent_eval_tables(payload, Console(file=output, width=220, color_system=None))
+    for case_id, score, verdict in (("case-a", passing, "PASS"), ("case-b", failing, "FAIL")):
+        row = next(line for line in output.getvalue().splitlines() if case_id in line)
+        assert [cell.strip() for cell in row.split("│")[2:4]] == [str(score), verdict]
+
+    benchmark = BenchmarkReporter(report_scope="tier3").render(result)
+    assert f"| case-b | {failing} |" in benchmark
 
 
 @pytest.mark.parametrize("peer_failed,quality_failed", [(True, True), (False, False)])

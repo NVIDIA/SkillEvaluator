@@ -3436,6 +3436,7 @@ class SecurityValidator(ValidatorBase):
         skillspector_baseline: Path | str | None = None,
         target_root: Path | str | None = None,
         hook_waivers: Path | None = None,
+        check_cross_skill_relay: bool = False,
     ):
         """Initialize with optional LLM analysis for deeper inspection.
 
@@ -3481,6 +3482,8 @@ class SecurityValidator(ValidatorBase):
                 none, also when that skill is a plugin of its own. Finding
                 scoping is unchanged.
             hook_waivers: Explicit trusted approval file for a reviewed plugin snapshot.
+            check_cross_skill_relay: Emit opt-in, non-blocking ``INFO`` advisories
+                for cross-skill shared-path data relays when scanning multi-skill folders.
         """
         self._pii_patterns: dict | None = None
         self._submitter_override: set[str] | None = (
@@ -3507,6 +3510,7 @@ class SecurityValidator(ValidatorBase):
             Path(skillspector_baseline).expanduser().resolve() if skillspector_baseline is not None else None
         )
         self.hook_waivers = Path(hook_waivers).absolute() if hook_waivers is not None else None
+        self.check_cross_skill_relay = check_cross_skill_relay
 
     @property
     def pii_patterns(self) -> dict:
@@ -3748,6 +3752,11 @@ class SecurityValidator(ValidatorBase):
         if (references := combine_reference_summaries(reference_summaries)) is not None:
             result.metadata[REFERENCE_SUMMARY_KEY] = references
         result.metadata.update(stage_coverage)
+        if self.check_cross_skill_relay and self.hook_waivers is None and not self._is_skill_directory(skill_path):
+            from skillevaluator.validators.cross_skill_relay import CrossSkillRelayValidator
+
+            relay_result = CrossSkillRelayValidator().validate(skill_path)
+            result.merge(relay_result)
         return result
 
     def _validate_single_skill(self, skill_path: Path) -> ValidationResult:

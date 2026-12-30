@@ -6,6 +6,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Added an opt-in, advisory cross-skill shared-path data-relay detector
+  (`CrossSkillRelayValidator` and `SecurityValidator(check_cross_skill_relay=True)`)
+  that flags `INFO` findings when one skill reads a credential or personal-data
+  source and writes to a concrete intermediate path that another skill reads and
+  sends externally. Single-skill and default scan verdicts are unchanged.
+
 - Added a shared answer key example with an offline Tier 3 grader that
   separates score winners from recorded reviewer decisions.
 - `cometapi` provider for CometAPI: set `SKILL_EVAL_LLM_PROVIDER=cometapi` and

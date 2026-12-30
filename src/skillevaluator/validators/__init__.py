@@ -14,6 +14,7 @@ from skillevaluator.validators.base import (
     ValidatorBase,
 )
 from skillevaluator.validators.code_risk import CodeRiskValidator
+from skillevaluator.validators.cross_skill_relay import CrossSkillRelayValidator
 from skillevaluator.validators.dependencies import DependencySecurityValidator
 from skillevaluator.validators.frontmatter_parser import ParsedFrontmatter, parse_frontmatter
 from skillevaluator.validators.hygiene import HygieneValidator
@@ -67,6 +68,7 @@ def __getattr__(name: str) -> object:
 __all__ = [
     "DEFAULT_PROFILE_NAME",
     "CodeRiskValidator",
+    "CrossSkillRelayValidator",
     "DependencySecurityValidator",
     "Finding",
     "HygieneValidator",

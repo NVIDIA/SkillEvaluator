@@ -787,15 +787,17 @@ def resolve_embedding_provider(environ: Mapping[str, str] | None = None) -> Prov
     model = env.get("SKILL_EVAL_EMBEDDING_MODEL", _EMBEDDING_DEFAULT_MODELS[provider]).strip()
     if not model:
         raise ProviderConfigurationError("SKILL_EVAL_EMBEDDING_MODEL must be a non-empty string when set.")
+    embedding_api_key = env.get("SKILL_EVAL_EMBEDDING_API_KEY", "").strip()
+    embedding_base_url = env.get("SKILL_EVAL_EMBEDDING_BASE_URL", "").strip()
     return ProviderConfig(
         provider=provider,
         model=model,
-        api_key=env.get("SKILL_EVAL_EMBEDDING_API_KEY") or _required(env, "SKILL_EVAL_LLM_API_KEY"),
-        base_url=(env.get("SKILL_EVAL_EMBEDDING_BASE_URL") or _required(env, "SKILL_EVAL_LLM_BASE_URL")).rstrip("/"),
+        api_key=embedding_api_key or _required(env, "SKILL_EVAL_LLM_API_KEY"),
+        base_url=(embedding_base_url or _required(env, "SKILL_EVAL_LLM_BASE_URL")).rstrip("/"),
         litellm_model=f"openai/{model}",
         credential_env=(
             "SKILL_EVAL_EMBEDDING_API_KEY"
-            if env.get("SKILL_EVAL_EMBEDDING_API_KEY", "").strip()
+            if embedding_api_key
             else "SKILL_EVAL_LLM_API_KEY"
         ),
         base_url_env="SKILL_EVAL_EMBEDDING_BASE_URL",

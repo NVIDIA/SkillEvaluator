@@ -15,7 +15,7 @@ from typing import Any
 
 from skillevaluator.config import load_pii_patterns
 from skillevaluator.tier3 import antigravity_trace
-from skillevaluator.tier3.dataset_utils import find_eval_file
+from skillevaluator.tier3.dataset_utils import find_eval_file, parse_dataset_text
 from skillevaluator.tier3.eval_core import log_converters
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text, recorded_mcp_identity
 from skillevaluator.tier3.evals_spec import CheckResult, _validate_dataset_contents, validate_tier3_source
@@ -469,7 +469,11 @@ def accept_traces(skill: Path, review_dir: Path, *, dry_run: bool = False, allow
     existing = find_eval_file(skill)
     if existing and existing != target:
         raise ValueError("Existing dataset uses another location or extension; migrate to evals/evals.json first")
-    dataset = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {"skill_name": name, "evals": []}
+    dataset = (
+        parse_dataset_text(target.read_text(encoding="utf-8"), ".json")
+        if target.exists()
+        else {"skill_name": name, "evals": []}
+    )
     if (
         not isinstance(dataset, dict)
         or not isinstance(dataset.get("skill_name"), str)

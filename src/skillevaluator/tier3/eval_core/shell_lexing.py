@@ -261,6 +261,81 @@ def _without_shell_comment_text(text: str, *, shell: str | None = None) -> str |
     return "".join(out)
 
 
+def _strip_line_continuations(text: str) -> str:
+    """Remove POSIX ``\\`` + newline continuations outside single quotes and comments.
+
+    Outside quotes and inside double quotes, an unescaped backslash followed by
+    a newline (LF or CRLF) joins the two lines with no separator; an escaped
+    backslash before a newline stays a literal backslash and a real newline.
+    Single quotes (``'...'``), ANSI-C quotes (``$'...'``), and ``#`` comments
+    never treat backslash-newline as a line continuation.
+    """
+    if "\\\n" not in text and "\\\r\n" not in text:
+        return text
+    out: list[str] = []
+    quote: str | None = None
+    word_start = True
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if quote == "'":
+            out.append(char)
+            if char == "'":
+                quote = None
+            index += 1
+            continue
+        if quote == "ansi-c":
+            if char == "\\" and index + 1 < length:
+                out.append(text[index : index + 2])
+                index += 2
+                continue
+            out.append(char)
+            if char == "'":
+                quote = None
+            index += 1
+            continue
+        if char == "\\" and index + 1 < length:
+            nxt = text[index + 1]
+            if nxt == "\n":
+                index += 2
+                continue
+            if nxt == "\r" and index + 2 < length and text[index + 2] == "\n":
+                index += 3
+                continue
+            out.append(text[index : index + 2])
+            if quote is None:
+                word_start = False
+            index += 2
+            continue
+        if quote is None:
+            if char == "#" and word_start:
+                end = text.find("\n", index)
+                if end < 0:
+                    out.append(text[index:])
+                    break
+                out.append(text[index : end + 1])
+                word_start = True
+                index = end + 1
+                continue
+            if char == "$" and index + 1 < length and text[index + 1] == "'":
+                quote = "ansi-c"
+                word_start = False
+                out.append("$'")
+                index += 2
+                continue
+            if char in "'\"":
+                quote = char
+                word_start = False
+            else:
+                word_start = char in " \t\n\r" or char in _SHELL_METACHARS
+        elif char == quote:
+            quote = None
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def _shell_tokens(cmd: Any, *, strip_comment_text: bool = False, _shell: str | None = None) -> list[str]:
     source = str(cmd)
     normalized = source.replace("\r\n", "\n").replace("\r", "\n")
@@ -270,6 +345,7 @@ def _shell_tokens(cmd: Any, *, strip_comment_text: bool = False, _shell: str | N
         if normalized is None:
             return []
         source = normalized
+    normalized = _strip_line_continuations(normalized)
     normalized = normalized.replace("\n", " ; ")
     normalized = _keep_attached_descriptors(_mark_quoted_syntax(normalized))
     lexer = shlex.shlex(normalized, posix=True, punctuation_chars=True)

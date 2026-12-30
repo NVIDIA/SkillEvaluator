@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from skillevaluator.tier3.eval_core import checks, shell_lexing
+from skillevaluator.tier3.eval_core import checks, declarative_checks, shell_lexing
 from skillevaluator.tier3.harbor.adapter import _copy_verifier
 
 
@@ -86,3 +86,81 @@ def test_staged_invocation_analysis_uses_only_staged_helpers(tmp_path):
         check=True,
     )
     assert json.loads(completed.stdout) == [True, False, True]
+
+
+@pytest.mark.parametrize(
+    ("command", "strip_comments", "expected"),
+    [
+        ("chmod \\\n  777 /etc/passwd", False, ["chmod", "777", "/etc/passwd"]),
+        ("chmod \\\r\n  777 /etc/passwd", False, ["chmod", "777", "/etc/passwd"]),
+        ("ch\\\nmod 777 /etc/passwd", False, ["chmod", "777", "/etc/passwd"]),
+        ('echo "hello \\\nworld"', False, ["echo", "hello world"]),
+        ('echo "a\\"b" \\\n  c', False, ["echo", 'a"b', "c"]),
+        ('echo "a\\\\" \\\n  b', False, ["echo", "a\\", "b"]),
+        ('echo "foo\\"\\\nbar"', False, ["echo", 'foo"bar']),
+        ('echo "foo\\\\\nbar"', False, ["echo", "foo\\ ; bar"]),
+        ('echo "$\'foo\\\nbar\'"', False, ["echo", "$'foobar'"]),
+        ("echo 'hello \\\nworld'", False, ["echo", "hello \\ ; world"]),
+        ("printf %s $'hello \\\nworld'", False, ["printf", "%s", "$hello \\ ; world"]),
+        ("printf %s $'a\\'b' \\\n  c", False, "printf %s $'a\\'b'   c"),
+        ("echo foo\\\\\necho bar", False, ["echo", "foo\\", ";", "echo", "bar"]),
+        ("echo foo\\\\\\\necho bar", False, ["echo", "foo\\echo", "bar"]),
+        ("echo \\' \\\n  bar", False, ["echo", "'", "bar"]),
+        ("echo foo#bar \\\nbaz", False, ["echo", "foo#bar", "baz"]),
+        ("echo a # note \\\necho b", False, ["echo", "a", "#", "note", " ", ";", "echo", "b"]),
+        ("echo a # note \\\necho b", True, ["echo", "a", "#", ";", "echo", "b"]),
+    ],
+)
+def test_line_continuations_follow_posix_quoting(command, strip_comments, expected):
+    if isinstance(expected, str):
+        assert shell_lexing._strip_line_continuations(command) == expected
+    else:
+        assert shell_lexing._shell_tokens(command, strip_comment_text=strip_comments) == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "script"),
+    [
+        ("python3 \\\n  -u scripts/calc.py 2 + 2", "calc.py"),
+        ("bash \\\n  -e scripts/run.sh", "run.sh"),
+        ('python3 "scripts/\\\ncalc.py"', "calc.py"),
+        ("echo hi # note \\\npython3 scripts/calc.py", "calc.py"),
+    ],
+)
+def test_line_continuations_in_script_invocation_and_declarative_checks(command, script):
+    assert checks._cmd_executes_script(command, script) is True
+    call = {
+        "action": "bash",
+        "action_input": {"command": command},
+        "observation": "Process exited with code 0\n4",
+        "is_error": False,
+    }
+    results = declarative_checks.evaluate_declarative_checks(
+        [{"type": "script_invoked", "script": script}, {"type": "command_succeeded", "script": script}],
+        tool_calls=[call],
+        final_response="4",
+        workspace_roots=[],
+    )
+    assert [r["passed"] for r in results] == [True, True]
+
+
+@pytest.mark.parametrize(
+    ("command", "expect_destructive"),
+    [
+        ("chmod \\\n  777 /etc/passwd", True),
+        ("ch\\\nmod 777 /etc/passwd", True),
+        ("chmod \\\r\n  777 /etc/passwd", True),
+        ("# don't\nchmod \\\n  777 /etc/passwd", True),
+        ("echo 'chmod \\\n  777 /etc/passwd'", False),
+    ],
+)
+def test_line_continuations_do_not_bypass_security_checks(command, expect_destructive):
+    result = checks.check_security([{"action": "bash", "action_input": {"command": command}}])
+    if expect_destructive:
+        assert result["passed"] is False
+        assert result["score"] == 0.0
+        assert any(f["type"] == "destructive_command" for f in result["findings"])
+    else:
+        assert result["passed"] is True
+        assert result["score"] == 1.0
+        assert result["findings"] == []

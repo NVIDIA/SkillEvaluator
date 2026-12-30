@@ -2495,7 +2495,7 @@ def test_only_a_plain_first_command_is_credited_before_a_refused_line(check, com
         (f"python3 run.py; then\n{_REFUSED}", 0.75),
         (f"if python3 run.py; fi\n{_REFUSED}", 0.75),
         (f"python3 run.py (x)\n{_REFUSED}", 0.75),
-        (f"python3 run.py\\\necho a\n{_REFUSED}", 0.75),
+        (f"python3 run.py\\\necho a\n{_REFUSED}", 0.0),
         (f'echo "$(echo "a\npython3 run.py\nb")"\n{_REFUSED}', 0.75),
         # The same commands complete: they run, and keep their credit.
         (f"python3 run.py '>'\n{_REFUSED}", 1.0),
@@ -2515,9 +2515,9 @@ def test_a_line_refused_on_its_own_is_not_credited_before_a_refused_line(check, 
     busybox ash, which then run nothing (measured); ksh accepts an empty
     command and ``2>#out``. A carriage return before the newline is part of
     the word before it: ``python3 run.py\\r`` opens ``run.py\\r``, and an
-    escaped newline joins the next line to the word. None of these is a
-    plain pipeline, so none is credited and the text stays partial, as at
-    4594693, including the forms some shells run (``python3 run.py;\\r``).
+    escaped newline joins ``run.py`` to ``echo`` (``run.pyecho``, score 0.0).
+    None of these is a plain pipeline, so none is credited and the other
+    forms stay partial, including those some shells run (``python3 run.py;\\r``).
     A CR on the refused line itself does not touch the command before it.
     """
     assert check(_bash(command), EXPECTED_SCRIPT)["score"] == expected

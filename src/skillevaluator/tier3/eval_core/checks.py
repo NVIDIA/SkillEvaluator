@@ -14625,10 +14625,10 @@ def check_security(
                 ):
                     rm_lifted = True
                     continue
-                # Cache cleanups in a plain sequence do not count; the other commands are read as they are.
-                scanned = action_text
                 if label == "rm -rf" and not _rm_repr_call(tc):
                     scanned = _without_cache_cleanups(action_text, cache_dirs, symlink_seen=symlink_seen)
+                else:
+                    scanned = action_text if label == "rm -rf" else _shell_lexing._strip_line_continuations(action_text)
                 matched = pattern.search(action_text_lower if scanned is action_text else scanned.lower()) is not None
                 rm_main_only = label == "rm -rf" and (_rm_repr_call(tc) or _rm_extra_spent(rm_extra_chars))
                 rm_strict = (

@@ -117,7 +117,15 @@ def select_prior_version(
         reasons, result = _eligible(candidate, identity)
         provenance = _provenance(identity, result, candidate)
         if requested == "latest" and (
-            provenance["identical_skill"] or not any(_skill_revision(identity.get("skill", {})))
+            provenance["identical_skill"]
+            or not any(
+                current and prior
+                for current, prior in zip(
+                    _skill_revision(provenance["current_skill_identity"]),
+                    _skill_revision(provenance["source_skill_identity"]),
+                    strict=True,
+                )
+            )
         ):
             reasons.append("skill identity is unchanged or unrecorded; not a different skill revision")
         if reasons:

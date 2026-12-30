@@ -89,6 +89,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 `--compare-to latest` and `compare-versions --prior latest` now
+  skip runs unless both runs record a skill digest or both record a source
+  revision. A missing revision or a digest-only run paired with a commit-only
+  run could hide a regression against an earlier version.
 - The NVIDIA Build bridge now reports a reply that hit the output-token limit or
   a content filter as cut off (`max_tokens` or `refusal` on Messages,
   `response.incomplete` on Responses) instead of as a finished answer. An agent

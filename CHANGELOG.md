@@ -89,6 +89,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 dataset generation now recognizes a helper module that uses a type
+  alias statement (`type Row = ...`) or wraps an import in `try`/`except*` as
+  import-only, so it is no longer picked as a case's `expected_script` over a
+  script that the skill runs. A call, `argv` read or main guard inside a
+  `try`/`except*` block still marks the file as a script.
 - The NVIDIA Build bridge now reports a reply that hit the output-token limit or
   a content filter as cut off (`max_tokens` or `refusal` on Messages,
   `response.incomplete` on Responses) instead of as a finished answer. An agent

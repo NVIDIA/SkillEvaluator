@@ -113,6 +113,12 @@ All notable changes to SkillEvaluator are documented in this file.
   prompts, commands, model text and tool output.
 - The Tier 3 goal judge distinguishes cases that only require avoiding a
   skill from cases that also require a task result.
+
+- The `openai-compatible` provider now honors `SKILL_EVAL_LLM_REASONING_MODEL`
+  on Vertex AI OpenAPI with Google Application Default Credentials (ADC).
+  When you switch from an API key to ADC, reasoning requests keep the same
+  token budget and omit custom `temperature`.
+
 - With `--block-on-agent-eval`, the verdict panel under the compact view names
   a Tier 3 run that could not start, as without an LLM provider, one that
   failed before anything was scored or whose results could not be read, and one

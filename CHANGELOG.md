@@ -6,6 +6,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Configure the Tier 1 README-link warning with `correctness.readme_link` in
+  `--quality-config`. It defaults to a five-point deduction when `SKILL.md`
+  links to the skill's `README.md`. Set `points: 0` to turn it off.
+
 - Added a shared answer key example with an offline Tier 3 grader that
   separates score winners from recorded reviewer decisions.
 - `cometapi` provider for CometAPI: set `SKILL_EVAL_LLM_PROVIDER=cometapi` and

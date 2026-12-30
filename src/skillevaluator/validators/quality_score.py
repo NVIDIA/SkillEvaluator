@@ -681,22 +681,9 @@ class QualityScoreValidator(ValidatorBase):
                 "Use forward slashes for cross-platform compatibility",
             )
 
-        # README.md is an allowed, human-facing supporting file per SkillEvaluator
-        # HOW_TO_CONTRIBUTE_SKILLS.md ("Optional Supporting Directories") and is
-        # listed as a valid optional file in docs/TIER1.md. Under progressive
-        # disclosure, agents only load a supporting file when SKILL.md references
-        # it, so an unreferenced README.md costs zero agent context and must not
-        # be penalized. The only genuine risk (Anthropic H2 / Codex skill-creator
-        # guidance) is when SKILL.md links to README.md, which pulls human-facing
-        # docs into the agent context window — flag just that case.
-        if (skill_path / "README.md").exists() and self._references_readme(content):
-            dim.deduct(
-                5,
-                "warning",
-                "SKILL.md references README.md (pulls human-facing docs into agent context)",
-                "Keep README.md human-facing and unreferenced; move any agent-facing "
-                "content into SKILL.md or a references/ file",
-            )
+        readme_link = self.quality_config["correctness"]["readme_link"]
+        if readme_link["points"] and (skill_path / "README.md").exists() and self._references_readme(content):
+            dim.deduct(readme_link["points"], "warning", readme_link["message"], readme_link["suggestion"])
 
     @staticmethod
     def _references_readme(content: str) -> bool:

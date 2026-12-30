@@ -443,11 +443,17 @@ def _cases_for_result(
         )
     elif unfinished and not cases:
         cases.append(
-            _Case(name=validator, classname=classname, skipped=True, message=unfinished_reason, body=unfinished_reason)
+            _Case(
+                name=_unique_name(validator, used),
+                classname=classname,
+                skipped=True,
+                message=unfinished_reason,
+                body=unfinished_reason,
+            )
         )
     elif not cases:
         note = advisory_verdict or (_failure_reason(result) if not result.passed else "passed")
-        cases.append(_Case(name=validator, classname=classname, system_out=note))
+        cases.append(_Case(name=_unique_name(validator, used), classname=classname, system_out=note))
     return cases
 
 

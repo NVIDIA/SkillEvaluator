@@ -206,6 +206,11 @@ older report if the current attempt stopped before saving a completed result.
     `--agent-model AGENT=MODEL` with a model supported by that agent and
     provider. See [agents and readiness](/skills/skillevaluator/agents-and-sandboxes).
   </Accordion>
+  <Accordion title="The dataset is empty or the configuration is invalid">
+    Edit the file under `evals/` in the skill you passed to `tier3 PATH`.
+    For `tier3 interact`, edit the file under `--eval-source`. Older versions
+    may show a temporary snapshot path that disappears when the command exits.
+  </Accordion>
   <Accordion title="The report is incomplete or the skill never activated">
     Inspect the failed trials before interpreting the scores. A completed
     command alone does not prove that the skill helped. See

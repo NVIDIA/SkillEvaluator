@@ -14,6 +14,7 @@ from scripts.ci import check_public_benchmarks as benchmark_gate
 from tests.reporting.report_markup_assertions import text_content
 
 from skillevaluator.constants import DIMENSION_HINTS, SIGNAL_EVIDENCE_SOURCES
+from skillevaluator.evaluation.dimension_judge import compute_dimensions_deterministic
 from skillevaluator.evaluation.tier3_report import _validation_result_from_payload, build_agent_eval_payload
 from skillevaluator.reporting import BenchmarkReporter, HTMLReporter
 from skillevaluator.reporting.benchmark import _baseline_coverage, _dimension_cell
@@ -171,7 +172,9 @@ def test_overall_row_methodology_describes_comparison_basis(scope: str, baseline
 
 
 def test_unscored_dimension_is_explained_not_zero(tmp_path: Path) -> None:
-    markdown, html = _render(_payload({"agent": _agent(with_scores={"accuracy": None})}))
+    payload = _payload({"agent": _agent(with_scores={"accuracy": None})})
+    correctness = deepcopy({d["id"]: d for d in payload["agents"]["agent"]["dimensions"]}["correctness"])
+    markdown, html = _render(payload)
 
     assert _row(markdown, "Correctness") == (
         "| Correctness | Not scored with the skill — baseline 50.0%; uplift unavailable |"
@@ -187,6 +190,16 @@ def test_unscored_dimension_is_explained_not_zero(tmp_path: Path) -> None:
     assert re.search(r">0.50<|>\s*0.50\s*<", row)
     assert "No verdict" in row
     assert "With-skill score unavailable; no verdict was computed." in table
+
+    # The library's deterministic dimensions explain the same unscored arm the same way.
+    library_dims = compute_dimensions_deterministic({"accuracy": {"with_skill": None, "baseline": 0.5}})
+    library = {d["id"]: d for d in library_dims}["correctness"]
+    assert correctness["reasoning_bullets"] == library["reasoning_bullets"]
+    assert library["reasoning_bullets"] == [
+        "With-skill score unavailable; no verdict was computed.",
+        "Baseline score 0.50; lift cannot be computed without a with-skill score.",
+    ]
+    assert (correctness["explanation"], correctness["verdict"]) == (library["explanation"], library["verdict"])
 
 
 def test_missing_and_not_applicable_dimensions_have_reasons(tmp_path: Path) -> None:

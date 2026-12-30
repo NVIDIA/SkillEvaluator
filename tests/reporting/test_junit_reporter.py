@@ -943,6 +943,19 @@ def test_finding_case_names_do_not_depend_on_finding_order() -> None:
     assert first <= added
 
 
+def test_summary_cases_share_names_with_skips_and_other_summaries() -> None:
+    skipped = ValidationResult(validator_name="SCHEMA")
+    skipped.metadata.update({"skipped": True, "skip_reason": "skipped with --skip"})
+    empty = ValidationResult(validator_name="SCHEMA")
+    unfinished = _scored_tier3("inconclusive", blocking=False)
+    unfinished.success_details.clear()
+    root = ET.fromstring(JUnitReporter().render_all([skipped, empty, empty, unfinished, unfinished]))
+    cases = _cases(root)
+    assert [case.attrib["name"] for case in cases] == ["SCHEMA", "SCHEMA-2", "SCHEMA-3", "AGENT_EVAL", "AGENT_EVAL-2"]
+    assert [case.find("skipped") is not None for case in cases] == [True, False, False, True, True]
+    _assert_counts_match(root)
+
+
 def test_repeated_validator_groups_share_case_names_only_within_one_report() -> None:
     first = ValidationResult(validator_name="SCHEMA")
     first.add_success("check", "passed")

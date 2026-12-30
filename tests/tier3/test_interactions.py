@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -551,6 +552,52 @@ def test_checks_original_provenance_key_location_before_snapshot(monkeypatch, tm
     with pytest.raises(ValueError, match="Output provenance key must be outside"):
         run_interaction(skills, eval_source=source, options=EvaluationOptions(source, results_dir=results))
     assert not results.exists()
+
+
+@pytest.mark.parametrize(
+    ("filename", "body", "reason"),
+    [("evals.json", "[]", "eval dataset is empty"), ("config.yml", "harbor: [\n", "invalid YAML")],
+)
+def test_interact_names_the_invalid_eval_source_file(tmp_path, monkeypatch, filename, body, reason):
+    source = _source(tmp_path)
+    path = source / "evals" / filename
+    path.write_text(body, encoding="utf-8")
+    skills = [_skill(tmp_path, name) for name in ("a", "b")]
+    calls = _fake_engine(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["tier3", "interact", *map(str, skills), "--eval-source", str(source)])
+
+    assert result.exit_code == 2, result.output
+    assert str(path.resolve()) in result.stderr
+    assert "skillevaluator-evals-snapshot-" not in result.stderr.replace(str(source.resolve()), "<source>")
+    assert reason in result.stderr
+    assert path.read_text(encoding="utf-8") == body
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    ("parent", "display"),
+    [
+        ("a\u2028b\u2029c", r"a\u2028b\u2029c"),
+        pytest.param("a\rb\nc", r"a\rb\nc", marks=pytest.mark.skipif(os.name == "nt", reason="Windows forbids CR/LF")),
+    ],
+    ids=["unicode-separators", "cr-lf"],
+)
+@pytest.mark.parametrize("interact", [False, True], ids=["direct", "interact"])
+def test_tier3_escapes_line_breaks_in_source_paths(tmp_path, parent, display, interact):
+    source = _source(tmp_path / parent, "harbor: [\n")
+    args = ["tier3", str(source)]
+    if interact:
+        skills = [_skill(tmp_path, name) for name in ("a", "b")]
+        args = ["tier3", "interact", *map(str, skills), "--eval-source", str(source)]
+
+    env = {"SKILL_EVAL_LLM_PROVIDER": "nv_build", "NVIDIA_API_KEY": "test-key-never-sent"}
+    result = CliRunner().invoke(cli, args, env=env)
+
+    assert result.exit_code == (2 if interact else 1), result.output
+    assert "invalid YAML" in result.stderr
+    expected = str((source / "evals" / "config.yml").resolve()).replace(parent, display)
+    assert f"Error: {expected}:" in result.stderr
 
 
 @pytest.mark.parametrize(

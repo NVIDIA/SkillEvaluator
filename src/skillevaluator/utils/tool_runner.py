@@ -656,9 +656,9 @@ class ExternalTool:
             argv = [self._path, "version" if self.command == "gitleaks" else "--version"]
             options = {}
             if self.command == "skillspector":
-                from skillevaluator.validators.security import _skillspector_process_env
+                from skillevaluator.skillspector_cli import skillspector_process_env
 
-                options["env"] = _skillspector_process_env()
+                options["env"] = skillspector_process_env()
             try:
                 proc = _run_subprocess(argv, timeout=30, **options)
             except (OSError, subprocess.SubprocessError):
@@ -755,7 +755,7 @@ class ExternalTool:
         child_env = dict(env or {}) if replace_env else ({**os.environ, **env} if env else None)
         requested_timeout = timeout
         if self._skillspector_candidate is not None and self._skillspector_candidate == self._path:
-            from skillevaluator.validators.security import _skillspector_process_env
+            from skillevaluator.skillspector_cli import skillspector_process_env
 
             self._skillspector_candidate = None
             started = time.monotonic()
@@ -763,7 +763,7 @@ class ExternalTool:
                 probe = _run_subprocess(
                     [self._path, "--version"],
                     timeout=min(30, timeout),
-                    env=_skillspector_process_env(child_env),
+                    env=skillspector_process_env(child_env),
                 )
             except (OSError, subprocess.SubprocessError):
                 probe = None

@@ -91,6 +91,39 @@ _DeclaredPins = Mapping[tuple[str, Version], DependencyDeclaration]
 _AdvisoryKey = tuple[str, Version | str, str]
 
 
+def requirement_lines(text: str) -> list[tuple[int, str]]:
+    """Join backslash continuations into ``(first physical line, text)`` pairs.
+
+    Each backslash before a newline becomes a space, and the text is split
+    where ``str.splitlines`` splits it, as before. A comment line never
+    continues, as in pip's ``join_lines``: ``# note \\`` ends the
+    declaration, so the pin on the next line, which ``pip install -r``
+    installs, is audited too. The number is the line an editor or SARIF
+    viewer shows where the declaration starts: only ``\\n``, ``\\r\\n``
+    and ``\\r`` end a line, so a form feed or ``\\u2028`` does not shift
+    it, and a pip-compile pin followed by ``--hash`` lines keeps its own
+    line.
+    """
+    lines: list[tuple[int, str]] = []
+    pending = ""
+    start = line = 1
+    for physical in text.splitlines(keepends=True):
+        if not pending:
+            start = line
+        if physical.endswith(("\n", "\r")):
+            line += 1
+        for continuation in ("\\\n", "\\\r\n"):
+            if physical.endswith(continuation) and not _COMMENT_LINE.match(physical):
+                pending += physical[: -len(continuation)] + " "
+                break
+        else:
+            lines.append((start, pending + physical.splitlines()[0]))
+            pending = ""
+    if pending:
+        lines.append((start, pending))
+    return lines
+
+
 class DependencySecurityValidator(ValidatorBase):
     """Scan dependencies for CVE vulnerabilities.
 
@@ -434,7 +467,7 @@ class DependencySecurityValidator(ValidatorBase):
         pins: set[str] = set()
         # Accept pip-compile's hash continuations, but pass only parsed package
         # names and versions to the scanner. Never forward arbitrary pip syntax.
-        declarations = self._requirement_lines(text)
+        declarations = requirement_lines(text)
         if len(declarations) > 4096:
             result.add_warning(f"{req_file.name}: dependency declaration limit (4096) exceeded")
             result.mark_scan_incomplete("pip-audit")
@@ -524,39 +557,6 @@ class DependencySecurityValidator(ValidatorBase):
             result.success_details = [detail for detail in result.success_details if detail.check_name != "pip_audit"]
 
         return result
-
-    @staticmethod
-    def _requirement_lines(text: str) -> list[tuple[int, str]]:
-        """Join backslash continuations into ``(first physical line, text)`` pairs.
-
-        Each backslash before a newline becomes a space, and the text is split
-        where ``str.splitlines`` splits it, as before. A comment line never
-        continues, as in pip's ``join_lines``: ``# note \\`` ends the
-        declaration, so the pin on the next line, which ``pip install -r``
-        installs, is audited too. The number is the line an editor or SARIF
-        viewer shows where the declaration starts: only ``\\n``, ``\\r\\n``
-        and ``\\r`` end a line, so a form feed or ``\\u2028`` does not shift
-        it, and a pip-compile pin followed by ``--hash`` lines keeps its own
-        line.
-        """
-        lines: list[tuple[int, str]] = []
-        pending = ""
-        start = line = 1
-        for physical in text.splitlines(keepends=True):
-            if not pending:
-                start = line
-            if physical.endswith(("\n", "\r")):
-                line += 1
-            for continuation in ("\\\n", "\\\r\n"):
-                if physical.endswith(continuation) and not _COMMENT_LINE.match(physical):
-                    pending += physical[: -len(continuation)] + " "
-                    break
-            else:
-                lines.append((start, pending + physical.splitlines()[0]))
-                pending = ""
-        if pending:
-            lines.append((start, pending))
-        return lines
 
     def _process_pip_audit_result(
         self,

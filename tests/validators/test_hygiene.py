@@ -687,6 +687,31 @@ class TestRequirementsAuditEdgeCases:
         assert result.errors == []
         assert result.warnings == ["requirements.txt:3 - Unpinned: requests"]
 
+    def test_requirements_continuations_keep_pins_and_warning_line_numbers(self, tmp_path: Path):
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_text(
+            "requests \\\n    ==2.32.5\n# Optional runtime tools \\\nidna\n",
+            encoding="utf-8",
+        )
+
+        result = HygieneValidator()._check_requirements_file(requirements)
+
+        assert result.errors == []
+        assert result.warnings == ["requirements.txt:4 - Unpinned: idna"]
+
+    @pytest.mark.parametrize("separator", [" ", " \\\n    "])
+    @pytest.mark.parametrize("option", ["--hash=sha256:abc123", '--config-settings="editable_mode=strict"'])
+    def test_requirement_options_do_not_count_as_a_pin(self, tmp_path: Path, separator: str, option: str):
+        """An equals sign in a per-requirement pip option does not constrain the package version."""
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_text(f"idna==3.10{separator}{option}\nrequests{separator}{option}\n", encoding="utf-8")
+
+        result = HygieneValidator()._check_requirements_file(requirements)
+
+        line_number = 2 + separator.count("\n")
+        assert result.errors == []
+        assert result.warnings == [f"requirements.txt:{line_number} - Unpinned: requests"]
+
     def test_dotted_package_name_is_not_truncated(self, tmp_path: Path):
         """PEP 508 dotted distribution names must be preserved in diagnostics."""
         requirements = tmp_path / "requirements.txt"

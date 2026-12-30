@@ -21,6 +21,7 @@ from skillevaluator.validators.base import (
     iter_scannable_files,
     path_resolves_inside,
 )
+from skillevaluator.validators.dependencies import requirement_lines
 from skillevaluator.validators.markdown import markdown_link_targets, normalized_local_destination
 
 logger = get_logger(__name__)
@@ -254,7 +255,7 @@ class HygieneValidator(ValidatorBase):
         result = ValidationResult()
 
         try:
-            lines = req_file.read_text(encoding="utf-8-sig").splitlines()
+            text = req_file.read_text(encoding="utf-8-sig")
         except Exception as e:
             result.add_warning(f"Could not read {req_file}: {e}")
             return result
@@ -268,7 +269,7 @@ class HygieneValidator(ValidatorBase):
         bare_url_pattern = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
         banned_normalized = {re.sub(r"[-_.]+", "-", p.lower()) for p in BANNED_PACKAGES}
 
-        for line_num, line in enumerate(lines, 1):
+        for line_num, line in requirement_lines(text):
             line = line.strip()
             if not line or line.startswith(("#", "-")):
                 continue
@@ -288,8 +289,10 @@ class HygieneValidator(ValidatorBase):
 
             # Marker comparisons do not constrain the package version. Detect
             # direct references before the marker so an "@" inside a marker
-            # value cannot hide an otherwise unpinned requirement.
-            requirement_part = logical_line.partition(";")[0]
+            # value cannot hide an otherwise unpinned requirement. As in pip,
+            # options such as ``--hash=sha256:...`` start at the first token
+            # with a leading "-" and do not constrain the version either.
+            requirement_part = re.split(r"\s+-", logical_line.partition(";")[0], maxsplit=1)[0]
             _, direct_reference_separator, direct_reference_target = requirement_part.partition("@")
             is_direct_reference = bool(direct_reference_separator and direct_reference_target.strip())
 

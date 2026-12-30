@@ -203,6 +203,18 @@ def test_selected_skill_missing_from_all_results_still_has_a_row():
     ]
 
 
+def test_skipped_tier_with_empty_selection_marks_skill_as_not_selected():
+    payload = manifest()
+    tier1, _, tier3 = payload["tiers"]
+    tier1["selected"] = ["skills/demo"]
+    tier3.update(status="skipped", selected=[], skills=[], reason="No selected skills changed; evaluation did not run.")
+
+    (demo,) = data_rows(render(payload))
+
+    assert demo.startswith("| skills/demo |")
+    assert demo.split(" | ")[3] == "SKIPPED · issues unknown · Not selected for this tier"
+
+
 @pytest.mark.parametrize("selection", [{}, {"selected": []}])
 @pytest.mark.parametrize(
     "tier,status,reason",

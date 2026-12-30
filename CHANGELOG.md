@@ -182,6 +182,11 @@ All notable changes to SkillEvaluator are documented in this file.
   domain could pass as `CC0-1.0`, and is now reported as a license file that
   could not be identified.
 
+- Bundle reports now use the full startup hook command to estimate how much
+  context its output consumes. A long hook can now trigger the
+  `context_cost_high` warning and lower the report-only quality score.
+  The validation verdict is unchanged.
+
 - A license file that has the text of another license and only mentions CC0,
   such as an MIT file with `Icons: CC0 1.0 Universal (public domain).`, is no
   longer read as `CC0-1.0` too. It used to fail the Tier 1 license check with

@@ -126,6 +126,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- NeMo Gym leaves an attempt unscored when a verifier reports a number
+  outside the finite float range. An oversized integer in a multi-step
+  reward no longer stops collection of the remaining attempts.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
 - When agent timeouts leave comparable cases, reports show a partial

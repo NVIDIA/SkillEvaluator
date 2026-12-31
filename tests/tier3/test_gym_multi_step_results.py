@@ -192,6 +192,29 @@ def test_mean_counts_a_metric_a_step_did_not_report_as_zero(tmp_path: Path) -> N
     assert result["verifier_result"]["rewards"] == {"overall": 0.75, "correctness": 0.25, "entry_id": "case-1"}
 
 
+@pytest.mark.parametrize("number", ["9" * 400, "1e400"], ids=["integer-overflow", "float-overflow"])
+def test_invalid_step_reward_does_not_discard_later_attempts(tmp_path: Path, number: str) -> None:
+    second = _turn(tmp_path, "second", 1.0)
+    Path(second["verifier_logs_dir"], "reward.json").write_text(
+        f'{{"overall": 1, "correctness": {number}}}', encoding="utf-8"
+    )
+    rows = [
+        _episode([_turn(tmp_path, "first", 1.0), second]),
+        _episode([_turn(tmp_path, "retry", 0.75)]),
+    ]
+    job = tmp_path / "job"
+
+    errors = write_job_from_rollouts(rows, job, eval_name="codex__m", task_case_ids=CASES, n_attempts=2)
+
+    assert errors == ["case case-1 attempt 1: step 'second': the task verifier reported a non-finite numeric reward"]
+    failed = json.loads((job / "case-1__gym001" / "result.json").read_text(encoding="utf-8"))
+    assert failed["verifier_result"] is None
+    assert failed["step_results"][1]["verifier_result"] is None
+    stats = json.loads((job / "result.json").read_text(encoding="utf-8"))["stats"]
+    assert stats["n_errors"] == 1
+    assert stats["evals"]["codex__m"]["reward_stats"]["reward"] == {"0.75": ["case-1__gym002"]}
+
+
 def _second_turn_failure(base: Path, kind: str) -> tuple[dict[str, Any], str]:
     if kind == "masked":
         turn = _turn(base, "second", 1.0, mask_sample=True, failure_kind="harbor:trajectory_export_failed")

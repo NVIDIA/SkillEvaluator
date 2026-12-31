@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from skillevaluator.tier3.attempt_verdict import attempt_verdict
+from skillevaluator.tier3.harbor.metrics import finite_number
 from skillevaluator.tier3.harbor.progress import redact_progress_detail
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -182,6 +183,9 @@ def _verified_rewards(verifier_dir: Path, case_id: str) -> tuple[dict[str, Any] 
     loaded_entry_id = loaded.get("entry_id")
     if loaded_entry_id is not None and str(loaded_entry_id) != str(case_id):
         return None, f"the task verifier reported case {str(loaded_entry_id)!r} for staged case {str(case_id)!r}"
+    # An invalid number is a verifier failure, not a missing key worth zero in a multi-step mean.
+    if any(type(value) in (int, float) and finite_number(value) is None for value in loaded.values()):
+        return None, "the task verifier reported a non-finite numeric reward"
     rewards = {**loaded, "entry_id": case_id}
     reward_path = verifier_dir / "reward.json"
     if reward_path.is_file():
@@ -210,20 +214,15 @@ def _turn_names(turns: Any) -> list[str] | None:
     return names
 
 
-def _reward_number(value: Any) -> float | None:
-    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
-
-
 def _rolled_up_rewards(step_rewards: list[dict[str, Any]], strategy: str) -> dict[str, Any]:
     """Roll up the steps that ran as Harbor does: the last step's rewards, or each key's mean, a missing key as 0."""
     if strategy == "final":
         return dict(step_rewards[-1])
     keys = sorted(
-        {key for rewards in step_rewards for key, value in rewards.items() if _reward_number(value) is not None}
+        {key for rewards in step_rewards for key, value in rewards.items() if finite_number(value) is not None}
     )
     return {
-        key: sum(_reward_number(rewards.get(key)) or 0.0 for rewards in step_rewards) / len(step_rewards)
-        for key in keys
+        key: sum(finite_number(rewards.get(key)) or 0.0 for rewards in step_rewards) / len(step_rewards) for key in keys
     }
 
 

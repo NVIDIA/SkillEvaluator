@@ -219,9 +219,20 @@ def _relative_file(file: str, roots: tuple[str, ...]) -> str:
     return file
 
 
+_RELATIVIZE_LEFT_BOUNDARY = r"""(?<![^\s"'`([{<,:;=])"""
+_RELATIVIZE_RIGHT_END = r"""(?:$|[\s"'`)\]}>,:;!?]|\.(?=$|[\s"'`)\]}>,:;!?]))"""
+
+
 def _relativize_text(text: str, roots: tuple[str, ...]) -> str:
     for root in sorted(roots, key=len, reverse=True):
-        text = text.replace(root + "/", "").replace(root + "\\", "").replace(root, PLUGIN_ROOT_LABEL)
+        if not root or root in {"/", "\\"} or re.fullmatch(r"[A-Za-z]:", root):
+            continue
+        escaped = re.escape(root)
+        text = re.sub(
+            rf"{_RELATIVIZE_LEFT_BOUNDARY}{escaped}(?:([/\\])(?!{_RELATIVIZE_RIGHT_END})|[/\\]?(?={_RELATIVIZE_RIGHT_END}))",
+            lambda match: "" if match.group(1) else PLUGIN_ROOT_LABEL,
+            text,
+        )
     return text
 
 

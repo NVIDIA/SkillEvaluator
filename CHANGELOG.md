@@ -126,6 +126,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 `DimensionJudge` now renders missing or `None` `with_skill` scores and
+  `composite_lift` values as `N/A` instead of `0.00` or raising `TypeError`, and
+  deterministic dimension aggregation ignores boolean and non-finite scores.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
 - When agent timeouts leave comparable cases, reports show a partial

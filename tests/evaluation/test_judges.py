@@ -23,7 +23,7 @@ from skillevaluator.evaluation import (
     compute_dimensions,
     compute_dimensions_deterministic,
 )
-from skillevaluator.evaluation.dimension_judge import _aggregate_weighted
+from skillevaluator.evaluation.dimension_judge import _aggregate_weighted, _format_evaluator_line
 from skillevaluator.evaluation.insights_judge import _text_case_ids, _weakens_requirements
 from skillevaluator.evaluation.tier3_report import _normalize_trials
 from skillevaluator.tier3.dataset_utils import normalize_dataset_entries
@@ -167,6 +167,54 @@ class TestDimensionJudgeDeterministic:
         correctness = dims["correctness"]
         assert (correctness["score"], correctness["verdict"]) == (0.0, "FAIL")
         assert correctness["lift"] == pytest.approx(-0.5)
+
+    def test_prompt_preserves_unscored_with_skill_and_none_composite_lift(self) -> None:
+        assert (
+            _format_evaluator_line("accuracy", {"with_skill": None, "baseline": 0.8, "lift": None})
+            == "  accuracy: with_skill=N/A, baseline=0.80, lift=N/A"
+        )
+        assert (
+            _format_evaluator_line("accuracy", {"with_skill": 0.0, "baseline": 0.5, "lift": -0.5})
+            == "  accuracy: with_skill=0.00, baseline=0.50, lift=-0.50"
+        )
+
+        prompt = DimensionJudge().create_user_prompt(
+            evaluators={
+                "security": {"with_skill": None, "baseline": 0.8, "lift": None},
+                "accuracy": {"with_skill": 0.0, "baseline": 0.5, "lift": -0.5},
+            },
+            cases=[],
+            composite_lift=None,
+        )
+        assert "  security: with_skill=N/A, baseline=0.80, lift=N/A" in prompt
+        assert "  accuracy: with_skill=0.00, baseline=0.50, lift=-0.50" in prompt
+        assert "Composite Lift: N/A" in prompt
+
+        zero_lift_prompt = DimensionJudge().create_user_prompt(evaluators={}, cases=[], composite_lift=0.0)
+        assert "Composite Lift: +0.00" in zero_lift_prompt
+
+    @pytest.mark.parametrize("bad_value", [True, False, float("nan"), float("inf"), float("-inf")])
+    def test_deterministic_aggregation_ignores_booleans_and_nonfinite_scores(self, bad_value: object) -> None:
+        dims = {
+            d["id"]: d
+            for d in compute_dimensions_deterministic(
+                {
+                    "accuracy": {"with_skill": bad_value, "baseline": bad_value},
+                    "goal_accuracy": {"with_skill": bad_value, "baseline": 0.6},
+                }
+            )
+        }
+        correctness = dims["correctness"]
+        assert correctness["score"] is None
+        assert correctness["with_skill"] is None
+        assert correctness["baseline"] is None
+        assert correctness["verdict"] is None
+
+        effectiveness = dims["effectiveness"]
+        assert effectiveness["score"] is None
+        assert effectiveness["with_skill"] is None
+        assert effectiveness["baseline"] == pytest.approx(0.6)
+        assert effectiveness["verdict"] is None
 
     def test_compute_dimensions_no_llm_uses_deterministic(self, evaluators: dict) -> None:
         dims = compute_dimensions(evaluators, [], 0.1, use_llm=False)

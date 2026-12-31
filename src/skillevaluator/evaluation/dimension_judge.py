@@ -15,6 +15,7 @@ unavailable.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from skillevaluator.constants import (
@@ -106,14 +107,23 @@ Response format:
 """
 
 
+def _finite_score(value: object) -> float | None:
+    """Return *value* as a finite float when it is a real numeric score, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
 def _format_evaluator_line(name: str, scores: dict) -> str:
     """Render a single ``name: with_skill=…, baseline=…, lift=…`` prompt line."""
-    ws = scores.get("with_skill", 0.0) or 0.0
-    bl = scores.get("baseline")
-    lift = scores.get("lift")
+    ws = _finite_score(scores.get("with_skill"))
+    bl = _finite_score(scores.get("baseline"))
+    lift = _finite_score(scores.get("lift"))
+    ws_str = f"{ws:.2f}" if ws is not None else "N/A"
     bl_str = f"{bl:.2f}" if bl is not None else "N/A"
     lift_str = f"{lift:+.2f}" if lift is not None else "N/A"
-    return f"  {name}: with_skill={ws:.2f}, baseline={bl_str}, lift={lift_str}"
+    return f"  {name}: with_skill={ws_str}, baseline={bl_str}, lift={lift_str}"
 
 
 def _format_case_findings(findings: Any) -> list[str]:
@@ -151,13 +161,14 @@ class DimensionJudge(LLMClient):
     def create_user_prompt(self, **kwargs: Any) -> str:
         evaluators: dict = kwargs["evaluators"]
         cases: list[dict] = kwargs.get("cases", [])
-        composite_lift: float = kwargs.get("composite_lift", 0.0)
+        composite_lift = _finite_score(kwargs.get("composite_lift"))
 
         lines: list[str] = ["=== RAW EVALUATOR SCORES ==="]
         for name, scores in evaluators.items():
             lines.append(_format_evaluator_line(name, scores))
 
-        lines.append(f"\nComposite Lift: {composite_lift:+.2f}")
+        lift_str = f"{composite_lift:+.2f}" if composite_lift is not None else "N/A"
+        lines.append(f"\nComposite Lift: {lift_str}")
         lines.append(f"\n=== PER-CASE EVIDENCE ({len(cases)} cases) ===")
 
         for case in cases[:10]:
@@ -251,15 +262,15 @@ def _aggregate_weighted(
         entry = evaluators.get(eval_name, {})
         if not isinstance(entry, dict):
             continue
-        ws = entry.get("with_skill")
-        bl = entry.get("baseline")
+        ws = _finite_score(entry.get("with_skill"))
+        bl = _finite_score(entry.get("baseline"))
 
-        if isinstance(ws, (int, float)):
+        if ws is not None:
             ws_sum += ws * weight
             weight_total += weight
             parts.append(f"{eval_name}={ws:.2f}")
 
-        if isinstance(bl, (int, float)):
+        if bl is not None:
             bl_sum += bl * weight
             bl_weight_total += weight
 
@@ -472,7 +483,7 @@ def _strongest_signal(parts: list[str], *, weakest: bool = False) -> str | None:
 def compute_dimensions(
     evaluators: dict,
     cases: list[dict],
-    composite_lift: float,
+    composite_lift: float | None,
     *,
     use_llm: bool = True,
 ) -> list[dict]:

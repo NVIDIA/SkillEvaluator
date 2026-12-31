@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import os
 import re
 import tempfile
 import tomllib
@@ -159,10 +160,18 @@ class DependencySecurityValidator(ValidatorBase):
 
         # Find dependency files
         dep_files = self._find_dependency_files(skill_path)
-        if not dep_files["requirements"] and not dep_files["pyproject"]:
+        for folder in dep_files["linked_folders"]:
+            result.add_warning(
+                f"{folder}/ is a symlink and was not searched for requirements files; use a regular folder instead"
+            )
+            result.mark_scan_incomplete("pip-audit")
+        if not any(dep_files.values()):
             result.add_success(
                 check_name="dependency_file_discovery",
-                message="No dependency files found - vulnerability audit is not applicable",
+                message=(
+                    "No requirements*.txt in the skill folder, scripts/ or tools/, and no pyproject.toml - "
+                    "vulnerability audit is not applicable"
+                ),
             )
             return result
 
@@ -177,14 +186,28 @@ class DependencySecurityValidator(ValidatorBase):
         return result
 
     def _find_dependency_files(self, skill_path: Path) -> dict:
-        """Locate dependency files in skill directory."""
+        """Locate dependency files in the skill folder, ``scripts/`` and ``tools/``.
+
+        A linked folder is named, never listed, so no file name behind the link
+        reaches a report. A link to a requirements file that is already in the
+        list is left out, so its pins are audited once.
+        """
+        linked_folders = [
+            name
+            for name in EXECUTABLE_SKILL_DIRS
+            if (skill_path / name).is_symlink() or (skill_path / name).is_junction()
+        ]
+        searched = [skill_path, *(skill_path / name for name in EXECUTABLE_SKILL_DIRS if name not in linked_folders)]
+        # Sorted, so findings and SARIF results keep one order on every filesystem.
+        candidates = [req_file for directory in searched for req_file in sorted(directory.glob("requirements*.txt"))]
+        regular = {os.path.realpath(req_file) for req_file in candidates if not req_file.is_symlink()}
         return {
-            # Sorted, so findings and SARIF results keep one order on every filesystem.
             "requirements": [
                 req_file
-                for directory in (skill_path, *(skill_path / name for name in EXECUTABLE_SKILL_DIRS))
-                for req_file in sorted(directory.glob("requirements*.txt"))
+                for req_file in candidates
+                if not req_file.is_symlink() or os.path.realpath(req_file) not in regular
             ],
+            "linked_folders": linked_folders,
             "pyproject": skill_path / "pyproject.toml"
             if (skill_path / "pyproject.toml").exists() or (skill_path / "pyproject.toml").is_symlink()
             else None,

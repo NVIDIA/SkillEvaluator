@@ -245,11 +245,15 @@ All notable changes to SkillEvaluator are documented in this file.
   verdict (`None`), and keeps its baseline when the baseline arm scored, as
   in the Tier 3 report. A real 0.0 still fails.
 - The dependency audit now also reads `requirements*.txt` in a skill's `scripts/`
-  and `tools/` folders. A vulnerable pin in `scripts/requirements.txt`, the file
-  that Tier 3 installs from, was reported as "No dependency files found". Findings
-  name the file by its path inside the skill. A file there with a version range or
-  another unsupported line now leaves the audit `INCOMPLETE`, as one in the skill
-  folder does.
+  and `tools/` folders. A vulnerable pin in `scripts/requirements.txt`, one of the
+  files that Tier 3 installs from, was reported as "No dependency files found".
+  Findings name the file by its path inside the skill. Other subfolders are still
+  not audited. **Existing runs can start to fail:** `tier1` and the GitHub Action,
+  which run this audit by default, now fail for a skill whose `scripts/` or
+  `tools/` requirements file has a version range or another unsupported line, or
+  when pip-audit is not installed. They also fail when `scripts/` or `tools/` is a
+  symlink, because a linked folder is not searched. Pin exact versions and use
+  regular folders, or run `tier1 --skip dependency`.
 - `compute_dimensions_deterministic` now averages each dimension's baseline
   over the baseline's own scored evaluators. It used to divide by the
   with-skill weights, so a baseline missing one source was understated and a

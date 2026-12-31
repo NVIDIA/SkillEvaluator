@@ -105,7 +105,10 @@ def test_requirements_behind_a_linked_scripts_folder_are_not_read(tmp_path):
     (skill / "scripts").symlink_to(private, target_is_directory=True)
     result = DependencySecurityValidator(use_safety=False)._validate_single_skill(skill)
     assert result.is_incomplete
-    assert result.warnings == ["scripts/requirements.txt: cannot read a bounded regular requirements file"]
+    assert result.warnings == [
+        "scripts/ is a symlink and was not searched for requirements files; use a regular folder instead"
+    ]
+    assert "requirements.txt" not in " ".join(result.messages)
 
 
 @pytest.mark.parametrize("marker", ['"foo" in extras', '"foo" in dependency_groups'])

@@ -126,6 +126,7 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 shared and per-task builds now join continued Python requirements and ignore inline comments while preserving URL fragments.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
 - When agent timeouts leave comparable cases, reports show a partial

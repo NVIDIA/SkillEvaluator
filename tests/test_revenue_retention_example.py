@@ -47,7 +47,8 @@ def grade(tmp_path, entry, artifact, returncode=0):
 def test_only_the_reference_answer_scores(tmp_path, case_id):
     assert grade(tmp_path, CASES[case_id], GOLD[case_id])["overall"] == 1
     siblings = [answer for other, answer in GOLD.items() if other != case_id]
-    for artifact in (None, "", "{}", "[]", "[" * 100_000, "done", '"done"', report(NA, NA, NA), *siblings):
+    malformed = (None, "", "{}", "[]", "[" * 100_000, "done", '"done"', "1e999999999999999999999")
+    for artifact in (*malformed, report(NA, NA, NA), *siblings):
         (tmp_path / "retention.json").unlink(missing_ok=True)
         assert grade(tmp_path, CASES[case_id], artifact)["overall"] == 0
 

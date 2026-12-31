@@ -45,7 +45,7 @@ def read_report(path):
     """Return the agent's saved value, or None when it is missing or malformed."""
     try:
         return load(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, InvalidOperation, RecursionError):
         return None
 
 

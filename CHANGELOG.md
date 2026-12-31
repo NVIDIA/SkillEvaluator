@@ -6,9 +6,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
-- Configure the Tier 1 README-link warning with `correctness.readme_link` in
-  `--quality-config`. It defaults to a five-point deduction when `SKILL.md`
-  links to the skill's `README.md`. Set `points: 0` to turn it off.
+- The custom grader guide shows how identical arm means can yield a gain,
+  a tie, a loss or no paired score in `tier3 import-metrics`.
 
 - Added a shared answer key example with an offline Tier 3 grader that
   separates score winners from recorded reviewer decisions.
@@ -21,16 +20,27 @@ All notable changes to SkillEvaluator are documented in this file.
   explicitly: `COMETAPI_API_KEY` does not take part in auto-selection or turn
   on Tier 1 LLM checks by default.
 
+- Run `python scripts/audit_grader_trajectories.py SUITE_DIR` from a checkout
+  to find repeated grader steps across cases, including reformatted files
+  and consistent tool call ID changes.
+
 - Set `SKILLEVALUATOR_TIER2_LARGE_SKILL=1` to compare up to 512 eligible
   files and 2,048 chunks in one standalone Tier 2 scan. The default limits
   remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
   ceilings.
+- Configure the Tier 1 README-link warning with `correctness.readme_link` in
+  `--quality-config`. It defaults to a five-point deduction when `SKILL.md`
+  links to the skill's `README.md`. Set `points: 0` to turn it off.
 - `--llm-verify` can run on a local `claude` login. With
   `SKILLSPECTOR_PROVIDER=claude_cli` and no API-key provider configured, it
   uses the same login as `--llm`; a configured provider is used instead. The
   CLI starts with no tools, MCP servers or settings, and is refused in CI. A
   missing, logged-out or failing CLI leaves the scan incomplete.
   `opencode_cli` still needs an API-key provider for `--llm-verify`.
+
+- `tier3 import-traces` compares outcomes, final outputs, tool calls and
+  results on skipped duplicate inputs with the first retained candidate.
+  Review differences in the dry run or `candidates.json` before promotion.
 
 - Add `discoverability.name_convention` to the `--quality-config` file. It sets
   `points`, `message` and `suggestion` for the check that a skill's folder name
@@ -39,6 +49,10 @@ All notable changes to SkillEvaluator are documented in this file.
   Scores, deductions, severities and `finding_id`s do not change, because the
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
+
+- `tier3 validate-grader` reports repeated sources and trajectory files
+  among selected cases and overlap with tuning data, including during
+  `--check-suite`. Qualification decisions are unchanged.
 
 - `tier3 import-traces` accepts `agent: "antigravity"` with an Antigravity CLI
   `transcript.jsonl` as `agent_log`. The prompt is the request inside the
@@ -93,6 +107,17 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The PII scan reports credential formats that it passed as clean: GitHub
+  fine-grained, OAuth, app user and refresh tokens, the roughly 520-character
+  GitHub App installation tokens, Discord webhooks with a 19-digit ID (every
+  webhook created since July 2022), a `discordapp.com` or versioned API URL, and
+  Slack webhooks with longer workspace or service IDs. A skill that contains
+  one now fails. The 40-character `ghs_` finding is now described as a GitHub
+  App installation token instead of an OAuth token, so its `finding_id`
+  changes once.
+- `pii-scan` no longer stops with a traceback, and the reusable CI workflow no
+  longer withholds its results, when a skill contains a JWT or another
+  credential longer than 512 characters. The value is reported and masked.
 - The NVIDIA Build bridge now reports a reply that hit the output-token limit or
   a content filter as cut off (`max_tokens` or `refusal` on Messages,
   `response.incomplete` on Responses) instead of as a finished answer. An agent
@@ -171,12 +196,17 @@ All notable changes to SkillEvaluator are documented in this file.
   `missing_shebang` and `no_input_validation`) and lose 5 Reliability points with
   "Scripts may lack error handling: `__init__.py`".
   Script lint still checks it for deep nesting and magic numbers.
-- Script lint no longer reports `magic_numbers` for a number assigned to an
-  UPPER_CASE name at module or class level, such as `TIMEOUT = 30`, including
-  one under an `if`, `try`, `with` or loop block at that level. The finding
+- Script lint no longer reports `magic_numbers` for a value made only of
+  literals, arithmetic on them and literal tuples, lists, sets or dicts and
+  assigned to an UPPER_CASE name, or to several by unpacking, at module or
+  class level, such as `TIMEOUT = 30`, `SECONDS_PER_DAY = 24 * 60 * 60`,
+  `RETRY_DELAYS = (1, 2, 4)` or `WIDTH, HEIGHT = 800, 600`, including one
+  under an `if`, `try`, `with` or loop block at that level. The finding
   suggests extracting magic numbers to named constants, but doing so kept the
-  finding. A raw number elsewhere, including an UPPER_CASE assignment inside a
-  function or an expression that uses the constant, is still reported.
+  finding. A raw number elsewhere is still reported, including an UPPER_CASE
+  assignment inside a function, a value that uses a name or a call, such as
+  `TIMEOUT * 60` or `bytearray(4096)`, and an unpacking with a lowercase
+  name, such as `TIMEOUT, retries = 30, 5`.
 - Tier 1 quality failures now show extra decimals when a score such as
   69.975 would round up to the required 70. If six decimals still hide the
   difference, the message says the score fell short before rounding. Scores,
@@ -249,6 +279,12 @@ All notable changes to SkillEvaluator are documented in this file.
   prompts, commands, model text and tool output.
 - The Tier 3 goal judge distinguishes cases that only require avoiding a
   skill from cases that also require a task result.
+
+- The `openai-compatible` provider now honors `SKILL_EVAL_LLM_REASONING_MODEL`
+  on Vertex AI OpenAPI with Google Application Default Credentials (ADC).
+  When you switch from an API key to ADC, reasoning requests keep the same
+  token budget and omit custom `temperature`.
+
 - With `--block-on-agent-eval`, the verdict panel under the compact view names
   a Tier 3 run that could not start, as without an LLM provider, one that
   failed before anything was scored or whose results could not be read, and one
@@ -333,6 +369,11 @@ All notable changes to SkillEvaluator are documented in this file.
   becomes `incomplete`, and `accept-traces` exits 1. A repository with such a
   case committed sees this after upgrading. Keep one of the two keys; the run
   has been using the legacy one, so keeping it leaves results as they were.
+
+- All-tier CI comments on pull and merge requests now list selected skills
+  even when no tier retained a result. Skills outside a tier's selection
+  show `Not selected for this tier` in that tier's column.
+
 - The Tier 1 license check identifies the Creative Commons Attribution 4.0
   licenses from a license file, by their legal code or their summary. Before, it
   usually read their legal code as `CC0-1.0`, so a skill with a blocked
@@ -343,6 +384,11 @@ All notable changes to SkillEvaluator are documented in this file.
   NonCommercial, NoDerivatives or ShareAlike text that mentions the public
   domain could pass as `CC0-1.0`, and is now reported as a license file that
   could not be identified.
+
+- Bundle reports now use the full startup hook command to estimate how much
+  context its output consumes. A long hook can now trigger the
+  `context_cost_high` warning and lower the report-only quality score.
+  The validation verdict is unchanged.
 
 - A license file that has the text of another license and only mentions CC0,
   such as an MIT file with `Icons: CC0 1.0 Universal (public domain).`, is no
@@ -366,6 +412,9 @@ All notable changes to SkillEvaluator are documented in this file.
   block in any fixture. The JSON report counts the suppressed issues under
   `eval_input`.
 
+- The Tier 1 schema check accepts `allowed-tools` as a YAML list of strings, a
+  form Claude Code documents. A list used to fail with `Input should be a valid
+  string`, which also stopped the later schema checks for that skill.
 - The Tier 1 license check treats an empty `license:` field in the frontmatter
   as a missing one. It used to read the blank field as a license named `None`,
   so a skill with an MIT `LICENSE` file was sent to manual review and one with a
@@ -516,6 +565,10 @@ All notable changes to SkillEvaluator are documented in this file.
   check exactly, such as a sum of about 1,000 terms, prints in exponent form
   even when its result is exact.
 
+- The task-list reference skill no longer rewrites its state file for `list`
+  or `next`. Those commands only read the list, so they keep notes that the
+  state parser does not load, and they no longer create `todo.md` when no
+  task list exists yet.
 - The `accuracy` and `goal_accuracy` judges get the most recent tool results
   that fit their evidence budget. Their six and twelve most recent results went
   in together or not at all, so with the default budgets the judge got none of
@@ -591,6 +644,9 @@ All notable changes to SkillEvaluator are documented in this file.
   rejected as unidentified and an MIT-0 file was read as MIT, which conflicted
   with `license: MIT-0` in `SKILL.md`. An MIT-0 file next to `license: MIT` is
   now reported as a conflict; change the field to `MIT-0`.
+
+- Tier 3 history now skips unconfirmed lifts when calculating the next change in Skill Lift
+  and explains blank or invalid execution statuses.
 
 - Tier 3 now admits attempts whose projected cost exactly fits `--max-cost-usd`.
   Adding repeated decimal costs could previously stop a run early, for example

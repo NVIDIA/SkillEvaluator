@@ -518,12 +518,12 @@ def test_negative_goal_summary_reads_viewers_and_codex_exit_headers(
 @pytest.mark.parametrize("include_trusted_identity", (True, False), ids=("trusted", "missing-fail-closed"))
 @pytest.mark.parametrize("has_skill", (True, False), ids=("with-skill", "baseline"))
 @pytest.mark.parametrize(
-    ("read_error", "copied"),
-    [(False, False), (True, False), (None, False), (False, True)],
-    ids=("success", "failed", "unknown", "copied"),
+    ("read_error", "copied", "copied_only"),
+    [(False, False, False), (True, False, False), (None, False, False), (False, True, False), (False, True, True)],
+    ids=("success", "failed", "unknown", "copied", "copied-only"),
 )
 def test_template_main_scores_standard_negative_fail_closed(
-    tmp_path, monkeypatch, include_trusted_identity, has_skill, read_error, copied
+    tmp_path, monkeypatch, include_trusted_identity, has_skill, read_error, copied, copied_only
 ) -> None:
     entry_path = tmp_path / "entry.json"
     trajectory_path = tmp_path / "trajectory.json"
@@ -565,7 +565,7 @@ def test_template_main_scores_standard_negative_fail_closed(
                             ]
                         },
                     },
-                    {"source": "agent", "message": "Done", "tool_calls": []},
+                    {"source": "agent", "message": "Done", "tool_calls": [], "is_copied_context": copied_only},
                 ]
             }
         ),
@@ -594,6 +594,14 @@ def test_template_main_scores_standard_negative_fail_closed(
 
     result = json.loads(rich_reward_json.read_text(encoding="utf-8"))
     harbor_reward = json.loads(reward_json.read_text(encoding="utf-8"))
+    if copied_only:
+        assert result["skill_execution"] == (0.0 if has_skill else None)
+        assert "No trajectory" in result["error"]
+        assert "copied" in result["trajectory_detail"]
+        assert "security" in result["details"]
+        assert harbor_reward["overall"] == 0.0
+        assert not goal_args
+        return
     # A negative case gives skill_efficiency nothing to measure, so Harbor's numeric reward leaves it out.
     expected_reward_keys = {*TEMPLATE.DISPLAY_METRICS, "overall"} - {"skill_efficiency"}
     if not has_skill:

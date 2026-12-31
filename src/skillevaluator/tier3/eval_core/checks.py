@@ -15078,6 +15078,8 @@ def check_workflow_order(
     *,
     skill_tool_names: list[str] | None = None,
     expected_skill: str | None = None,
+    expected_script: str | None = None,
+    acceptable_skills: Any = None,
 ) -> dict[str, Any]:
     """Check whether the agent read SKILL.md or used Skill before executing scripts."""
     if _has_unsupported_native_codex_call(tool_calls):
@@ -15085,11 +15087,9 @@ def check_workflow_order(
             "Workflow order could not be evaluated because a native Codex exec wrapper was unsupported"
         )
 
-    sequence: list[str] = []
-
+    executed = False
     # Older callers supplied native names separately, with no position in the trace.
-    if skill_tool_names and not any(call["action"].lower() == "skill" for call in tool_calls):
-        sequence.append("read_skill")
+    read_skill = bool(skill_tool_names) and not any(call["action"].lower() == "skill" for call in tool_calls)
 
     for call in tool_calls:
         action = call["action"].lower()
@@ -15098,19 +15098,29 @@ def check_workflow_order(
 
         if action == "skill" and skill_tool_names and call.get("is_error") is not True:
             args = _action_args(call)
-            if args.get("skill", args.get("name")) in skill_tool_names:
-                sequence.append("read_skill")
+            name = args.get("skill", args.get("name"))
+            if name in skill_tool_names and (
+                not expected_skill or _classify_skill_match(str(name).strip(), expected_skill, acceptable_skills)
+            ):
+                read_skill = True
         elif ("read" in action and "SKILL.md" in args_str) or (
             _is_execution_action(action) and _cmd_reads_skill_md(cmd)
         ):
-            if call.get("is_error") is not True or (
+            if expected_skill:
+                match = check_activation([call], expected_skill, acceptable_skills=acceptable_skills)
+                read_skill = read_skill or match["passed"] is True
+            elif call.get("is_error") is not True or (
                 _is_execution_action(action) and not _failed_single_skill_read(call)
             ):
-                sequence.append("read_skill")
+                read_skill = True
         elif _is_execution_action(action) and cmd and "--help" not in cmd and "which " not in cmd:
-            sequence.append("execution")
+            executed = True
+            if read_skill or not expected_skill:
+                return {"passed": True, "score": 1.0, "reason": "Correct workflow order"}
+            if expected_script and check_script_execution([call], expected_script)["score"] == 1.0:
+                break  # A later skill call cannot precede the script that already ran.
 
-    if not sequence:
+    if not read_skill and not executed:
         target = f" for '{expected_skill}'" if expected_skill else ""
         return {
             "passed": False,
@@ -15121,21 +15131,10 @@ def check_workflow_order(
             ),
         }
 
-    patterns = [["read_skill", "execution"]]
-    if not expected_skill:
-        patterns.append(["execution"])
-    for pattern in patterns:
-        idx = 0
-        for action in sequence:
-            if idx < len(pattern) and action == pattern[idx]:
-                idx += 1
-        if idx == len(pattern):
-            return {"passed": True, "score": 1.0, "reason": "Correct workflow order"}
-
-    if "read_skill" in sequence and "execution" not in sequence:
+    if read_skill and not executed:
         return {"passed": True, "score": 1.0, "reason": "Skill activated (no execution needed)"}
 
-    if expected_skill and "execution" in sequence and "read_skill" not in sequence:
+    if expected_skill and executed and not read_skill:
         return {
             "passed": False,
             "score": 0.0,
@@ -16499,6 +16498,8 @@ def score_skill_execution(
         tool_calls,
         skill_tool_names=skill_tool_names,
         expected_skill=expected_skill,
+        expected_script=expected_script,
+        acceptable_skills=acceptable_skills,
     )
     checks["workflow_order"] = r
     scores.append(r["score"])

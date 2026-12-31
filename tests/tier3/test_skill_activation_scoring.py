@@ -98,12 +98,33 @@ def test_native_skill_credit_requires_the_full_name(
         assert execution["score"] == 0.0
 
 
-@pytest.mark.parametrize("skill_first", [True, False])
-def test_native_activation_keeps_its_position_in_the_workflow(scorer: ModuleType, skill_first: bool) -> None:
-    read = {"action": "Skill", "action_input": {"skill": "demo"}}
-    run = {"action": "Bash", "action_input": {"command": "python scripts/run.py"}}
-    calls = [read, run] if skill_first else [run, read]
-    result = scorer.score_skill_execution(calls, "demo", skill_tool_names=["demo"])
+@pytest.mark.parametrize(
+    ("order", "skill_first"),
+    [
+        ("demo run", True),
+        ("run demo", False),
+        ("run demo pwd", False),
+        ("other run demo", False),
+        ("read-other run demo", False),
+        ("cat-other run demo", False),
+        ("pwd demo run", True),
+        ("alternate run", True),
+    ],
+)
+def test_native_activation_keeps_its_position_in_the_workflow(
+    scorer: ModuleType, order: str, skill_first: bool
+) -> None:
+    actions = {
+        "run": {"action": "Bash", "action_input": {"command": "python scripts/run.py"}},
+        "pwd": {"action": "Bash", "action_input": {"command": "pwd"}},
+        "read-other": {"action": "Read", "action_input": {"file_path": "/skills/other/SKILL.md"}},
+        "cat-other": {"action": "Bash", "action_input": {"command": "cat /skills/other/SKILL.md"}},
+    }
+    names = [name for name in order.split() if name not in actions]
+    calls = [actions.get(name, {"action": "Skill", "action_input": {"skill": name}}) for name in order.split()]
+    result = scorer.score_skill_execution(
+        calls, "demo", "run.py", skill_tool_names=names, acceptable_skills=["alternate"]
+    )
     assert result["details"]["activation"]["passed"] is True
     assert result["details"]["workflow_order"]["passed"] is skill_first
 

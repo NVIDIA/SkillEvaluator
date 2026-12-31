@@ -337,6 +337,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - Interrupted Docker and Kata Codex trials retain a bounded timeline of
   progress events in `codex.partial.jsonl` when available. It excludes
   prompts, commands, model text and tool output.
+- Tier 3 dataset migration and bundle preparation now preserve Unicode line
+  and paragraph separators (U+2028, U+2029 and U+0085) inside JSONL strings,
+  matching single-skill dataset loading.
 - The Tier 3 goal judge distinguishes cases that only require avoiding a
   skill from cases that also require a task result.
 

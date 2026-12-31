@@ -80,7 +80,7 @@ def build_report_diff_command(
             raise _ReportInputError(str(exc)) from exc
         render_text(compared, make_view_console())
         if json_path is not None:
-            _write_diff(json_path, render_json(compared))
+            _write_diff(json_path, render_json(compared), base, new)
         if fail_on_new and not compared.comparable:
             raise _ReportInputError(
                 "no validator ran in both reports, so no finding was compared; "
@@ -92,7 +92,7 @@ def build_report_diff_command(
     return report_diff
 
 
-def _write_diff(path: Path, text: str) -> None:
+def _write_diff(path: Path, text: str, base: Path, new: Path) -> None:
     """Write the diff with the report writer, which refuses symlinked parents."""
     from skillevaluator.reporting.base import UnsafeReportPathError, _write_report_atomically
 
@@ -100,7 +100,10 @@ def _write_diff(path: Path, text: str) -> None:
     # write it as a JSON escape, as ReporterBase.save does, instead of failing.
     payload = text.encode("utf-8", "backslashreplace")
     try:
-        _write_report_atomically(path, payload)
+        output = path.expanduser()
+        if output.exists() and (output.samefile(base) or output.samefile(new)):
+            raise _ReportInputError("--json must not overwrite an input report")
+        _write_report_atomically(output, payload)
     except UnsafeReportPathError as exc:
         raise _ReportInputError(" ".join(f"cannot write diff {path}: {exc.message}".split())) from exc
     except OSError as exc:

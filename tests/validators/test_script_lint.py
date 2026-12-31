@@ -189,6 +189,12 @@ class TestScriptLintValidator:
             ("try:\n    import fast\n    LIMIT = 100\nexcept ImportError:\n    LIMIT = 10\n", False),
             ("def setup():\n    TIMEOUT = 30\n    return TIMEOUT\n", True),
             ("class Config:\n    def load(self):\n        if __debug__:\n            RETRIES = 5\n", True),
+            ("SECONDS_PER_DAY = 24 * 60 * 60\nHALF: float = -(1 / 2)\n", False),
+            ("RETRY_DELAYS = (1, 2, 4)\nLIMITS = {'small': 10, 'large': [100, 1000]}\n", False),
+            ("WIDTH, HEIGHT = 800, 600\n[LOW, HIGH] = [10, 20]\n", False),
+            ("TIMEOUT = 30\nDEADLINE = TIMEOUT * 60\n", True),
+            ("BUFFER = bytearray(4096)\n", True),
+            ("LIMITS = {'small': 10}\nsizes = [3, 4]\n", True),
         ],
         ids=[
             "named-constants",
@@ -200,6 +206,12 @@ class TestScriptLintValidator:
             "module-try-except",
             "function-local-constant",
             "method-local-guarded-constant",
+            "arithmetic-constant",
+            "container-constant",
+            "unpacked-upper-names",
+            "expression-using-a-name",
+            "call-argument",
+            "lowercase-container",
         ],
     )
     def test_magic_numbers_skip_named_constants(self, skill_with_scripts, source, flagged):
@@ -411,6 +423,8 @@ def test_unexpected_parser_failure_is_not_hidden(skill_with_scripts, monkeypatch
         # An indentation-only line continuation moves the next keyword to column 0.
         ("if a: pass\nelse:\n    \\\nif b:\n        pass\n", 2),
         ("if a:\n    pass\n\\\nelif b:\n    pass\n", 1),
+        ("match value:\n    case 1:\n        if a:\n            pass\n    case _:\n        pass\n", 2),
+        ("try:\n    pass\nexcept* ValueError:\n    if a:\n        pass\n", 2),
     ],
     ids=[
         "flat",
@@ -422,6 +436,8 @@ def test_unexpected_parser_failure_is_not_hidden(skill_with_scripts, monkeypatch
         "if-inside-else",
         "if-inside-else-after-continuation",
         "elif-after-continuation",
+        "match-cases",
+        "except-star",
     ],
 )
 def test_control_flow_depth_keeps_existing_branch_semantics(source, expected):

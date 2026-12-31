@@ -13,6 +13,7 @@ import yaml
 from click.testing import CliRunner
 
 from skillevaluator.cli import cli
+from skillevaluator.tier3.dataset_migration import migrate_dataset
 from skillevaluator.tier3.dataset_utils import load_dataset_entries
 
 
@@ -106,6 +107,15 @@ def test_migration_preserves_every_authored_field_and_ids(tmp_path: Path, suffix
     assert migrate_dataset(destination, skill_name=None).dataset == result.dataset
 
 
+@pytest.mark.parametrize("suffix", [".json", ".jsonl", ".yaml", ".yml"])
+def test_migration_reads_a_dataset_that_starts_with_a_utf8_bom(tmp_path: Path, suffix: str) -> None:
+    source = _write(tmp_path / f"legacy{suffix}", [_case()])
+    source.write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
+    result = migrate_dataset(source, skill_name="demo")
+    assert result.dataset["evals"][0]["prompt"] == "Résumé"
+    assert result.dataset["evals"][0]["expected_output"] == "done"
+
+
 def test_preferred_wrapper_metadata_survives_idempotent_conversion(tmp_path: Path) -> None:
     from skillevaluator.tier3.dataset_migration import migrate_dataset
 
@@ -135,7 +145,13 @@ def test_preferred_wrapper_metadata_survives_idempotent_conversion(tmp_path: Pat
         ([_case()], " ", "skill-name"),
         ({"skill_name": "one", "evals": [_case()]}, "two", "conflicting.*skill"),
         ([_case(expected_skill=42)], "demo", "expected_skill"),
-        ([_case(question=None)], "demo", "prompt"),
+        ([_case(expected_skill="   ")], "demo", "entry 0.*expected_skill"),
+        ([_case(), _case(id=8, expected_skill="  ")], None, "entry 1.*expected_skill"),
+        ([_case(should_trigger="false")], "demo", "entry 0.*should_trigger"),
+        ([_case(expected_behavior="done")], "demo", "entry 0.*expected_behavior"),
+        ([_case(assertions=[42])], "demo", "entry 0.*assertions"),
+        ([_case(expected_script=42)], "demo", "entry 0.*expected_script"),
+        ([_case(question=None)], "demo", "question"),
     ],
 )
 def test_invalid_or_ambiguous_input_is_rejected_before_writing(

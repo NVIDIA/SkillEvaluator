@@ -288,6 +288,26 @@ Use the `openai-compatible` provider for a gateway that supports OpenAI Chat Com
 
     For Claude Code, use the Shared gateway route below: run `unset CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_BEDROCK ANTHROPIC_BASE_URL ANTHROPIC_API_KEY`. Claude Code then inherits the shared key and calls the Anthropic Messages endpoint at `https://api.martllm.com`, because SkillEvaluator strips the terminal `/v1`. Pass `--agent-model claude-code=MODEL` with a catalog model that calls tools, such as `deepseek/deepseek-v4-pro`. MartLLM does not serve Claude models, so a Claude model ID answers 404 `model_not_found`. See the [Claude Code guide](https://martllm.com/docs/claude-code).
   </Tab>
+  <Tab title="AI API (aiapi.network)" language="aiapi-network">
+    ```bash title="AI API through openai-compatible"
+    unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \
+      SKILL_EVAL_EMBEDDING_API_KEY SKILL_EVAL_LLM_EXTRA_HEADERS \
+      OPENAI_ORG_ID OPENAI_PROJECT_ID
+    export SKILL_EVAL_LLM_PROVIDER=openai-compatible
+    export SKILL_EVAL_LLM_BASE_URL=https://api.aiapi.network/v1
+    export SKILL_EVAL_LLM_API_KEY='your-aiapi-key'
+    export SKILL_EVAL_LLM_MODEL=deepseek-v4.1-flash
+    export SKILL_EVAL_EMBEDDING_MODEL=text-embedding-3-small
+    skillevaluator tier3 ./my-skill -a opencode \
+      --agent-model opencode=openai/deepseek-v4.1-flash
+    ```
+
+    AI API serves [Chat Completions](https://docs.aiapi.network/api-reference/chat-completions) and [embeddings](https://docs.aiapi.network/api-reference/embeddings) on the same base URL and key. Create a key on the [API keys page](https://aiapi.network/keys). `skillevaluator models` can also list image, video and audio models from this catalog, so choose a text model from the [Models page](https://aiapi.network/models), and check that it supports structured output and tool calling.
+
+    Keep `-a opencode`, because the default Codex agent does not work with AI API here: Codex 0.161.0 sends the hosted `web_search` tool by default, and AI API answers HTTP 400 to tools that run at the provider.
+
+    For Claude Code, use the Shared gateway route below: run `unset CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_BEDROCK ANTHROPIC_BASE_URL ANTHROPIC_API_KEY`, then pass `-a claude-code --agent-model claude-code=MODEL` with a model ID from the Models page that calls tools. Claude Code then calls the [Messages endpoint](https://docs.aiapi.network/api-reference/messages) at `https://api.aiapi.network` with the shared key. Claude Code's web search is not available on this route.
+  </Tab>
   <Tab title="Self-hosted or other gateway" language="gateway">
     ```bash title="Generic OpenAI-compatible gateway"
     unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \

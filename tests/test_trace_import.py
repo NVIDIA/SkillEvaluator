@@ -707,6 +707,8 @@ def test_pii_categories_and_stability():
     assert redact(clean)[0] == clean
     assert redact("user@example.com /Users/{id}/")[0] == "user@example.com /Users/{id}/"
     assert redact("git clone git@github.com:acme/repo.git")[0] == "git clone git@github.com:acme/repo.git"
+    service_account = "--member=serviceAccount:ci@my-project.iam.gserviceaccount.com"
+    assert redact(f"{service_account} jane@company.com")[0] == f"{service_account} [redacted-pii]"
 
 
 def test_bare_home_paths_are_redacted_idempotently():

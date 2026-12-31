@@ -1338,6 +1338,37 @@ class TestPIIValidatorStructuredFindings:
         assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
         assert result.passed is (reported is None)
 
+    @pytest.mark.parametrize(
+        ("line", "reported"),
+        [
+            ("--member=serviceAccount:my-sa@my-project.iam.gserviceaccount.com", None),
+            ("service-PROJECT_NUMBER@gcp-sa-aiplatform.iam.gserviceaccount.com", None),
+            ("Grant it to PROJECT_NUMBER-compute@developer.gserviceaccount.com.", None),
+            ("my-project@appspot.gserviceaccount.com", None),
+            ("my-sa@my-project.company.com.iam.gserviceaccount.com", None),
+            ("**My-SA@My-Project.IAM.GServiceAccount.com**", None),
+            ("_my-sa@my-project.iam.gserviceaccount.com_", None),
+            ("projects/-/serviceAccounts/my-sa@my-project.iam.gserviceaccount.com/keys/1", None),
+            # Another domain that contains the name stays reported.
+            ("jane@gserviceaccount.com.company.com", "jane@gserviceaccount.com.company.com"),
+            ("jane@notgserviceaccount.com", "jane@notgserviceaccount.com"),
+            ("jane@my-gserviceaccount.com", "jane@my-gserviceaccount.com"),
+            ("jane@gserviceaccount.company.com", "jane@gserviceaccount.company.com"),
+            # A service account no longer hides the address after it on the line.
+            ("ci@my-project.iam.gserviceaccount.com, owner jane@company.com", "jane@company.com"),
+        ],
+    )
+    def test_google_service_account_is_not_an_email(self, tmp_path: Path, line: str, reported: str | None):
+        from skillevaluator.validators.security import SecurityValidator
+
+        document = tmp_path / "guide.md"
+        document.write_text(f"{line}\n", encoding="utf-8")
+
+        result = SecurityValidator(use_llm=False).validate_pii_only(document)
+
+        assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
+        assert result.passed is (reported is None)
+
     def test_pii_scan_creates_structured_findings(self, tmp_path: Path):
         """Test that PII scan creates Finding objects with full context."""
         from skillevaluator.validators.security import SecurityValidator

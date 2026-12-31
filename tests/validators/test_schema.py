@@ -882,16 +882,24 @@ run-tool --help
             f"## Usage should satisfy the Instructions nudge. Findings: {instructions_findings}"
         )
 
-    def test_allowed_tools_field_accepted(self, tmp_path: Path):
-        """Test that the optional 'allowed-tools' field is accepted per agentskills.io spec."""
+    @pytest.mark.parametrize(
+        ("tools", "expected", "error"),
+        [
+            pytest.param("Bash(git:*) Bash(jq:*) Read", "Bash(git:*) Bash(jq:*) Read", "", id="string"),
+            pytest.param("\n  - Bash(git:*)\n  - Read", "Bash(git:*) Read", "", id="list"),
+            pytest.param("\n  - Read\n  - 1", None, "must be a string or a list of strings", id="non-string-entry"),
+            pytest.param("\n  Read: true", None, "Input should be a valid string", id="mapping"),
+        ],
+    )
+    def test_allowed_tools_field_accepted(self, tmp_path: Path, tools: str, expected: str | None, error: str):
+        """Test that the optional 'allowed-tools' field is accepted as a string or a list of strings."""
         skill_dir = tmp_path / "with-tools"
         skill_dir.mkdir()
-
         skill_md = skill_dir / "SKILL.md"
-        skill_md.write_text("""---
+        skill_md.write_text(f"""---
 name: with-tools
 description: A skill that declares allowed tools per agentskills.io spec
-allowed-tools: Bash(git:*) Bash(jq:*) Read
+allowed-tools: {tools}
 metadata:
   author: Tool User <tooluser@example.com>
 ---
@@ -901,20 +909,12 @@ metadata:
 ## Instructions
 
 1. Use git commands
-2. Use jq for JSON processing
-
-## Examples
-
-```bash
-git status
-jq '.name' package.json
-```
 """)
 
-        validator = SchemaValidator()
-        result = validator.validate(skill_dir)
-
-        assert result.passed, f"Skill with allowed-tools should pass. Errors: {result.errors}"
+        result = SchemaValidator().validate(skill_dir)
+        assert result.passed is (expected is not None), f"Unexpected result for allowed-tools. Errors: {result.errors}"
+        assert error in str(result.errors)
+        assert getattr(result.metadata.get("frontmatter"), "allowed_tools", None) == expected
 
     def test_all_required_sections_present_passes(self, tmp_path: Path):
         """Test validation passes when all body requirements are met."""

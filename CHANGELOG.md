@@ -366,6 +366,11 @@ All notable changes to SkillEvaluator are documented in this file.
   becomes `incomplete`, and `accept-traces` exits 1. A repository with such a
   case committed sees this after upgrading. Keep one of the two keys; the run
   has been using the legacy one, so keeping it leaves results as they were.
+
+- All-tier CI comments on pull and merge requests now list selected skills
+  even when no tier retained a result. Skills outside a tier's selection
+  show `Not selected for this tier` in that tier's column.
+
 - The Tier 1 license check identifies the Creative Commons Attribution 4.0
   licenses from a license file, by their legal code or their summary. Before, it
   usually read their legal code as `CC0-1.0`, so a skill with a blocked

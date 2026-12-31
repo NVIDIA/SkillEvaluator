@@ -39,6 +39,10 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- `tier3 validate-grader` reports repeated sources and trajectory files
+  among selected cases and overlap with tuning data, including during
+  `--check-suite`. Qualification decisions are unchanged.
+
 - `tier3 import-traces` accepts `agent: "antigravity"` with an Antigravity CLI
   `transcript.jsonl` as `agent_log`. The prompt is the request inside the
   `<USER_REQUEST>` envelope, without the metadata blocks. Tool calls are listed

@@ -122,6 +122,35 @@ All checks run whenever the suite is loaded, even with `--check-suite`.
 These checks anchor a reviewed label; a substring alone does not prove semantic
 correctness. Authors must independently establish the expected outcome.
 
+## Check for repeated evidence
+
+Two cases can have different IDs and still use the same recording. Before
+treating assessment cases as held out, run
+`skillevaluator tier3 validate-grader --check-suite --json` on the bundled
+suite or supply your suite directory after `validate-grader`.
+
+Read `evidence_overlap` in the offline check or `coverage.evidence_overlap`
+in the saved report. Each count is the number of **distinct values** that
+match. Three copies of one file contribute one repeated trajectory.
+
+- `repeated_sources` counts declared `(kind, origin, trace_id)` tuples that
+  occur in multiple selected cases.
+- `repeated_trajectories` uses SHA-256 of the exact file bytes, so it also
+  finds copies under different filenames.
+- `repeated_source_trajectory_pairs` counts combinations that repeat together.
+  For example, two sources using the same two files once each give two
+  repeated sources, two repeated trajectories and zero repeated pairs.
+- `sources_shared_with_tuning` and `trajectories_shared_with_tuning` compare
+  selected assessment cases with **all** tuning cases, even with `--case`.
+  Both counts are `null` when no selected assessment case has a trajectory,
+  including with `--split tuning`. A zero means the comparison found no match.
+
+Cases with no trajectory and verifier repeats do not contribute. Review
+matches before interpreting coverage. Identical outputs can arise separately,
+and reformatting a file changes its digest. Zero matches cannot establish
+independence. These diagnostics leave labels, policy decisions and exit
+codes unchanged.
+
 ## Reading the report
 
 Each attempt runs the template in a separate subprocess with an isolated entry,

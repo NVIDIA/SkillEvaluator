@@ -6,6 +6,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- The custom grader guide shows how identical arm means can yield a gain,
+  a tie, a loss or no paired score in `tier3 import-metrics`.
+
 - Added a shared answer key example with an offline Tier 3 grader that
   separates score winners from recorded reviewer decisions.
 - `cometapi` provider for CometAPI: set `SKILL_EVAL_LLM_PROVIDER=cometapi` and

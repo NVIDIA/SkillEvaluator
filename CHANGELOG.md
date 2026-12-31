@@ -6,6 +6,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `tier3 validate-grader` now reports when repeated Accuracy judgments
+  fail different criteria at the same score. The JSON report counts each
+  combination of failed criteria by case. Qualification gates are unchanged.
+
 - GitLab projects with instance or shell runners can extend the shared
   template to run isolated, locked CLI environments and collect reports
   from independent tier jobs. Projects supply their own evaluation adapter.

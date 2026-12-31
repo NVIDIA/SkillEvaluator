@@ -4596,7 +4596,8 @@ def main():
 
     history = (traj or {}).get("steps", [])
     copied = any(s.get("is_copied_context") is True for s in history)
-    steps = [s for s in history if s.get("source") == "agent" and s.get("is_copied_context") is not True]
+    steps = [{} if s.get("is_copied_context") is True else s for s in history]  # Preserve evidence pointer indices.
+    agent_steps = [s for s in steps if s.get("source") == "agent"]
     # Inspect the full trace for security even when no current actions can be graded.
     if traj:
         tool_calls = extract_tool_calls_as_dicts(traj)
@@ -4605,7 +4606,7 @@ def main():
         )
         security_result = _apply_canary(security_result, tool_calls, entry, expected_skill, acceptable_skills)
 
-    if not traj or (copied and not steps):
+    if not traj or (copied and not agent_steps):
         # Without new evidence, fail applicable checks and preserve N/A metrics.
         error = "No trajectory for the current agent" if copied else "No trajectory or reconstructible agent log"
         judge_scores = {}
@@ -4696,7 +4697,7 @@ def main():
     current = {**traj, "steps": steps}
     if copied:
         tool_calls = extract_tool_calls_as_dicts(current)
-    skill_tools = get_skill_tool_calls(current)
+    skill_tools = get_skill_tool_calls({"steps": agent_steps})
     if skill_metrics_on:
         skill_execution_result = score_skill_execution(
             tool_calls,
@@ -4764,7 +4765,7 @@ def main():
         details["skill_efficiency"] = checks
 
     bundles = build_metric_evidence_bundles(
-        traj,
+        current,
         question,
         ground_truth=ground_truth,
         expected_behavior=expected_behavior,
@@ -4846,7 +4847,7 @@ def main():
             direct_results = _shared_declarative_checks.evaluate_declarative_checks(
                 declarative_checks,
                 tool_calls=tool_calls,
-                final_response=_get_final_response(traj),
+                final_response=_get_final_response(current),
                 workspace_roots=_declarative_workspace_roots(),
             )
             direct_results = _shared_declarative_checks.mark_no_skill_script_checks(

@@ -225,6 +225,13 @@ def test_missing_trace_stays_unknown_even_with_perfect_scores(tmp_path: Path) ->
         ("exec_command", {"cmd": "cat /skills/demo/SKILL.md"}, None, "Exit code: 1\nOutput:", "unknown"),
         ("exec_command", {"cmd": "cat /skills/demo/SKILL.md"}, False, "Process running with session ID 7", "unknown"),
         (
+            "exec_command",
+            {"cmd": "cat /skills/demo/SKILL.md"},
+            False,
+            "Exit code: 0\nOutput:\nProcess running with session ID 7",
+            "invoked",
+        ),
+        (
             "exec",
             {
                 "input": 'const one = await tools.exec_command({"cmd":"cat /skills/demo/SKILL.md"}); '
@@ -237,6 +244,36 @@ def test_missing_trace_stays_unknown_even_with_perfect_scores(tmp_path: Path) ->
         ("Skill", {"skill": "demo"}, None, "Skill not found", "unknown"),
         ("Skill", {}, None, "", "unknown"),
         ("Skill", {"name": "DEMO"}, False, "Loaded", "invoked"),
+        *[
+            (
+                "exec",
+                {"input": 'text(await tools.exec_command({cmd:"cat /skills/demo/SKILL.md"}));'},
+                False,
+                "Script completed\nWall time 0.1 seconds\nOutput:\n\n" + json.dumps(record),
+                status,
+            )
+            for record, status in [
+                ({"session_id": 4, "output": "running"}, "unknown"),
+                ({"output": ""}, "unknown"),
+                ({"exit_code": 1}, "unknown"),
+                ({"exit_code": 0}, "invoked"),
+            ]
+        ],
+        (
+            "exec",
+            {
+                "input": 'text(await tools.exec_command({cmd:"cat /skills/demo/SKILL.md"}));'
+                'text(await tools.exec_command({cmd:"pwd"}));'
+            },
+            None,
+            'Script completed\nWall time 0.1 seconds\nOutput:\n\n{"session_id":4}\n{"exit_code":0}',
+            "unknown",
+        ),
+        ("skill_view", {"name": "demo"}, None, '{"success":false}', "unknown"),
+        ("skill_view", {"name": "category/demo"}, None, '{"success":false}', "unknown"),
+        ("skill_view", {"name": "demo"}, None, '{"success":true,"content":"# demo"}', "invoked"),
+        ("skill_view", {"name": "other"}, None, '{"success":false}', "not_invoked"),
+        ("skill_view", {"name": "demo", "file_path": "notes.md"}, None, '{"success":false}', "not_invoked"),
         ("Read", {"file_path": "/skills/other/SKILL.md"}, True, "No such file", "not_invoked"),
     ],
 )

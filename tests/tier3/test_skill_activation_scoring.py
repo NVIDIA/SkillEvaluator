@@ -85,6 +85,8 @@ def test_supported_activation_preserves_subcheck_average(
         (["other:demo"], [], 0.0),
         (["suite:demo-copy"], [], 0.0),
         (["suite:demo-copy"], ["demo-copy"], 0.75),
+        (["suite:demo-copy"], ["suite:demo-copy"], 0.75),
+        (["suite:demo"], ["suite:demo"], 1.0),
         (["demo-copy", "suite:demo"], ["demo-copy"], 1.0),
         (["demo-copy"], ["demo-copy"], 0.75),
         (["demo-copy", "demo"], ["demo-copy"], 1.0),
@@ -117,6 +119,14 @@ def test_native_skill_credit_requires_the_full_name(
         ("other run demo", False),
         ("read-other run demo", False),
         ("cat-other run demo", False),
+        ("run-and-other demo", False),
+        ("run-and-read", False),
+        ("read-and-run", True),
+        ("demo run-and-other", True),
+        ("help demo run", True),
+        ("wrapped", True),
+        ("relative", True),
+        ("skipped demo", False),
         ("pwd demo run", True),
         ("alternate run", True),
     ],
@@ -124,12 +134,20 @@ def test_native_skill_credit_requires_the_full_name(
 def test_native_activation_keeps_its_position_in_the_workflow(
     scorer: ModuleType, order: str, skill_first: bool
 ) -> None:
-    actions = {
-        "run": {"action": "Bash", "action_input": {"command": "python scripts/run.py"}},
-        "pwd": {"action": "Bash", "action_input": {"command": "pwd"}},
-        "read-other": {"action": "Read", "action_input": {"file_path": "/skills/other/SKILL.md"}},
-        "cat-other": {"action": "Bash", "action_input": {"command": "cat /skills/other/SKILL.md"}},
+    commands = {
+        "run": "python scripts/run.py",
+        "pwd": "pwd",
+        "cat-other": "cat /skills/other/SKILL.md",
+        "run-and-other": "python run.py; cat /skills/other/SKILL.md",
+        "run-and-read": "python run.py; cat /skills/demo/SKILL.md",
+        "read-and-run": "cat /skills/demo/SKILL.md && python run.py",
+        "help": "python run.py --help",
+        "wrapped": "bash -lc 'cat /skills/demo/SKILL.md && python run.py'",
+        "relative": "cd /skills/demo && cat SKILL.md && python run.py",
+        "skipped": "false && cat /skills/demo/SKILL.md; python run.py",
     }
+    actions = {key: {"action": "Bash", "action_input": {"command": cmd}} for key, cmd in commands.items()}
+    actions["read-other"] = {"action": "Read", "action_input": {"file_path": "/skills/other/SKILL.md"}}
     names = [name for name in order.split() if name not in actions]
     calls = [actions.get(name, {"action": "Skill", "action_input": {"skill": name}}) for name in order.split()]
     result = scorer.score_skill_execution(

@@ -305,6 +305,18 @@ All notable changes to SkillEvaluator are documented in this file.
   scored none of its evaluators. Such a dimension now has no score, lift or
   verdict (`None`), and keeps its baseline when the baseline arm scored, as
   in the Tier 3 report. A real 0.0 still fails.
+- `compute_dimensions` and `DimensionJudge` no longer tell the model
+  `with_skill=0.00` for an evaluator that was not scored. The prompt now says
+  `N/A`, and a real 0.0 still reads `0.00`. A dimension with no with-skill
+  score now has no score or verdict (`None`) whatever the model replies, as in
+  `compute_dimensions_deterministic`. If a payload has such a dimension and the
+  reply does not name exactly the five dimensions, all five fall back to
+  deterministic scores. A value that is not a number, such as `"error"`, or an
+  evaluator entry that is not a mapping also reads `N/A`; either used to make
+  all five dimensions skip the model. NaN, infinity and booleans no longer
+  count as scores, with or without the LLM. `compute_dimensions_deterministic`
+  used to report NaN as FAIL, and infinity and `True` as PASS, and an integer
+  too large for a float raised `OverflowError`.
 - `compute_dimensions_deterministic` now averages each dimension's baseline
   over the baseline's own scored evaluators. It used to divide by the
   with-skill weights, so a baseline missing one source was understated and a

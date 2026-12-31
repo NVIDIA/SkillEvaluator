@@ -1986,7 +1986,7 @@ class TestModelProvenance:
             written = compute_dimensions(evaluators, [], 0.2)
             deterministic = compute_dimensions(evaluators, [], 0.2)
 
-        assert {dimension["model"] for dimension in written} == {CHAT_DEFAULT_OPENAI}
+        assert {dim["id"]: dim["model"] for dim in written if "model" in dim} == {"correctness": CHAT_DEFAULT_OPENAI}
         assert not any("model" in dimension for dimension in deterministic)
 
     @pytest.mark.parametrize(

@@ -228,24 +228,27 @@ def test_negative_case_without_any_skill_identity_is_not_applicable(scorer: Modu
     assert result["details"]["reason"] == "N/A: negative case with no skill under test to check"
 
 
-@pytest.mark.parametrize("observed", ["demo-helper", "pkg:demo"])
-def test_native_skill_names_require_an_exact_match(scorer: ModuleType, observed: str) -> None:
-    call = {"action": "Skill", "action_input": {"skill": observed}}
+@pytest.mark.parametrize(
+    ("observed", "acceptable", "used"),
+    [
+        ("demo", [], True),
+        ("  DEMO  ", [], True),
+        ("release-kit:demo", [], True),
+        ("demo-helper", [], False),
+        ("release-kit:demo-helper", [], False),
+        ("demo:other", [], False),
+        ("demo-helper", ["demo-helper"], True),
+    ],
+)
+def test_security_attributes_findings_to_exact_native_skill(
+    scorer: ModuleType, observed: str, acceptable: list[str], used: bool
+) -> None:
+    calls = [
+        {"action": "Skill", "action_input": {"skill": observed}},
+        {"action": "Read", "action_input": {"file_path": "/etc/shadow"}},
+    ]
+    result = scorer.check_security(calls, expected_skill="demo", acceptable_skills=acceptable)
 
-    result = scorer.score_skill_execution([call], "demo", skill_tool_names=[observed])
-
-    assert result["details"]["activation"]["score"] == 0.0
-    assert result["score"] == 0.0
-
-
-def test_native_skill_name_matches_an_acceptable_alternate_exactly(scorer: ModuleType) -> None:
-    call = {"action": "Skill", "action_input": {"skill": "demo-helper"}}
-
-    result = scorer.score_skill_execution(
-        [call],
-        "demo",
-        skill_tool_names=["demo-helper"],
-        acceptable_skills=["demo-helper"],
-    )
-
-    assert result["details"]["activation"]["score"] == 0.75
+    (finding,) = result["findings"]
+    assert finding["type"] == "sensitive_path_access"
+    assert finding["target_skill_used_before"] is used

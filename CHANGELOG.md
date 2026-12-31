@@ -326,6 +326,11 @@ All notable changes to SkillEvaluator are documented in this file.
   A body over 1,000,000 characters keeps only its beginning. The behavior
   judge's file changes and tool history are also masked before its budget cuts
   them a second time, which left the end of a value from a short write there.
+- Tier 3 now recognizes a shell command continued with a backslash and LF
+  when awarding script execution and `SKILL.md` activation credit. A script
+  after a continued heredoc header is checked separately. A backslash
+  before CRLF does not join commands for scoring. Destructive-command
+  checks also flag commands split across continued lines.
 - Tier 3 routing credits a Read tool read of the expected skill's SKILL.md
   when the folder name differs only in case, such as `PDF-Tools` for
   `pdf-tools`, as it already did for shell reads and the Skill tool. It used

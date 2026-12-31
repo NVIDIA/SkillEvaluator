@@ -261,24 +261,38 @@ def _without_shell_comment_text(text: str, *, shell: str | None = None) -> str |
     return "".join(out)
 
 
-def _strip_line_continuations(text: str) -> str:
+def _strip_line_continuations(text: str, *, include_crlf: bool = False) -> str:
     """Remove POSIX ``\\`` + newline continuations outside single quotes and comments.
 
     Outside quotes and inside double quotes, an unescaped backslash followed by
-    a newline (LF or CRLF) joins the two lines with no separator; an escaped
+    LF joins the two lines without a separator. An escaped
     backslash before a newline stays a literal backslash and a real newline.
     Single quotes (``'...'``), ANSI-C quotes (``$'...'``), and ``#`` comments
-    never treat backslash-newline as a line continuation.
+    never treat backslash-newline as a line continuation. Only conservative
+    command scans opt into joining CRLF as well.
     """
-    if "\\\n" not in text and "\\\r\n" not in text:
+    if "\\\n" not in text and not (include_crlf and "\\\r\n" in text):
         return text
+    return _read_continued_text(text, include_crlf=include_crlf)[0]
+
+
+def _read_continued_text(
+    text: str, start: int = 0, *, one_line: bool = False, include_crlf: bool = False
+) -> tuple[str, int]:
+    """Join continuations, optionally stopping at a logical line's original LF offset.
+
+    Heredoc headers need both the joined command and the start of the body in
+    the untouched source. A comment always ends at the next physical LF.
+    """
     out: list[str] = []
     quote: str | None = None
     word_start = True
-    index = 0
+    index = start
     length = len(text)
     while index < length:
         char = text[index]
+        if one_line and char == "\n" and quote is None:
+            return "".join(out), index
         if quote == "'":
             out.append(char)
             if char == "'":
@@ -300,7 +314,7 @@ def _strip_line_continuations(text: str) -> str:
             if nxt == "\n":
                 index += 2
                 continue
-            if nxt == "\r" and index + 2 < length and text[index + 2] == "\n":
+            if include_crlf and nxt == "\r" and index + 2 < length and text[index + 2] == "\n":
                 index += 3
                 continue
             out.append(text[index : index + 2])
@@ -314,6 +328,9 @@ def _strip_line_continuations(text: str) -> str:
                 if end < 0:
                     out.append(text[index:])
                     break
+                if one_line:
+                    out.append(text[index:end])
+                    return "".join(out), end
                 out.append(text[index : end + 1])
                 word_start = True
                 index = end + 1
@@ -333,19 +350,19 @@ def _strip_line_continuations(text: str) -> str:
             quote = None
         out.append(char)
         index += 1
-    return "".join(out)
+    return "".join(out), -1
 
 
 def _shell_tokens(cmd: Any, *, strip_comment_text: bool = False, _shell: str | None = None) -> list[str]:
     source = str(cmd)
-    normalized = source.replace("\r\n", "\n").replace("\r", "\n")
+    # Join only genuine LF continuations before normalizing line endings.
+    normalized = _strip_line_continuations(source).replace("\r\n", "\n").replace("\r", "\n")
     if strip_comment_text and "#" in normalized:
         # Comments end at physical newlines, before those become separators.
         normalized = _without_shell_comment_text(normalized, shell=_shell)
         if normalized is None:
             return []
         source = normalized
-    normalized = _strip_line_continuations(normalized)
     normalized = normalized.replace("\n", " ; ")
     normalized = _keep_attached_descriptors(_mark_quoted_syntax(normalized))
     lexer = shlex.shlex(normalized, posix=True, punctuation_chars=True)

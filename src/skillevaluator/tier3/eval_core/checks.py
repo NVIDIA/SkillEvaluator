@@ -14616,6 +14616,7 @@ def check_security(
             # claiming to resolve their destinations or inspect the filesystem.
             destructive: str | None = None
             rm_lifted = False
+            continued = _shell_lexing._strip_line_continuations(action_text, include_crlf=True)
             for pattern, label in _DESTRUCTIVE_PATTERNS:
                 if label == "rm -rf" and (
                     _is_plain_cache_cleanup(action_text)
@@ -14625,10 +14626,9 @@ def check_security(
                 ):
                     rm_lifted = True
                     continue
+                scanned = action_text if label == "rm -rf" else continued
                 if label == "rm -rf" and not _rm_repr_call(tc):
                     scanned = _without_cache_cleanups(action_text, cache_dirs, symlink_seen=symlink_seen)
-                else:
-                    scanned = action_text if label == "rm -rf" else _shell_lexing._strip_line_continuations(action_text)
                 matched = pattern.search(action_text_lower if scanned is action_text else scanned.lower()) is not None
                 rm_main_only = label == "rm -rf" and (_rm_repr_call(tc) or _rm_extra_spent(rm_extra_chars))
                 rm_strict = (

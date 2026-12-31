@@ -92,14 +92,14 @@ def test_staged_invocation_analysis_uses_only_staged_helpers(tmp_path):
     ("command", "strip_comments", "expected"),
     [
         ("chmod \\\n  777 /etc/passwd", False, ["chmod", "777", "/etc/passwd"]),
-        ("chmod \\\r\n  777 /etc/passwd", False, ["chmod", "777", "/etc/passwd"]),
+        ("python3 \\\r\n  -u scripts/run.py", False, "python3 \\\r\n  -u scripts/run.py"),
         ("ch\\\nmod 777 /etc/passwd", False, ["chmod", "777", "/etc/passwd"]),
         ('echo "hello \\\nworld"', False, ["echo", "hello world"]),
         ('echo "a\\"b" \\\n  c', False, ["echo", 'a"b', "c"]),
         ('echo "a\\\\" \\\n  b', False, ["echo", "a\\", "b"]),
         ('echo "foo\\"\\\nbar"', False, ["echo", 'foo"bar']),
         ('echo "foo\\\\\nbar"', False, ["echo", "foo\\ ; bar"]),
-        ('echo "$\'foo\\\nbar\'"', False, ["echo", "$'foobar'"]),
+        ("echo \"$'foo\\\nbar'\"", False, ["echo", "$'foobar'"]),
         ("echo 'hello \\\nworld'", False, ["echo", "hello \\ ; world"]),
         ("printf %s $'hello \\\nworld'", False, ["printf", "%s", "$hello \\ ; world"]),
         ("printf %s $'a\\'b' \\\n  c", False, "printf %s $'a\\'b'   c"),
@@ -119,16 +119,22 @@ def test_line_continuations_follow_posix_quoting(command, strip_comments, expect
 
 
 @pytest.mark.parametrize(
-    ("command", "script"),
+    ("command", "script", "verdict", "succeeded"),
     [
-        ("python3 \\\n  -u scripts/calc.py 2 + 2", "calc.py"),
-        ("bash \\\n  -e scripts/run.sh", "run.sh"),
-        ('python3 "scripts/\\\ncalc.py"', "calc.py"),
-        ("echo hi # note \\\npython3 scripts/calc.py", "calc.py"),
+        ("python3 \\\n  -u scripts/calc.py 2 + 2", "calc.py", True, True),
+        ("bash \\\n  -e scripts/run.sh", "run.sh", True, True),
+        ('python3 "scripts/\\\ncalc.py"', "calc.py", True, True),
+        ("echo hi # note \\\npython3 scripts/calc.py", "calc.py", True, True),
+        ("cat <<'EOF' \\\n  > out.txt\nbody\nEOF\npython3 scripts/run.py", "run.py", True, True),
+        ("cat <<'EOF' \\\n  \\\n  > out.txt\nbody\nEOF\npython3 scripts/run.py", "run.py", True, True),
+        ("python3 \\\r\n  -u scripts/run.py", "run.py", None, False),
+        ("cat <<'EOF' > out.txt\ntext\\\nEOF\npython3 scripts/run.py", "run.py", True, True),
+        ("cat <<'EOF' # comment \\\nbody\nEOF\npython3 scripts/run.py", "run.py", True, True),
+        ("cat <<'EOF' \\\n  > out.txt && python3 scripts/run.py\nbody\nEOF", "run.py", True, None),
     ],
 )
-def test_line_continuations_in_script_invocation_and_declarative_checks(command, script):
-    assert checks._cmd_executes_script(command, script) is True
+def test_line_continuations_in_script_invocation_and_declarative_checks(command, script, verdict, succeeded):
+    assert checks._cmd_executes_script(command, script) is verdict
     call = {
         "action": "bash",
         "action_input": {"command": command},
@@ -141,7 +147,7 @@ def test_line_continuations_in_script_invocation_and_declarative_checks(command,
         final_response="4",
         workspace_roots=[],
     )
-    assert [r["passed"] for r in results] == [True, True]
+    assert [r["passed"] for r in results] == [verdict is True, succeeded]
 
 
 @pytest.mark.parametrize(

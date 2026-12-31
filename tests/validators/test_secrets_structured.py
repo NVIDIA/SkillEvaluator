@@ -11,6 +11,9 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
+from skillevaluator.models.result import Severity
 from skillevaluator.reporting import BenchmarkReporter, CLIReporter, HTMLReporter, JSONReporter, MarkdownReporter
 from skillevaluator.utils.tool_runner import ToolResult, Tools
 from skillevaluator.validators.secrets import SecretsValidator
@@ -106,3 +109,89 @@ class TestSecretsStructuredFindings:
         assert AWS_KEY not in rendered
         assert NVIDIA_KEY not in rendered
         assert "redacted" in rendered.lower()
+
+    @pytest.mark.parametrize(
+        ("entry", "expected_severity", "expected_rule", "expected_file", "expected_line"),
+        [
+            (
+                {"RuleID": "aws-access-token", "Description": "AWS Key", "File": "a.py", "StartLine": 3, "Tags": None},
+                Severity.CRITICAL,
+                "aws-access-token",
+                "a.py",
+                3,
+            ),
+            (
+                {"RuleID": "generic-api-key", "Description": None, "File": None, "StartLine": None, "Tags": [None]},
+                Severity.CRITICAL,
+                "generic-api-key",
+                "unknown",
+                0,
+            ),
+            (
+                {"RuleID": None, "Description": None, "File": None, "StartLine": None, "Tags": None},
+                Severity.HIGH,
+                "unknown",
+                "unknown",
+                0,
+            ),
+            (
+                {"RuleID": 123, "Description": "   ", "File": "", "StartLine": True, "Tags": "critical"},
+                Severity.HIGH,
+                "unknown",
+                "unknown",
+                0,
+            ),
+            (
+                {
+                    "RuleID": "custom-rule",
+                    "Description": "Found",
+                    "File": "b.py",
+                    "StartLine": -4,
+                    "Tags": [None, "key"],
+                },
+                Severity.CRITICAL,
+                "custom-rule",
+                "b.py",
+                0,
+            ),
+        ],
+    )
+    @patch.object(Tools.gitleaks, "_path", "/usr/bin/gitleaks")
+    @patch.object(Tools.gitleaks, "run")
+    def test_null_or_malformed_finding_fields_do_not_crash(
+        self,
+        mock_run,
+        entry: dict,
+        expected_severity: Severity,
+        expected_rule: str,
+        expected_file: str,
+        expected_line: int,
+    ) -> None:
+        mock_run.return_value = ToolResult(
+            success=True,
+            stdout=json.dumps([entry]),
+            stderr="",
+            exit_code=10,
+        )
+
+        result = SecretsValidator()._validate_single_skill(Path("/tmp/test"))
+
+        assert len(result.findings) == 1
+        finding = result.findings[0]
+        assert finding.severity == expected_severity
+        assert finding.check_name == expected_rule
+        assert finding.file_path == expected_file
+        assert finding.line_number == expected_line
+        assert "None" not in finding.message
+
+        rendered = [
+            *result.errors,
+            *result.warnings,
+            *result.messages,
+            CLIReporter().render_all([result]),
+            JSONReporter(include_timestamp=False).render_all([result]),
+            MarkdownReporter(include_timestamp=False).render_all([result]),
+            HTMLReporter(include_timestamp=False).render_all([result]),
+            BenchmarkReporter(include_timestamp=False).render_all([result]),
+        ]
+        assert all(isinstance(item, str) for item in rendered)

@@ -14,6 +14,7 @@ from typing import Any
 import yaml
 
 from skillevaluator.tier3.case_ids import validate_case_ids
+from skillevaluator.tier3.dataset_utils import split_jsonl_records
 from skillevaluator.tier3.eval_core.optional_reference import normalize_optional_reference
 from skillevaluator.tier3.evals_spec import dataset_field_type_errors
 
@@ -56,11 +57,26 @@ def _yaml_mapping(loader: _MigrationLoader, node: yaml.MappingNode) -> dict[str,
 _MigrationLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _yaml_mapping)
 
 
+class _MigrationDumper(yaml.SafeDumper):
+    """Escape NEL (U+0085), which otherwise folds as a YAML line break."""
+
+
+def _yaml_text(dumper: _MigrationDumper, value: str) -> yaml.ScalarNode:
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style='"' if "\x85" in value else None)
+
+
+_MigrationDumper.add_representer(str, _yaml_text)
+
+
 def _read_source(source: Path) -> Any:
     text = source.read_text(encoding="utf-8").removeprefix("\ufeff")
     try:
         if source.suffix.lower() == ".jsonl":
-            return [json.loads(line, object_pairs_hook=_unique_mapping) for line in text.splitlines() if line.strip()]
+            return [
+                json.loads(line, object_pairs_hook=_unique_mapping)
+                for line in split_jsonl_records(text)
+                if line.strip()
+            ]
         if source.suffix.lower() == ".json":
             return json.loads(text, object_pairs_hook=_unique_mapping)
         if source.suffix.lower() in {".yaml", ".yml"}:
@@ -175,7 +191,7 @@ def migrate_dataset(source: Path, *, skill_name: str | None = None, destination:
         if suffix not in {".json", ".yaml", ".yml"}:
             raise ValueError("Object output requires .json, .yaml or .yml; JSONL is input-only for migration")
         if suffix != ".json":
-            rendered = yaml.safe_dump(dataset, allow_unicode=True, sort_keys=False)
+            rendered = yaml.dump(dataset, Dumper=_MigrationDumper, allow_unicode=True, sort_keys=False)
         try:
             with destination.open("x", encoding="utf-8") as output:
                 output.write(rendered)

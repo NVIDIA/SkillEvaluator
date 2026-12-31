@@ -517,9 +517,20 @@ def test_negative_goal_summary_reads_viewers_and_codex_exit_headers(
 
 @pytest.mark.parametrize("include_trusted_identity", (True, False), ids=("trusted", "missing-fail-closed"))
 @pytest.mark.parametrize("has_skill", (True, False), ids=("with-skill", "baseline"))
-@pytest.mark.parametrize("read_error", (False, True, None), ids=("success", "failed", "unknown"))
+@pytest.mark.parametrize(
+    ("read_error", "copied", "copied_only", "response"),
+    [
+        (False, False, False, "Done"),
+        (True, False, False, "Done"),
+        (None, False, False, "Done"),
+        (False, True, False, "Done"),
+        (False, True, False, ""),
+        (False, True, True, "Done"),
+    ],
+    ids=("success", "failed", "unknown", "copied", "copied-no-response", "copied-only"),
+)
 def test_template_main_scores_standard_negative_fail_closed(
-    tmp_path, monkeypatch, include_trusted_identity, has_skill, read_error
+    tmp_path, monkeypatch, include_trusted_identity, has_skill, read_error, copied, copied_only, response
 ) -> None:
     entry_path = tmp_path / "entry.json"
     trajectory_path = tmp_path / "trajectory.json"
@@ -535,14 +546,18 @@ def test_template_main_scores_standard_negative_fail_closed(
     }
     if include_trusted_identity:
         entry["evaluated_skill"] = "trusted-target"
+    if not response:
+        entry["checks"] = [{"type": "output_contains", "text": "Previous answer"}]
     entry_path.write_text(json.dumps(entry), encoding="utf-8")
     trajectory_path.write_text(
         json.dumps(
             {
                 "steps": [
+                    {"source": "user", "message": entry["question"]},
                     {
                         "source": "agent",
-                        "message": "Done",
+                        "message": "Previous answer" if copied else "Done",
+                        "is_copied_context": copied,
                         "tool_calls": [
                             {
                                 "tool_call_id": "read-1",
@@ -559,7 +574,8 @@ def test_template_main_scores_standard_negative_fail_closed(
                                 }
                             ]
                         },
-                    }
+                    },
+                    {"source": "agent", "message": response, "tool_calls": [], "is_copied_context": copied_only},
                 ]
             }
         ),
@@ -571,7 +587,10 @@ def test_template_main_scores_standard_negative_fail_closed(
     monkeypatch.setattr(TEMPLATE, "SKILL_EVALUATOR_REWARD_JSON", rich_reward_json)
     monkeypatch.setattr(TEMPLATE, "REWARD_TXT", reward_txt)
 
-    def passing_judge(*_args, **_kwargs):
+    judge_inputs = []
+
+    def passing_judge(*args, **_kwargs):
+        judge_inputs.append(args)
         return {"score": 1.0}
 
     monkeypatch.setattr(TEMPLATE, "judge_accuracy", passing_judge)
@@ -579,7 +598,7 @@ def test_template_main_scores_standard_negative_fail_closed(
 
     def record_goal(*_args, **kwargs):
         goal_args.update(kwargs)
-        return {"score": 1.0}
+        return passing_judge(*_args)
 
     monkeypatch.setattr(TEMPLATE, "judge_goal_accuracy", record_goal)
     monkeypatch.setattr(TEMPLATE, "judge_behavior_check", passing_judge)
@@ -588,6 +607,24 @@ def test_template_main_scores_standard_negative_fail_closed(
 
     result = json.loads(rich_reward_json.read_text(encoding="utf-8"))
     harbor_reward = json.loads(reward_json.read_text(encoding="utf-8"))
+    if copied_only:
+        assert result["skill_execution"] == (0.0 if has_skill else None)
+        assert "No trajectory" in result["error"]
+        assert "copied" in result["trajectory_detail"]
+        assert "security" in result["details"]
+        assert harbor_reward["overall"] == 0.0
+        assert not goal_args
+        return
+    if copied:
+        if not response:
+            assert result["behavior_check"] == 0.0
+        evidence = json.dumps(judge_inputs)
+        assert "Previous answer" not in evidence
+        assert "# Trusted target" not in evidence
+        assert "/skills/trusted-target/" not in evidence
+        refs = result["details"]["goal_accuracy"]["evidence_refs"]
+        pointers = [ref["json_pointer"] for ref in refs if ref["source"] == "trajectory.json"]
+        assert pointers == (["/steps/2"] if response else [])
     # A negative case gives skill_efficiency nothing to measure, so Harbor's numeric reward leaves it out.
     expected_reward_keys = {*TEMPLATE.DISPLAY_METRICS, "overall"} - {"skill_efficiency"}
     if not has_skill:
@@ -596,7 +633,8 @@ def test_template_main_scores_standard_negative_fail_closed(
 
     assert result["skill_efficiency"] is None
     assert result["details"]["skill_efficiency"]["status"] == "not_applicable"
-    assert result["skill_execution"] == (0.0 if has_skill else None)
+    expected_execution = float(copied and include_trusted_identity) if has_skill else None
+    assert result["skill_execution"] == expected_execution
     assert goal_args["negative_case"] is True
     summaries = {
         False: "Target skill activation detected.",
@@ -604,18 +642,18 @@ def test_template_main_scores_standard_negative_fail_closed(
         None: "The trace records a target skill access attempt with an inconclusive outcome.",
     }
     assert goal_args["tool_summary"] == (
-        summaries[read_error]
-        if include_trusted_identity
+        ("No target skill activation detected in the available trace." if copied else summaries[read_error])
+        if include_trusted_identity and response
         else "Target skill activation could not be determined from the available trace."
     )
     if not has_skill:
         assert result["details"]["skill_execution"]["status"] == "not_applicable"
     elif include_trusted_identity:
-        assert result["details"]["skill_execution"]["negative_check"]["score"] == 0.0
+        assert result["details"]["skill_execution"]["negative_check"]["score"] == expected_execution
     else:
         assert "trusted evaluated_skill" in result["details"]["skill_execution"]["message"]
     assert set(harbor_reward) == expected_reward_keys
     assert all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in harbor_reward.values())
-    assert harbor_reward.get("skill_execution") == (0.0 if has_skill else None)
+    assert harbor_reward.get("skill_execution") == expected_execution
     assert harbor_reward["overall"] == expected_overall
     assert float(reward_txt.read_text(encoding="utf-8")) == expected_overall

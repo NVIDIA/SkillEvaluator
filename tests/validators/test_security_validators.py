@@ -1338,6 +1338,67 @@ class TestPIIValidatorStructuredFindings:
         assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
         assert result.passed is (reported is None)
 
+    @pytest.mark.parametrize(
+        ("line", "reported"),
+        [
+            ("--member=serviceAccount:my-sa@my-project.iam.gserviceaccount.com", None),
+            ("service-PROJECT_NUMBER@gcp-sa-aiplatform.iam.gserviceaccount.com", None),
+            ("Grant it to PROJECT_NUMBER-compute@developer.gserviceaccount.com.", None),
+            ("my-project@appspot.gserviceaccount.com", None),
+            ("my-sa@my-project.company.com.iam.gserviceaccount.com", None),
+            ("**My-SA@My-Project.IAM.GServiceAccount.com**", None),
+            ("_my-sa@my-project.iam.gserviceaccount.com_", None),
+            ("projects/-/serviceAccounts/my-sa@my-project.iam.gserviceaccount.com/keys/1", None),
+            # Another domain that contains the name stays reported.
+            ("jane@gserviceaccount.com.company.com", "jane@gserviceaccount.com.company.com"),
+            ("jane@notgserviceaccount.com", "jane@notgserviceaccount.com"),
+            ("jane@my-gserviceaccount.com", "jane@my-gserviceaccount.com"),
+            ("jane@gserviceaccount.company.com", "jane@gserviceaccount.company.com"),
+            # A service account no longer hides the address after it on the line.
+            ("ci@my-project.iam.gserviceaccount.com, owner jane@company.com", "jane@company.com"),
+        ],
+    )
+    def test_google_service_account_is_not_an_email(self, tmp_path: Path, line: str, reported: str | None):
+        from skillevaluator.validators.security import SecurityValidator
+
+        document = tmp_path / "guide.md"
+        document.write_text(f"{line}\n", encoding="utf-8")
+
+        result = SecurityValidator(use_llm=False).validate_pii_only(document)
+
+        assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
+        assert result.passed is (reported is None)
+
+    @pytest.mark.parametrize(
+        ("line", "reported"),
+        [
+            ("Co-Authored-By: Claude <noreply@anthropic.com>", None),
+            ("Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>", None),
+            ('git commit --author "Copilot <no-reply@github.com>"', None),
+            ("Mail is sent from do-not-reply@company.com.", None),
+            ("mailto:donotreply@company.com", None),
+            ("**No_Reply@Company.com**", None),
+            ("_noreply@company.com_", None),
+            # A longer name may be a person's, and so may any name on another domain.
+            ("jane-noreply@company.com", "jane-noreply@company.com"),
+            ("noreply.jane@company.com", "noreply.jane@company.com"),
+            ("jane@noreply.company.com", "jane@noreply.company.com"),
+            ("jane@users.noreply.github.com.company.com", "jane@users.noreply.github.com.company.com"),
+            # A no-reply address no longer hides the address after it on the line.
+            ("Claude <noreply@anthropic.com>, Jane <jane@company.com>", "jane@company.com"),
+        ],
+    )
+    def test_no_reply_address_is_not_an_email(self, tmp_path: Path, line: str, reported: str | None):
+        from skillevaluator.validators.security import SecurityValidator
+
+        document = tmp_path / "guide.md"
+        document.write_text(f"{line}\n", encoding="utf-8")
+
+        result = SecurityValidator(use_llm=False).validate_pii_only(document)
+
+        assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
+        assert result.passed is (reported is None)
+
     def test_pii_scan_creates_structured_findings(self, tmp_path: Path):
         """Test that PII scan creates Finding objects with full context."""
         from skillevaluator.validators.security import SecurityValidator

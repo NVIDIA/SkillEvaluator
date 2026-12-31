@@ -28,6 +28,7 @@ from typing import Any
 
 from skillevaluator.provider_config import is_claude_5_5_or_later, is_gpt6_model
 from skillevaluator.tier3.harbor.local_sandbox import SandboxUnavailable
+from skillevaluator.utils.rich_markup import single_line_text
 
 LOCAL_RUNTIME_AGENTS: tuple[str, ...] = ("claude-code", "codex", "opencode", "pi")
 DEFAULT_RUNTIME_ROOT = Path("~/.local/share/skillevaluator/runtimes")
@@ -804,7 +805,7 @@ def _runtime_version_error(
             continue
         observed = f"is version {found.group(0)}" if found is not None else "did not report a recognizable version"
         return (
-            f"Local mode agent '{agent}' at {command} {observed}, but {model} needs "
+            f"Local mode agent '{agent}' at {command} {observed}, but {single_line_text(model)} needs "
             f"{'.'.join(map(str, minimum))} or later. Update that CLI, use --env-mode docker, or choose an "
             f"older model with --agent-model {agent}=<model>."
         )

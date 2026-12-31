@@ -89,7 +89,7 @@ def check_dataset(cases: Sequence[DatasetCase], member_skills: Sequence[str]) ->
     cross = total = 0
     problems: list[str] = []
     for case in cases:
-        position = positions[case.source] = positions.get(case.source, 0) + 1
+        position = positions[case.source] = case.source_position or positions.get(case.source, 0) + 1
         cross += is_cross_component_case(case.entry, member_skills)
         raw_id = case.entry.get("id")
         name = _printable(

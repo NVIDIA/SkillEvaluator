@@ -899,6 +899,7 @@ def _run_on_snapshot(
     from skillevaluator.tier3.case_ids import validate_case_ids
     from skillevaluator.tier3.evals_config import EvalsConfigError, load_evals_config
     from skillevaluator.tier3.harbor.adapter import (
+        TaskLimit,
         build_eval_base_image,
         find_evals_file,
         generate_harbor_tasks,
@@ -1212,6 +1213,7 @@ def _run_on_snapshot(
             else contextlib.nullcontext([])
         ) as frozen_decoys:
             staged_workspace_skills = [*workspace_skills, *frozen_decoys]
+            task_limit = TaskLimit(max_cases) if max_cases is not None else None
             for agent in agents:
                 # Hermes and Pi discover skills only through Gym's per-session registration.
                 # Scope staging to this agent so a mixed run preserves other agents' defaults.
@@ -1234,6 +1236,7 @@ def _run_on_snapshot(
                         task_resources=task_resources or None,
                         runtime_env=agent_runtime_env or None,
                         arm_suffix=f"-{arm}-skill" if len(arms) == 2 else "",
+                        task_limit=task_limit,
                         pre_agent_setup=pre_agent_setup or None,
                         setup_timeout_multiplier=effective_timeout,
                         agent_workdir=agent_workdir,
@@ -1242,14 +1245,15 @@ def _run_on_snapshot(
                         custom_dockerfile_mode=custom_dockerfile_mode
                         or harbor_config.get("custom_dockerfile_mode", "rebase"),
                     )
-                    if max_cases is not None:
+                    if task_limit is not None:
                         selectors = validate_case_ids(task.name for task in task_paths)
                         selector_case_ids = validate_case_ids(_native_entry_id(task) for task in task_paths)
                         case_selection = _limit_staged_cases(
                             selectors,
                             dict(zip(selectors, selector_case_ids, strict=True)),
                             task_paths,
-                            max_cases=max_cases,
+                            max_cases=task_limit.limit,
+                            total=task_limit.total,
                         )
                     if task_source == "evals_json" and reward_key:
                         # The generated manifest is fresh per arm. A native verifier may only emit reward.txt,

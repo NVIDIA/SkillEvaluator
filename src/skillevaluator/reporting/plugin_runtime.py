@@ -17,6 +17,7 @@ from skillevaluator.reporting.plugin_static import (  # noqa: F401 - re-exported
     _mapping,
     _Projection,
 )
+from skillevaluator.reporting.tier3_coverage import partial_comparison_message
 
 SCHEMA_VERSION = 1
 _PAIR_LABELS = {
@@ -213,6 +214,8 @@ def _signal_views(projection: _RuntimeProjection, agents: object) -> None:
         projection.issue("agents", "No retained agent observations")
     for agent, raw in projection.items(agents):
         info = _mapping(raw)
+        if comparison := partial_comparison_message(info):
+            projection.add("run", f"{agent} partial comparison", comparison)
         for arm, raw_condition in projection.items(info.get("conditions"), limit=4):
             condition = _mapping(raw_condition)
             projection.add(

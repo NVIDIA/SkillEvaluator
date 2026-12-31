@@ -1091,6 +1091,48 @@ def test_readme_link_quality_rule(
         assert issues[0]["suggestion"] == suggestion
 
 
+def test_packaged_run_script_and_lib_pyproject_match_former_hard_coded_values() -> None:
+    correctness = load_quality_config()["correctness"]
+
+    assert correctness["run_script"] == {
+        "points": 10,
+        "message": "Instructions don't mention 'run_script'",
+        "suggestion": "Add explicit run_script() call examples",
+        "markers": ["run_script"],
+    }
+    assert correctness["lib_pyproject"] == {
+        "points": 10,
+        "message": "Lib-based skill missing pyproject.toml",
+        "suggestion": "Add pyproject.toml with package metadata and dependencies",
+    }
+    assert type(correctness["run_script"]["points"]) is int
+    assert type(correctness["lib_pyproject"]["points"]) is int
+
+
+@pytest.mark.parametrize(
+    ("rule", "body"),
+    [
+        ("run_script", "points: 4"),
+        ("run_script", "markers: [invoke_tool]"),
+        ("lib_pyproject", "points: 0"),
+        ("lib_pyproject", "message: Package metadata is missing"),
+    ],
+)
+def test_custom_file_with_one_correctness_setting_keeps_every_other_packaged_value(
+    tmp_path: Path, rule: str, body: str
+) -> None:
+    config_path = tmp_path / "quality.yaml"
+    config_path.write_text(f"correctness: {{{rule}: {{{body}}}}}\n", encoding="utf-8")
+    packaged = load_quality_config()
+    key = body.partition(":")[0]
+
+    custom = load_quality_config(config_path)
+
+    assert custom["correctness"][rule][key] != packaged["correctness"][rule][key]
+    custom["correctness"][rule][key] = packaged["correctness"][rule][key]
+    assert custom == packaged
+
+
 def test_custom_file_with_only_name_convention_points_keeps_every_other_packaged_value(tmp_path: Path) -> None:
     config_path = tmp_path / "quality.yaml"
     config_path.write_text("discoverability:\n  name_convention:\n    points: 4\n", encoding="utf-8")
@@ -1299,6 +1341,26 @@ def test_reserved_terms_are_stored_without_surrounding_whitespace(tmp_path: Path
             r"correctness\.readme_link\.points must be a non-negative",
         ),
         (
+            "correctness: {run_script: {points: -1}}\n",
+            r"correctness\.run_script\.points must be a non-negative",
+        ),
+        (
+            "correctness: {run_script: {markers: []}}\n",
+            r"correctness\.run_script\.markers must be a non-empty list",
+        ),
+        (
+            "correctness: {run_script: {markers: [run_script, run_script]}}\n",
+            r"duplicate entry 'run_script' in correctness\.run_script\.markers",
+        ),
+        (
+            "correctness: {lib_pyproject: {points: -1}}\n",
+            r"correctness\.lib_pyproject\.points must be a non-negative",
+        ),
+        (
+            "correctness: {lib_pyproject: {markers: [pyproject.toml]}}\n",
+            r"correctness\.lib_pyproject",
+        ),
+        (
             'correctness:\n  reserved_name:\n    terms: [claude, "claude "]\n',
             r"duplicate entry 'claude' in correctness\.reserved_name\.terms",
         ),
@@ -1439,6 +1501,8 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
         "lib_resource_docs",
         "examples",
         "script_docs",
+        "run_script",
+        "lib_pyproject",
         "api_docs",
     }
 

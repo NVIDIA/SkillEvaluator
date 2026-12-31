@@ -2769,6 +2769,159 @@ def test_python_script_skill_still_needs_run_script(tmp_path):
     assert any("Instructions don't mention 'run_script'" in message for message in _messages(skill))
 
 
+def _correctness_issues(result, text: str) -> list[dict]:
+    issues = result.metadata["quality_scores"]["dimensions"]["correctness"]["issues"]
+    return [issue for issue in issues if text in issue["message"]]
+
+
+def _correctness_score(result) -> float:
+    return result.metadata["quality_scores"]["dimensions"]["correctness"]["score"]
+
+
+def _other_correctness_messages(result, text: str) -> list[str]:
+    issues = result.metadata["quality_scores"]["dimensions"]["correctness"]["issues"]
+    return [issue["message"] for issue in issues if text not in issue["message"]]
+
+
+_NO_RUN_SCRIPT = "Use the bundled script to process the file."
+
+
+class TestCorrectnessRunScriptConfig:
+    def test_packaged_rule_fires_when_no_marker_is_present(self, tmp_path: Path):
+        missing = _validate_with(_script_skill(tmp_path / "a", "run.py", _NO_RUN_SCRIPT), tmp_path)
+        present = _validate_with(_script_skill(tmp_path / "b", "run.py", "Call `run_script` on the file."), tmp_path)
+
+        (issue,) = _correctness_issues(missing, "run_script")
+        assert issue == {
+            "severity": "warning",
+            "message": "Instructions don't mention 'run_script'",
+            "suggestion": "Add explicit run_script() call examples",
+            "deduction": 10,
+        }
+        assert _correctness_issues(present, "run_script") == []
+
+    def test_packaged_finding_id_matches_the_former_hard_coded_rule(self, tmp_path: Path):
+        # Recorded from the hard-coded rule before it moved into the config.
+        result = _validate_with(_script_skill(tmp_path, "run.py", _NO_RUN_SCRIPT), tmp_path)
+
+        assert _finding_ids(result, "run_script") == ["SEF-6d68dab37ccc357a6814"]
+
+    def test_custom_points_message_and_suggestion_are_used(self, tmp_path: Path):
+        config = (
+            "correctness:\n  run_script:\n    points: 4\n"
+            "    message: No runner call shown\n    suggestion: Show the runner call\n"
+        )
+        skill = _script_skill(tmp_path, "run.py", _NO_RUN_SCRIPT)
+        default = _validate_with(skill, tmp_path)
+
+        result = _validate_with(skill, tmp_path, config)
+
+        (issue,) = _correctness_issues(result, "No runner call shown")
+        assert issue == {
+            "severity": "warning",
+            "message": "No runner call shown",
+            "suggestion": "Show the runner call",
+            "deduction": 4,
+        }
+        assert _correctness_issues(result, "run_script") == []
+        assert _correctness_score(result) == _correctness_score(default) + 6
+
+    def test_custom_markers_replace_the_packaged_marker(self, tmp_path: Path):
+        config = 'correctness:\n  run_script:\n    markers: ["invoke_tool", "exec_script"]\n'
+        custom_marker = _script_skill(tmp_path / "a", "run.py", "Call `exec_script` on the file.")
+        packaged_marker = _script_skill(tmp_path / "b", "run.py", "Call `run_script` on the file.")
+
+        assert len(_correctness_issues(_validate_with(custom_marker, tmp_path), "run_script")) == 1
+        assert _correctness_issues(_validate_with(custom_marker, tmp_path, config), "run_script") == []
+        assert len(_correctness_issues(_validate_with(packaged_marker, tmp_path, config), "run_script")) == 1
+
+    def test_markers_match_case_sensitively(self, tmp_path: Path):
+        skill = _script_skill(tmp_path, "run.py", "Call `RUN_SCRIPT` on the file.")
+
+        assert len(_correctness_issues(_validate_with(skill, tmp_path), "run_script")) == 1
+
+    def test_node_only_skill_stays_exempt_with_custom_settings(self, tmp_path: Path):
+        config = 'correctness:\n  run_script:\n    points: 20\n    markers: ["invoke_tool"]\n'
+        skill = _script_skill(tmp_path, "run.mjs", _NO_RUN_SCRIPT)
+
+        assert _correctness_issues(_validate_with(skill, tmp_path, config), "run_script") == []
+
+    def test_zero_points_turns_the_rule_off_without_changing_other_rules(self, tmp_path: Path):
+        skill = _script_skill(tmp_path, "run.py", _NO_RUN_SCRIPT)
+        default = _validate_with(skill, tmp_path)
+
+        disabled = _validate_with(skill, tmp_path, "correctness:\n  run_script:\n    points: 0\n")
+
+        assert _correctness_issues(disabled, "run_script") == []
+        assert _finding_ids(disabled, "run_script") == []
+        assert _other_correctness_messages(disabled, "run_script") == _other_correctness_messages(default, "run_script")
+        assert _correctness_score(disabled) == _correctness_score(default) + 10
+
+
+def _write_lib_skill(tmp_path: Path, *, pyproject: bool = False) -> Path:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    skill_dir = _write_issue_skill(tmp_path)
+    (skill_dir / "probe").mkdir()
+    (skill_dir / "probe" / "__init__.py").write_text("", encoding="utf-8")
+    if pyproject:
+        (skill_dir / "pyproject.toml").write_text("[project]\nname = 'probe'\nversion = '0.1.0'\n", encoding="utf-8")
+    return skill_dir
+
+
+class TestCorrectnessLibPyprojectConfig:
+    def test_packaged_rule_fires_only_without_pyproject(self, tmp_path: Path):
+        missing = _validate_with(_write_lib_skill(tmp_path / "a"), tmp_path)
+        present = _validate_with(_write_lib_skill(tmp_path / "b", pyproject=True), tmp_path)
+
+        (issue,) = _correctness_issues(missing, "pyproject.toml")
+        assert issue == {
+            "severity": "warning",
+            "message": "Lib-based skill missing pyproject.toml",
+            "suggestion": "Add pyproject.toml with package metadata and dependencies",
+            "deduction": 10,
+        }
+        assert _correctness_issues(present, "pyproject.toml") == []
+
+    def test_packaged_finding_id_matches_the_former_hard_coded_rule(self, tmp_path: Path):
+        # Recorded from the hard-coded rule before it moved into the config.
+        result = _validate_with(_write_lib_skill(tmp_path), tmp_path)
+
+        assert _finding_ids(result, "pyproject.toml") == ["SEF-acb9dbc6aa010ff9e441"]
+
+    def test_custom_points_message_and_suggestion_are_used(self, tmp_path: Path):
+        config = (
+            "correctness:\n  lib_pyproject:\n    points: 3\n"
+            "    message: Package metadata is missing\n    suggestion: Add the metadata file\n"
+        )
+        skill_dir = _write_lib_skill(tmp_path)
+        default = _validate_with(skill_dir, tmp_path)
+
+        result = _validate_with(skill_dir, tmp_path, config)
+
+        (issue,) = _correctness_issues(result, "Package metadata is missing")
+        assert issue == {
+            "severity": "warning",
+            "message": "Package metadata is missing",
+            "suggestion": "Add the metadata file",
+            "deduction": 3,
+        }
+        assert _correctness_issues(result, "pyproject.toml") == []
+        assert _correctness_score(result) == _correctness_score(default) + 7
+
+    def test_zero_points_turns_the_rule_off_without_changing_other_rules(self, tmp_path: Path):
+        skill_dir = _write_lib_skill(tmp_path)
+        default = _validate_with(skill_dir, tmp_path)
+
+        disabled = _validate_with(skill_dir, tmp_path, "correctness:\n  lib_pyproject:\n    points: 0\n")
+
+        assert _correctness_issues(disabled, "pyproject.toml") == []
+        assert _finding_ids(disabled, "pyproject.toml") == []
+        assert _other_correctness_messages(disabled, "pyproject.toml") == _other_correctness_messages(
+            default, "pyproject.toml"
+        )
+        assert _correctness_score(disabled) == _correctness_score(default) + 10
+
+
 def test_nested_alias_frontmatter_is_rejected_without_expanding(tmp_path: Path) -> None:
     """A tiny frontmatter block with nested aliases must not be stringified field by field."""
     import time

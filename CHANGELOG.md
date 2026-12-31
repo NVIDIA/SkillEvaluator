@@ -38,6 +38,14 @@ All notable changes to SkillEvaluator are documented in this file.
   files and 2,048 chunks in one standalone Tier 2 scan. The default limits
   remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
   ceilings.
+- Configure two more Tier 1 Correctness warnings in `--quality-config`:
+  `correctness.run_script`, for a script-based or hybrid skill that never
+  mentions `run_script`, and `correctness.lib_pyproject`, for a lib-based
+  skill with no `pyproject.toml`. Both take `points`, `message` and
+  `suggestion`; `run_script` also takes `markers`, the text to look for.
+  Set `points: 0` to turn a rule off. Scores, deductions, severities and
+  `finding_id`s do not change. The packaged `quality_config` digest changes
+  once. A custom file keeps its digest.
 - Configure the Tier 1 README-link warning with `correctness.readme_link` in
   `--quality-config`. It defaults to a five-point deduction when `SKILL.md`
   links to the skill's `README.md`. Set `points: 0` to turn it off.

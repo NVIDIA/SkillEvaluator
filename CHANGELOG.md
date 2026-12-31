@@ -126,6 +126,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 2 embedding frontmatter extraction now rejects whitespace-only `name`
+  and `description` fields as missing (`missing_name_or_description`) instead
+  of indexing or accepting them as valid explicit skills.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
 - When agent timeouts leave comparable cases, reports show a partial

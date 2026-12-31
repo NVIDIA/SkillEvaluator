@@ -596,6 +596,7 @@ def _build_vertex_openapi_adc_config(
     timeout_seconds: float = 10.0,
     environ: Mapping[str, str] | None = None,
     extra_headers: tuple[tuple[str, str], ...] = (),
+    reasoning_model: str | None = None,
 ) -> ProviderConfig:
     """Build a ProviderConfig using Google Application Default Credentials for Vertex OpenAPI."""
     token = _get_google_access_token(timeout_seconds=timeout_seconds, environ=environ)
@@ -613,6 +614,7 @@ def _build_vertex_openapi_adc_config(
         base_url_env=base_url_env,
         credential_expiry=get_adc_token_expiry(token),
         extra_headers=extra_headers,
+        reasoning_model=reasoning_model,
     )
 
 
@@ -712,6 +714,7 @@ def resolve_llm_provider(environ: Mapping[str, str] | None = None) -> ProviderCo
             base_url_env="SKILL_EVAL_LLM_BASE_URL",
             environ=env,
             extra_headers=extra_headers,
+            reasoning_model=reasoning_model,
         )
     return ProviderConfig(
         provider=provider,

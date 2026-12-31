@@ -186,12 +186,12 @@ hardcoded_secrets:
 
 # Webhook URLs (Slack, Discord, etc.)
 webhook_urls:
-  - pattern: 'https://hooks\.slack\.com/services/T[A-Z0-9]{8}/B[A-Z0-9]{8}/[A-Za-z0-9]{24}'
+  - pattern: 'https://hooks\.slack\.com/services/T[A-Z0-9]{8,}/B[A-Z0-9]{8,}/[A-Za-z0-9]{24}'
     severity: high
     description: Slack webhook URL
     suggestion: "Remove webhook URL - store in environment variable like $SLACK_WEBHOOK_URL"
 
-  - pattern: 'https://discord\.com/api/webhooks/[0-9]{18}/[A-Za-z0-9_-]{68}'
+  - pattern: 'https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v[0-9]+/)?webhooks/[0-9]{18,19}/[A-Za-z0-9_-]{68}'
     severity: high
     description: Discord webhook URL
     suggestion: "Remove webhook URL - store in environment variable"
@@ -215,9 +215,19 @@ github_tokens:
     description: GitHub Personal Access Token
     suggestion: "Remove token immediately - use GITHUB_TOKEN environment variable"
 
-  - pattern: '\bghs_[A-Za-z0-9]{36}\b'
+  - pattern: '\bgithub_pat_[A-Za-z0-9_]{82}\b'
     severity: critical
-    description: GitHub OAuth token
+    description: GitHub fine-grained personal access token
+    suggestion: "Remove token immediately - use GITHUB_TOKEN environment variable"
+
+  - pattern: '\bgh[our]_[A-Za-z0-9]{36,255}\b'
+    severity: critical
+    description: GitHub OAuth, app user or refresh token
+    suggestion: "Remove token immediately - use secure credential storage"
+
+  - pattern: '\bghs_(?:[A-Za-z0-9]{36}\b|[0-9]+_eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})'
+    severity: critical
+    description: GitHub App installation token
     suggestion: "Remove token immediately - use secure credential storage"
 
 # Private keys

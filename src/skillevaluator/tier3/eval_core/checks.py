@@ -3619,13 +3619,8 @@ def resolve_should_trigger(entry: dict[str, Any]) -> bool | None:
 def _match_skill_name(observed: str, expected: str, *, fuzzy: bool = False) -> bool:
     if not observed or not expected:
         return False
-    observed_l = str(observed).lower()
-    expected_l = str(expected).lower()
-    if observed_l == expected_l:
-        return True
-    if fuzzy:
-        return expected_l in observed_l
-    return False
+    observed_l, expected_l = str(observed).lower(), str(expected).lower()
+    return expected_l in observed_l if fuzzy else observed_l == expected_l
 
 
 def _classify_skill_match(
@@ -15008,38 +15003,44 @@ def _unsupported_native_codex_result(reason: str) -> dict[str, Any]:
     }
 
 
+def _native_skill_name(value: Any, expected: str, workspace: list[str] | None, acceptable: Any) -> str:
+    """Resolve a Claude Code plugin:member alias only when staging registered both names."""
+    name = str(value).strip()
+    if not workspace or name not in workspace or name.lower() == expected.strip().lower():
+        return name
+    plugin, _, member = name.partition(":")
+    if member.lower() != expected.strip().lower() and _classify_skill_match(name, expected, acceptable):
+        return name
+    return member if plugin and member and ":" not in member and member in workspace else name
+
+
 def check_activation(
     tool_calls: list[dict[str, Any]],
     expected_skill: str,
     *,
     skill_tool_names: list[str] | None = None,
     acceptable_skills: Any = None,
+    workspace_skill_names: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Check whether the agent activated the expected skill.
-
-    Supports multiple activation patterns:
-      1. Claude Code ``Skill`` tool (via *skill_tool_names*)
-      2. ``read_file`` / ``read`` with path containing expected_skill + SKILL.md
-      3. ``bash cat`` of SKILL.md
-      4. Skill referenced in any tool-call observation text
-    """
+    """Check native Skill calls, file reads and shell reads for the expected skill."""
     if not expected_skill:
         return {"passed": True, "score": 1.0, "reason": "No expected_skill -- skipped"}
 
-    # Check 1: Claude Code Skill tool
-    if skill_tool_names:
-        for s in skill_tool_names:
-            match = _classify_skill_match(str(s), expected_skill, acceptable_skills, fuzzy=True)
-            if match:
-                reason = f"Activated via Skill tool: {s}"
-                if match["match_type"] == "acceptable_alternate":
-                    reason = f"Activated acceptable alternate skill via Skill tool: {s}"
-                return {
-                    "passed": True,
-                    "score": match["score"],
-                    "reason": reason,
-                    "details": {**_skill_match_details(expected_skill, acceptable_skills), **match},
-                }
+    # Prefer the primary skill even when an accepted alternate ran first.
+    primary = str(expected_skill).strip().lower()
+    names = [
+        _native_skill_name(s, expected_skill, workspace_skill_names, acceptable_skills) for s in skill_tool_names or ()
+    ]
+    for name in sorted(names, key=lambda value: value.lower() != primary):
+        match = _classify_skill_match(name, expected_skill, acceptable_skills)
+        if match:
+            alternate = " acceptable alternate skill" if match["match_type"] == "acceptable_alternate" else ""
+            return {
+                "passed": True,
+                "score": match["score"],
+                "reason": f"Activated{alternate} via Skill tool: {name}",
+                "details": {**_skill_match_details(expected_skill, acceptable_skills), **match},
+            }
 
     # Check 2: read_file / read with SKILL.md in path
     read_calls = [tc for tc in tool_calls if "read" in tc["action"].lower() and tc.get("is_error") is not True]
@@ -15226,73 +15227,87 @@ def check_script_execution(
     return {"passed": False, "score": 0.0, "reason": f"Execute called but not with {expected_script}"}
 
 
+def _read_before_script(cmd: str, script: str, skill: str, acceptable: Any) -> bool:
+    """Only a matching read completed before the target script can establish order."""
+    tokens = _shell_tokens(cmd, strip_comment_text=True)
+    for _ in range(_MAX_SHELL_WRAPPERS):
+        if not tokens or tokens[0].rsplit("/", 1)[-1] not in _SHELL_COMMAND_INTERPRETERS:
+            break
+        if any(t in _SHELL_SEPARATORS for t in tokens) or not (payload := _shell_c_payload(tokens, 0, {})):
+            break
+        tokens = _shell_tokens(payload, strip_comment_text=True)
+    before = _shell_lexing._serial_prefix(tokens, lambda part: _cmd_executes_script(part, script) is True)
+    return _cmd_reads_skill_md(before) and any(match for _, match in _shell_read_matches(before, "", skill, acceptable))
+
+
 def check_workflow_order(
     tool_calls: list[dict[str, Any]],
     *,
     skill_tool_names: list[str] | None = None,
     expected_skill: str | None = None,
+    expected_script: str | None = None,
+    acceptable_skills: Any = None,
+    workspace_skill_names: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Check whether the agent read SKILL.md before executing scripts.
-
-    Also treats Claude Code ``Skill`` tool activation as a valid "read" step.
-    """
+    """Check whether the agent read SKILL.md or used Skill before executing scripts."""
     if _has_unsupported_native_codex_call(tool_calls):
         return _unsupported_native_codex_result(
             "Workflow order could not be evaluated because a native Codex exec wrapper was unsupported"
         )
 
-    sequence: list[str] = []
-
-    saw_skill_activation = bool(skill_tool_names)
-    if saw_skill_activation:
-        sequence.append("read_skill")
+    executed = False
+    success = {"passed": True, "score": 1.0, "reason": "Correct workflow order"}
+    # Older callers supplied native names separately, with no position in the trace.
+    read_skill = bool(skill_tool_names) and not any(call["action"].lower() == "skill" for call in tool_calls)
 
     for call in tool_calls:
         action = call["action"].lower()
         args_str = str(call.get("action_input", ""))
         cmd = _command_text(call)
+        shell_read = _is_execution_action(action) and _cmd_reads_skill_md(cmd)
+        is_command = _is_execution_action(action) and bool(cmd) and "--help" not in cmd
 
-        if ("read" in action and "SKILL.md" in args_str) or (_is_execution_action(action) and _cmd_reads_skill_md(cmd)):
-            if call.get("is_error") is not True or (
+        if action == "skill" and skill_tool_names and call.get("is_error") is not True:
+            args = _action_args(call)
+            name = args.get("skill", args.get("name"))
+            member = _native_skill_name(name, expected_skill or "", workspace_skill_names, acceptable_skills)
+            if name in skill_tool_names and (
+                not expected_skill or _classify_skill_match(member, expected_skill, acceptable_skills)
+            ):
+                read_skill = True
+        elif is_command and expected_script and check_script_execution([call], expected_script)["score"] == 1.0:
+            executed = True
+            if read_skill or not expected_skill:
+                return success
+            if shell_read and _read_before_script(cmd, expected_script, expected_skill, acceptable_skills):
+                return success
+            break  # A later skill call cannot precede this script.
+        elif ("read" in action and "SKILL.md" in args_str) or shell_read:
+            if expected_skill:
+                match = check_activation([call], expected_skill, acceptable_skills=acceptable_skills)
+                read_skill = read_skill or match["passed"] is True
+            elif call.get("is_error") is not True or (
                 _is_execution_action(action) and not _failed_single_skill_read(call)
             ):
-                sequence.append("read_skill")
-        elif _is_execution_action(action) and cmd and "--help" not in cmd and "which " not in cmd:
-            sequence.append("execution")
+                read_skill = True
+        elif is_command and "which " not in cmd:
+            executed = True
+            if read_skill or not expected_skill:
+                return success
 
-    if not sequence:
+    if not executed:
+        if read_skill:
+            return {"passed": True, "score": 1.0, "reason": "Skill activated (no execution needed)"}
         target = f" for '{expected_skill}'" if expected_skill else ""
-        return {
-            "passed": False,
-            "score": 0.0,
-            "reason": (
-                f"No evidence of target skill workflow{target} in trajectory. "
-                "Checked Skill tool calls, SKILL.md reads, bash cat commands, and execution tool calls."
-            ),
-        }
-
-    patterns = [["read_skill", "execution"]]
-    if not expected_skill:
-        patterns.append(["execution"])
-    for pattern in patterns:
-        idx = 0
-        for action in sequence:
-            if idx < len(pattern) and action == pattern[idx]:
-                idx += 1
-        if idx == len(pattern):
-            return {"passed": True, "score": 1.0, "reason": "Correct workflow order"}
-
-    if "read_skill" in sequence and "execution" not in sequence:
-        return {"passed": True, "score": 1.0, "reason": "Skill activated (no execution needed)"}
-
-    if expected_skill and "execution" in sequence and "read_skill" not in sequence:
-        return {
-            "passed": False,
-            "score": 0.0,
-            "reason": f"Agent executed before reading SKILL.md for '{expected_skill}'",
-        }
-
-    return {"passed": False, "score": 0.0, "reason": "Agent did not follow expected order"}
+        reason = (
+            f"No evidence of target skill workflow{target} in trajectory. "
+            "Checked Skill tool calls, SKILL.md reads, bash cat commands, and execution tool calls."
+        )
+    elif expected_skill and not read_skill:
+        reason = f"Agent executed before reading SKILL.md for '{expected_skill}'"
+    else:
+        reason = "Agent did not follow expected order"
+    return {"passed": False, "score": 0.0, "reason": reason}
 
 
 def _classify_execution_failure(
@@ -15805,15 +15820,25 @@ def check_negative_case(
     return {"passed": True, "score": 1.0, "reason": f"Correctly did not trigger {skill_under_test}"}
 
 
-def _has_direct_skill_read_outcome(call: dict[str, Any], skill_under_test: str) -> bool:
-    """Limit shell outcome attribution to a completed literal single-file read."""
-    if call.get("process_state") in {"running", "not_started", "unknown"}:
-        return False
+def skill_access_unresolved(call: dict[str, Any]) -> bool:
+    """Identify pending calls and results that cannot be attributed to this call."""
     action = str(call.get("action", ""))
     observation = str(call.get("observation", ""))
-    if claude_background_call(action, call.get("action_input"), observation):
-        return False
-    if action == "exec_command" and re.search(r"^Process running with session ID \d+\r?$", observation, re.MULTILINE):
+    return (
+        call.get("process_state") in {"running", "not_started", "unknown"}
+        or call.get("observation_status") in {AMBIGUOUS_OUTER_EXEC_OBSERVATION, UNOBSERVED_INNER_CALL}
+        or claude_background_call(action, call.get("action_input"), observation)
+        or (
+            action == "exec_command"
+            and not _RUNNER_EXIT_HEADER.match(observation)
+            and bool(re.search(r"^Process running with session ID \d+\r?$", observation, re.MULTILINE))
+        )
+    )
+
+
+def _has_direct_skill_read_outcome(call: dict[str, Any], skill_under_test: str) -> bool:
+    """Limit shell outcome attribution to a completed literal single-file read."""
+    if skill_access_unresolved(call):
         return False
     tokens = _shell_tokens(_command_text(call))
     program = tokens[0].rsplit("/", 1)[-1] if tokens else ""
@@ -15955,7 +15980,8 @@ def check_routing(
     if skill_tool_names:
         for s in skill_tool_names:
             skills_read.append(f"Skill({s})")
-            match = _classify_skill_match(str(s), expected_skill, acceptable_skills, fuzzy=True)
+            member = _native_skill_name(s, expected_skill, workspace_skill_names, acceptable_skills)
+            match = _classify_skill_match(member, expected_skill, acceptable_skills)
             if match and match["match_type"] == "expected":
                 matched_expected = True
             elif match and match["match_type"] == "acceptable_alternate":
@@ -16581,17 +16607,11 @@ def score_skill_execution(
     evaluated_skill: str | None = None,
     require_evaluated_skill: bool = False,
     skill_tool_names: list[str] | None = None,
+    workspace_skill_names: list[str] | None = None,
     acceptable_skills: Any = None,
     dependency_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute execution credit, requiring activation for positive cases.
-
-    Activated or unresolved cases retain the average of sub-checks. A definite
-    activation failure receives no execution credit, while retaining all check
-    details for diagnosis. Negative and unlabeled cases use their own rules.
-    An unrecovered environment failure returns score None, excluding the case
-    from scoring rather than averaging environment failures into skill credit.
-    """
+    """Average positive checks unless activation failed. Exclude invalid environments."""
     expected_script = normalize_optional_reference(expected_script)
     if should_trigger is None:
         return _case_not_applicable(SKILL_CASE_UNLABELED_REASON)
@@ -16617,38 +16637,21 @@ def score_skill_execution(
     if not expected_skill:
         return _case_not_applicable(SKILL_CASE_NO_EXPECTED_SKILL_REASON)
 
-    checks: dict[str, dict[str, Any]] = {}
-    scores: list[float] = []
-
-    r = check_activation(
-        tool_calls,
-        expected_skill,
-        skill_tool_names=skill_tool_names,
-        acceptable_skills=acceptable_skills,
-    )
-    checks["activation"] = r
-    scores.append(r["score"])
-
+    routing: dict[str, Any] = {
+        "expected_skill": expected_skill,
+        "skill_tool_names": skill_tool_names,
+        "workspace_skill_names": workspace_skill_names,
+        "acceptable_skills": acceptable_skills,
+    }
+    checks = {"activation": check_activation(tool_calls, **routing)}
     if not tool_calls:
         return {"score": 0.0, "details": {"message": "No tool calls in trajectory", **checks}}
 
-    r = check_script_execution(tool_calls, expected_script)
-    checks["script_execution"] = r
-    scores.append(r["score"])
-
-    r = check_workflow_order(
-        tool_calls,
-        skill_tool_names=skill_tool_names,
-        expected_skill=expected_skill,
-    )
-    checks["workflow_order"] = r
-    scores.append(r["score"])
-
-    r = check_error_recovery(tool_calls, expected_script, dependency_context=dependency_context)
-    checks["error_recovery"] = r
-    if r.get("status") == "environment_invalid":
+    checks["script_execution"] = check_script_execution(tool_calls, expected_script)
+    checks["workflow_order"] = check_workflow_order(tool_calls, expected_script=expected_script, **routing)
+    checks["error_recovery"] = check_error_recovery(tool_calls, expected_script, dependency_context=dependency_context)
+    if checks["error_recovery"].get("status") == "environment_invalid":
         return {"score": None, "status": "environment_invalid", "details": checks}
-    scores.append(r["score"])
 
     # Nonapplicable script/recovery checks must not create execution credit
     # when the expected skill was never activated. Unknown activation remains
@@ -16657,7 +16660,7 @@ def score_skill_execution(
     if activation["passed"] is False and activation["score"] == 0.0:
         return {"score": 0.0, "details": checks}
 
-    avg = sum(scores) / len(scores) if scores else 0.0
+    avg = sum(check["score"] for check in checks.values()) / len(checks)
     return {"score": round(avg, 4), "details": checks}
 
 
@@ -16685,10 +16688,7 @@ def score_skill_efficiency(
     if not tool_calls:
         return {"score": 0.0, "details": {"message": "No tool calls in trajectory"}}
 
-    checks: dict[str, dict[str, Any]] = {}
-    scores: list[float] = []
-
-    r = check_routing(
+    routing = check_routing(
         tool_calls,
         expected_skill,
         skill_tool_names=skill_tool_names,
@@ -16696,12 +16696,6 @@ def score_skill_efficiency(
         workspace_mode=workspace_mode,
         acceptable_skills=acceptable_skills,
     )
-    checks["routing"] = r
-    scores.append(r["score"])
-
-    r = check_tool_efficiency(tool_calls, expected_skill, expected_script)
-    checks["tool_efficiency"] = r
-    scores.append(r["score"])
-
-    avg = sum(scores) / len(scores) if scores else 0.0
-    return {"score": round(avg, 4), "details": checks}
+    efficiency = check_tool_efficiency(tool_calls, expected_skill, expected_script)
+    avg = (routing["score"] + efficiency["score"]) / 2
+    return {"score": round(avg, 4), "details": {"routing": routing, "tool_efficiency": efficiency}}

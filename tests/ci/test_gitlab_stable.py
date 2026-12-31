@@ -43,7 +43,7 @@ def test_stable_wrapper_pairs_the_nested_evaluator_with_its_literal_image():
 def _run_stable_job(workspace, *, image=RELEASE["image"], scanner_exit=0, pipeline_source="push"):
     stable_job = _stable_config()["skill-evaluation"]
     upstream = yaml.safe_load((ROOT / "ci/gitlab/skill-evaluation.yml").read_text(encoding="utf-8"))
-    script = "\n".join(stable_job["before_script"] + upstream["skill-evaluation"]["script"])
+    script = "\n".join(stable_job["before_script"] + upstream[upstream["skill-evaluation"]["extends"]]["script"])
     bin_dir = workspace.parent / "bin"
     bin_dir.mkdir()
     python = bin_dir / "python"

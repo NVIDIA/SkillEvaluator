@@ -235,6 +235,11 @@ All notable changes to SkillEvaluator are documented in this file.
   benchmark notes. The terminal Cases table and HTML Attempt Details now
   distinguish `0.6249 FAIL` from `0.625 PASS` at that cutoff. The Failed cases
   table in `BENCHMARK.md` also preserves the failing score of `0.6249`.
+- Tier 3 dataset generation now recognizes a helper module that uses a type
+  alias statement (`type Row = ...`) or wraps an import in `try`/`except*` as
+  import-only, so it is no longer picked as a case's `expected_script` over a
+  script that the skill runs. A call, `argv` read or main guard inside a
+  `try`/`except*` block still marks the file as a script.
 - Script lint's `deep_nesting` check now counts `match` statements and
   `try`/`except*` blocks as nesting levels, as it does `if` and a plain
   `try`. Code nested inside them was measured one level too shallow per

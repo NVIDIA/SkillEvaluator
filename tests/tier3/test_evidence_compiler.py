@@ -894,7 +894,8 @@ def test_long_tool_result_is_masked_before_it_is_cut(length: int) -> None:
     for module in (atif_helpers, _load_harbor_template_module()):
         masked.clear()
         bundles = module.build_metric_evidence_bundles(traj, "Run the checks and report.", redact=redact)
-        assert masked == [across_the_cuts]
+        # The evidence refs mask every text of theirs, the short ones too.
+        assert [text for text in masked if len(text) > limit] == [across_the_cuts]
         for metric in ("accuracy", "goal_accuracy"):
             evidence = bundles[metric]["prompt_evidence"]
             assert evidence.count("<masked>") == 2
@@ -936,13 +937,16 @@ def test_tool_result_too_long_to_mask_whole_keeps_its_beginning_only(monkeypatch
 
     bundles = atif_helpers.build_metric_evidence_bundles(traj, "Run the checks and report.", redact=redact)
 
-    assert masked == [result[:4000]]
+    assert [text for text in masked if len(text) > 100] == [result[:4000]]
     for metric in ("accuracy", "goal_accuracy"):
         evidence = bundles[metric]["prompt_evidence"]
         assert "<masked>" in evidence
         assert "exit status 0." not in evidence
         assert evidence.endswith("…[clipped]")
         assert bundles[metric]["omitted"]["incomplete_sections"] == ["tool results"]
+    # The evidence ref of the result keeps its beginning only as well.
+    ref = next(ref for ref in bundles["goal_accuracy"]["evidence_refs"] if ref["kind"] == "tool_observation")
+    assert ref["excerpt"] == result[:4000].replace("first line", "<masked>")[:300]
 
 
 def test_accuracy_and_goal_bundles_report_a_write_body_cut_to_its_allowance() -> None:
@@ -984,6 +988,75 @@ def _write_steps(*writes: tuple[str, str]) -> dict:
     return {"steps": steps}
 
 
+def test_evidence_refs_are_masked_before_they_are_cut() -> None:
+    # A ref keeps the beginning and the end of a text, and the verifier does
+    # not mask it again. So each text of a ref is masked while it is whole: a
+    # value whose name fell in the dropped middle, and a value in a command or
+    # in tool arguments, short as they are.
+    template = _load_harbor_template_module()
+    password, final_value = "pass-" + "Qm8" * 12, "final-" + "Zx9" * 12
+    flag_value, argument = "flag-" + "Rb6" * 12, "argv-" + "Hn5" * 12
+    limit = atif_helpers._METRIC_EVIDENCE_EXCERPT_CHARS
+    marker = "\n...[truncated]...\n"
+    tail = limit - len(marker) - (limit - len(marker)) * 2 // 3
+
+    def ends_with(name: str, value: str) -> str:
+        # The kept end starts with the value, right after its name.
+        outcome = "\n" + "c" * (tail - len(value) - 15) + "exit status 0."
+        return "log line\n" * 60 + f"{name}={value}" + outcome
+
+    result, final = ends_with("DB_PASSWORD", password), ends_with("API_TOKEN", final_value)
+    assert result[-tail:].startswith(password) and final[-tail:].startswith(final_value)
+    command = f"mysql --user app --password {flag_value} -e 'select 1'"
+    query = {"tool_call_id": "query-0", "function_name": "bash", "arguments": {"command": command}}
+    put = {"tool_call_id": "put-0", "function_name": "store_put", "arguments": {"api_key": argument}}
+    traj = {
+        "steps": [
+            {"source": "user", "message": "Check the database."},
+            {
+                "source": "agent",
+                "tool_calls": [query],
+                "observation": {"results": [{"source_call_id": "query-0", "content": result}]},
+            },
+            {
+                "source": "agent",
+                "tool_calls": [put],
+                "observation": {"results": [{"source_call_id": "put-0", "content": "stored"}]},
+            },
+            {"source": "agent", "message": final},
+        ]
+    }
+
+    for module in (atif_helpers, template):
+        bundles = module.build_metric_evidence_bundles(traj, "Check the database.", redact=template._redact_tool_result)
+        refs = [ref for metric in METRICS for ref in bundles[metric]["evidence_refs"]]
+        texts = [str(ref.get(key, "")) for ref in refs for key in ("label", "path", "excerpt")]
+        for value in (password, final_value, flag_value, argument):
+            assert not any(value[:8] in text or value[-8:] in text for text in texts)
+        # The end of a long text is still shown.
+        shown = {ref["kind"] for ref in refs if ref.get("excerpt", "").endswith("exit status 0.")}
+        assert shown == {"tool_observation", "final_response"}
+
+
+def test_evidence_refs_with_nothing_to_mask_are_unchanged() -> None:
+    # The refs taken from the dataset entry show the entry's own text, so the
+    # masking is not applied to them.
+    template = _load_harbor_template_module()
+    traj = _trajectory_with_late_write()
+    entry = {
+        "ground_truth": "The settings file has API_TOKEN=" + "Wk2" * 12 + " in it.",
+        "expected_behavior": ["The agent writes a GPU engine test to /workspace/output/."],
+    }
+    plain = atif_helpers.build_metric_evidence_refs(traj, "Update the suite.", **entry)
+
+    masked = atif_helpers.build_metric_evidence_refs(
+        traj, "Update the suite.", redact=template._redact_tool_result, **entry
+    )
+
+    assert masked == plain
+    assert "Wk2" * 12 in plain["accuracy"][0]["excerpt"]
+
+
 @pytest.mark.parametrize("length", [3000, 60_000], ids=["over-the-allowance", "far-over-the-allowance"])
 def test_long_write_body_is_masked_before_it_is_cut(length: int) -> None:
     # A long write body keeps its beginning and its end, and so does the long
@@ -1019,7 +1092,8 @@ def test_long_write_body_is_masked_before_it_is_cut(length: int) -> None:
             assert f"short file with {first}" in evidence
             assert outcome in evidence
             assert "file changes" in bundles[metric]["omitted"]["incomplete_sections"]
-        assert masked == [f"content:\n{content}", result]
+        # The evidence refs mask every text of theirs, the short ones too.
+        assert sorted(text for text in masked if len(text) > 500) == sorted([f"content:\n{content}", result])
     # The masking also trims a text. A long body with nothing to mask is cut
     # the way it is without masking, last line break included.
     plain = _write_steps(("file line\n" * 400, "ok"))

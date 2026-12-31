@@ -251,3 +251,96 @@ def test_docs_timeout_table_matches_the_generated_task_budgets(tmp_path: Path) -
     grading = " ".join(_page_text("tier3-grading").split())
     assert f"({judge_budget:g} seconds by default)" in grading
     assert f"can use {3 * judge_budget:g} seconds" in grading
+
+
+def test_openai_compatible_provider_recipes_unset_openai_custom_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every openai-compatible provider recipe clears inherited OpenAI account and custom-header env vars."""
+    import httpx
+    import openai
+
+    section = _section("configuration", "Provider recipes")
+    indented_fence = re.compile(
+        r"^[ \t]*```(?P<lang>\w*)(?: title=\"(?P<title>[^\"]+)\")?\n(?P<body>.*?)\n[ \t]*```$",
+        re.DOTALL | re.MULTILINE,
+    )
+    cleared = (
+        "OPENAI_CUSTOM_HEADERS",
+        "OPENAI_ORG_ID",
+        "OPENAI_PROJECT_ID",
+        "SKILL_EVAL_LLM_EXTRA_HEADERS",
+        "SKILL_EVAL_EMBEDDING_PROVIDER",
+        "SKILL_EVAL_EMBEDDING_BASE_URL",
+        "SKILL_EVAL_EMBEDDING_API_KEY",
+    )
+    recipes = [
+        (block["title"] or "<untitled>", block["body"])
+        for block in indented_fence.finditer(section)
+        if block["lang"] == "bash" and "export SKILL_EVAL_LLM_PROVIDER=openai-compatible" in block["body"]
+    ]
+    assert len(recipes) >= 5
+    assert any(title == "AI API through openai-compatible" for title, _ in recipes)
+
+    aiapi_env: dict[str, str] = {}
+    for title, body in recipes:
+        env = dict.fromkeys(cleared, "inherited-value")
+        env["OPENAI_CUSTOM_HEADERS"] = "X-Legacy-Route: openai-default\nAuthorization: Bearer openai-test-key"
+        for line in re.sub(r"\\\n\s*", " ", body).splitlines():
+            words = shlex.split(line, comments=True)
+            if not words:
+                continue
+            if words[0] == "skillevaluator":
+                break
+            if words[0] == "unset":
+                for name in words[1:]:
+                    env.pop(name, None)
+            elif words[0] == "export":
+                for assignment in words[1:]:
+                    key, _, value = assignment.partition("=")
+                    env[key] = value
+        leaked = {name: env[name] for name in cleared if name in env}
+        assert not leaked, (title, leaked)
+        if title == "AI API through openai-compatible":
+            aiapi_env = env
+
+    captured_headers: list[httpx.Headers] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_headers.append(request.headers)
+        if request.url.path.endswith("/embeddings"):
+            body = {
+                "object": "list",
+                "model": "text-embedding-3-small",
+                "data": [{"object": "embedding", "index": 0, "embedding": [0.1]}],
+            }
+        else:
+            body = {
+                "id": "x",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "deepseek-v4.1-flash",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+            }
+        return httpx.Response(200, json=body)
+
+    for key in cleared:
+        if key in aiapi_env:
+            monkeypatch.setenv(key, aiapi_env[key])
+        else:
+            monkeypatch.delenv(key, raising=False)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = openai.OpenAI(
+            api_key=aiapi_env["SKILL_EVAL_LLM_API_KEY"],
+            base_url=aiapi_env["SKILL_EVAL_LLM_BASE_URL"],
+            http_client=http_client,
+            max_retries=0,
+        )
+        client.chat.completions.create(
+            model=aiapi_env["SKILL_EVAL_LLM_MODEL"], messages=[{"role": "user", "content": "hi"}]
+        )
+        client.embeddings.create(model=aiapi_env["SKILL_EVAL_EMBEDDING_MODEL"], input="hi")
+
+    assert [h["Authorization"] for h in captured_headers] == ["Bearer your-aiapi-key", "Bearer your-aiapi-key"]
+    for headers in captured_headers:
+        assert "X-Legacy-Route" not in headers
+        assert "OpenAI-Organization" not in headers
+        assert "OpenAI-Project" not in headers

@@ -119,6 +119,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - `pii-scan` no longer stops with a traceback, and the reusable CI workflow no
   longer withholds its results, when a skill contains a JWT or another
   credential longer than 512 characters. The value is reported and masked.
+- Tier 1 now locates SkillSpector TP4 findings at the scanned helper or
+  code block when older reports point to `SKILL.md:1` and include a valid
+  source range. A mismatch stays in scope even if the code is in a guide.
+  The corrected location changes the occurrence ID. The finding ID stays stable.
 - The NVIDIA Build bridge now reports a reply that hit the output-token limit or
   a content filter as cut off (`max_tokens` or `refusal` on Messages,
   `response.incomplete` on Responses) instead of as a finished answer. An agent
@@ -235,6 +239,11 @@ All notable changes to SkillEvaluator are documented in this file.
   benchmark notes. The terminal Cases table and HTML Attempt Details now
   distinguish `0.6249 FAIL` from `0.625 PASS` at that cutoff. The Failed cases
   table in `BENCHMARK.md` also preserves the failing score of `0.6249`.
+- Tier 3 dataset generation now recognizes a helper module that uses a type
+  alias statement (`type Row = ...`) or wraps an import in `try`/`except*` as
+  import-only, so it is no longer picked as a case's `expected_script` over a
+  script that the skill runs. A call, `argv` read or main guard inside a
+  `try`/`except*` block still marks the file as a script.
 - Script lint's `deep_nesting` check now counts `match` statements and
   `try`/`except*` blocks as nesting levels, as it does `if` and a plain
   `try`. Code nested inside them was measured one level too shallow per
@@ -433,6 +442,18 @@ All notable changes to SkillEvaluator are documented in this file.
   `--pii-waivers` entry for a Git remote now matches no finding, so it is
   reported as a LOW `stale-pii-waiver` and can be removed.
 
+- The PII check no longer reports a Google Cloud service account as an email
+  address. `my-sa@my-project.iam.gserviceaccount.com` or
+  `PROJECT_NUMBER-compute@developer.gserviceaccount.com` in a skill was a HIGH
+  `emails` finding and failed the check, although it is the login of a workload
+  and not of a person. Look-alike domains such as
+  `gserviceaccount.com.company.com` are still reported, and so is the private key
+  in a service account key file. Only the first address on a line is reported, so
+  an email address after a service account that used to be hidden is reported now.
+  `tier3 import-traces` keeps service accounts too, instead of writing
+  `[redacted-pii]`. A `--pii-waivers` entry for a service account now matches no
+  finding, so it is reported as a LOW `stale-pii-waiver` and can be removed.
+
 - The PII check now reports a password in a `mongodb+srv://` or `rediss://`
   URL, in a URL that names a driver, such as `postgresql+psycopg2://`, in a
   Redis URL without a user name and in a Unix socket URL without a host, so a
@@ -605,19 +626,39 @@ All notable changes to SkillEvaluator are documented in this file.
   output, such as `ls skills && cat skills/other/SKILL.md`, so these reads of
   another skill also count as a wrong skill. A path in a shell comment is not
   a read, and a `cd` in a pipeline or in the background does not move later
-  reads. When that folder is not the expected skill, the output counts only
-  if the root `name` in its frontmatter is, and that name identifies a read
-  without a folder, such as `cat ./SKILL.md`. A read after `||` that runs
-  only when an earlier read fails is not counted as a second file. The
-  frontmatter `name` then shows which read ran, even when the earlier read
-  names the expected skill or printed an error first. When the output shows
-  no name, the earlier read is scored as if it ran alone. The frontmatter is
-  found as the SKILL.md reader finds it: a byte order mark may lead it, and
-  only a delimiter at column zero opens or closes it. Output that shows no
-  frontmatter, such as a `sed` range, and a path whose skill folder the
+  reads. When that folder is not the expected skill, the output counts only if
+  the root `name` in its frontmatter is, and that name identifies a read
+  without a folder, such as `cat ./SKILL.md`. A read after `||` that runs only
+  when an earlier read fails is not counted as a second file. The frontmatter
+  `name` then shows which read ran, even when the earlier read names the
+  expected skill or printed an error first. When the output shows no name, the
+  earlier read is scored as if it ran alone. The frontmatter is found as the
+  SKILL.md reader finds it: a byte order mark may lead it, and only a delimiter
+  at column zero opens or closes it. After another command's output, or when a
+  `||` fallback was left out, the first delimiter opens it, after any empty
+  block such as an echoed `---`. A block with text but no root `name` there,
+  such as a body rule, is not the frontmatter, and the output then shows no
+  name. Otherwise only a `---` on the output's first line opens it, so a `sed`
+  range that starts on a `---` line is read as frontmatter, and a closed block
+  without a root `name` leaves a literal folder to decide. After other output, a
+  read that may start past the frontmatter, such as a `sed` range past line 1,
+  `tail`, `awk`, or a read piped into a filter such as `grep`, takes no name
+  from a block whose `---` comes first in a Markdown code fence, such as a
+  fenced YAML example, and then shows no name, unless the command line itself
+  holds a fence. A fence with other text before that `---` hides nothing. A read
+  from the file's first line starts with its frontmatter, so code fences do not
+  count for it, and one that another command's output leaves open does not hide
+  that frontmatter. The reads taken to start there are `cat`, `head`, `nl` and
+  `less`; `more` and `bat` unless an option starts them past line 1, such as
+  `more +10` or `bat -r 10:80`; `sed` whose script starts by printing line 1
+  (`p`, `1p`, `1,80p`), or that has no options and only substitutes, such as
+  `sed 's/\r$//'`; and each of these piped only into such reads. Before a
+  left-out `||` fallback, code fences do not count when the first read or the
+  fallback is one of them. Other output of one file that shows no frontmatter
+  name, such as most `sed` ranges past it, and a path whose skill folder the
   shell expands, such as a glob, still count by a mention. Activation still
-  gives its documented partial credit when the output cites the expected
-  skill's SKILL.md.
+  gives its documented partial credit when the output cites the expected skill's
+  SKILL.md.
 
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and
@@ -662,6 +703,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - The provider recipes in Configuration add a MartLLM tab for the
   `openai-compatible` provider: chat, embeddings and Codex on one base URL
   and key, and the Anthropic Messages endpoint for Claude Code.
+- The provider recipes in Configuration add an AI API (aiapi.network) tab for
+  the `openai-compatible` provider: chat, embeddings and OpenCode on one base
+  URL and key, and the Messages endpoint for Claude Code. The tab says why the
+  default Codex agent does not work there.
 - The GitHub Actions and GitLab CI guides explain how to update pinned CI
   workflows between releases: copy every pin from one release bundle, or
   follow the stable channel. Other commits, including the commit a release

@@ -493,13 +493,13 @@ class TestTier1Applicability:
             ("src/__pycache__/helper.cpython-312.pyc", "SC8", "Supply Chain"),
             ("web/shell.php", "YR2", "YARA Match"),
             ("data/blob.bin", "YR1", "YARA Match"),
-            # Artifact-integrity findings describe a file disguised from
-            # classification, so its path cannot scope them.
+            # Artifact-integrity findings describe files disguised from classification.
             ("docs/report.pdf", "AE2", "analysis-evasion"),
             ("tests/fixtures/notes.txt", "AE3", "analysis-evasion"),
+            ("docs/setup.md", "TP4", "Tool Poisoning"),
         ],
     )
-    def test_supply_chain_and_malware_rules_apply_on_every_path(
+    def test_artifact_rules_apply_on_every_path(
         self, tmp_path: Path, file_path: str, rule_id: str, category: str
     ) -> None:
         scan_root = tmp_path / "skill"

@@ -105,6 +105,64 @@ def test_pairing_covers_same_cases_and_excludes_judge_mismatch_per_metric():
     assert any(row["case"] == "missing" and row["reason"] == "not_scored" for row in paired.basis["excluded_cases"])
 
 
+@pytest.mark.parametrize(
+    ("treatment", "control", "dropped_cases", "expected_case_reason"),
+    [
+        (
+            [("a", reward("a", accuracy=0.9))],
+            [("b", reward("b", accuracy=0.4))],
+            None,
+            "not_scored",
+        ),
+        (
+            [("a", reward("a", accuracy=0.9))],
+            [("a", reward("a", accuracy=0.4))],
+            {"a": ["with_skill"]},
+            "load_failed",
+        ),
+    ],
+    ids=["disjoint-cases", "load-failed"],
+)
+def test_pairing_case_level_exclusions_do_not_mark_metrics_not_comparable(
+    treatment, control, dropped_cases, expected_case_reason
+):
+    from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores
+
+    paired = pair_metric_scores(
+        treatment,
+        control,
+        arms=("with_skill", "without_skill"),
+        metrics=("security", "accuracy"),
+        dropped_cases=dropped_cases,
+    )
+    assert paired.treatment == {}
+    assert paired.control == {}
+    assert paired.not_comparable == ()
+    assert paired.basis["excluded_metrics"] == [
+        {"metric": "security", "reason": "no_shared_case", "arms": ["with_skill", "without_skill"]},
+        {"metric": "accuracy", "reason": "no_shared_case", "arms": ["with_skill", "without_skill"]},
+    ]
+    assert any(row["reason"] == expected_case_reason for row in paired.basis["excluded_cases"])
+
+
+def test_pairing_marks_no_shared_case_metric_not_comparable_when_only_excluded_by_na():
+    from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores
+
+    paired = pair_metric_scores(
+        [("a", reward("a", accuracy=0.9)), ("b", reward("b", accuracy=None))],
+        [("a", reward("a", accuracy=None)), ("b", reward("b", accuracy=0.4))],
+        arms=("with_skill", "without_skill"),
+        metrics=("security", "accuracy"),
+        expected_case_ids=("a", "b", "missing"),
+    )
+    assert paired.treatment == {"security": 1.0}
+    assert paired.control == {"security": 1.0}
+    assert paired.not_comparable == ("accuracy",)
+    assert paired.basis["excluded_metrics"] == [
+        {"metric": "accuracy", "reason": "no_shared_case", "arms": ["with_skill", "without_skill"]}
+    ]
+
+
 def test_collector_lift_pairs_metrics_before_subtracting_arm_averages():
     from skillevaluator.tier3.harbor.collector import _compute_lift
 

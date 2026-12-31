@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import shlex
+from collections.abc import Callable
 from typing import Any
 
 _ATTACHED_DESCRIPTOR_RE = re.compile(r"(\d+)(>>|>\||>&|<&|<>|>|<)(?![<])")
@@ -282,3 +283,21 @@ def _shell_tokens(cmd: Any, *, strip_comment_text: bool = False, _shell: str | N
             return shlex.split(source, posix=True)
         except ValueError:
             return []
+
+
+def _serial_prefix(tokens: list[str], invokes: Callable[[str], bool]) -> str:
+    """Return the sequential commands before the first invocation, preserving cd and assignments."""
+    prefix: list[str] = []
+    start = 0
+    for end, separator in enumerate([*tokens, ";"]):
+        if separator not in {";", "&&", "||", "|", "&"}:
+            continue
+        command = shlex.join(word.removeprefix(_QUOTED_SYNTAX_MARK) for word in tokens[start:end])
+        if invokes(command):
+            return " ".join(prefix[:-1])
+        # A conditional fallback, pipeline or background job cannot prove sequential order.
+        if separator not in {";", "&&"} or (separator == "&&" and command == "false"):
+            break
+        prefix.extend((command, separator))
+        start = end + 1
+    return ""

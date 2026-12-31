@@ -615,6 +615,9 @@ All notable changes to SkillEvaluator are documented in this file.
   with `license: MIT-0` in `SKILL.md`. An MIT-0 file next to `license: MIT` is
   now reported as a conflict; change the field to `MIT-0`.
 
+- Tier 3 history now skips unconfirmed lifts when calculating the next change in Skill Lift
+  and explains blank or invalid execution statuses.
+
 - Tier 3 now admits attempts whose projected cost exactly fits `--max-cost-usd`.
   Adding repeated decimal costs could previously stop a run early, for example
   after 99 one-cent attempts on a one-dollar budget. Charges worked out from the

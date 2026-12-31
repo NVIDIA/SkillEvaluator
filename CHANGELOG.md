@@ -104,6 +104,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Embedding requests now use a 30-second read timeout per attempt and retry
+  at most once by default. A scan can send several batches. Set a separate
+  job timeout to bound the whole scan.
+
 - The PII scan reports credential formats that it passed as clean: GitHub
   fine-grained, OAuth, app user and refresh tokens, the roughly 520-character
   GitHub App installation tokens, Discord webhooks with a 19-digit ID (every
@@ -115,6 +119,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - `pii-scan` no longer stops with a traceback, and the reusable CI workflow no
   longer withholds its results, when a skill contains a JWT or another
   credential longer than 512 characters. The value is reported and masked.
+- `tier3 <skill>` now rejects `--compare-to` with `--skip-with-skill` before
+  generating a starter dataset. In local mode, both the shortcut and
+  `tier3 evaluate --autopilot` check the installed agent CLI version against
+  the selected model before making a paid generation request.
 - Tier 1 now locates SkillSpector TP4 findings at the scanned helper or
   code block when older reports point to `SKILL.md:1` and include a valid
   source range. A mismatch stays in scope even if the code is in a guide.
@@ -134,6 +142,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - `tier3 validate` now explains that negative cases count toward dataset size
   even when `custom_only` skips the standard check for unwanted skill activation.
   This coverage note leaves `--strict` exit codes unchanged.
+- Tier 3 activation reports now leave failed target lookups and reads unknown
+  unless another call establishes invocation. A failed attempt can still fail a
+  negative control. Native `Skill` calls must match the full skill name to earn
+  activation and routing credit. Declared alternates keep their partial credit.
+  Workflow grading respects the order of native calls and excludes copied history.
 - Tier 2 Markdown duplicate findings end their reported line ranges on the last
   line of the matched text, excluding trailing blank lines.
 - The quality score no longer reports "Description uses first/second person" for
@@ -634,19 +647,39 @@ All notable changes to SkillEvaluator are documented in this file.
   output, such as `ls skills && cat skills/other/SKILL.md`, so these reads of
   another skill also count as a wrong skill. A path in a shell comment is not
   a read, and a `cd` in a pipeline or in the background does not move later
-  reads. When that folder is not the expected skill, the output counts only
-  if the root `name` in its frontmatter is, and that name identifies a read
-  without a folder, such as `cat ./SKILL.md`. A read after `||` that runs
-  only when an earlier read fails is not counted as a second file. The
-  frontmatter `name` then shows which read ran, even when the earlier read
-  names the expected skill or printed an error first. When the output shows
-  no name, the earlier read is scored as if it ran alone. The frontmatter is
-  found as the SKILL.md reader finds it: a byte order mark may lead it, and
-  only a delimiter at column zero opens or closes it. Output that shows no
-  frontmatter, such as a `sed` range, and a path whose skill folder the
+  reads. When that folder is not the expected skill, the output counts only if
+  the root `name` in its frontmatter is, and that name identifies a read
+  without a folder, such as `cat ./SKILL.md`. A read after `||` that runs only
+  when an earlier read fails is not counted as a second file. The frontmatter
+  `name` then shows which read ran, even when the earlier read names the
+  expected skill or printed an error first. When the output shows no name, the
+  earlier read is scored as if it ran alone. The frontmatter is found as the
+  SKILL.md reader finds it: a byte order mark may lead it, and only a delimiter
+  at column zero opens or closes it. After another command's output, or when a
+  `||` fallback was left out, the first delimiter opens it, after any empty
+  block such as an echoed `---`. A block with text but no root `name` there,
+  such as a body rule, is not the frontmatter, and the output then shows no
+  name. Otherwise only a `---` on the output's first line opens it, so a `sed`
+  range that starts on a `---` line is read as frontmatter, and a closed block
+  without a root `name` leaves a literal folder to decide. After other output, a
+  read that may start past the frontmatter, such as a `sed` range past line 1,
+  `tail`, `awk`, or a read piped into a filter such as `grep`, takes no name
+  from a block whose `---` comes first in a Markdown code fence, such as a
+  fenced YAML example, and then shows no name, unless the command line itself
+  holds a fence. A fence with other text before that `---` hides nothing. A read
+  from the file's first line starts with its frontmatter, so code fences do not
+  count for it, and one that another command's output leaves open does not hide
+  that frontmatter. The reads taken to start there are `cat`, `head`, `nl` and
+  `less`; `more` and `bat` unless an option starts them past line 1, such as
+  `more +10` or `bat -r 10:80`; `sed` whose script starts by printing line 1
+  (`p`, `1p`, `1,80p`), or that has no options and only substitutes, such as
+  `sed 's/\r$//'`; and each of these piped only into such reads. Before a
+  left-out `||` fallback, code fences do not count when the first read or the
+  fallback is one of them. Other output of one file that shows no frontmatter
+  name, such as most `sed` ranges past it, and a path whose skill folder the
   shell expands, such as a glob, still count by a mention. Activation still
-  gives its documented partial credit when the output cites the expected
-  skill's SKILL.md.
+  gives its documented partial credit when the output cites the expected skill's
+  SKILL.md.
 
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and

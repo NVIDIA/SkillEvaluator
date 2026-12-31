@@ -699,6 +699,25 @@ class TestRequirementsAuditEdgeCases:
         assert result.errors == []
         assert result.warnings == ["requirements.txt:4 - Unpinned: idna"]
 
+    @pytest.mark.parametrize(
+        ("text", "line_number"),
+        [
+            ("requests==2.32.5  # HTTP client \\\npycrypto==2.6.1\n", 2),
+            ("requests==2.32.5 \\\npycrypto==2.6.1\n", 2),
+            ("pycrypto \\\n    ==2.6.1\n", 1),
+            ("# HTTP\x0c# client\npycrypto==2.6.1\n", 2),
+        ],
+    )
+    def test_banned_package_is_found_on_its_physical_line(self, tmp_path: Path, text: str, line_number: int):
+        """uv installs a package on the line after a comment that ends in a backslash."""
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_text(text, encoding="utf-8")
+
+        result = HygieneValidator()._check_requirements_file(requirements)
+
+        assert result.errors == [f"requirements.txt:{line_number} - Banned package: pycrypto"]
+        assert result.warnings == []
+
     @pytest.mark.parametrize("separator", [" ", " \\\n    "])
     @pytest.mark.parametrize("option", ["--hash=sha256:abc123", '--config-settings="editable_mode=strict"'])
     def test_requirement_options_do_not_count_as_a_pin(self, tmp_path: Path, separator: str, option: str):

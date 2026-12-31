@@ -269,6 +269,22 @@ class HygieneValidator(ValidatorBase):
         bare_url_pattern = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
         banned_normalized = {re.sub(r"[-_.]+", "-", p.lower()) for p in BANNED_PACKAGES}
 
+        # Each physical line counts for a banned package: pip drops the line after
+        # an inline comment that ends in a backslash, but uv installs it. Lines are
+        # numbered as in requirement_lines, so a form feed does not shift them.
+        next_line = 1
+        for physical in text.splitlines(keepends=True):
+            line_num = next_line
+            next_line += physical.endswith(("\n", "\r"))
+            line = physical.strip()
+            match = pkg_pattern.match(line)
+            if not match or bare_url_pattern.match(line):
+                continue
+
+            pkg_name = match.group(1).lower()
+            if re.sub(r"[-_.]+", "-", pkg_name) in banned_normalized:
+                result.fail_gate(f"{req_file.name}:{line_num} - Banned package: {pkg_name}")
+
         for line_num, line in requirement_lines(text):
             line = line.strip()
             if not line or line.startswith(("#", "-")):
@@ -296,9 +312,9 @@ class HygieneValidator(ValidatorBase):
             _, direct_reference_separator, direct_reference_target = requirement_part.partition("@")
             is_direct_reference = bool(direct_reference_separator and direct_reference_target.strip())
 
-            if pkg_normalized in banned_normalized:
-                result.fail_gate(f"{req_file.name}:{line_num} - Banned package: {pkg_name}")
-            elif not is_direct_reference and not re.search(r"[=<>!]", requirement_part):
+            if is_direct_reference or pkg_normalized in banned_normalized:
+                continue
+            if not re.search(r"[=<>!]", requirement_part):
                 result.add_warning(f"{req_file.name}:{line_num} - Unpinned: {pkg_name}")
 
         if not result.errors and not result.warnings:

@@ -425,7 +425,7 @@ class DependencySecurityValidator(ValidatorBase):
         try:
             with SecureRoot(req_file.parent) as root:
                 raw, _ = root.read_bytes(Path(req_file.name), 1024 * 1024)
-            text = raw.decode("utf-8")
+            text = raw.decode("utf-8-sig")
         except (OSError, SecurePathError, UnicodeError):
             result.add_warning(f"{req_file.name}: cannot read a bounded regular requirements file")
             result.mark_scan_incomplete("pip-audit")

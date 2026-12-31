@@ -131,9 +131,14 @@ ip_addresses:
     description: Non-RFC1918 IP address
     suggestion: "Use private IP (10.x.x.x, 192.168.x.x) or placeholder like 0.0.0.0"
 
-# Database connection strings (CRITICAL - common in config files)
+# Database connection strings (CRITICAL - common in config files), with an optional driver such as mongodb+srv or
+# postgresql+psycopg2, and without a host for a Unix socket. A password that is only a variable is not reported:
+# $NAME, $db_password, ${name}, {name}, {{ name }}, {{ .Values.name | filter }}, ${{ secrets.NAME }}, {quote(name)},
+# {environ['NAME']}, {getenv('NAME')}, %(name)s or <name>. One with a literal part is, and so are %s and {}, because
+# their values can sit on the same line. A $name that is not all upper case must start with a lower-case letter or "_",
+# and needs a word such as "pass" and no digit, because a password can start with "$".
 database_credentials:
-  - pattern: '(postgres|postgresql|mysql|mariadb|mongodb|redis)://[^:]+:[^@]+@[^/\s]+'
+  - pattern: '(postgres|postgresql|mysql|mariadb|mongodb|rediss?)(?:\+\w+)?://[^:]*:(?!(?:\$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32})|\$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["'']\w+["'']\]|\((?:[\w.]+|["''](?-i:[A-Z][A-Z0-9_]*)["''])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w -]+>)@)(?:[^@]+@[^/\s]+|[^@/\s]+@/)'
     severity: critical
     description: Database connection string with credentials
     suggestion: "Use environment variable like $DATABASE_URL or config file reference"
@@ -181,12 +186,12 @@ hardcoded_secrets:
 
 # Webhook URLs (Slack, Discord, etc.)
 webhook_urls:
-  - pattern: 'https://hooks\.slack\.com/services/T[A-Z0-9]{8}/B[A-Z0-9]{8}/[A-Za-z0-9]{24}'
+  - pattern: 'https://hooks\.slack\.com/services/T[A-Z0-9]{8,}/B[A-Z0-9]{8,}/[A-Za-z0-9]{24}'
     severity: high
     description: Slack webhook URL
     suggestion: "Remove webhook URL - store in environment variable like $SLACK_WEBHOOK_URL"
 
-  - pattern: 'https://discord\.com/api/webhooks/[0-9]{18}/[A-Za-z0-9_-]{68}'
+  - pattern: 'https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v[0-9]+/)?webhooks/[0-9]{18,19}/[A-Za-z0-9_-]{68}'
     severity: high
     description: Discord webhook URL
     suggestion: "Remove webhook URL - store in environment variable"
@@ -210,9 +215,19 @@ github_tokens:
     description: GitHub Personal Access Token
     suggestion: "Remove token immediately - use GITHUB_TOKEN environment variable"
 
-  - pattern: '\bghs_[A-Za-z0-9]{36}\b'
+  - pattern: '\bgithub_pat_[A-Za-z0-9_]{82}\b'
     severity: critical
-    description: GitHub OAuth token
+    description: GitHub fine-grained personal access token
+    suggestion: "Remove token immediately - use GITHUB_TOKEN environment variable"
+
+  - pattern: '\bgh[our]_[A-Za-z0-9]{36,255}\b'
+    severity: critical
+    description: GitHub OAuth, app user or refresh token
+    suggestion: "Remove token immediately - use secure credential storage"
+
+  - pattern: '\bghs_(?:[A-Za-z0-9]{36}\b|[0-9]+_eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})'
+    severity: critical
+    description: GitHub App installation token
     suggestion: "Remove token immediately - use secure credential storage"
 
 # Private keys

@@ -232,8 +232,16 @@ checked and are excluded from its mean.
 ```
 
 `script_invoked` checks command evidence in the trajectory. `command_succeeded`
-also requires recorded success; an invocation without an exit result is not
-checked. `file_exists` inspects the post-run workspace, not a path merely
+requires a recorded exit code attributable to the script. In the unreleased
+checkout, a zero exit code cannot prove success if `||` could have skipped
+the script. When `!` negates the script's pipeline, the check does not use
+the shell exit code to judge that run. For example, if
+`cd /workspace && ! python scripts/x.py bad.json` exits 1, the directory
+change may have failed or the script may have succeeded. The check is
+reported as not checked unless another invocation proves success. An
+invocation without a recorded exit code is also not checked.
+
+`file_exists` inspects the post-run workspace, not a path merely
 mentioned in the response. `output_matches` uses a regular expression and
 `output_contains` uses a literal substring; both inspect the final response.
 Unknown check types and invalid fields are dataset-validation errors. On a

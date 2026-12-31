@@ -126,6 +126,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 1 code-risk parsing no longer slices string Semgrep `cwe`/`owasp`
+  metadata character by character or crashes when Bandit or Semgrep JSON
+  reports contain `null` or non-dict finding fields (such as `issue_cwe`,
+  `extra`, `metadata`, or `start`).
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
 - When agent timeouts leave comparable cases, reports show a partial

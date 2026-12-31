@@ -237,3 +237,97 @@ class TestSemgrepStructuredFindings:
         canonical = skill_path / "BENCHMARK.md"
         aliases_canonical = canonical.exists() and lowercase.samefile(canonical)
         assert ("benchmark.md" in exclude_values) is aliases_canonical
+
+    @pytest.mark.parametrize(
+        ("metadata", "expected"),
+        [
+            pytest.param(
+                {"cwe": "CWE-78: OS Command Injection", "owasp": "A03:2021 - Injection"},
+                "CWE: CWE-78: OS Command Injection; OWASP: A03:2021 - Injection",
+                id="string-cwe-and-owasp",
+            ),
+            pytest.param(
+                {"cwe": ["CWE-78", "CWE-89", "CWE-94"], "owasp": ["A03:2021", "A01:2021", "A05:2021"]},
+                "CWE: CWE-78, CWE-89; OWASP: A03:2021, A01:2021",
+                id="list-capped-at-two",
+            ),
+            pytest.param(
+                {"cwe": 78, "owasp": None},
+                "",
+                id="non-string-scalar-and-null",
+            ),
+            pytest.param(
+                {"cwe": [78, None, "CWE-89"], "owasp": "   "},
+                "CWE: CWE-89",
+                id="mixed-list-and-blank-string",
+            ),
+        ],
+    )
+    def test_semgrep_reference_string_handles_scalar_and_malformed_metadata(
+        self, metadata: dict, expected: str
+    ) -> None:
+        validator = CodeRiskValidator()
+        assert validator._build_reference_string(metadata) == (f" ({expected})" if expected else "")
+
+    @patch.object(Tools.bandit, "_path", "/usr/bin/bandit")
+    @patch.object(Tools.bandit, "run")
+    def test_bandit_handles_null_cwe_and_null_severity(self, mock_run, tmp_path) -> None:
+        payload = json.dumps(
+            {
+                "results": [
+                    {
+                        "issue_severity": None,
+                        "issue_confidence": None,
+                        "issue_cwe": None,
+                        "issue_text": "subprocess call",
+                        "test_id": "B602",
+                        "test_name": "subprocess_popen_with_shell_equals_true",
+                        "filename": "scripts/run.py",
+                        "line_number": 4,
+                    }
+                ]
+            }
+        )
+        mock_run.return_value = ToolResult(success=True, stdout=payload, stderr="", exit_code=1)
+
+        result = CodeRiskValidator()._run_bandit(tmp_path)
+
+        assert len(result.findings) == 1
+        finding = result.findings[0]
+        assert finding.severity == Severity.MEDIUM
+        assert finding.message == "subprocess call"
+        assert finding.metadata == {"bandit_confidence": "MEDIUM", "fail_on_medium": True}
+
+    @patch.object(Tools.semgrep, "_path", "/usr/bin/semgrep")
+    @patch.object(Tools.semgrep, "run")
+    def test_semgrep_handles_null_extra_metadata_start_and_message(self, mock_run, tmp_path) -> None:
+        payload = json.dumps(
+            {
+                "results": [
+                    {
+                        "check_id": "rule.demo",
+                        "path": "scripts/run.py",
+                        "start": None,
+                        "extra": {"severity": None, "message": None, "metadata": None},
+                    },
+                    {
+                        "check_id": "rule.null-extra",
+                        "path": "scripts/other.py",
+                        "start": {"line": 9},
+                        "extra": None,
+                    },
+                ],
+                "errors": [],
+            }
+        )
+        mock_run.return_value = ToolResult(success=True, stdout=payload, stderr="", exit_code=1)
+
+        result = CodeRiskValidator()._run_semgrep(tmp_path)
+
+        assert len(result.findings) == 2
+        assert result.findings[0].severity == Severity.MEDIUM
+        assert result.findings[0].message == "Issue detected"
+        assert result.findings[0].line_number == 0
+        assert result.findings[0].metadata == {}
+        assert result.findings[1].check_name == "rule.null-extra"
+        assert result.findings[1].line_number == 9

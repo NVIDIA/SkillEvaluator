@@ -542,22 +542,31 @@ class CodeRiskValidator(ValidatorBase):
         """Count issues by severity level."""
         counts = {"HIGH": 0, "MEDIUM": 0, "LOW": 0}
         for issue in issues:
-            sev = issue.get("issue_severity", "LOW").upper()
+            raw_severity = issue.get("issue_severity")
+            sev = raw_severity.strip().upper() if isinstance(raw_severity, str) and raw_severity.strip() else "MEDIUM"
             counts[sev] = counts.get(sev, 0) + 1
         return counts
 
     def _report_bandit_issue(self, result: ValidationResult, issue: dict) -> None:
         """Report a single Bandit finding."""
-        severity_str = issue.get("issue_severity", "MEDIUM").upper()
-        confidence = issue.get("issue_confidence", "MEDIUM").upper()
+        raw_severity = issue.get("issue_severity")
+        severity_str = (
+            raw_severity.strip().upper() if isinstance(raw_severity, str) and raw_severity.strip() else "MEDIUM"
+        )
+        raw_confidence = issue.get("issue_confidence")
+        confidence = (
+            raw_confidence.strip().upper() if isinstance(raw_confidence, str) and raw_confidence.strip() else "MEDIUM"
+        )
         severity = self._map_bandit_severity(severity_str)
 
-        test_id = issue.get("test_id", "B000")
-        test_name = issue.get("test_name", "unknown")
-        issue_text = issue.get("issue_text", "Security issue detected")
-        filename = issue.get("filename", "unknown")
-        line = issue.get("line_number", 0)
-        cwe_id = issue.get("issue_cwe", {}).get("id", "")
+        test_id = issue.get("test_id") or "B000"
+        test_name = issue.get("test_name") or "unknown"
+        issue_text = issue.get("issue_text") or "Security issue detected"
+        filename = issue.get("filename") or "unknown"
+        raw_line = issue.get("line_number")
+        line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) else 0
+        issue_cwe = issue.get("issue_cwe")
+        cwe_id = issue_cwe.get("id", "") if isinstance(issue_cwe, dict) else ""
 
         cwe_ref = f" (CWE-{cwe_id})" if cwe_id else ""
         message = f"{issue_text}{cwe_ref}"
@@ -758,18 +767,26 @@ class CodeRiskValidator(ValidatorBase):
 
     def _report_semgrep_finding(self, result: ValidationResult, finding: dict) -> None:
         """Report a single Semgrep finding."""
-        rule_id = finding.get("check_id", "unknown")
-        extra = finding.get("extra", {})
+        rule_id = finding.get("check_id") or "unknown"
+        raw_extra = finding.get("extra")
+        extra = raw_extra if isinstance(raw_extra, dict) else {}
 
-        severity_str = extra.get("severity", "WARNING").upper()
+        raw_severity = extra.get("severity")
+        severity_str = (
+            raw_severity.strip().upper() if isinstance(raw_severity, str) and raw_severity.strip() else "WARNING"
+        )
         severity = Severity.HIGH if severity_str == "ERROR" else Severity.MEDIUM
 
-        message = extra.get("message", "Issue detected")[:100]
-        path = finding.get("path", "unknown")
-        line = finding.get("start", {}).get("line", 0)
+        raw_message = extra.get("message")
+        message = (raw_message if isinstance(raw_message, str) and raw_message else "Issue detected")[:100]
+        path = finding.get("path") or "unknown"
+        raw_start = finding.get("start")
+        raw_line = raw_start.get("line") if isinstance(raw_start, dict) else None
+        line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) else 0
 
         # Build reference string for CWE/OWASP
-        metadata = extra.get("metadata", {})
+        raw_metadata = extra.get("metadata")
+        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
         refs = self._build_reference_string(metadata)
 
         result.add_structured_finding(
@@ -786,11 +803,21 @@ class CodeRiskValidator(ValidatorBase):
             is_error=severity == Severity.HIGH,
         )
 
+    @staticmethod
+    def _reference_values(value: object) -> list[str]:
+        """Normalize a Semgrep CWE/OWASP metadata value into up to two display strings."""
+        if isinstance(value, str):
+            stripped = value.strip()
+            return [stripped] if stripped else []
+        if isinstance(value, list):
+            return [stripped for item in value if isinstance(item, str) and (stripped := item.strip())][:2]
+        return []
+
     def _build_reference_string(self, metadata: dict) -> str:
         """Build CWE/OWASP reference string from metadata."""
         refs = []
-        if cwe := metadata.get("cwe", []):
-            refs.append(f"CWE: {', '.join(cwe[:2])}")
-        if owasp := metadata.get("owasp", []):
-            refs.append(f"OWASP: {', '.join(owasp[:2])}")
+        if cwe := self._reference_values(metadata.get("cwe")):
+            refs.append(f"CWE: {', '.join(cwe)}")
+        if owasp := self._reference_values(metadata.get("owasp")):
+            refs.append(f"OWASP: {', '.join(owasp)}")
         return f" ({'; '.join(refs)})" if refs else ""

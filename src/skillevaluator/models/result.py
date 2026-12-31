@@ -136,11 +136,13 @@ class Finding:
     def is_blocking(self) -> bool:
         """Whether this finding fails a result.
 
-        HIGH and CRITICAL do, and so does a MEDIUM whose metadata sets ``fail_on_medium``.
+        HIGH and CRITICAL do, and so do MEDIUM or LOW findings whose metadata sets
+        ``fail_on_medium`` or ``fail_on_low``.
         """
         severity = self.severity if isinstance(self.severity, Severity) else Severity(str(self.severity).lower())
         fail_on_medium = isinstance(self.metadata, dict) and self.metadata.get("fail_on_medium") is True
-        return severity.is_error(fail_on_medium=fail_on_medium)
+        fail_on_low = isinstance(self.metadata, dict) and self.metadata.get("fail_on_low") is True
+        return severity.is_error(fail_on_medium=fail_on_medium, fail_on_low=fail_on_low)
 
     @property
     def is_passing_advisory(self) -> bool:
@@ -562,7 +564,16 @@ class ValidationResult:
         self.summary.tally_severity(finding.severity)
 
         # Determine if this is an error or warning
-        is_error = finding.severity.is_error(fail_on_medium=fail_on_medium, fail_on_low=fail_on_low)
+        sev = finding.severity if isinstance(finding.severity, Severity) else Severity(str(finding.severity).lower())
+        blocking = finding.is_blocking
+        is_error = blocking or sev.is_error(fail_on_medium=fail_on_medium, fail_on_low=fail_on_low)
+        if is_error and not blocking:
+            metadata = dict(finding.metadata) if isinstance(finding.metadata, dict) else {}
+            if sev is Severity.MEDIUM and fail_on_medium:
+                metadata["fail_on_medium"] = True
+            elif sev is Severity.LOW and fail_on_low:
+                metadata["fail_on_low"] = True
+            finding.metadata = metadata
 
         if is_error:
             self.passed = False

@@ -126,6 +126,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `ValidationResult.add_finding()` and `Finding.is_blocking` now agree with
+  `ValidationResult.recalculate_from_findings()` on `fail_on_medium` and
+  `fail_on_low` policy flags, so blocking findings stay errors before and after
+  recalculation.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
 - When agent timeouts leave comparable cases, reports show a partial

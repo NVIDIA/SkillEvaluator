@@ -118,6 +118,26 @@ def test_first_turn_hook_literals_and_unmeasured_dynamic_output(tmp_path):
     assert inv.context_cost(harness="codex")["always_on_tokens"] == 0
 
 
+@pytest.mark.parametrize(
+    ("command", "tokens", "unknown"),
+    [
+        pytest.param("echo " + "abcd " * 240, 300, False, id="long-literal"),
+        pytest.param("echo '" + "abcd " * 240 + "'", 301, False, id="long-quoted-literal"),
+        pytest.param("echo 'abcd        abcd'", 5, False, id="quoted-spaces"),
+        pytest.param("echo " + "abcd " * 240 + "$OUTPUT", 0, True, id="dynamic-tail"),
+    ],
+)
+def test_hook_cost_uses_the_command_before_report_formatting(tmp_path, command, tokens, unknown):
+    handler = {"type": "command", "command": command}
+    hooks = {"SessionStart": [{"hooks": [handler]}]}
+    inv = inventory(tmp_path, ".claude-plugin/plugin.json", {"name": "demo", "hooks": hooks}, {})
+
+    cost = inv.context_cost()
+    assert cost["always_on_tokens"] == tokens
+    assert cost["lower_bound"] is unknown
+    assert command not in inv.hook_records[0].to_dict()["target"]
+
+
 def test_late_session_start_output_is_on_demand(tmp_path):
     inv = inventory(
         tmp_path,
@@ -162,24 +182,21 @@ def test_inline_command_content_keeps_its_literal_frontmatter_text(tmp_path):
     assert row["on_demand_tokens"] == (len(content) + 3) // 4
 
 
-def test_known_hook_output_is_captured_with_inventory_instead_of_reread(tmp_path):
+@pytest.mark.parametrize("filename", ["context.txt", "context  notes.txt"])
+def test_known_hook_output_is_captured_with_inventory_instead_of_reread(tmp_path, filename):
+    command = f'cat "${{CLAUDE_PLUGIN_ROOT}}/{filename}"'
     inv = inventory(
         tmp_path,
         ".claude-plugin/plugin.json",
         {"name": "demo"},
         {
             "hooks/hooks.json": json.dumps(
-                {
-                    "hooks": {
-                        "SessionStart": [
-                            {"hooks": [{"type": "command", "command": 'cat "${CLAUDE_PLUGIN_ROOT}/context.txt"'}]}
-                        ]
-                    }
-                }
+                {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}
             ),
-            "context.txt": "abcd",
+            filename: "abcd",
         },
     )
     original = inv.context_cost()
-    (tmp_path / "context.txt").write_text("x" * 400)
+    assert original["always_on_tokens"] == 1
+    (tmp_path / filename).write_text("x" * 400)
     assert inv.context_cost() == original

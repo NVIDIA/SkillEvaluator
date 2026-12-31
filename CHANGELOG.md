@@ -115,6 +115,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - `pii-scan` no longer stops with a traceback, and the reusable CI workflow no
   longer withholds its results, when a skill contains a JWT or another
   credential longer than 512 characters. The value is reported and masked.
+- `tier3 <skill>` now rejects `--compare-to` with `--skip-with-skill` before
+  generating a starter dataset. In local mode, both the shortcut and
+  `tier3 evaluate --autopilot` check the installed agent CLI version against
+  the selected model before making a paid generation request.
 - The NVIDIA Build bridge now reports a reply that hit the output-token limit or
   a content filter as cut off (`max_tokens` or `refusal` on Messages,
   `response.incomplete` on Responses) instead of as a finished answer. An agent

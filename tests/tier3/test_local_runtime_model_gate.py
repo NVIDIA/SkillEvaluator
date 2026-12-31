@@ -194,3 +194,35 @@ def test_doctor_reports_an_outdated_cli_as_a_failed_prerequisite(monkeypatch: py
     failed = [detail for check, status, detail in rows if check == "local prerequisite" and status == "fail"]
     assert len(failed) == 1
     assert "claude-opus-5-5 needs 2.1.280 or later" in failed[0]
+
+
+@pytest.mark.parametrize("command", [[], ["evaluate", "--autopilot"]], ids=["direct", "autopilot"])
+def test_outdated_cli_stops_before_starter_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    pytest.importorskip("harbor")
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+    from skillevaluator.evaluation import EvaluationService
+    from skillevaluator.tier3.harbor import local_sandbox, runner
+
+    (tmp_path / "SKILL.md").write_text("---\nname: demo\ndescription: Validate a configuration.\n---\n# Demo\n")
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-never-sent")
+    _stub_cli(monkeypatch, "/fake/codex", "codex-cli 0.159.0")
+    monkeypatch.setattr(runner, "_harbor_bin", lambda: "/fake/harbor")
+    monkeypatch.setattr(local_sandbox, "require_supported_platform", lambda: None)
+    monkeypatch.setattr(local_sandbox, "detect", lambda _mode: None)
+    monkeypatch.setattr(
+        EvaluationService, "create_autopilot_dataset", lambda *_args, **_kwargs: pytest.fail("must not generate")
+    )
+
+    result = CliRunner().invoke(
+        cli,
+        ["tier3", *command, str(tmp_path), "--env-mode", "local", "--agent-model", "codex=gpt-6.1-sol"],
+    )
+
+    assert result.exit_code != 0
+    assert "gpt-6.1-sol needs 0.159.1 or later" in result.output
+    assert not (tmp_path / "evals").exists()

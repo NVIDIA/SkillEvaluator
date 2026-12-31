@@ -170,6 +170,54 @@ _TABLE_RE = re.compile(r"^[ \t]*\[{1,2}[ \t]*([A-Za-z0-9_.-]+)[ \t]*\]{1,2}[ \t]
 _NUMBER_RE = re.compile(r"^([ \t]*)([A-Za-z_]+)([ \t]*=[ \t]*)([0-9][0-9_.eE+-]*)([ \t]*(?:#.*)?)$")
 
 
+def _advance_multiline_string(line: str, open_string: str | None) -> str | None:
+    """Return the TOML multiline string delimiter still open after scanning ``line``."""
+    index = 0
+    length = len(line)
+    while index < length:
+        if open_string is not None:
+            if open_string == _TRIPLE_QUOTES[0] and line[index] == "\\":
+                index += 2
+                continue
+            if line.startswith(open_string, index):
+                quote_char = open_string[0]
+                end = index + 3
+                while end < length and end < index + 5 and line[end] == quote_char:
+                    end += 1
+                open_string = None
+                index = end
+                continue
+            index += 1
+            continue
+        char = line[index]
+        if char == "#":
+            break
+        if line.startswith(_TRIPLE_QUOTES, index):
+            open_string = line[index : index + 3]
+            index += 3
+            continue
+        if char == '"':
+            index += 1
+            while index < length:
+                if line[index] == "\\":
+                    index += 2
+                elif line[index] == '"':
+                    index += 1
+                    break
+                else:
+                    index += 1
+            continue
+        if char == "'":
+            index += 1
+            while index < length and line[index] != "'":
+                index += 1
+            if index < length:
+                index += 1
+            continue
+        index += 1
+    return open_string
+
+
 def _scaled_task_timeouts(text: str, multiplier: float, *, task_file: Path) -> str:
     """Scale a staged task.toml's timeouts by Harbor's multiplier, checking nothing else changed."""
     from skillevaluator.tier3.harbor.runner import _scaled_harbor_timeout
@@ -181,8 +229,7 @@ def _scaled_task_timeouts(text: str, multiplier: float, *, task_file: Path) -> s
     environment_end: int | None = None
     for index, line in enumerate(lines):
         if open_string is not None:
-            if line.count(open_string) % 2:
-                open_string = None
+            open_string = _advance_multiline_string(line, open_string)
             continue
         header = _TABLE_RE.match(line)
         if header:
@@ -197,7 +244,7 @@ def _scaled_task_timeouts(text: str, multiplier: float, *, task_file: Path) -> s
             build_timeout_seen = build_timeout_seen or table == "environment"
             lines[index] = f"{number.group(1)}{number.group(2)}{number.group(3)}{scaled!r}{number.group(5)}"
             continue
-        open_string = next((quote for quote in ('"""', "'''") if line.count(quote) % 2), None)
+        open_string = _advance_multiline_string(line, open_string)
     if table == "environment" and environment_end is None:
         environment_end = len(lines)
     expected = tomllib.loads(text)
@@ -225,7 +272,11 @@ def _drop_table_key(text: str, table_name: str, key: str, *, task_file: Path) ->
     del table_data[key]
     lines = text.split("\n")
     table = ""
+    open_string: str | None = None
     for index, line in enumerate(lines):
+        if open_string is not None:
+            open_string = _advance_multiline_string(line, open_string)
+            continue
         header = _TABLE_RE.match(line)
         if header:
             table = header.group(1)
@@ -234,6 +285,7 @@ def _drop_table_key(text: str, table_name: str, key: str, *, task_file: Path) ->
         if table == table_name and match and match.group(1) == key:
             del lines[index]
             break
+        open_string = _advance_multiline_string(line, open_string)
     staged = "\n".join(lines)
     if tomllib.loads(staged) != expected:
         raise ValueError(f"{task_file}: could not replace [{table_name}] {key} with the override")
@@ -251,8 +303,7 @@ def _set_table_numbers(
     table_end: int | None = None
     for index, line in enumerate(lines):
         if open_string is not None:
-            if line.count(open_string) % 2:
-                open_string = None
+            open_string = _advance_multiline_string(line, open_string)
             continue
         header = _TABLE_RE.match(line)
         if header:
@@ -267,7 +318,7 @@ def _set_table_numbers(
                 value = values[number.group(2)]
                 lines[index] = f"{number.group(1)}{number.group(2)}{number.group(3)}{value!r}{number.group(5)}"
             continue
-        open_string = next((quote for quote in _TRIPLE_QUOTES if line.count(quote) % 2), None)
+        open_string = _advance_multiline_string(line, open_string)
     if table == table_name and table_end is None:
         table_end = len(lines)
     expected = tomllib.loads(text)

@@ -8,7 +8,7 @@ variables:
   SKILL_EVAL_MIN_SCORE: "70"
   SKILL_EVAL_SECURITY_BASELINES: "false"
 
-skill-evaluation:
+.skillevaluator-image:
   stage: test
   image:
     name: "$SKILL_EVAL_IMAGE"
@@ -80,3 +80,142 @@ skill-evaluation:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "web"'
+
+# The root can replace this one parent to select the instance collector.
+# The default image job and its rules remain the same for existing consumers.
+skill-evaluation:
+  extends: .skillevaluator-image
+
+# Opt-in instance/shell executors. The project supplies the locked wheels,
+# adapter, runner selection and root pipeline rules. See ci/gitlab/README.md.
+.skillevaluator-instance-tier1:
+  stage: test
+  needs: []
+  allow_failure: true
+  timeout: 60m
+  variables:
+    GIT_DEPTH: "0"
+    LLM_ENABLED: "false"
+    RUNNER_SCRIPT_TIMEOUT: "55m"
+    SKILL_EVAL_BUDGET: "3000"
+  script:
+    - tier=1
+    - &instance_worker |
+      set -eu
+      python3 -I - "$tier" <<'PY'
+      import os, re, shutil, subprocess, sys, tempfile
+      from pathlib import Path
+
+      tier = sys.argv[1]
+      env = os.environ
+      os.chdir(env["CI_PROJECT_DIR"])
+      if tier == "1":
+          for key in list(env):
+              if key.startswith(("SKILL_EVAL_LLM_", "SKILL_EVAL_EMBEDDING_", "OPENAI_", "SKILLSPECTOR_")):
+                  del env[key]
+          env.pop("NVIDIA_API_KEY", None)
+      else:
+          branch = env.get("CI_DEFAULT_BRANCH")
+          if not (branch and env.get("CI_COMMIT_BRANCH") == branch
+                  and env.get("CI_PIPELINE_SOURCE") in ("web", "api", "schedule")
+                  and env.get("CI_COMMIT_REF_PROTECTED") == "true"
+                  and env.get("CI_ENVIRONMENT_NAME") == "skillevaluator"
+                  and env.get("SKILL_EVAL_TRUSTED_RUNNER")):
+              sys.exit("Provider jobs require a protected default-branch scan on an isolated runner.")
+          remote = subprocess.check_output(
+              ["git", "ls-remote", "--exit-code", "origin", "refs/heads/" + branch],
+              timeout=30, stderr=subprocess.DEVNULL, text=True,
+          )
+          if remote.split()[:1] != [env["CI_COMMIT_SHA"]]:
+              sys.exit("The default branch has advanced. Start a new pipeline.")
+      if subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != env["CI_COMMIT_SHA"]:
+          sys.exit("The checkout does not match the pipeline commit.")
+      if env.get("SKILL_EVAL_SECURITY_BASELINES", "false") != "false":
+          sys.exit("The instance adapter does not support security baselines.")
+      lock = Path("ci/skill-eval/tier" + tier + ".txt")
+      pins = re.findall(r"^skillevaluator==([\w.+-]+)(?=\s|$)", lock.read_text(), re.M)
+      if len(pins) != 1:
+          sys.exit("Each tier lock must pin exactly one SkillEvaluator version.")
+      names = ("python3.12", "python3.13", "python3.14")
+      python = next((shutil.which(name) for name in names if shutil.which(name)), None)
+      if not python:
+          sys.exit("Install Python 3.12, 3.13 or 3.14 with venv on this runner.")
+      with tempfile.TemporaryDirectory() as tmp:
+          # Leave credentials out of venv creation, installation and version probes.
+          clean = {k: env[k] for k in ("PATH", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE") if k in env}
+          clean.update(HOME=tmp, PIP_CONFIG_FILE=os.devnull, PYTHON_DOTENV_DISABLED="1")
+          subprocess.run([python, "-I", "-m", "venv", tmp], check=True, env=clean)
+          bin_dir = Path(tmp) / "bin"
+          subprocess.run([
+              str(bin_dir / "python"), "-I", "-m", "pip", "install", "--isolated", "--no-input",
+              "--quiet", "--disable-pip-version-check", "--index-url", "https://pypi.org/simple",
+              "--require-hashes", "--only-binary=:all:", "-r", str(lock),
+          ], check=True, env=clean)
+          cli = str(bin_dir / "skillevaluator")
+          version = subprocess.check_output([cli, "--version"], env=clean, timeout=30, text=True).strip()
+          if version != "skillevaluator, version " + pins[0]:
+              sys.exit("The installed CLI does not match the tier lock.")
+          print("SkillEvaluator instance job:", version, flush=True)
+          sys.exit(subprocess.call([sys.executable, "-Es", "ci/skill-eval.py", "--tier", tier,
+                                   "--out", "skill-evidence", "--runtime", cli]))
+      PY
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths: [skill-evidence/tier1/]
+
+.skillevaluator-instance-tier2: &instance_provider
+  stage: test
+  needs: []
+  allow_failure: true
+  timeout: 300m
+  # Projects must opt in in their root pipeline and protect this environment.
+  rules:
+    - when: never
+  tags: ["$SKILL_EVAL_TRUSTED_RUNNER"]
+  environment:
+    name: skillevaluator
+    action: prepare
+  variables:
+    GIT_DEPTH: "0"
+    RUNNER_SCRIPT_TIMEOUT: "295m"
+    SKILL_EVAL_BUDGET: "16800"
+  script:
+    - tier=2
+    - *instance_worker
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths: [skill-evidence/tier2/]
+
+.skillevaluator-instance-tier3:
+  <<: *instance_provider
+  script:
+    - tier=3
+    - *instance_worker
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths: [skill-evidence/tier3/]
+
+.skillevaluator-instance-report:
+  stage: test
+  timeout: 10m
+  variables:
+    GIT_DEPTH: "0"
+    RUNNER_SCRIPT_TIMEOUT: "5m"
+  needs:
+    - {job: skill-evaluation-tier1, artifacts: true, optional: false}
+    - {job: skill-evaluation-tier2, artifacts: true, optional: true}
+    - {job: skill-evaluation-tier3, artifacts: true, optional: true}
+  script:
+    - |
+      unset SKILL_EVAL_LLM_API_KEY SKILL_EVAL_EMBEDDING_API_KEY NVIDIA_API_KEY OPENAI_API_KEY
+      python3 -Es ci/skill-eval.py --collect --evidence skill-evidence
+  artifacts:
+    when: always
+    expire_in: 30 days
+    expose_as: Skill evaluation
+    paths: [ci-results/skill-evaluation/]
+    reports:
+      junit: ci-results/skill-evaluation/tier1/*/*.junit.xml

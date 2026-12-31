@@ -6,6 +6,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- GitLab projects with instance or shell runners can extend the shared
+  template to run isolated, locked CLI environments and collect reports
+  from independent tier jobs. Projects supply their own evaluation adapter.
+
 - `tier3 evaluate-plugin` and `validate` accept `--skip-skill-deps` to skip
   automatic pip and apt installs from staged skills in all bundle arms.
   Set `plugin.skip_skill_deps: true` in `evals/config.yml` for repeat runs.

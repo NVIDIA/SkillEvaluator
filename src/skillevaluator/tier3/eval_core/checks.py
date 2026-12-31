@@ -14863,12 +14863,22 @@ def _unsupported_native_codex_result(reason: str) -> dict[str, Any]:
     }
 
 
+def _native_skill_name(value: Any, expected: str, workspace: list[str] | None) -> str:
+    """Resolve a Claude Code plugin:member alias only when staging registered both names."""
+    name = str(value).strip()
+    if not workspace or name not in workspace or name.lower() == expected.strip().lower():
+        return name
+    plugin, _, member = name.partition(":")
+    return member if plugin and member and ":" not in member and member in workspace else name
+
+
 def check_activation(
     tool_calls: list[dict[str, Any]],
     expected_skill: str,
     *,
     skill_tool_names: list[str] | None = None,
     acceptable_skills: Any = None,
+    workspace_skill_names: list[str] | None = None,
 ) -> dict[str, Any]:
     """Check native Skill calls, file reads and shell reads for the expected skill."""
     if not expected_skill:
@@ -14876,7 +14886,7 @@ def check_activation(
 
     # Prefer the primary skill even when an accepted alternate ran first.
     primary = str(expected_skill).strip().lower()
-    names = [str(name).strip() for name in skill_tool_names or ()]
+    names = [_native_skill_name(s, expected_skill, workspace_skill_names) for s in skill_tool_names or ()]
     for name in sorted(names, key=lambda value: value.lower() != primary):
         match = _classify_skill_match(name, expected_skill, acceptable_skills)
         if match:
@@ -15080,6 +15090,7 @@ def check_workflow_order(
     expected_skill: str | None = None,
     expected_script: str | None = None,
     acceptable_skills: Any = None,
+    workspace_skill_names: list[str] | None = None,
 ) -> dict[str, Any]:
     """Check whether the agent read SKILL.md or used Skill before executing scripts."""
     if _has_unsupported_native_codex_call(tool_calls):
@@ -15099,8 +15110,9 @@ def check_workflow_order(
         if action == "skill" and skill_tool_names and call.get("is_error") is not True:
             args = _action_args(call)
             name = args.get("skill", args.get("name"))
+            member = _native_skill_name(name, expected_skill or "", workspace_skill_names)
             if name in skill_tool_names and (
-                not expected_skill or _classify_skill_match(str(name).strip(), expected_skill, acceptable_skills)
+                not expected_skill or _classify_skill_match(member, expected_skill, acceptable_skills)
             ):
                 read_skill = True
         elif ("read" in action and "SKILL.md" in args_str) or (
@@ -15813,7 +15825,8 @@ def check_routing(
     if skill_tool_names:
         for s in skill_tool_names:
             skills_read.append(f"Skill({s})")
-            match = _classify_skill_match(str(s).strip(), expected_skill, acceptable_skills)
+            member = _native_skill_name(s, expected_skill, workspace_skill_names)
+            match = _classify_skill_match(member, expected_skill, acceptable_skills)
             if match and match["match_type"] == "expected":
                 matched_expected = True
             elif match and match["match_type"] == "acceptable_alternate":
@@ -16439,17 +16452,11 @@ def score_skill_execution(
     evaluated_skill: str | None = None,
     require_evaluated_skill: bool = False,
     skill_tool_names: list[str] | None = None,
+    workspace_skill_names: list[str] | None = None,
     acceptable_skills: Any = None,
     dependency_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute execution credit, requiring activation for positive cases.
-
-    Activated or unresolved cases retain the average of sub-checks. A definite
-    activation failure receives no execution credit, while retaining all check
-    details for diagnosis. Negative and unlabeled cases use their own rules.
-    An unrecovered environment failure returns score None, excluding the case
-    from scoring rather than averaging environment failures into skill credit.
-    """
+    """Average positive checks unless activation failed. Exclude invalid environments."""
     expected_script = normalize_optional_reference(expected_script)
     if should_trigger is None:
         return _case_not_applicable(SKILL_CASE_UNLABELED_REASON)
@@ -16476,39 +16483,29 @@ def score_skill_execution(
         return _case_not_applicable(SKILL_CASE_NO_EXPECTED_SKILL_REASON)
 
     checks: dict[str, dict[str, Any]] = {}
-    scores: list[float] = []
-
-    r = check_activation(
+    checks["activation"] = check_activation(
         tool_calls,
         expected_skill,
         skill_tool_names=skill_tool_names,
+        workspace_skill_names=workspace_skill_names,
         acceptable_skills=acceptable_skills,
     )
-    checks["activation"] = r
-    scores.append(r["score"])
 
     if not tool_calls:
         return {"score": 0.0, "details": {"message": "No tool calls in trajectory", **checks}}
 
-    r = check_script_execution(tool_calls, expected_script)
-    checks["script_execution"] = r
-    scores.append(r["score"])
-
-    r = check_workflow_order(
+    checks["script_execution"] = check_script_execution(tool_calls, expected_script)
+    checks["workflow_order"] = check_workflow_order(
         tool_calls,
         skill_tool_names=skill_tool_names,
+        workspace_skill_names=workspace_skill_names,
         expected_skill=expected_skill,
         expected_script=expected_script,
         acceptable_skills=acceptable_skills,
     )
-    checks["workflow_order"] = r
-    scores.append(r["score"])
-
-    r = check_error_recovery(tool_calls, expected_script, dependency_context=dependency_context)
-    checks["error_recovery"] = r
-    if r.get("status") == "environment_invalid":
+    checks["error_recovery"] = check_error_recovery(tool_calls, expected_script, dependency_context=dependency_context)
+    if checks["error_recovery"].get("status") == "environment_invalid":
         return {"score": None, "status": "environment_invalid", "details": checks}
-    scores.append(r["score"])
 
     # Nonapplicable script/recovery checks must not create execution credit
     # when the expected skill was never activated. Unknown activation remains
@@ -16517,7 +16514,7 @@ def score_skill_execution(
     if activation["passed"] is False and activation["score"] == 0.0:
         return {"score": 0.0, "details": checks}
 
-    avg = sum(scores) / len(scores) if scores else 0.0
+    avg = sum(check["score"] for check in checks.values()) / len(checks)
     return {"score": round(avg, 4), "details": checks}
 
 

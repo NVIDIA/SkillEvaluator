@@ -4706,6 +4706,7 @@ def main():
             evaluated_skill=evaluated_skill,
             require_evaluated_skill=True,
             skill_tool_names=skill_tools,
+            workspace_skill_names=workspace_skill_names,
             acceptable_skills=acceptable_skills,
             dependency_context=_dependency_context(evaluated_skill or expected_skill),
         )

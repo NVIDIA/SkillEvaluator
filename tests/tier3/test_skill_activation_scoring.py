@@ -81,6 +81,11 @@ def test_supported_activation_preserves_subcheck_average(
         ([" DEMO "], [], 1.0),
         (["demo-copy"], [], 0.0),
         (["other-demo"], [], 0.0),
+        (["suite:demo"], [], 1.0),
+        (["other:demo"], [], 0.0),
+        (["suite:demo-copy"], [], 0.0),
+        (["suite:demo-copy"], ["demo-copy"], 0.75),
+        (["demo-copy", "suite:demo"], ["demo-copy"], 1.0),
         (["demo-copy"], ["demo-copy"], 0.75),
         (["demo-copy", "demo"], ["demo-copy"], 1.0),
         (["demo", "demo-copy"], ["demo-copy"], 1.0),
@@ -90,9 +95,14 @@ def test_native_skill_credit_requires_the_full_name(
     scorer: ModuleType, called: list[str], acceptable: list[str], score: float
 ) -> None:
     calls = [{"action": "Skill", "action_input": {"skill": name}} for name in called]
-    options = {"skill_tool_names": called, "acceptable_skills": acceptable}
+    options = {
+        "skill_tool_names": called,
+        "acceptable_skills": acceptable,
+        "workspace_skill_names": ["demo", "demo-copy", "suite:demo", "suite:demo-copy"],
+    }
     execution = scorer.score_skill_execution(calls, "demo", **options)
     assert execution["details"]["activation"]["score"] == score
+    assert execution["details"]["workflow_order"]["passed"] is bool(score)
     assert scorer.check_routing(calls, "demo", **options)["score"] == score
     if not score:
         assert execution["score"] == 0.0

@@ -7,6 +7,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -981,29 +982,25 @@ def test_native_codex_exec_evidence_refs_resolve_to_the_outer_call():
     assert [ref["excerpt"] for ref in tool_refs] == ["pwd", "ls"]
 
 
-def test_copied_verifier_imports_its_sibling_codex_normalizer(tmp_path):
+@patch.dict(sys.modules)
+def test_copied_verifier_imports_its_sibling_codex_normalizer(tmp_path, monkeypatch):
     adapter._copy_verifier(tmp_path)
 
     tests_dir = tmp_path / "tests" / adapter._EVALUATOR_TESTS_SUBDIR
-    normalizer = tests_dir / "codex_tool_call_normalizer.py"
-    evidence = tests_dir / "evidence.py"
-    assert normalizer.is_file()
-    assert evidence.is_file()
-
-    sys.modules.pop("codex_tool_call_normalizer", None)
-    sys.modules.pop("evidence", None)
+    siblings = ("codex_tool_call_normalizer", "evidence")
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    for name in siblings:
+        sys.modules.pop(name, None)
     spec = importlib.util.spec_from_file_location("copied_harbor_eval_codex_tools", tests_dir / "eval.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    assert Path(sys.modules["codex_tool_call_normalizer"].__file__).resolve() == normalizer.resolve()
-    assert Path(sys.modules["evidence"].__file__).resolve() == evidence.resolve()
-    assert (
-        module.extract_tool_calls_as_dicts(_trajectory('const r = await tools.exec_command({"cmd":"pwd"});'))[0][
-            "action"
-        ]
-        == "exec_command"
-    )
+    for name in siblings:
+        expected = tests_dir / f"{name}.py"
+        assert expected.is_file()
+        assert Path(sys.modules[name].__file__).resolve() == expected.resolve()
+    calls = module.extract_tool_calls_as_dicts(_trajectory('const r = await tools.exec_command({"cmd":"pwd"});'))
+    assert calls[0]["action"] == "exec_command"
 
 
 def _multimodal_trajectory() -> dict:

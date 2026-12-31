@@ -31,6 +31,8 @@ All notable changes to SkillEvaluator are documented in this file.
 - Configure the Tier 1 README-link warning with `correctness.readme_link` in
   `--quality-config`. It defaults to a five-point deduction when `SKILL.md`
   links to the skill's `README.md`. Set `points: 0` to turn it off.
+  Scores, deductions, severities and `finding_id`s do not change. The packaged
+  `quality_config` digest changes once. A custom file keeps its digest.
 - `--llm-verify` can run on a local `claude` login. With
   `SKILLSPECTOR_PROVIDER=claude_cli` and no API-key provider configured, it
   uses the same login as `--llm`; a configured provider is used instead. The

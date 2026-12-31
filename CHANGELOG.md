@@ -601,6 +601,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - The provider recipes in Configuration add a MartLLM tab for the
   `openai-compatible` provider: chat, embeddings and Codex on one base URL
   and key, and the Anthropic Messages endpoint for Claude Code.
+- The provider recipes in Configuration add an AI API (aiapi.network) tab for
+  the `openai-compatible` provider: chat, embeddings and OpenCode on one base
+  URL and key, and the Messages endpoint for Claude Code. The tab says why the
+  default Codex agent does not work there.
 - The GitHub Actions and GitLab CI guides explain how to update pinned CI
   workflows between releases: copy every pin from one release bundle, or
   follow the stable channel. Other commits, including the commit a release

@@ -34,6 +34,7 @@ def _run(
     policy="policy-a",
     revision="a",
     status="succeeded",
+    agent_status="missing",
     baseline="fresh",
     effort="absent",
 ):
@@ -77,6 +78,8 @@ def _run(
             }
         },
     }
+    if agent_status != "missing":
+        result["agents"]["opencode"]["execution_status"] = agent_status
     result["comparison_identity"] = comparison_identity(config, result)
     _write(directory / "run_config.json", config)
     _write(directory / "result.json", result)
@@ -90,12 +93,13 @@ def _update(directory, update):
     _write(path, result)
 
 
-def test_chronology_revision_changes_and_lift_trend(tmp_path):
+@pytest.mark.parametrize("agent_status", ["missing", None])
+def test_chronology_revision_changes_and_lift_trend(tmp_path, agent_status):
     skill = tmp_path / "demo"
     root = skill / "evals/results"
     _run(root, 3, score=0.9, revision="c", baseline="reused")
     _run(root, 1)
-    _run(root, 2, score=0.5, revision="b")
+    _run(root, 2, score=0.5, revision="b", agent_status=agent_status)
     rows = collect_history(skill)["rows"]
     assert [r["run_id"] for r in rows] == ["20260101_010000", "20260101_020000", "20260101_030000"]
     assert [r["lift_delta"] for r in rows] == [0.3, 0.0, 0.4]
@@ -367,18 +371,22 @@ def _set_codex(directory: Path, model: str | None, *, status: str = "succeeded")
     _write(result_path, result)
 
 
-def test_agent_lift_status_is_independent_of_run_status(tmp_path):
+@pytest.mark.parametrize(
+    ("status", "reported"),
+    [("failed", "failed"), (None, "incomplete"), ("", "incomplete"), ("   ", "incomplete")],
+)
+def test_agent_lift_status_is_independent_of_run_status(tmp_path, status, reported):
     skill = tmp_path / "demo"
     root = skill / "evals/results"
     succeeded = _run(root, 1)
-    failed = _run(root, 2, status="failed")
+    second = _run(root, 2, status=status)
     _set_codex(succeeded, "codex-a")
-    _set_codex(failed, "codex-a", status="failed")
+    _set_codex(second, "codex-a", status="failed")
 
     opencode = collect_history(skill, agent="opencode")["rows"]
     codex = collect_history(skill, agent="codex")["rows"]
 
-    assert opencode[1]["status"] == "failed"
+    assert opencode[1]["status"] == reported
     assert opencode[1]["lift_delta"] == 0.3
     assert codex[1]["lift_delta"] is None
     assert "agent status is failed" in codex[1]["lift_reasons"]
@@ -478,15 +486,39 @@ def test_new_run_reservation_keeps_previous_runs(tmp_path):
     assert (original / "result.json").read_bytes() == before
 
 
-def test_available_trend_skips_unavailable_rows_in_same_segment(tmp_path):
+@pytest.mark.parametrize(
+    ("run_status", "agent_status", "reported", "reason"),
+    [
+        ("failed", "missing", "failed", "agent status is failed"),
+        ("", "missing", "incomplete", "missing agent and run execution status"),
+        ("   ", "missing", "incomplete", "missing agent and run execution status"),
+        ("", "", "incomplete", "missing agent and run execution status"),
+        (None, "", "incomplete", "missing agent and run execution status"),
+        ("succeeded", "", "succeeded", "missing agent execution status"),
+        ("succeeded", "   ", "succeeded", "missing agent execution status"),
+        *(("succeeded", value, "succeeded", "invalid agent execution status") for value in (False, 0, [], {})),
+        *((value, "succeeded", "corrupt", "invalid run execution status") for value in (False, 0, [], {})),
+    ],
+)
+def test_available_trend_skips_unavailable_rows_in_same_segment(tmp_path, run_status, agent_status, reported, reason):
     skill = tmp_path / "demo"
     root = skill / "evals/results"
     _run(root, 1)
-    _run(root, 2, status="failed")
-    _run(root, 3, score=0.9)
+    _run(root, 2, score=0.5, status=run_status, agent_status=agent_status)
+    missing = _run(root, 3, score=0.5)
+    _update(missing, lambda r: r.pop("execution_status"))
+    _run(root, 4, score=0.5, status=None)
+    _run(root, 5, score=0.9)
+
     rows = collect_history(skill)["rows"]
-    assert rows[1]["lift_delta"] is None
-    assert rows[2]["lift_change"] == 0.1
+    assert [row["lift_change"] for row in rows] == [None, None, None, None, 0.1]
+    assert rows[1]["status"] == reported
+    assert rows[1]["lift_reasons"] == [reason]
+    for row in rows[2:4]:
+        assert row["status"] == "incomplete"
+        assert row["lift_reasons"] == ["missing agent and run execution status"]
+    assert all(row["lift_status"] == "unavailable" for row in rows[1:4])
+    assert [row["lift_delta"] for row in rows] == [0.3, None, None, None, 0.4]
     assert all(row["segment"] == 1 for row in rows)
 
 

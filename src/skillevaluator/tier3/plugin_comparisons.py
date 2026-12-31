@@ -472,6 +472,10 @@ class ComparisonRuntime:
                 )
             info = result.get("agents", {}).get(agent)
             if isinstance(info, dict):
+                # This write replaces the collector's statistics.json. Preserve
+                # its complete pairs from the with-plugin and baseline arms.
+                if "partial_comparison" in info:
+                    stats["partial_comparison"] = info["partial_comparison"]
                 info.setdefault("conditions", {}).update(
                     {arm: state for arm, state in conditions.items() if arm in {ARM_SUM_OF_PARTS, ARM_LOOSE_PARTS}}
                 )

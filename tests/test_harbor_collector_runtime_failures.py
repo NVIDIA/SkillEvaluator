@@ -1320,6 +1320,53 @@ def test_missing_job_result_fails_execution_and_preserves_error_alias(tmp_path: 
     assert persisted["scored_attempts"] == 0
 
 
+@pytest.mark.parametrize("activation", ["none", "unpaired", "paired"])
+def test_partial_timeout_comparison_checks_paired_multistep_activation(tmp_path: Path, activation: str) -> None:
+    from tests.tier3.test_baseline_timeouts import (
+        SCORES,
+        _activation,
+        _failed_trial,
+        _job_result,
+        _scored_trial,
+        _trial_result,
+        _write_json,
+    )
+
+    jobs = tmp_path / "jobs"
+    treatment, baseline = jobs / "demo-codex-with", jobs / "demo-codex-without"
+    perfect = dict.fromkeys(SCORES, 1.0)
+    cases = ["case-001", "case-002"]
+    _write_json(treatment / "case-001__with" / "result.json", _trial_result("case-001__with", cases[0]))
+    for step in ("prepare", "finish"):
+        reward = {**perfect, "entry_id": cases[0], "details": _activation(activation == "paired" and step == "finish")}
+        _write_json(treatment / "case-001__with" / "steps" / step / "verifier" / "reward.json", reward)
+    _scored_trial(treatment, "case-002__with", cases[1], perfect, _activation(activation == "unpaired"))
+    _scored_trial(baseline, "case-001__without", cases[0], dict.fromkeys(SCORES, 0.0))
+    _failed_trial(baseline, "case-002__without", cases[1])
+    _job_result(treatment, errored=0)
+    _job_result(baseline, errored=1)
+
+    results = collect_harbor_results(
+        "demo",
+        ["codex"],
+        tmp_path / "results",
+        jobs,
+        expected_case_ids=cases,
+        case_id_by_task_selector={case: case for case in cases},
+        expected_cases=2,
+        expected_trials=2,
+    )
+
+    agent = results["agents"]["codex"]
+    assert agent["scored_attempts"] == 3
+    assert agent["skill_activation"]["status"] == ("never_activated" if activation == "none" else "activated")
+    if activation == "paired":
+        assert agent["partial_comparison"]["verdict"] == "pass"
+        assert agent["partial_comparison"]["lift"] == 1.0
+    else:
+        assert "partial_comparison" not in agent, agent.get("partial_comparison")
+
+
 def test_native_multistep_rewards_count_as_one_logical_attempt(tmp_path: Path) -> None:
     jobs_dir = tmp_path / "jobs"
     job_dir = jobs_dir / "demo-opencode-with"

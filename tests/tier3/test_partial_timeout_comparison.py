@@ -3,6 +3,7 @@
 
 """An agent timeout leaves a comparison of the paired cases, with coverage still incomplete."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -58,7 +59,7 @@ def test_matching_timeouts_keep_case_comparison_in_live_and_saved_reports(tmp_pa
     runtime = project_plugin_runtime(result, provenance={"plugin": SKILL})
     assert runtime is not None
     report = render_agent_eval_html_report(tmp_path, run, use_llm_judge=False, include_benchmark=True)
-    html = report.read_text()
+    html = report.read_text(encoding="utf-8")
     assert "4 of 5 paired cases" in html.split('id="tier3-agent-scorecards"')[1].split("</details>")[0]
     pass_table = html.split('id="tier3-pass-at-k"')[1].split("</table>")[0]
     assert "4 of 5 paired cases" in pass_table and "<td>100%</td>" in pass_table
@@ -66,13 +67,49 @@ def test_matching_timeouts_keep_case_comparison_in_live_and_saved_reports(tmp_pa
         render_result(result),
         str(runtime.payload()),
         html,
-        (run / "tier3-benchmark.md").read_text(),
+        (run / "tier3-benchmark.md").read_text(encoding="utf-8"),
     ):
         text = " ".join(rendered.split())
         assert "4 of 5 paired cases" in text
         assert "verdict PASS" in text
         assert "100.0%" in text
         assert "lift +1.00" in text
+
+
+@pytest.mark.parametrize("change", ["verifier", "inactive", "security", "lift", "baseline", "nonfinite"])
+def test_replay_withholds_a_comparison_from_different_evidence(tmp_path: Path, change: str) -> None:
+    outcomes = [(case, "scored") for case in CASES[:-1]] + [(CASES[-1], "timeout")]
+    for root in (tmp_path / "original", tmp_path / "new"):
+        for variant in ("with", "without"):
+            replacement = root.name == "new"
+            scores = PERFECT if variant == "with" else ZERO
+            if replacement and change == "security" and variant == "with":
+                scores = {**PERFECT, "security": 0}
+            if replacement and change == "baseline" and variant == "without":
+                scores = PERFECT
+            _arm(
+                root / "jobs",
+                "codex",
+                variant,
+                outcomes,
+                scores=scores,
+                exception_type="VerifierTimeoutError" if replacement and change == "verifier" else "AgentTimeoutError",
+                details=_activation(False) if replacement and change == "inactive" else None,
+            )
+        _collect(root)
+    stale = json.loads((tmp_path / "original/results/codex/statistics.json").read_text(encoding="utf-8"))
+    assert stale["partial_comparison"]["verdict"] == "pass"
+    if change == "lift":
+        stale["partial_comparison"]["lift"] = -1.0
+    if change == "nonfinite":
+        stale["partial_comparison"]["lift"] = float("nan")
+    run = tmp_path / "new/results"
+    (run / "codex/statistics.json").write_text(json.dumps(stale), encoding="utf-8")
+
+    reloaded = load_agent_data(run)
+    assert reloaded["codex"]["execution_status"] == "failed"
+    assert "partial_comparison" not in reloaded["codex"]
+    assert "reliability" in reloaded["codex"]
 
 
 def test_multi_agent_summary_shows_timeout_comparison_before_the_case_table(tmp_path: Path) -> None:

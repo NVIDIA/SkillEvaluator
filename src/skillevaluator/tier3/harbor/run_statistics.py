@@ -36,12 +36,14 @@ class ArmInput:
     """One scored arm as the collector holds it.
 
     ``rewards`` are the arm's logical attempt rewards. ``pass_summary`` is the
-    collector's raw pass@k summary, with its ``_pairing_cases``.
+    collector's raw pass@k summary, with its ``_pairing_cases``. For the with-skill
+    arm, ``activation_rewards`` preserves step evidence lost in logical averages.
     """
 
     rewards: Sequence[dict[str, Any]]
     execution_status: str
     pass_summary: Mapping[str, Any]
+    activation_rewards: Sequence[dict[str, Any]] | None = None
 
 
 def arm_observations(arm: ArmInput, *, expected_case_ids: Sequence[str] | None) -> stats.ArmObservations:
@@ -161,7 +163,11 @@ def _partial_timeout_comparison(
         [row for row in arms[name].rewards if collector._entry_id(row, expected) in paired]
         for name in (ARM_WITH, ARM_WITHOUT)
     )
-    if summarize_skill_activation(with_rows)["status"] == "never_activated":
+    activation_rows = arms[ARM_WITH].activation_rewards or with_rows
+    activation = summarize_skill_activation(
+        row for row in activation_rows if collector._entry_id(row, expected) in paired
+    )
+    if activation["status"] == "never_activated":
         return None
     scores, _, metrics = average_metrics(with_rows)
     lift = collector._compute_lift(
@@ -206,6 +212,7 @@ def attach(
     expected_case_ids: Sequence[str] | None,
     stop_on_pass: bool,
     lift_eligible: bool,
+    summaries: Mapping[str, dict[str, Any] | None] | None = None,
 ) -> None:
     """Compute, write and attach one agent's statistics. Never raises.
 
@@ -220,7 +227,9 @@ def attach(
         statistics = agent_statistics(
             arms, expected_case_ids=expected_case_ids, stop_on_pass=stop_on_pass, lift_eligible=lift_eligible
         )
-        if partial := _partial_timeout_comparison(all_results["agents"][agent], arms, expected_case_ids):
+        partial = _partial_timeout_comparison(all_results["agents"][agent], arms, expected_case_ids)
+        if partial and summaries:
+            partial["evidence_digest"] = stats.partial_comparison_digest(partial, summaries)
             statistics["partial_comparison"] = partial
         if statistics:
             collector._write_generated_root_json(agent_dir / "statistics.json", output_dir, statistics)

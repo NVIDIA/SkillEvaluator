@@ -696,7 +696,7 @@ def _collect_dataset(
                 combined.setdefault("expected_skill", skill)
             sources[case_id] = dataset.relative_to(root).as_posix() if skill else str(dataset)
             datasets[case_id] = dataset
-            cases.append(DatasetCase(sources[case_id], combined, case_id, skill))
+            cases.append(DatasetCase(sources[case_id], combined, case_id, skill, index))
 
     for dataset, skill in _dataset_sources(package, evals_source):
         collect(dataset, skill)
@@ -750,6 +750,8 @@ class DatasetCase(NamedTuple):
     case_id: str | None = None
     #: Member used as the default expected skill when the wrapper stages the case.
     member_skill: str | None = None
+    #: One-based position in the source dataset before any selection.
+    source_position: int | None = None
 
 
 def _case_skills(case: DatasetCase) -> frozenset[str]:
@@ -808,7 +810,7 @@ def read_dataset_entries(package: PreparedRuntimePackage, evals_source: Path | N
         except ValueError:
             source = str(dataset)
         cases.extend(
-            DatasetCase(source, entry, _staged_case_id(entry, index, skill, seen), skill)
+            DatasetCase(source, entry, _staged_case_id(entry, index, skill, seen), skill, index)
             for index, entry in enumerate(_read_dataset(dataset), start=1)
         )
     return cases

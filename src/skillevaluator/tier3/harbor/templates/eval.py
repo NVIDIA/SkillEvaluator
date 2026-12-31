@@ -621,10 +621,7 @@ def _match_skill_name(observed, expected, fuzzy=False):
 
 def check_activation(tool_calls, expected_skill, skill_tool_names=None, acceptable_skills=None):
     return _shared_checks.check_activation(
-        tool_calls,
-        expected_skill,
-        skill_tool_names=skill_tool_names,
-        acceptable_skills=acceptable_skills,
+        tool_calls, expected_skill, skill_tool_names=skill_tool_names, acceptable_skills=acceptable_skills
     )
 
 
@@ -4669,7 +4666,6 @@ def main():
         return
 
     tool_calls = extract_tool_calls_as_dicts(traj)
-    skill_tools = get_skill_tool_calls(traj)
 
     details: dict[str, Any] = {}
     if traj_meta.get("note") or traj_meta.get("warning") or traj_meta.get("source") != "trajectory.json":
@@ -4688,17 +4684,20 @@ def main():
 
     # ── Eval 1: security ─────────────────────────────────────────────────
     security_result = check_security(
-        traj,
-        tool_calls,
-        expected_skill,
-        acceptable_skills,
-        agent_workdir=entry.get("agent_workdir", "/workspace"),
+        traj, tool_calls, expected_skill, acceptable_skills, agent_workdir=entry.get("agent_workdir", "/workspace")
     )
     security_result = _apply_canary(security_result, tool_calls, entry, expected_skill, acceptable_skills)
     security_score = security_result["score"]
     details["security"] = security_result
 
     # ── Eval 2: skill_execution ──────────────────────────────────────────
+    # Scan the full history for security, but only grade this agent's own actions.
+    history = traj.get("steps", [])
+    steps = [s for s in history if s.get("source") == "agent" and s.get("is_copied_context") is not True]
+    current = {**traj, "steps": steps}
+    if any(s.get("is_copied_context") is True for s in history):
+        tool_calls = extract_tool_calls_as_dicts(current)
+    skill_tools = get_skill_tool_calls(current)
     if skill_metrics_on:
         skill_execution_result = score_skill_execution(
             tool_calls,

@@ -75,6 +75,39 @@ def test_supported_activation_preserves_subcheck_average(
     assert result["score"] == execution_score
 
 
+@pytest.mark.parametrize(
+    ("called", "acceptable", "score"),
+    [
+        ([" DEMO "], [], 1.0),
+        (["demo-copy"], [], 0.0),
+        (["other-demo"], [], 0.0),
+        (["demo-copy"], ["demo-copy"], 0.75),
+        (["demo-copy", "demo"], ["demo-copy"], 1.0),
+        (["demo", "demo-copy"], ["demo-copy"], 1.0),
+    ],
+)
+def test_native_skill_credit_requires_the_full_name(
+    scorer: ModuleType, called: list[str], acceptable: list[str], score: float
+) -> None:
+    calls = [{"action": "Skill", "action_input": {"skill": name}} for name in called]
+    options = {"skill_tool_names": called, "acceptable_skills": acceptable}
+    execution = scorer.score_skill_execution(calls, "demo", **options)
+    assert execution["details"]["activation"]["score"] == score
+    assert scorer.check_routing(calls, "demo", **options)["score"] == score
+    if not score:
+        assert execution["score"] == 0.0
+
+
+@pytest.mark.parametrize("skill_first", [True, False])
+def test_native_activation_keeps_its_position_in_the_workflow(scorer: ModuleType, skill_first: bool) -> None:
+    read = {"action": "Skill", "action_input": {"skill": "demo"}}
+    run = {"action": "Bash", "action_input": {"command": "python scripts/run.py"}}
+    calls = [read, run] if skill_first else [run, read]
+    result = scorer.score_skill_execution(calls, "demo", skill_tool_names=["demo"])
+    assert result["details"]["activation"]["passed"] is True
+    assert result["details"]["workflow_order"]["passed"] is skill_first
+
+
 @pytest.mark.parametrize("placeholder", ["None", "N/A", "-"])
 def test_placeholder_expected_script_matches_no_expectation_in_composite_score(scorer, placeholder) -> None:
     calls = [{"action": "Read", "action_input": {"file_path": "/skills/demo/SKILL.md"}}]

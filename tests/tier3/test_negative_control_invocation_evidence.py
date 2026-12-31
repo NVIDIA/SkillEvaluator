@@ -517,9 +517,13 @@ def test_negative_goal_summary_reads_viewers_and_codex_exit_headers(
 
 @pytest.mark.parametrize("include_trusted_identity", (True, False), ids=("trusted", "missing-fail-closed"))
 @pytest.mark.parametrize("has_skill", (True, False), ids=("with-skill", "baseline"))
-@pytest.mark.parametrize("read_error", (False, True, None), ids=("success", "failed", "unknown"))
+@pytest.mark.parametrize(
+    ("read_error", "copied"),
+    [(False, False), (True, False), (None, False), (False, True)],
+    ids=("success", "failed", "unknown", "copied"),
+)
 def test_template_main_scores_standard_negative_fail_closed(
-    tmp_path, monkeypatch, include_trusted_identity, has_skill, read_error
+    tmp_path, monkeypatch, include_trusted_identity, has_skill, read_error, copied
 ) -> None:
     entry_path = tmp_path / "entry.json"
     trajectory_path = tmp_path / "trajectory.json"
@@ -543,6 +547,7 @@ def test_template_main_scores_standard_negative_fail_closed(
                     {
                         "source": "agent",
                         "message": "Done",
+                        "is_copied_context": copied,
                         "tool_calls": [
                             {
                                 "tool_call_id": "read-1",
@@ -559,7 +564,8 @@ def test_template_main_scores_standard_negative_fail_closed(
                                 }
                             ]
                         },
-                    }
+                    },
+                    {"source": "agent", "message": "Done", "tool_calls": []},
                 ]
             }
         ),
@@ -596,7 +602,8 @@ def test_template_main_scores_standard_negative_fail_closed(
 
     assert result["skill_efficiency"] is None
     assert result["details"]["skill_efficiency"]["status"] == "not_applicable"
-    assert result["skill_execution"] == (0.0 if has_skill else None)
+    expected_execution = float(copied and include_trusted_identity) if has_skill else None
+    assert result["skill_execution"] == expected_execution
     assert goal_args["negative_case"] is True
     summaries = {
         False: "Target skill activation detected.",
@@ -604,18 +611,18 @@ def test_template_main_scores_standard_negative_fail_closed(
         None: "The trace records a target skill access attempt with an inconclusive outcome.",
     }
     assert goal_args["tool_summary"] == (
-        summaries[read_error]
+        ("No target skill activation detected in the available trace." if copied else summaries[read_error])
         if include_trusted_identity
         else "Target skill activation could not be determined from the available trace."
     )
     if not has_skill:
         assert result["details"]["skill_execution"]["status"] == "not_applicable"
     elif include_trusted_identity:
-        assert result["details"]["skill_execution"]["negative_check"]["score"] == 0.0
+        assert result["details"]["skill_execution"]["negative_check"]["score"] == expected_execution
     else:
         assert "trusted evaluated_skill" in result["details"]["skill_execution"]["message"]
     assert set(harbor_reward) == expected_reward_keys
     assert all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in harbor_reward.values())
-    assert harbor_reward.get("skill_execution") == (0.0 if has_skill else None)
+    assert harbor_reward.get("skill_execution") == expected_execution
     assert harbor_reward["overall"] == expected_overall
     assert float(reward_txt.read_text(encoding="utf-8")) == expected_overall

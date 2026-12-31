@@ -164,9 +164,7 @@ def test_explicit_negative_overrides_allowed_alternate(
     tmp_path: Path, alias: str, skill: str | None, status: str
 ) -> None:
     entry = {"id": "case", "expected_skill": "other", alias: ["DEMO"], "should_trigger": False}
-    validation = _payload([_collected(tmp_path, _trajectory(skill))], entry=entry)["trials"][0][
-        "activation_validation"
-    ]
+    validation = _payload([_collected(tmp_path, _trajectory(skill))], entry=entry)["trials"][0]["activation_validation"]
     assert validation["expected_activation"] is False
     assert validation["expectation_status"] == status
 
@@ -214,6 +212,56 @@ def test_missing_trace_stays_unknown_even_with_perfect_scores(tmp_path: Path) ->
     trial = _payload([_collected(tmp_path, None)])["trials"][0]
     assert trial["activation_validation"]["observed_activation"] == "unknown"
     assert trial["activation_validation"]["expectation_status"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("action", "arguments", "error", "output", "observed"),
+    [
+        ("Read", {"file_path": "/skills/demo/SKILL.md"}, True, "No such file", "unknown"),
+        ("Bash", {"command": "cat /skills/demo/SKILL.md"}, True, "Permission denied", "unknown"),
+        ("Bash", {"command": "cat /skills/demo/SKILL.md", "run_in_background": True}, False, "", "unknown"),
+        ("Bash", {"command": "python /skills/demo/scripts/run.py"}, True, "No such file", "unknown"),
+        ("Bash", {"command": "python /skills/demo/scripts/run.py"}, False, "done", "invoked"),
+        ("exec_command", {"cmd": "cat /skills/demo/SKILL.md"}, None, "Exit code: 1\nOutput:", "unknown"),
+        ("exec_command", {"cmd": "cat /skills/demo/SKILL.md"}, False, "Process running with session ID 7", "unknown"),
+        (
+            "exec",
+            {
+                "input": 'const one = await tools.exec_command({"cmd":"cat /skills/demo/SKILL.md"}); '
+                'const two = await tools.exec_command({"cmd":"pwd"}); text(one.output); text(two.output);'
+            },
+            None,
+            "Exit code: 1",
+            "unknown",
+        ),
+        ("Skill", {"skill": "demo"}, None, "Skill not found", "unknown"),
+        ("Skill", {}, None, "", "unknown"),
+        ("Skill", {"name": "DEMO"}, False, "Loaded", "invoked"),
+        ("Read", {"file_path": "/skills/other/SKILL.md"}, True, "No such file", "not_invoked"),
+    ],
+)
+def test_collector_distinguishes_attempts_from_target_activation(
+    tmp_path: Path, action: str, arguments: dict, error: bool | None, output: str, observed: str
+) -> None:
+    root = _trajectory("demo")
+    step = root["steps"][0]
+    step["tool_calls"][0].update(function_name=action, arguments=arguments)
+    result = {"source_call_id": "read", "content": output, "extra": {"tool_result_is_error": error}}
+    step["observation"] = {"results": [result]}
+    reward = _collected(tmp_path / "with", root)
+    baseline = _collected(tmp_path / "without", root, variant="without")
+    agent = _payload([reward], baseline=[baseline])["agents"]["codex"]
+    for trial in (agent["trials"][0], agent["trials_baseline"][0]):
+        validation = trial["activation_validation"]
+        assert validation["observed_activation"] == observed
+        if observed == "unknown":
+            assert validation["expectation_status"] == "unknown"
+        assert validation["task_outcome"]["accuracy"] == 1.0
+
+    retry = _trajectory("demo")["steps"][0]
+    retry["step_id"] = 2
+    root["steps"].append(retry)
+    assert _collected(tmp_path / "retry", root)["skill_invoked"] is True
 
 
 @pytest.mark.parametrize("referenced", [True, False])

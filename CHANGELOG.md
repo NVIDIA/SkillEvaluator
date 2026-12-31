@@ -130,6 +130,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - `tier3 validate` now explains that negative cases count toward dataset size
   even when `custom_only` skips the standard check for unwanted skill activation.
   This coverage note leaves `--strict` exit codes unchanged.
+- Tier 3 activation reports now leave failed target lookups and reads unknown
+  unless another call establishes invocation. A failed attempt can still fail a
+  negative control. Native `Skill` calls must match the full skill name to earn
+  activation and routing credit. Declared alternates keep their partial credit.
+  Workflow grading respects the order of native calls and excludes copied history.
 - Tier 2 Markdown duplicate findings end their reported line ranges on the last
   line of the matched text, excluding trailing blank lines.
 - The quality score no longer reports "Description uses first/second person" for

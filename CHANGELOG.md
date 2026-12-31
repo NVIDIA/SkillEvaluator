@@ -115,6 +115,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - `pii-scan` no longer stops with a traceback, and the reusable CI workflow no
   longer withholds its results, when a skill contains a JWT or another
   credential longer than 512 characters. The value is reported and masked.
+- Tier 1 now locates SkillSpector TP4 findings at the scanned helper or
+  code block when older reports point to `SKILL.md:1` and include a valid
+  source range. A mismatch stays in scope even if the code is in a guide.
+  The corrected location changes the occurrence ID. The finding ID stays stable.
 - The NVIDIA Build bridge now reports a reply that hit the output-token limit or
   a content filter as cut off (`max_tokens` or `refusal` on Messages,
   `response.incomplete` on Responses) instead of as a finished answer. An agent
@@ -231,6 +235,11 @@ All notable changes to SkillEvaluator are documented in this file.
   benchmark notes. The terminal Cases table and HTML Attempt Details now
   distinguish `0.6249 FAIL` from `0.625 PASS` at that cutoff. The Failed cases
   table in `BENCHMARK.md` also preserves the failing score of `0.6249`.
+- Tier 3 dataset generation now recognizes a helper module that uses a type
+  alias statement (`type Row = ...`) or wraps an import in `try`/`except*` as
+  import-only, so it is no longer picked as a case's `expected_script` over a
+  script that the skill runs. A call, `argv` read or main guard inside a
+  `try`/`except*` block still marks the file as a script.
 - Script lint's `deep_nesting` check now counts `match` statements and
   `try`/`except*` blocks as nesting levels, as it does `if` and a plain
   `try`. Code nested inside them was measured one level too shallow per
@@ -366,6 +375,11 @@ All notable changes to SkillEvaluator are documented in this file.
   becomes `incomplete`, and `accept-traces` exits 1. A repository with such a
   case committed sees this after upgrading. Keep one of the two keys; the run
   has been using the legacy one, so keeping it leaves results as they were.
+
+- All-tier CI comments on pull and merge requests now list selected skills
+  even when no tier retained a result. Skills outside a tier's selection
+  show `Not selected for this tier` in that tier's column.
+
 - The Tier 1 license check identifies the Creative Commons Attribution 4.0
   licenses from a license file, by their legal code or their summary. Before, it
   usually read their legal code as `CC0-1.0`, so a skill with a blocked
@@ -423,6 +437,18 @@ All notable changes to SkillEvaluator are documented in this file.
   remote too, instead of writing `[redacted-pii]:acme/repo.git`. A
   `--pii-waivers` entry for a Git remote now matches no finding, so it is
   reported as a LOW `stale-pii-waiver` and can be removed.
+
+- The PII check no longer reports a Google Cloud service account as an email
+  address. `my-sa@my-project.iam.gserviceaccount.com` or
+  `PROJECT_NUMBER-compute@developer.gserviceaccount.com` in a skill was a HIGH
+  `emails` finding and failed the check, although it is the login of a workload
+  and not of a person. Look-alike domains such as
+  `gserviceaccount.com.company.com` are still reported, and so is the private key
+  in a service account key file. Only the first address on a line is reported, so
+  an email address after a service account that used to be hidden is reported now.
+  `tier3 import-traces` keeps service accounts too, instead of writing
+  `[redacted-pii]`. A `--pii-waivers` entry for a service account now matches no
+  finding, so it is reported as a LOW `stale-pii-waiver` and can be removed.
 
 - The PII check now reports a password in a `mongodb+srv://` or `rediss://`
   URL, in a URL that names a driver, such as `postgresql+psycopg2://`, in a
@@ -653,6 +679,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - The provider recipes in Configuration add a MartLLM tab for the
   `openai-compatible` provider: chat, embeddings and Codex on one base URL
   and key, and the Anthropic Messages endpoint for Claude Code.
+- The provider recipes in Configuration add an AI API (aiapi.network) tab for
+  the `openai-compatible` provider: chat, embeddings and OpenCode on one base
+  URL and key, and the Messages endpoint for Claude Code. The tab says why the
+  default Codex agent does not work there.
 - The GitHub Actions and GitLab CI guides explain how to update pinned CI
   workflows between releases: copy every pin from one release bundle, or
   follow the stable channel. Other commits, including the commit a release

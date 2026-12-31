@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Bounded projections of scanner completeness evidence, never scan verdicts."""
+"""Bounded projections of scanner evidence, never scan verdicts."""
 
 from __future__ import annotations
 
 import json
 import unicodedata
+from collections.abc import Mapping
 
 # Per-result and per-record caps keep the JSON report bounded against a hostile
 # or runaway scanner payload. Real libraries stay well below them: a 227-skill
@@ -42,6 +43,56 @@ def _count(value: object) -> int:
 
 def _line_number(value: object) -> int | None:
     return value if type(value) is int and 0 < value <= 1_000_000_000 else None
+
+
+def _tp4_location(record: object) -> tuple[str, int, int | None] | None:
+    """Read either start-line spelling, rejecting contradictory or ill-typed records."""
+    if not isinstance(record, dict) or not isinstance(record.get("file"), str):
+        return None
+    lines = [_line_number(record[k]) for k in ("start_line", "line") if record.get(k) is not None]
+    if not lines or lines[0] is None or len(set(lines)) != 1:
+        return None
+    end = _line_number(record.get("end_line"))
+    if record.get("end_line") is not None and end is None:
+        return None
+    return record["file"], lines[0], end
+
+
+def tp4_code_span(issue: Mapping[str, object]) -> tuple[str, int, int] | None:
+    """Recover the scanned fragment from a TP4 report without guessing a culprit line.
+
+    Older scanners anchor every mismatch to SKILL.md:1. Keep any more specific
+    location authoritative and never move a group of occurrences to one helper.
+    """
+    from skillevaluator.skillspector_references import report_path
+
+    evidence = issue.get("evidence")
+    if issue.get("id") != "TP4" or not isinstance(evidence, dict):
+        return None
+    location = _tp4_location(issue.get("location"))
+    if location is None:
+        return None
+    path = evidence.get("code_path")
+    start = _line_number(evidence.get("code_start_line"))
+    end = _line_number(evidence.get("code_end_line"))
+    if start is None or end is None or end < start:
+        return None
+    # Only promote a canonical relative path. Never turn redacted or normalized
+    # evidence into a link to a different file.
+    if not isinstance(path, str) or len(path) > 4096 or not path.isprintable() or report_path(path) != path:
+        return None
+    file, line, last = location
+    legacy = file == "SKILL.md" and line == 1 and last in (None, 1)
+    if not legacy and (file != path or line != start or last not in (None, end)):
+        return None
+    occurrences = issue.get("occurrences")
+    if (
+        occurrences is not None
+        and occurrences != []
+        and (not isinstance(occurrences, list) or len(occurrences) != 1 or _tp4_location(occurrences[0]) != location)
+    ):
+        return None
+    return path, start, end
 
 
 def parser_diagnostic_record(value: object) -> dict | None:

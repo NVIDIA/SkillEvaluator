@@ -293,8 +293,9 @@ All notable changes to SkillEvaluator are documented in this file.
   limit that stopped the run instead of `Prerequisite unavailable`, also where
   Tier 3 is advisory, and a long skip reason wraps under its own column. Exit
   codes and report files do not change.
-- Script lint success summaries now report Python scripts skipped due to syntax
-  errors separately from scripts checked. The check remains advisory.
+- Script lint reports the number and paths of Python scripts skipped due to
+  syntax errors, including when other scripts have lint findings. The check
+  remains advisory.
 - When the NeMo Gym worker check for native task skills fails with `hermes` or
   `pi`, the error names only the agents it could not verify and why: the
   worker's Python was not found or cannot import `nemo_gym`, the worker has no

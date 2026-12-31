@@ -243,20 +243,32 @@ class ScriptLintValidator(ValidatorBase):
                 result.add_success(check_name="lint", message=f"No Python scripts found in scripts/ or tools/{suffix}")
             return result
 
-        checked = sum(self._lint_script(script, result) for script in py_files)
+        unparsed = [script for script in py_files if not self._lint_script(script, result)]
+        unparsed_paths = ", ".join(script.relative_to(skill_path).as_posix() for script in unparsed)
 
         if not result.findings:
-            skipped = len(py_files) - checked
+            checked = len(py_files) - len(unparsed)
             message = (
-                f"Checked {checked} script(s); skipped {skipped} due to syntax errors"
-                if skipped
+                f"Checked {checked} script(s); skipped {len(unparsed)} due to syntax errors: {unparsed_paths}"
+                if unparsed
                 else f"All {checked} script(s) passed lint checks"
             )
             result.add_success(check_name="lint", message=f"{message}{suffix}")
-        elif node_files:
-            # The findings carry the verdict. Keep the Node note as an informational finding:
-            # unlike a message it survives folder aggregation and the JSON report, and it does
-            # not count as another completed check.
+            return result
+
+        # Informational findings survive folder aggregation and the JSON report
+        # without adding another completed check.
+        if unparsed:
+            result.add_finding(
+                Finding(
+                    category="SCRIPT_LINT",
+                    severity=Severity.INFO,
+                    check_name="python_scripts_not_parsed",
+                    message=f"{len(unparsed)} Python script(s) not linted due to syntax errors: {unparsed_paths}",
+                    file_path=str(unparsed[0]),
+                )
+            )
+        if node_files:
             result.add_finding(
                 Finding(
                     category="SCRIPT_LINT",
@@ -269,7 +281,7 @@ class ScriptLintValidator(ValidatorBase):
         return result
 
     def _lint_script(self, script: Path, result: ValidationResult) -> bool:
-        """Run lint checks on one Python script and return whether it was checked."""
+        """Run lint checks and return False only for a syntax error."""
         try:
             content = script.read_text(encoding="utf-8")
         except Exception as e:
@@ -282,7 +294,7 @@ class ScriptLintValidator(ValidatorBase):
                     file_path=str(script),
                 )
             )
-            return False
+            return True
 
         source = content.removeprefix("\ufeff")
         try:
@@ -300,7 +312,7 @@ class ScriptLintValidator(ValidatorBase):
                     suggestion="Split complex expressions into smaller intermediate values",
                 )
             )
-            return False
+            return True
 
         fname = script.name
         # A package's __init__.py is imported, not run, so the command-line checks do not apply.

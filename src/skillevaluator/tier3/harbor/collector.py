@@ -5737,6 +5737,7 @@ def _pass_summary(
         # Every attempt, also past the published caps: pass^k counts all k of them.
         pairing_cases[entry_id] = {
             "passed": case_passed,
+            "attempts_missing": missing,
             "extra_case": not is_expected_case,
             "attempts": attempt_passes,
         }
@@ -9189,7 +9190,7 @@ def collect_harbor_results(
         statistics_arms: dict[str, run_statistics.ArmInput] = {}
         if not skip_with_skill and not with_budget_denied:
             statistics_arms["with_skill"] = run_statistics.ArmInput(
-                with_logical_rewards, with_execution["execution_status"], with_pass
+                with_logical_rewards, with_execution["execution_status"], with_pass, activation_rewards=with_rewards
             )
         if not skip_baseline and not without_budget_denied:
             statistics_arms["without_skill"] = run_statistics.ArmInput(
@@ -9201,6 +9202,7 @@ def collect_harbor_results(
             agent_dir=agent_dir,
             output_dir=output_dir,
             arms=statistics_arms,
+            summaries={"with_skill": with_summary, "without_skill": without_summary},
             expected_case_ids=agent_expected_case_ids,
             stop_on_pass=stop_on_pass,
             lift_eligible=lift_eligible,

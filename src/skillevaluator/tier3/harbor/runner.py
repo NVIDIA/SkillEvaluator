@@ -112,6 +112,7 @@ from skillevaluator.tier3.harbor.adapter import (
     _VERIFIER_JUDGE_MODEL_ENV_VARS,
     _VERIFIER_RETRY_ENV_VARS,
     McpSecurityPolicy,
+    TaskLimit,
     _native_entry_id,
     _native_verifier_build_contexts,
     _prevalidate_baseline_skill_candidates,
@@ -3788,21 +3789,27 @@ def _limit_staged_cases(
     staged_task_paths: Iterable[Path],
     *,
     max_cases: int,
+    total: int | None = None,
+    policy: str = "first_n",
 ) -> dict[str, Any]:
-    """Remove staged cases after the first ``max_cases`` and describe the selection."""
+    """Record the original dataset size even when the emitter only built the selected tasks."""
     record = _select_staged_cases(
         task_selectors,
         case_id_by_task_selector,
         staged_task_paths,
         task_selectors[:max_cases],
-        policy="first_n",
+        policy=policy,
     )
+    if total is None:
+        total = record["total"]
+    if record["selected"] != min(max_cases, total):
+        raise ValueError("Staged task count does not match the selected dataset size")
     return {
         "policy": record["policy"],
         "limit": max_cases,
-        "total": record["total"],
+        "total": total,
         "selected": record["selected"],
-        "skipped": record["skipped"],
+        "skipped": total - record["selected"],
         "selected_ids": record["selected_ids"],
     }
 
@@ -6008,7 +6015,9 @@ def _run_harbor_eval_impl(
         return {"error": [str(exc)]}
 
     harbor_config = config.get("harbor", {})
-    if _private_runtime_hooks() is None:
+    private_hooks = _private_runtime_hooks()
+    skip_skill_deps = private_hooks is not None and config.get("plugin", {}).get("skip_skill_deps", False)
+    if private_hooks is None:
         plugin_controls = [f"plugin.{name}" for name in sorted(config.get("plugin", {}))]
         if harbor_config.get("trial_retries"):
             plugin_controls.append("harbor.trial_retries")
@@ -6492,6 +6501,8 @@ def _run_harbor_eval_impl(
         # source tree that was evaluated, not the evaluator build that ran it.
         "evaluated_source": normalized_evaluated_source(evaluated_source),
     }
+    if private_hooks is not None:
+        run_config["harbor"]["skip_skill_deps"] = skip_skill_deps
     if tolerate_baseline_timeouts:
         run_config["harbor"]["tolerate_baseline_timeouts"] = True
     if max_cases is not None:
@@ -6676,6 +6687,7 @@ def _run_harbor_eval_impl(
             evaluator_skill_path=evaluator_skill_path,
             excluded_roots=effective_repo_context_exclude_paths,
             force_rebuild=base_image_mode == "rebuild",
+            skip_skill_deps=skip_skill_deps,
         )
         if base_image:
             reporter.emit(
@@ -6689,7 +6701,6 @@ def _run_harbor_eval_impl(
                     detail="base image build failed; falling back to per-task Dockerfiles",
                 )
             )
-    private_hooks = _private_runtime_hooks()
     comparison_plan = getattr(private_hooks, "comparison_plan", None)
     if comparison_plan is not None:
         comparison_plan.configure_agent_routes({agent: paths[0] for agent, paths in private_agent_paths.items()})
@@ -6710,6 +6721,11 @@ def _run_harbor_eval_impl(
         "agent_workdir": harbor_config.get("agent_workdir"),
         "evaluator_skill_path": evaluator_skill_path,
     }
+    if skip_skill_deps:
+        shared_task_inputs["skip_skill_deps"] = True
+    task_limit = TaskLimit(max_cases) if max_cases is not None else None
+    if task_limit is not None:
+        shared_task_inputs["task_limit"] = task_limit
     # Every arm, comparison arms included, emits through these inputs, so each plants its own canary.
     shared_task_inputs.update(_canary_task_inputs(private_hooks, task_source=task_source, grading_mode=grading_mode))
     planted_canary = shared_task_inputs.get("plant_canary") is True
@@ -6867,17 +6883,22 @@ def _run_harbor_eval_impl(
         all_case_ids = expected_case_id_by_task_selector or {}
         known_ids = [all_case_ids[selector] for selector in all_task_selectors]
         try:
-            if max_cases is not None:
+            if task_limit is not None:
+                # A plugin wrapper contains only the sampled rows. Its source
+                # count keeps that subset ineligible for publication.
+                plugin_total = getattr(private_hooks, "plugin_case_count", None)
                 case_selection = _limit_staged_cases(
                     all_task_selectors,
                     all_case_ids,
                     staged_task_paths,
-                    max_cases=max_cases,
+                    max_cases=task_limit.limit,
+                    total=plugin_total if plugin_total is not None else task_limit.total,
+                    policy="skill_balanced" if plugin_total is not None else "first_n",
                 )
-                selected_selectors = all_task_selectors[:max_cases]
+                selected_selectors = all_task_selectors[: task_limit.limit]
+                action = "sampling" if plugin_total is not None else "running the first"
                 detail = (
-                    f"running the first {case_selection['selected']} of {case_selection['total']} cases "
-                    f"(max_cases={max_cases})"
+                    f"{action} {case_selection['selected']} of {case_selection['total']} cases (max_cases={max_cases})"
                 )
             elif requested_rerun is not None:
                 source = resolve_retained_run(run_dir.parent, requested_rerun, exclude=run_dir)

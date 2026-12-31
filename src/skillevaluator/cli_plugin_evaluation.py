@@ -139,6 +139,18 @@ _BUNDLE_RUN_OPTIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
         "--lift-mode",
         {"type": click.Choice(LIFT_MODE_CHOICES), "default": None, "help": _LIFT_MODE_HELP},
     ),
+    (
+        "skip_skill_deps",
+        "--skip-skill-deps/--install-skill-deps",
+        {
+            "default": None,
+            "help": (
+                "Skip automatic pip and apt installs from staged skills in every bundle arm. "
+                "Verifier dependencies and custom Dockerfile instructions still run. "
+                "Overrides plugin.skip_skill_deps in evals/config.yml. Default is to install."
+            ),
+        },
+    ),
     ("probe_mcp", "--probe-mcp/--no-probe-mcp", {"default": None, "help": _PROBE_MCP_HELP}),
     (
         "probe_mcp_env",

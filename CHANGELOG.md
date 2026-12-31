@@ -6,6 +6,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `tier3 evaluate-plugin` and `validate` accept `--skip-skill-deps` to skip
+  automatic pip and apt installs from staged skills in all bundle arms.
+  Set `plugin.skip_skill_deps: true` in `evals/config.yml` for repeat runs.
+  `--install-skill-deps` overrides the setting.
 - The custom grader guide shows how identical arm means can yield a gain,
   a tie, a loss or no paired score in `tier3 import-metrics`.
 
@@ -102,7 +106,20 @@ All notable changes to SkillEvaluator are documented in this file.
   depend on the machine. The packaged `quality_config` digest changes once.
   A custom file keeps its digest.
 
+### Changed
+
+- Generated tasks and new Harbor starter tasks give the agent 900 seconds
+  per attempt, up from 300. Existing task files keep their authored limits.
+- `--max-cases` now limits task preparation. Bundle runs sample across
+  member skills and negative controls, using the same cases in every arm.
+
 ### Fixed
+
+- Claude Code can load plugins natively through a compatible gateway. `auto`
+  falls back to wrapper loading when a route has no native adapter.
+- When agent timeouts leave comparable cases, reports show a partial
+  verdict, pass rates and lift with paired coverage. The missing attempts
+  remain visible and the run stays ineligible for publication.
 
 - Embedding requests now use a 30-second read timeout per attempt and retry
   at most once by default. A scan can send several batches. Set a separate

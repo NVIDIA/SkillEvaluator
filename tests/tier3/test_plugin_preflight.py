@@ -26,6 +26,7 @@ from skillevaluator.tier3.plugin_prepare import (
     DatasetCase,
     prepare_runtime_package,
     read_dataset_entries,
+    sample_plugin_cases,
     stage_wrapper_skill,
 )
 
@@ -115,6 +116,22 @@ def test_a_case_without_an_id_is_named_by_its_position_in_its_file():
     problems = check_dataset(cases, []).problems
 
     assert [problem.split(": ", 1)[0] for problem in problems] == ["one.json, case '#2'", "two.json, case '#1'"]
+
+
+def test_sampled_case_without_an_id_keeps_its_position_in_the_source_file(tmp_path):
+    rows = [
+        {"prompt": "First A.", "expected_skill": "a"},
+        {"prompt": "Second A.", "expected_skill": "a"},
+        {"prompt": "Use B.", "expected_skill": "b", "expected_tools": "Read"},
+    ]
+    root = _bundle(tmp_path / "bundle", {}, root_dataset=rows)
+    cases = read_dataset_entries(_package(root), root / "evals/evals.json")
+    sample = sample_plugin_cases(cases, 2)
+
+    assert [case.case_id for case in sample] == ["case-001", "case-003"]
+    (problem,) = check_dataset(sample, ["a", "b"]).problems
+    assert problem.startswith("evals/evals.json, case '#3': expected_tools")
+    assert check_dataset(cases, ["a", "b"]).problems == (problem,)
 
 
 def test_problem_text_never_carries_terminal_controls():

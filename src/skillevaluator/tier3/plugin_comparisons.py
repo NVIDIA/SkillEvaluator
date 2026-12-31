@@ -180,6 +180,10 @@ class ComparisonRuntime:
         self.loose_plan = LoosePartsPlan(requested=options.loose_parts, order=self.agents)
 
     @property
+    def plugin_case_count(self) -> int | None:
+        return getattr(self.native, "plugin_case_count", None)
+
+    @property
     def plant_canary(self) -> bool:
         """Whether the native runtime plants a credential canary; the runner reads this wrapper, not the hooks."""
         return getattr(self.native, "plant_canary", False) is True
@@ -468,6 +472,10 @@ class ComparisonRuntime:
                 )
             info = result.get("agents", {}).get(agent)
             if isinstance(info, dict):
+                # This write replaces the collector's statistics.json. Preserve
+                # its complete pairs from the with-plugin and baseline arms.
+                if "partial_comparison" in info:
+                    stats["partial_comparison"] = info["partial_comparison"]
                 info.setdefault("conditions", {}).update(
                     {arm: state for arm, state in conditions.items() if arm in {ARM_SUM_OF_PARTS, ARM_LOOSE_PARTS}}
                 )

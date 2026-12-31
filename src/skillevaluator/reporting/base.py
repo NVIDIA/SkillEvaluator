@@ -1494,6 +1494,8 @@ def agent_eval_case_selection_issue(payload: dict[str, Any] | None) -> str | Non
         policy = selection.get("policy")
         if policy == "by_id":
             ran = f"ran only {selected} of {total} cases selected by id (--case or harbor.cases)"
+        elif policy == "skill_balanced":
+            ran = f"sampled {selected} of {total} cases across skills and controls (max_cases)"
         elif policy == "rerun_failed":
             from skillevaluator.tier3.case_selection import source_run_id
 

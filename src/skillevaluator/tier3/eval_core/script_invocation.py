@@ -2073,12 +2073,12 @@ def _command_start(command: list[str], prefix: dict[str, str]) -> int:
 def _script_path_matches(value: Any, expected_script: str) -> bool:
     """Whether one shell argument names the expected script exactly.
 
-    ``run.py`` matches ``run.py``, ``./run.py`` and ``/skills/demo/run.py``. It
-    does not match ``run.py.bak``, ``rerun.py`` or ``run.pyc``: a filename that
-    merely contains the expected one is a different file.
+    ``run.py`` matches ``run.py``, ``./run.py`` and ``/skills/demo/run.py``. ``.`` segments and repeated slashes
+    name the same file, so ``scripts/run.py`` also matches ``scripts/./run.py``, which ``cd scripts && ./run.py``
+    runs. It does not match ``run.py.bak``, ``rerun.py`` or ``run.pyc``: those are different files.
     """
-    target = str(expected_script).strip().strip("\"'").replace("\\", "/")
-    candidate = str(value).strip().strip("\"'").replace("\\", "/")
+    target, candidate = (str(path).strip().strip("\"'").replace("\\", "/") for path in (expected_script, value))
+    target, candidate = (re.sub(r"^(?:\./)+|(?<=/)(?:\./|/)+", "", path) for path in (target, candidate))
     if not target or not candidate:
         return False
     if "/" in target:

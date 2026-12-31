@@ -472,7 +472,7 @@ class TestLinkedRubricGuidance:
         (root / "guides/a").mkdir(parents=True)
         (root / "guides/b").mkdir()
         guide = "Required guidance. [A](guides/a/README.MD#again)"
-        first = "A guidance. [B](../b/README.md?version=1)"
+        first = "A guidance. [B](${CLAUDE_SKILL_DIR}/guides/b/README.md?version=1)"
         second = "B guidance. [Root](../../GUIDE.md) [Skill](../../SKILL.md)"
         (root / "GUIDE.md").write_text(guide)
         (root / "guides/a/README.MD").write_text(first)

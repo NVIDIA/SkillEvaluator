@@ -292,6 +292,14 @@ def test_skill_dir_links_resolve_inside_the_skill_folder(tmp_path: Path) -> None
     assert not result.errors
     # One document can be validated on its own; its folder is then the skill folder.
     assert not HygieneValidator().validate(tmp_path / "guide.md").errors
+    # A skill nested below another one uses its own folder.
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    (nested / "own.md").write_text("Only in the nested skill", encoding="utf-8")
+    (tmp_path / "outer.md").write_text("Only in the outer skill", encoding="utf-8")
+    _validate_document(nested, "[own](${CLAUDE_SKILL_DIR}/own.md)\n[outer](${CLAUDE_SKILL_DIR}/outer.md)")
+    errors = HygieneValidator().validate(tmp_path).errors
+    assert errors == ["Dead link in nested/guide.md: $%7BCLAUDE_SKILL_DIR%7D/outer.md"]
 
 
 @pytest.mark.parametrize(
@@ -317,3 +325,12 @@ def test_skill_dir_links_report_missing_and_escaping_targets(tmp_path: Path, hre
     # The symlink boundary check reports the link itself; count only what the Markdown link produced.
     links = [e for e in result.errors if e.startswith(("Dead link in guide.md", "Invalid local link in guide.md"))]
     assert len(links) == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "dead"), [("escape.md", False), ("~overview.md", True)], ids=["in-skill", "only-at-bundle-root"]
+)
+def test_bundle_skill_dir_links_resolve_in_the_member_skill(tmp_path: Path, name: str, dead: bool) -> None:
+    result = _validate_bundle_document(tmp_path, f"[target](${{CLAUDE_SKILL_DIR}}/{name})")
+    assert result.passed is not dead
+    assert [finding.check_name for finding in result.findings] == ["dead_link"] * dead

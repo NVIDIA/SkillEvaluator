@@ -172,8 +172,9 @@ class HygieneValidator(ValidatorBase):
                         )
                         continue
                     try:
-                        # A single document can be validated on its own; its folder is the skill folder.
-                        folder = skill_path if skill_path.is_dir() else skill_path.parent
+                        # The deepest folder with a manifest wins; the scan scope is the fallback.
+                        scope = skill_path if skill_path.is_dir() else skill_path.parent
+                        folder = next((f for f in md_file.parents if f == scope or self._is_skill_directory(f)), scope)
                         target = folder / skill_rel
                         found = target.exists() and path_resolves_inside(target, folder)
                     except (OSError, ValueError):

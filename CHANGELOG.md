@@ -159,6 +159,7 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Tier 1 dead-link check resolves `${CLAUDE_SKILL_DIR}/...` links against the
   skill's own folder, so a skill that links its own `guide.md` no longer fails.
+  This also applies to skills in a bundle, and `rubric-eval` follows these links.
   A missing target, or a path that leaves the skill folder, is still reported.
 - Tier 3 reserves `OPENSSL_*` settings for the operator. Harbor evaluations
   check [runtime environment settings](docs/configuration.mdx#blocked-runtime_env-names)

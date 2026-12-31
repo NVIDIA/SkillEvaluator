@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import pytest
@@ -130,6 +131,85 @@ def test_case_without_expected_skill_leaves_both_skill_metrics_na(tmp_path, monk
     assert numeric["overall"] == round((1.0 + 0.8 + 0.8) / 3, 4)
     # An N/A Discoverability is not an activation opportunity.
     assert summarize_skill_activation([rich])["status"] == "not_applicable"
+
+
+def _open(tool: str, name: str, output: str = "ok") -> dict[str, Any]:
+    argument = {"Skill": {"skill": name}, "Read": {"file_path": f"/skills/{name}/SKILL.md"}, "Bash": {"command": name}}
+    return {"action": tool, "action_input": argument[tool], "observation": output}
+
+
+UNSUPPORTED = {"action": "exec", "action_input": {}, "normalization_status": "unsupported_native_codex_exec_wrapper"}
+READ_WRAPPER = _open("Read", "plugin-demo")
+WRAPPER_CALLS = [
+    READ_OTHER,  # the same runs without the wrapper
+    READ_WRAPPER,
+    _open("Skill", "plugin-demo"),
+    _open("Skill", " Plugin-Demo "),
+    _open("Bash", "cat /skills/plugin-demo/SKILL.md", "---\nname: plugin-demo\n---\n- demo"),
+    # Without the frontmatter, the list of the bundle's skills still names demo.
+    _open("Bash", "cd /skills/plugin-demo && sed -n '5,40p' SKILL.md", "- demo"),
+]
+RUNS = [
+    ([], 0.0),
+    ([READ_SKILL], 1.0),
+    ([_open("Skill", "demo")], 1.0),
+    ([_open("Bash", 'cat "/skills/demo/SKILL.md" | head -50')], 1.0),
+    ([_open("Read", "alternate")], 0.75),
+    ([_open("Read", "alternate"), READ_SKILL], 1.0),
+    ([_open("Bash", "python /skills/demo/scripts/run.py")], 0.0),
+    ([READ_SKILL, _open("Read", "other")], 0.0),
+    ([READ_SKILL, _open("Skill", "other")], 0.0),
+    ([READ_SKILL, _open("Read", "plugin-demo-2")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat /skills/plugin-demo-2/SKILL.md")], 0.0),
+    ([_open("Read", "Plugin-Demo/."), READ_SKILL], 1.0),
+    ([_open("Bash", "cat /skills/Plugin-Demo/SKILL.md"), READ_SKILL], 1.0),
+    # The first path does not exist, so the output is the fallback's.
+    ([_open("Bash", "cat /x/plugin-demo/SKILL.md || cat /skills/demo/SKILL.md", "---\nname: demo\n---\n")], 1.0),
+    ([UNSUPPORTED], 0.5),
+    ([READ_SKILL, UNSUPPORTED], 0.5),
+    ([_open("Read", "other"), UNSUPPORTED], 0.0),
+    ([_open("Bash", "cat /skills/plugin-demo/SKILL.md /skills/demo/SKILL.md")], 1.0),
+    ([_open("Bash", "cat /skills/plugin-demo/SKILL.md /skills/other/SKILL.md")], 0.0),
+]
+
+
+@pytest.mark.parametrize(
+    ("calls", "fields", "score", "reason"),
+    [
+        *(([wrapper_call, *calls], {}, score, "Agent ") for wrapper_call in WRAPPER_CALLS for calls, score in RUNS),
+        ([READ_WRAPPER], {}, 0.0, r"Agent did not read any SKILL.md \(plugin-demo's is ignored\)"),
+        ([READ_OTHER], {"plugin_eval_target": None}, 0.0, "Agent did not read any SKILL.md$"),
+        # A case can expect the wrapper itself, and outside a bundle run the name is just another skill.
+        *(
+            ([call], {"expected_skill": name}, 1.0, f"Agent correctly routed to {name} only")
+            for call in WRAPPER_CALLS[1:3]
+            for name in ("plugin-demo", "Plugin-Demo")
+        ),
+        ([READ_WRAPPER, _open("Read", "plugin-demo-2")], {"expected_skill": "plugin-demo-2"}, 1.0, "Agent correctly"),
+        ([READ_WRAPPER], {"acceptable_skills": ["Plugin-Demo"]}, 0.75, "Agent routed to acceptable alternate"),
+        (
+            [_open("Skill", "plugin-demo-2"), _open("Read", "helper")],
+            {"expected_skill": "helper"},
+            0.0,
+            "Agent read wrong",
+        ),
+        ([READ_WRAPPER, READ_SKILL], {"plugin_eval_target": None}, 0.0, "Agent read wrong"),
+        ([READ_WRAPPER, READ_SKILL], {"plugin_eval_target": "Demo!"}, 1.0, "Agent correctly"),
+    ],
+)
+def test_opening_the_bundle_wrapper_does_not_change_routing(tmp_path, monkeypatch, calls, fields, score, reason):
+    entry = _case(expected_skill="demo", acceptable_skills=["alternate"], evaluated_skill="plugin-demo")
+    verifier = _verifier(tmp_path, monkeypatch, {**entry, "plugin_eval_target": "demo", **fields}, tool_calls=calls)
+    native_names = [call["action_input"]["skill"] for call in calls if call["action"] == "Skill"]
+    monkeypatch.setattr(verifier, "get_skill_tool_calls", lambda _traj: native_names)
+
+    verifier.main()
+
+    rich = _outputs(tmp_path)[1]
+    details = rich["details"]["skill_efficiency"]
+    assert details["routing"]["score"] == score
+    assert re.match(reason if score != 0.5 else "Skill routing could not be evaluated", details["routing"]["reason"])
+    assert rich["skill_efficiency"] == round((score + details["tool_efficiency"]["score"]) / 2, 4)
 
 
 def test_positive_case_without_tool_calls_keeps_the_zero_efficiency_penalty(tmp_path, monkeypatch):

@@ -776,6 +776,11 @@ All notable changes to SkillEvaluator are documented in this file.
   trajectory segments, are now added exactly. A run whose costs add up to
   exactly the limit, such as $0.10 and $0.20 under $0.30, is no longer reported
   as "Budget overrun observed".
+- In a bundle run, Tier 3 routing ignores calls that open the generated
+  `plugin-<bundle>` skill by name, unless the case expects it: the other calls
+  score as if they were the whole run. Opening that skill used to score 0 even
+  when the agent went on to the right one. A shell read that named its folder but
+  showed only its list of skills used to score 1.0, and now scores 0.
 
 ### Documentation
 

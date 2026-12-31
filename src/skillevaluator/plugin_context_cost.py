@@ -384,12 +384,25 @@ def _markdown_cost(component_type: str, name: str, parsed: _Markdown) -> CostRow
     )
 
 
-def _hook_output_chars(record: HookRecord, reader: PluginRootReader, manifest_type: str) -> int | None:
+def _hook_commands(member: PluginMember) -> dict[str, str]:
+    """Match declarations to hook records before report formatting shortens targets and folds whitespace."""
+    from skillevaluator.plugin_component_risk import _command_text, hook_dialect, iter_hook_handlers
+    from skillevaluator.plugin_config_risk import _nested_hook_groups
+
+    keys = hook_dialect(member.manifest_type, member.path or "").command_keys
+    return {
+        f"{member.name}#{event}[{group}].hooks[{index}]": _command_text(handler, keys)
+        for event, group, _, index, handler in iter_hook_handlers(_nested_hook_groups(member.config))
+        if event in _FIRST_TURN_HOOK_EVENTS and isinstance(handler, dict) and handler.get("type") == "command"
+    }
+
+
+def _hook_output_chars(command: str | None, reader: PluginRootReader, manifest_type: str) -> int | None:
     """Size literal echo output or a safely read plugin-root file; dynamic output is unknown."""
-    if record.handler_type != "command" or not record.target:
+    if not command:
         return None
     try:
-        words = shlex.split(record.target)
+        words = shlex.split(command)
     except ValueError:
         return None
     if len(words) >= 2 and words[0] == "echo" and not any("$" in word or "`" in word for word in words[1:]):
@@ -478,9 +491,10 @@ def member_cost_rows(
             ]
             if not matching:
                 continue
+            commands = _hook_commands(member)
             always_on = on_demand = unknown = 0
             for record in matching:
-                chars = _hook_output_chars(record, reader, member.manifest_type)
+                chars = _hook_output_chars(commands.get(record.id), reader, member.manifest_type)
                 if _runs_in_first_request(record):
                     unknown += chars is None
                     always_on += chars or 0

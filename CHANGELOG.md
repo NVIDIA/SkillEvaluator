@@ -433,6 +433,18 @@ All notable changes to SkillEvaluator are documented in this file.
   `--pii-waivers` entry for a Git remote now matches no finding, so it is
   reported as a LOW `stale-pii-waiver` and can be removed.
 
+- The PII check no longer reports a Google Cloud service account as an email
+  address. `my-sa@my-project.iam.gserviceaccount.com` or
+  `PROJECT_NUMBER-compute@developer.gserviceaccount.com` in a skill was a HIGH
+  `emails` finding and failed the check, although it is the login of a workload
+  and not of a person. Look-alike domains such as
+  `gserviceaccount.com.company.com` are still reported, and so is the private key
+  in a service account key file. Only the first address on a line is reported, so
+  an email address after a service account that used to be hidden is reported now.
+  `tier3 import-traces` keeps service accounts too, instead of writing
+  `[redacted-pii]`. A `--pii-waivers` entry for a service account now matches no
+  finding, so it is reported as a LOW `stale-pii-waiver` and can be removed.
+
 - The PII check now reports a password in a `mongodb+srv://` or `rediss://`
   URL, in a URL that names a driver, such as `postgresql+psycopg2://`, in a
   Redis URL without a user name and in a Unix socket URL without a host, so a

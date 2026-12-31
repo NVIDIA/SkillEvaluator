@@ -367,6 +367,9 @@ All notable changes to SkillEvaluator are documented in this file.
   block in any fixture. The JSON report counts the suppressed issues under
   `eval_input`.
 
+- The Tier 1 schema check accepts `allowed-tools` as a YAML list of strings, a
+  form Claude Code documents. A list used to fail with `Input should be a valid
+  string`, which also stopped the later schema checks for that skill.
 - The Tier 1 license check treats an empty `license:` field in the frontmatter
   as a missing one. It used to read the blank field as a license named `None`,
   so a skill with an MIT `LICENSE` file was sent to manual review and one with a

@@ -2744,7 +2744,10 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     default=None,
     cls=GroupedOption,
     help_group=_TIER3_GROUP,
-    help="Run only the first N eval cases (default: every case); a partial run is not publication evidence.",
+    help=(
+        "Run at most N cases (default: every case). Bundles sample across skills and negative controls. "
+        "Single skills use the first N. A partial run is not publication evidence."
+    ),
 )
 @click.option(
     "--case",
@@ -4518,7 +4521,10 @@ def _tier2_workflow(
     "--max-cases",
     type=click.IntRange(min=1),
     default=None,
-    help="Run only the first N eval cases (default: every case); a partial run is not publication evidence.",
+    help=(
+        "Run at most N cases (default: every case). Bundles sample across skills and negative controls. "
+        "Single skills use the first N. A partial run is not publication evidence."
+    ),
 )
 @click.option(
     "--case",

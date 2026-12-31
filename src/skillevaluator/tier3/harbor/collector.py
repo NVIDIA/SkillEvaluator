@@ -5737,6 +5737,7 @@ def _pass_summary(
         # Every attempt, also past the published caps: pass^k counts all k of them.
         pairing_cases[entry_id] = {
             "passed": case_passed,
+            "attempts_missing": missing,
             "extra_case": not is_expected_case,
             "attempts": attempt_passes,
         }

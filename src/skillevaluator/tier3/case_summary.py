@@ -27,6 +27,7 @@ from rich.text import Text
 from skillevaluator.evaluation.insights_judge import _weakens_requirements
 from skillevaluator.reporting.summary_copy import pass_at_k_summary
 from skillevaluator.reporting.terminal_styles import AMBER
+from skillevaluator.reporting.tier3_coverage import partial_comparison_message
 from skillevaluator.subject_wording import reword, subject_word
 from skillevaluator.tier3.attempt_verdict import attempt_verdict, scored_goal_accuracy
 from skillevaluator.tier3.eval_core.checks import resolve_should_trigger
@@ -846,6 +847,8 @@ def render_case_summary(
         legend += "  (0.82) mean score 0-1"
     console.print(Text(legend, style="dim"))
     for agent, data in agents.items():
+        if partial_comparison_message(data):
+            continue  # The paired pass rates appear beside this agent's coverage.
         summary = pass_at_k_summary(data.get("pass_at_k"), result.get("attempt_policy"))
         if summary:
             console.print(Text(f"{safe(agent)}: {summary}" if len(agents) > 1 else summary, style="dim"))

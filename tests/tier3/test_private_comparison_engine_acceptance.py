@@ -292,6 +292,15 @@ def test_real_runner_emits_private_arms_with_shared_cases_resources_and_budget(t
     }
     selected = by_variant["with"]["task_names"]
     assert len(selected) == 2
+    selection = json.loads((Path(result["run_dir"]) / "run_config.json").read_text())["case_selection"]
+    assert selection == {
+        "policy": "skill_balanced",
+        "limit": 2,
+        "total": 5,
+        "selected": 2,
+        "skipped": 3,
+        "selected_ids": selected,
+    }
     for call in calls:
         assert call["task_names"] == selected
         assert call["n_attempts"] == 2 and call["expected_trials"] == 4

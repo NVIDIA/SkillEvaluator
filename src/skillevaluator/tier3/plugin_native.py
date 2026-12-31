@@ -2233,6 +2233,8 @@ class AgentLoadDecision:
     reason: str
     adapter: str
     components: Mapping[str, str]
+    # The provider/backend route is resolved later, just before task staging.
+    allow_wrapper_fallback: bool = False
 
     @property
     def native(self) -> bool:
@@ -2334,6 +2336,7 @@ def resolve_plugin_load(
             f"{requested}: {adapter.description}",
             adapter.adapter_id,
             adapter.component_modes(),
+            allow_wrapper_fallback=requested == "auto",
         )
     return decisions
 
@@ -2345,6 +2348,7 @@ NATIVE_AGENT_IMPORT_PATHS: dict[tuple[str, str | None], str] = {
     ("claude-code", None): f"{_NATIVE_AGENTS}:NativeClaudeCode",
     # The container wrapper the Docker-engine and GKE baselines run (Vertex AI routing, the Node/npm skip).
     ("claude-code", f"{_LOCAL_AGENTS}:SkillEvaluatorClaudeCode"): f"{_NATIVE_AGENTS}:NativeContainerClaudeCode",
+    ("claude-code", f"{_LOCAL_AGENTS}:SkillEvaluatorGatewayClaudeCode"): f"{_NATIVE_AGENTS}:NativeGatewayClaudeCode",
     (
         "claude-code",
         f"{_LOCAL_AGENTS}:SkillEvaluatorNvidiaBuildClaudeCode",

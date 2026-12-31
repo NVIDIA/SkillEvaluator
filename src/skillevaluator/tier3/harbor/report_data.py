@@ -869,7 +869,7 @@ def _load_statistics(agent_dir: Path) -> dict[str, Any]:
         return {}
     return {
         field: raw[field]
-        for field in stats.RUN_STATISTICS_FIELDS
+        for field in (*stats.RUN_STATISTICS_FIELDS, "partial_comparison")
         if isinstance(raw.get(field), dict) or (field in raw and raw[field] is None)
     }
 

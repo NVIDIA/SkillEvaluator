@@ -304,11 +304,16 @@ def _ssh_to_https(remote_url: str) -> str | None:
         return f"https://{match.group(1)}/{match.group(2)}"
 
     # Already HTTPS — strip any embedded credentials before rendering a link.
-    if url.startswith("https://"):
-        match = re.match(r"https://[^@]+@(.+)", url)
-        if match:
-            return f"https://{match.group(1)}"
-        return url
+    if url[:8].lower() == "https://":
+        remainder = url[8:]
+        authority_end = min(
+            (index for delimiter in "/?#" if (index := remainder.find(delimiter)) >= 0),
+            default=len(remainder),
+        )
+        authority = remainder[:authority_end].rsplit("@", 1)[-1]
+        if not authority:
+            return None
+        return f"https://{authority}{remainder[authority_end:]}"
 
     return None
 

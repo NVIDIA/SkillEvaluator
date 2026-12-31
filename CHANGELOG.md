@@ -126,6 +126,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Git remote URL normalization (`_ssh_to_https` / `resolve_git_remote_url`) now
+  strips embedded credentials only from the HTTPS authority component, accepts
+  uppercase `HTTPS://` schemes, and rejects empty authorities so repository URLs
+  containing `@` in their path, query, or fragment are preserved intact.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
 - When agent timeouts leave comparable cases, reports show a partial

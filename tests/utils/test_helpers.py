@@ -168,6 +168,94 @@ class TestSshToHttps:
         for remote_url, expected in cases:
             assert _ssh_to_https(remote_url) == expected, remote_url
 
+    @pytest.mark.parametrize(
+        ("remote_url", "expected"),
+        [
+            ("https://github.com/org/@scope/repo.git", "https://github.com/org/@scope/repo"),
+            ("https://github.com/org/@scope/repo/", "https://github.com/org/@scope/repo"),
+            ("https://github.com/@org/team/@repo.git", "https://github.com/@org/team/@repo"),
+            ("https://gh:tok@github.com/org/@scope/repo.git", "https://github.com/org/@scope/repo"),
+            ("https://u:p@ss@github.com/org/@scope/repo.git", "https://github.com/org/@scope/repo"),
+            (
+                "https://u:pass@gitlab.example.com:8443/team/@pkg/repo.git",
+                "https://gitlab.example.com:8443/team/@pkg/repo",
+            ),
+            ("https://[::1]/org/@scope/repo.git", "https://[::1]/org/@scope/repo"),
+            ("https://u:p@ss@[2001:db8::1]:8443/org/@scope/repo.git", "https://[2001:db8::1]:8443/org/@scope/repo"),
+            ("https://github.com/org/repo?owner=a@b.com", "https://github.com/org/repo?owner=a@b.com"),
+            ("https://github.com/org/repo#release@1.0", "https://github.com/org/repo#release@1.0"),
+            ("https://u:sec@github.com/org/repo?owner=a@b.com#v1@2", "https://github.com/org/repo?owner=a@b.com#v1@2"),
+            ("https://@github.com/org/@scope/repo.git", "https://github.com/org/@scope/repo"),
+            ("HTTPS://github.com/org/@scope/repo.git", "https://github.com/org/@scope/repo"),
+            ("Https://tok@github.com/org/@scope/repo.git", "https://github.com/org/@scope/repo"),
+            ("  https://github.com/org/@scope/repo.git  ", "https://github.com/org/@scope/repo"),
+            ("https://", None),
+            ("https://@", None),
+            ("https:///org/repo.git", None),
+            ("https://?ref=main", None),
+            ("https://#frag", None),
+            ("https://user@", None),
+            ("https://user@/", None),
+            ("https://user@/org/repo.git", None),
+            ("https://user@?ref=main", None),
+            ("https://user@#frag", None),
+            ("https://user@@", None),
+            ("HTTPS://user:pass@/org/repo.git", None),
+        ],
+    )
+    def test_https_at_sign_in_path_query_or_fragment_and_authority_edges(self, remote_url, expected):
+        assert _ssh_to_https(remote_url) == expected
+
+    @pytest.mark.parametrize(
+        ("remote_url", "subdir", "expected"),
+        [
+            ("https://github.com/org/@scope/repo.git", None, "https://github.com/org/@scope/repo"),
+            (
+                "https://github.com/org/@scope/repo.git",
+                "skills/helper",
+                "https://github.com/org/@scope/repo/tree/master/skills/helper",
+            ),
+            (
+                "https://gh:tok@github.com/org/@scope/repo.git",
+                "skills/@scoped/helper",
+                "https://github.com/org/@scope/repo/tree/master/skills/%40scoped/helper",
+            ),
+            (
+                "HTTPS://github.com/org/@scope/repo.git",
+                "skills/helper",
+                "https://github.com/org/@scope/repo/tree/master/skills/helper",
+            ),
+            (
+                "https://tok@gitlab.example.com/team/@pkg/repo.git",
+                "skills/helper",
+                "https://gitlab.example.com/team/@pkg/repo/-/tree/master/skills/helper",
+            ),
+            ("https://user@/org/repo.git", None, None),
+        ],
+    )
+    def test_resolve_git_remote_url_preserves_at_sign_in_repo_path(self, tmp_path, remote_url, subdir, expected):
+        repo_dir = tmp_path / "repo"
+        _init_git_repo(repo_dir, remote_url)
+        target = repo_dir / subdir if subdir else repo_dir
+        target.mkdir(parents=True, exist_ok=True)
+        assert resolve_git_remote_url(target) == expected
+
+    @pytest.mark.parametrize(
+        ("remote_url", "expected"),
+        [
+            ("ssh://git@github.com/org/@scope/repo.git", "https://github.com/org/@scope/repo"),
+            ("ssh://git@github.com:2222/org/@scope/repo.git", "https://github.com/org/@scope/repo"),
+            ("git@github.com:org/@scope/repo.git", "https://github.com/org/@scope/repo"),
+            ("https://github.com:443/org/repo.git", "https://github.com:443/org/repo"),
+            ("https://github.com/", "https://github.com"),
+            ("http://github.com/org/repo.git", None),
+            ("git://github.com/org/repo.git", None),
+            ("", None),
+        ],
+    )
+    def test_ssh_to_https_preserves_non_https_and_bare_host_behavior(self, remote_url, expected):
+        assert _ssh_to_https(remote_url) == expected
+
 
 class TestMakeTimestampedBasename:
     """Tests for ``make_timestamped_basename`` filename construction."""

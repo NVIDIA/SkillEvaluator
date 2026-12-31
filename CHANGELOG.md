@@ -622,19 +622,39 @@ All notable changes to SkillEvaluator are documented in this file.
   output, such as `ls skills && cat skills/other/SKILL.md`, so these reads of
   another skill also count as a wrong skill. A path in a shell comment is not
   a read, and a `cd` in a pipeline or in the background does not move later
-  reads. When that folder is not the expected skill, the output counts only
-  if the root `name` in its frontmatter is, and that name identifies a read
-  without a folder, such as `cat ./SKILL.md`. A read after `||` that runs
-  only when an earlier read fails is not counted as a second file. The
-  frontmatter `name` then shows which read ran, even when the earlier read
-  names the expected skill or printed an error first. When the output shows
-  no name, the earlier read is scored as if it ran alone. The frontmatter is
-  found as the SKILL.md reader finds it: a byte order mark may lead it, and
-  only a delimiter at column zero opens or closes it. Output that shows no
-  frontmatter, such as a `sed` range, and a path whose skill folder the
+  reads. When that folder is not the expected skill, the output counts only if
+  the root `name` in its frontmatter is, and that name identifies a read
+  without a folder, such as `cat ./SKILL.md`. A read after `||` that runs only
+  when an earlier read fails is not counted as a second file. The frontmatter
+  `name` then shows which read ran, even when the earlier read names the
+  expected skill or printed an error first. When the output shows no name, the
+  earlier read is scored as if it ran alone. The frontmatter is found as the
+  SKILL.md reader finds it: a byte order mark may lead it, and only a delimiter
+  at column zero opens or closes it. After another command's output, or when a
+  `||` fallback was left out, the first delimiter opens it, after any empty
+  block such as an echoed `---`. A block with text but no root `name` there,
+  such as a body rule, is not the frontmatter, and the output then shows no
+  name. Otherwise only a `---` on the output's first line opens it, so a `sed`
+  range that starts on a `---` line is read as frontmatter, and a closed block
+  without a root `name` leaves a literal folder to decide. After other output, a
+  read that may start past the frontmatter, such as a `sed` range past line 1,
+  `tail`, `awk`, or a read piped into a filter such as `grep`, takes no name
+  from a block whose `---` comes first in a Markdown code fence, such as a
+  fenced YAML example, and then shows no name, unless the command line itself
+  holds a fence. A fence with other text before that `---` hides nothing. A read
+  from the file's first line starts with its frontmatter, so code fences do not
+  count for it, and one that another command's output leaves open does not hide
+  that frontmatter. The reads taken to start there are `cat`, `head`, `nl` and
+  `less`; `more` and `bat` unless an option starts them past line 1, such as
+  `more +10` or `bat -r 10:80`; `sed` whose script starts by printing line 1
+  (`p`, `1p`, `1,80p`), or that has no options and only substitutes, such as
+  `sed 's/\r$//'`; and each of these piped only into such reads. Before a
+  left-out `||` fallback, code fences do not count when the first read or the
+  fallback is one of them. Other output of one file that shows no frontmatter
+  name, such as most `sed` ranges past it, and a path whose skill folder the
   shell expands, such as a glob, still count by a mention. Activation still
-  gives its documented partial credit when the output cites the expected
-  skill's SKILL.md.
+  gives its documented partial credit when the output cites the expected skill's
+  SKILL.md.
 
 - `--backend nemo-gym` now reads `evals/` from one private snapshot for the
   whole run, as the Harbor backend does. Before, the tasks of each agent and

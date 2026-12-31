@@ -66,6 +66,7 @@ def test_harbor_scaffold_verifier_timeout_covers_all_structured_judge_attempts(t
     task = tomllib.loads((skill / "evals" / "harbor" / "case-001" / "task.toml").read_text(encoding="utf-8"))
 
     assert task["verifier"]["timeout_sec"] >= (3 * 2 * 90) + 60
+    assert task["agent"]["timeout_sec"] == 900.0
 
 
 @pytest.mark.parametrize("case_id", ["../outside", r"..\outside", "/tmp/outside", r"C:\outside"])

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 from pathlib import Path
 
@@ -49,10 +50,16 @@ def _command():
 
 
 @pytest.fixture
-def configured(monkeypatch: pytest.MonkeyPatch) -> list:
+def stub_prerequisites(monkeypatch: pytest.MonkeyPatch) -> None:
     from skillevaluator.tier3.harbor import runner
 
+    # Doctor imports the check by name. Bind the real function before the workflow substitutes its stub.
+    importlib.import_module("skillevaluator.tier3.commands")
     monkeypatch.setattr(runner, "_check_prerequisites", lambda **_kwargs: [])
+
+
+@pytest.fixture
+def configured(monkeypatch: pytest.MonkeyPatch, stub_prerequisites) -> list:
     monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "nv_build")
     monkeypatch.setenv("NVIDIA_API_KEY", "test-key-never-sent")
     for name in ("SKILL_EVAL_LLM_MODEL", "LLM_JUDGE_MODEL", "SKILL_EVAL_JUDGE_MODEL"):
@@ -81,6 +88,8 @@ def test_direct_workflow_reuses_dataset_and_forwards_evaluation_options(skill, c
             "--agents",
             "opencode",
             "--skip-baseline",
+            "--compare-to",
+            "latest",
             "--n-attempts",
             "3",
             "--max-agent-tokens",
@@ -105,6 +114,7 @@ def test_direct_workflow_reuses_dataset_and_forwards_evaluation_options(skill, c
     assert result.exit_code == 0, result.output
     assert dataset.read_bytes() == original
     assert configured[0].skip_baseline is True
+    assert configured[0].compare_to == "latest"
     assert configured[0].n_attempts == 3
     assert configured[0].agent_runtime_preflight is False
     assert configured[0].max_agent_tokens == 1000
@@ -156,15 +166,13 @@ def test_starter_guidance_command_replaces_the_existing_dataset(skill):
 )
 def test_direct_workflow_uses_the_provider_native_agent(
     skill: Path,
+    stub_prerequisites,
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
     credential: str,
     expected_agent: str,
 ) -> None:
-    from skillevaluator.tier3.harbor import runner
-
     _dataset(skill)
-    monkeypatch.setattr(runner, "_check_prerequisites", lambda **_kwargs: [])
     monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", provider)
     for name in ("NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
         monkeypatch.delenv(name, raising=False)
@@ -233,17 +241,24 @@ def test_invalid_options_error_before_generating(skill, configured, monkeypatch,
     assert not configured
 
 
-@pytest.mark.parametrize("skip", ["--skip-baseline", "--skip-with-skill"])
-def test_reuse_baseline_conflicts_before_autopilot_generation(skill, configured, monkeypatch, skip):
+@pytest.mark.parametrize(
+    ("reference", "skip"),
+    [
+        ("--reuse-baseline", "--skip-baseline"),
+        ("--reuse-baseline", "--skip-with-skill"),
+        ("--compare-to", "--skip-with-skill"),
+    ],
+)
+def test_reference_conflicts_before_autopilot_generation(skill, configured, monkeypatch, reference, skip):
     monkeypatch.setattr(
         EvaluationService, "create_autopilot_dataset", lambda *_args, **_kwargs: pytest.fail("must preflight")
     )
     result = CliRunner().invoke(
         _command(),
-        [str(skill), "--reuse-baseline", "latest", skip, "--progress", "off"],
+        [str(skill), reference, "latest", skip, "--progress", "off"],
     )
     assert result.exit_code != 0
-    assert "--reuse-baseline is mutually exclusive" in result.output
+    assert f"{reference} is mutually exclusive" in result.output
     assert not (skill / "evals").exists()
     assert not configured
 

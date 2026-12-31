@@ -1415,6 +1415,13 @@ required checks, a dimension below 0.40 yields an agent verdict of **FAIL**.
 A missing dimension or a score from 0.40 to below 0.50 yields **NEUTRAL** if
 no other dimension fails. Every dimension must score at least 0.50 for **PASS**.
 
+When agent timeouts leave gaps, the report can still show a **partial
+comparison**. For example, if the same case times out in both arms of a
+five-case run, the quality verdict, pass rates and lift use the four cases
+scored in both arms. A required check that failed on the with-skill arm
+still counts even if its baseline timed out. The report keeps the timeout
+and the original coverage counts. See [Skill Lift](/skills/skillevaluator/reports#skill-lift).
+
 For a successful standard-grading run, the Tier 3 verdict combines eligible
 agent verdicts. If any agent with a complete baseline has a rankable score,
 agents retained by `--tolerate-baseline-timeouts` remain visible but do not

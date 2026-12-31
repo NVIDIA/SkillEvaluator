@@ -73,7 +73,7 @@ from skillevaluator.skillspector_cli import (
     skillspector_process_env,
     with_cli_provider_hint,
 )
-from skillevaluator.skillspector_diagnostics import completeness_record, merge_completeness
+from skillevaluator.skillspector_diagnostics import completeness_record, merge_completeness, tp4_code_span
 from skillevaluator.skillspector_provenance import SKILLSPECTOR_LLM_ANALYZERS, sanitize_skillspector_llm_provenance
 from skillevaluator.skillspector_reference_caveats import (
     reference_caveat_metadata,
@@ -6202,7 +6202,7 @@ class SecurityValidator(ValidatorBase):
     @staticmethod
     def _is_generated_artifact_issue(issue: dict, *, source_root: Path | None = None) -> bool:
         """Return True when a skillspector issue points at generated output."""
-        if issue.get("id") == "SC8":
+        if issue.get("id") in ("SC8", "TP4"):
             return False
         file_path, _line_number = SecurityValidator._parse_issue_location(issue)
         if not _is_filesystem_safe_path_text(file_path):
@@ -6510,15 +6510,9 @@ class SecurityValidator(ValidatorBase):
 
         Returns (Finding, is_error) where is_error is True for CRITICAL/HIGH.
 
-        An ``AE1`` (incomplete referenced artifact analysis) finding is named
-        by its rule when SkillSpector leaves ``pattern`` empty, as releases
-        before v2.12.0 do. When SkillSpector says which file it did not
-        completely inspect and why, its metadata and suggestion carry that
-        (:func:`~skillevaluator.skillspector_references.issue_diagnostics`),
-        with the reasons of earlier releases read from *completeness* or
-        *legacy_reason_index*. Paths count only inside *scan_root*. A
-        *normalizer* shared by a report's issues replaces *scan_root*, so each
-        distinct path and text is redacted once per report.
+        Share a normalizer across issues to redact each distinct path and text
+        once. AE1 uses the ledger for legacy reasons. TP4 uses the same code
+        range for file classification and reporting, leaving scanner scores intact.
         """
         g = _issue_field(issue)
         issue_sev = str(g("severity", "UNKNOWN")).upper()
@@ -6534,6 +6528,9 @@ class SecurityValidator(ValidatorBase):
             pattern = g("pattern", "Unknown")
         metadata = SecurityValidator._build_issue_metadata(issue)
         normalizer = normalizer or ReportNormalizer(scan_root)
+        if span := tp4_code_span(issue):
+            file_path, line_number, end = span
+            metadata.update(end_line=end, location_precision="source_span")
         metadata.update(
             issue_diagnostics(
                 issue,

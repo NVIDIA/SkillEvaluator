@@ -167,6 +167,11 @@ All notable changes to SkillEvaluator are documented in this file.
   canonical best agent instead of being skipped or falling back to a lower-scoring
   custom-only peer. Unvalidated missing metrics and ineligible metrics such as
   `security` continue to be rejected.
+- Whitespace-only `SKILL_EVAL_EMBEDDING_PROVIDER`, `SKILL_EVAL_EMBEDDING_API_KEY`,
+  and `SKILL_EVAL_EMBEDDING_BASE_URL` values now fall back the same way empty
+  values do: `openai-compatible` falls back to `SKILL_EVAL_LLM_API_KEY` and
+  `SKILL_EVAL_LLM_BASE_URL`, `openai` falls back to `OPENAI_BASE_URL` or the
+  default OpenAI endpoint, and surrounding spaces on real values are stripped.
 - `tier3 validate` now explains that negative cases count toward dataset size
   even when `custom_only` skips the standard check for unwanted skill activation.
   This coverage note leaves `--strict` exit codes unchanged.

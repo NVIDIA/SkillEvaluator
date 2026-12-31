@@ -651,6 +651,11 @@ All notable changes to SkillEvaluator are documented in this file.
   present a final response, file changes or tool results that went in whole
   before can be shortened, and the `omitted` record reports it.
 
+- Tier 3 `command_succeeded` now preserves quoting when checking a sequence
+  of shell commands. A script name printed by `echo` can no longer take credit
+  for a successful exit. Quoted paths, arguments and environment values
+  with spaces no longer hide a successful run. This can change the
+  `behavior_check` average.
 - Tier 3 `command_succeeded` no longer credits a script with shell success
   when `||` could have skipped it. When `!` negates the script's pipeline,
   the check no longer uses the shell exit code to mark that run as passed

@@ -126,6 +126,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- LLM retry helpers now fall back to the default backoff delay on non-finite
+  `Retry-After` values (`inf`, `-inf`, `NaN`, or overflow) and match
+  `Retry-After` case-insensitively on plain header mappings.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
 - When agent timeouts leave comparable cases, reports show a partial

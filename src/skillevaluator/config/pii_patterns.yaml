@@ -16,8 +16,11 @@
 
 # Personal file paths. Proton's fixed per-game profile pfx/drive_c/users/steamuser/
 # names no person and is skipped in code (SecurityValidator._is_proton_virtual_profile).
+# A placeholder in place of the user name (<user>, {user}, $USER, %USERNAME%, * or ...)
+# names no person either. Text joined to one (<b>alice</b>, %C3%93scar) may be a name,
+# and so may a folder that ".." leads to (/Users/$USER/../alice/).
 personal_paths:
-  - pattern: "/Users/[^/\\s]+/"
+  - pattern: '/Users/(?!(?:\$|[<{]+[^<>{}/\\]*[>}]+(?![\w>}])|%\w+%(?!\w)|\*+(?![\w*])|\.{3,}(?![\w.]))(?!\S{0,200}[/\\]\.\.[/\\]))[^/\s]+/'
     severity: high
     description: Personal macOS user path
     suggestion: "Use generic path like /path/to/file or environment variable like $HOME"
@@ -35,7 +38,7 @@ personal_paths:
       - "DELETE /users"
       - "api/users"
 
-  - pattern: "C:\\\\Users\\\\[^\\\\\\s]+"
+  - pattern: 'C:\\Users\\(?!(?:\$|[<{]+[^<>{}/\\]*[>}]+(?![\w>}])|%\w+%(?!\w)|\*+(?![\w*])|\.{3,}(?![\w.]))(?!\S{0,200}[/\\]\.\.[/\\]))[^\\\s]+'
     severity: high
     description: Personal Windows user path
     suggestion: "Use generic path like C:\\path\\to\\file or %USERPROFILE% variable"

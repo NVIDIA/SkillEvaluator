@@ -1399,6 +1399,39 @@ class TestPIIValidatorStructuredFindings:
         assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
         assert result.passed is (reported is None)
 
+    @pytest.mark.parametrize(
+        ("line", "reported"),
+        [
+            ("cd /Users/<user>/project", None),
+            ("ls /Users/$USER/Library /Users/${USER}/Library", None),
+            ("du -sh /Users/*/Library", None),
+            ("Look in /Users/.../Library.", None),
+            ("GET https://api.company.com/users/<id>/orders", None),
+            ("Open `C:\\Users\\<username>`.", None),
+            ("Open C:\\Users\\<Your Name>\\Documents", None),
+            ("dir C:\\Users\\%USERNAME%\\Documents", None),
+            ('f"C:\\Users\\{user}\\Documents"', None),
+            # Text joined to a placeholder, or a folder that ".." leads to, may be a name.
+            ("/Users/<b>alice</b>/project", "/Users/<b>alice</"),
+            ("/Users/**alice**/project", "/Users/**alice**/"),
+            ("file:///Users/%C3%93scar/project", "/Users/%C3%93scar/"),
+            ("/Users/$USER/../alice/project", "/Users/$USER/"),
+            ("C:\\Users\\<user>\\..\\alice\\project", "C:\\Users\\<user>"),
+            # A placeholder no longer hides the path after it on the line.
+            ("cp /Users/<user>/notes /Users/alice/notes", "/Users/alice/"),
+        ],
+    )
+    def test_placeholder_user_name_is_not_a_personal_path(self, tmp_path: Path, line: str, reported: str | None):
+        from skillevaluator.validators.security import SecurityValidator
+
+        document = tmp_path / "guide.md"
+        document.write_text(f"{line}\n", encoding="utf-8")
+
+        result = SecurityValidator(use_llm=False).validate_pii_only(document)
+
+        assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
+        assert result.passed is (reported is None)
+
     def test_pii_scan_creates_structured_findings(self, tmp_path: Path):
         """Test that PII scan creates Finding objects with full context."""
         from skillevaluator.validators.security import SecurityValidator

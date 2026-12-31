@@ -3474,9 +3474,8 @@ def _evaluator_cards(
             continue
         with_skill = score
         baseline = _custom_metric_score(metric, custom_without_skill, [])
+        # Separate arm averages cannot establish that any case was scored by both arms.
         lift = _lift_value(metric, custom_lift)
-        if lift is None and baseline is not None:
-            lift = round(with_skill - baseline, 4)
         cards.append(
             _evaluator_card(
                 metric,

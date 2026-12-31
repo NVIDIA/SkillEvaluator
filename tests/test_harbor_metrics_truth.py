@@ -18,6 +18,7 @@ import pytest
 from skillevaluator.tier3 import results_location
 from skillevaluator.tier3.harbor import collector as collector_module
 from skillevaluator.tier3.harbor.collector import (
+    _compute_custom_lift,
     _compute_lift,
     _condition_execution_summary,
     _count_derived_pass_rate_delta,
@@ -60,6 +61,38 @@ from skillevaluator.tier3.harbor.metrics import (
 )
 from skillevaluator.tier3.harbor.report import _pick_best_agent
 from skillevaluator.tier3.harbor.templates import metric
+
+
+def test_custom_lift_weights_shared_cases_equally_and_preserves_overall() -> None:
+    # Both cases regress. Opposite trial counts give more weight to the high-scoring
+    # case with the skill and to the low-scoring case without it.
+    def rows(pairs):
+        return [
+            {"entry_id": case, "quality": score, "overall": 0.5, "metric_set": CUSTOM_ONLY_METRIC_SET}
+            for case, score in pairs
+        ]
+
+    treatment = rows([("a-attempt1", 1), ("a-attempt2", 0.8), ("b", 0.1)])
+    control = rows([("b", 0.1), ("a", 1), ("b", 0.3)])
+    left, right = average_custom_metrics(treatment), average_custom_metrics(control)
+    assert left["quality"] > right["quality"]
+    lift = _compute_custom_lift(left, right, treatment, control, include_overall=True)
+    assert lift["quality"] == {
+        "with_skill": 0.5,
+        "without_skill": 0.6,
+        "delta": -0.1,
+        "direction": "down",
+        "paired_cases": 2,
+    }
+    assert lift["overall"] == {"with_skill": 0.5, "without_skill": 0.5, "delta": 0.0, "direction": "flat"}
+
+
+def test_custom_lift_skips_unresolved_trials_even_when_both_arms_have_them() -> None:
+    treatment = [{"entry_id": "unknown", "quality": 1}, {"entry_id": "a", "quality": 0}]
+    control = [{"_trusted_case_identity_unresolved": True, "quality": 0}, {"entry_id": "a", "quality": 1}]
+    lift = _compute_custom_lift(average_custom_metrics(treatment), average_custom_metrics(control), treatment, control)
+    assert lift["quality"]["delta"] == -1.0
+    assert lift["quality"]["paired_cases"] == 1
 
 
 def test_custom_metric_names_filter_credentials_but_keep_explicit_metric_terms() -> None:

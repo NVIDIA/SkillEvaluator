@@ -104,6 +104,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 Harbor compares named custom metrics on equally weighted shared
+  cases in live runs and version comparisons. Reports leave lift unavailable
+  when the two arms score the metric on disjoint cases.
+
 - The PII scan reports credential formats that it passed as clean: GitHub
   fine-grained, OAuth, app user and refresh tokens, the roughly 520-character
   GitHub App installation tokens, Discord webhooks with a 19-digit ID (every

@@ -520,6 +520,10 @@ All notable changes to SkillEvaluator are documented in this file.
   check exactly, such as a sum of about 1,000 terms, prints in exponent form
   even when its result is exact.
 
+- The task-list reference skill no longer rewrites its state file for `list`
+  or `next`. Those commands only read the list, so they keep notes that the
+  state parser does not load, and they no longer create `todo.md` when no
+  task list exists yet.
 - The `accuracy` and `goal_accuracy` judges get the most recent tool results
   that fit their evidence budget. Their six and twelve most recent results went
   in together or not at all, so with the default budgets the judge got none of

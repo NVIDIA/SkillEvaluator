@@ -9,6 +9,7 @@ import json
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -478,6 +479,122 @@ def test_bundled_check_suite_and_usage(monkeypatch):
     assert json.loads(tuning.output)["cases"] == 2
     for args in (["--case", "absent"], ["--repeats", "0"], ["--timeout", "0"], ["--max-false-pass-rate", "2"]):
         assert runner.invoke(cli, ["tier3", "validate-grader", "--check-suite", *args]).exit_code == 2
+
+
+@pytest.mark.parametrize("same_source", [False, True])
+@pytest.mark.parametrize("same_bytes", [False, True])
+def test_check_suite_distinguishes_source_and_trajectory_overlap(suite_dir, monkeypatch, same_source, same_bytes):
+    monkeypatch.setattr(gv, "resolve_llm_provider", lambda: pytest.fail("provider accessed"))
+    suite = gv.load_suite(suite_dir)
+    original = suite["cases"][0]
+    other = copy.deepcopy(original)
+    other.update(id="second", trajectory="copy.json")
+    if not same_source:
+        other["source"]["origin"] = "another producer"
+    data = (suite_dir / original["trajectory"]).read_bytes()
+    (suite_dir / "copy.json").write_bytes(data if same_bytes else data + b"\n")
+    suite["cases"] = [original, other]
+    write_suite(suite_dir, suite)
+    args = ["tier3", "validate-grader", str(suite_dir), "--check-suite"]
+    runner = CliRunner()
+    result = runner.invoke(cli, [*args, "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["evidence_overlap"] == {
+        "repeated_sources": int(same_source),
+        "repeated_trajectories": int(same_bytes),
+        "repeated_source_trajectory_pairs": int(same_source and same_bytes),
+        "sources_shared_with_tuning": 0,
+        "trajectories_shared_with_tuning": 0,
+    }
+    text = runner.invoke(cli, args)
+    assert ("Evidence overlap" in text.output) == (same_source or same_bytes)
+
+
+@pytest.mark.parametrize("split", ["tuning", "assessment"])
+def test_overlap_distinguishes_unselected_assessment_from_zero_matches(suite_dir, split):
+    suite = gv.load_suite(suite_dir)
+    first = dict(suite["cases"][0], split=split)
+    suite["cases"] = [first, dict(first, id="another")]
+    write_suite(suite_dir, suite)
+    args = ["tier3", "validate-grader", str(suite_dir), "--check-suite", "--split", split]
+    runner = CliRunner()
+    text = runner.invoke(cli, args)
+    assert text.exit_code == 0, text.output
+    assert "1 repeated sources" in text.output
+    assert ("Selected assessment cases share" in text.output) == (split == "assessment")
+    result = runner.invoke(cli, [*args, "--json"])
+    assert result.exit_code == 0, result.output
+    overlap = json.loads(result.output)["evidence_overlap"]
+    expected = 0 if split == "assessment" else None
+    assert overlap["sources_shared_with_tuning"] == overlap["trajectories_shared_with_tuning"] == expected
+
+
+def test_equal_source_and_trajectory_counts_can_hide_different_pairings(suite_dir):
+    suite = gv.load_suite(suite_dir)
+    a, b = suite["cases"][:2]
+    missing = next(case for case in suite["cases"] if case["trajectory"] is None)
+    args = ["tier3", "validate-grader", str(suite_dir), "--check-suite", "--json"]
+
+    def audit(left, right):
+        suite["cases"] = [
+            a,
+            b,
+            dict(a, id="third", source=left),
+            dict(b, id="fourth", source=right),
+            missing,
+            dict(missing, id="another-missing"),
+        ]
+        write_suite(suite_dir, suite)
+        result = CliRunner().invoke(cli, args)
+        assert result.exit_code == 0, result.output
+        return json.loads(result.output)["evidence_overlap"]
+
+    aligned = audit(a["source"], b["source"])
+    crossed = audit(b["source"], a["source"])
+    assert aligned["repeated_sources"] == aligned["repeated_trajectories"] == 2
+    assert aligned["repeated_source_trajectory_pairs"] == 2
+    assert crossed == {**aligned, "repeated_source_trajectory_pairs": 0}
+
+
+def test_selected_assessment_checks_unselected_tuning_evidence(suite_dir, qualification_policy, tmp_path, monkeypatch):
+    monkeypatch.setattr(gv, "resolve_llm_provider", lambda: pytest.fail("provider accessed"))
+    suite = gv.load_suite(suite_dir)
+    original = suite["cases"][0]
+    suite["cases"].extend([dict(original, id=f"tune-{i}", split="tuning") for i in range(2)])
+    write_suite(suite_dir, suite)
+    output = tmp_path / "receipt"
+    args = [
+        "tier3",
+        "validate-grader",
+        str(suite_dir),
+        "--case",
+        original["id"],
+        "--qualification-policy",
+        str(qualification_policy),
+        "--json",
+        "-o",
+        str(output),
+    ]
+    runner = CliRunner()
+    offline = runner.invoke(cli, [*args, "--check-suite"])
+    assert offline.exit_code == 1, offline.output
+    assert not output.exists()
+    receipt = runner.invoke(cli, args)
+    assert receipt.exit_code == 1, receipt.output
+    report = json.loads((output / "grader-validation.json").read_text())
+    assert report["execution_status"] == "not_run"
+    assert report["coverage"]["cases"] == 1
+    assert (
+        report["coverage"]["evidence_overlap"]
+        == json.loads(offline.output)["evidence_overlap"]
+        == {
+            "repeated_sources": 0,
+            "repeated_trajectories": 0,
+            "repeated_source_trajectory_pairs": 0,
+            "sources_shared_with_tuning": 1,
+            "trajectories_shared_with_tuning": 1,
+        }
+    )
 
 
 def test_suite_default_is_portable_and_documented():
@@ -1227,3 +1344,99 @@ def test_policy_rejects_legacy_gate_flags_before_provider(monkeypatch, qualifica
     assert result.exit_code == 2, result.output
     assert "cannot combine" in result.output
     assert not output.exists()
+
+
+def test_audit_groups_reexports_across_splits_without_reassigning_results(suite_dir):
+    from scripts.audit_grader_trajectories import audit
+
+    suite = gv.load_suite(suite_dir)
+    original = suite["cases"][0]
+    data = json.loads((suite_dir / original["trajectory"]).read_text())
+    assert audit(suite_dir) == []
+    suite["cases"].append(dict(original, id="same-file"))
+    missing = next(case for case in suite["cases"] if case["trajectory"] is None)
+    suite["cases"].append(dict(missing, id="also-missing"))
+
+    def export(name):
+        path = suite_dir / f"{name}.json"
+        path.write_text(json.dumps(data, sort_keys=True).replace("Read", r"\u0052ead"))
+        source = dict(original["source"], trace_id=name)
+        suite["cases"].append(dict(original, id=name, source=source, split="tuning", trajectory=path.name))
+
+    export("reformatted")
+    data["session_id"] = "other"
+    first, second = data["steps"][1:3]
+    a, b = (step["tool_calls"][0]["tool_call_id"] for step in (first, second))
+    for step, name in ((first, b), (second, a)):
+        step["tool_calls"][0]["tool_call_id"] = name
+        step["observation"]["results"][0]["source_call_id"] = name
+    export("renamed")
+    first["observation"]["results"][0]["source_call_id"] = a
+    second["observation"]["results"][0]["source_call_id"] = b
+    export("rewired")
+    write_suite(suite_dir, suite)
+    assert audit(suite_dir) == [
+        {"assessment": [original["id"], "same-file"], "tuning": ["reformatted", "renamed"], "variants": 3}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ({"message": "14"}, {"message": "14 "}),
+        ({"n": True}, {"n": 1}),
+        ({"n": "1"}, {"n": 1}),
+        ({"n": ["1"]}, {"n": 1}),
+        ({"n": [1, 2]}, {"n": [2, 1]}),
+        (
+            {"tool_calls": [{"tool_call_id": "a", "arguments": {"tool_call_id": "a"}}]},
+            {"tool_calls": [{"tool_call_id": "b", "arguments": {"tool_call_id": "b"}}]},
+        ),
+        (
+            {"tool_calls": [{"tool_call_id": "a"}, {"tool_call_id": "a"}]},
+            {"tool_calls": [{"tool_call_id": "b"}, {"tool_call_id": "b"}]},
+        ),
+        (
+            {"tool_calls": [{"tool_call_id": "a"}], "observation": {"results": [{"source_call_id": "unknown"}]}},
+            {"tool_calls": [{"tool_call_id": "b"}], "observation": {"results": [{"source_call_id": "unknown"}]}},
+        ),
+    ],
+)
+def test_audit_preserves_step_content(left, right):
+    from scripts.audit_grader_trajectories import _step_digest
+
+    def digest(step):
+        return _step_digest(json.dumps({"steps": [step]}))
+
+    assert digest(left) != digest(right)
+
+
+@pytest.mark.parametrize("invalid", ['"x":1,"x":2', '"x":NaN', '"x":Infinity'])
+def test_audit_rejects_ambiguous_json(invalid):
+    from scripts.audit_grader_trajectories import _step_digest
+
+    with pytest.raises(ValueError, match=r"duplicate JSON key|non-finite JSON number"):
+        _step_digest('{"steps":[{' + invalid + "}]}")
+
+
+def test_audit_cli_pilot(capsys):
+    from scripts.audit_grader_trajectories import main
+
+    main([str(Path(__file__).resolve().parents[2] / "examples/grader-qualification-pilot")])
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "[]"
+    assert not captured.err
+
+
+def test_audit_cli_names_case_on_bad_trajectory(suite_dir, capsys):
+    from scripts.audit_grader_trajectories import main
+
+    case = gv.load_suite(suite_dir)["cases"][0]
+    path = suite_dir / case["trajectory"]
+    path.write_text(path.read_text().replace("{", '{"x":1,"x":2,', 1))
+    with pytest.raises(SystemExit) as error:
+        main([str(suite_dir)])
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert f"{case['id']}: duplicate JSON key" in captured.err

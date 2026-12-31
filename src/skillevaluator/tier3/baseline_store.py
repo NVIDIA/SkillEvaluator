@@ -13,6 +13,8 @@ import os
 import re
 import stat
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import Any
 
@@ -331,6 +333,15 @@ def baseline_eligibility(
     return condition_eligibility(run_dir, agents, identity, "without_skill", require_fresh=True)
 
 
+@dataclass
+class ConditionSnapshot:
+    """Retain exactly the inputs checked for one comparison arm."""
+
+    config: dict[str, Any] = dataclass_field(default_factory=dict)
+    summaries: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
+    rows: dict[str, list[dict[str, Any]]] = dataclass_field(default_factory=dict)
+
+
 def condition_eligibility(
     run_dir: Path,
     agents: list[str],
@@ -339,6 +350,7 @@ def condition_eligibility(
     *,
     require_fresh: bool = False,
     collected_result: dict[str, Any] | None = None,
+    snapshot: ConditionSnapshot | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     """Validate a retained arm, or the runner's not-yet-published collection."""
     from skillevaluator.tier3.harbor.collector import _condition_execution_summary, _partition_scoreable_rewards
@@ -363,6 +375,8 @@ def condition_eligibility(
         return ["missing or corrupt result/config"], {}
     if collected_result is None and run_directory_sort_key(run_dir, require_completed_result=True) is None:
         return ["run is not completed under the current result contract"], result
+    if snapshot is not None:
+        snapshot.config = config
     baseline = result.get("baseline", config.get("baseline", {}))
     if require_fresh:
         if not isinstance(baseline, dict):
@@ -443,6 +457,9 @@ def condition_eligibility(
             )
             if failures or execution["execution_status"] != "succeeded":
                 reasons.append(f"{agent}: {arm_label} reward coverage is incomplete or unscoreable")
+            elif snapshot is not None:
+                snapshot.summaries[agent] = summary
+                snapshot.rows[agent] = rows
         except (OSError, ValueError, TypeError, KeyError) as exc:
             reasons.append(f"{agent}: missing or corrupt {arm_label} evidence: {exc}")
     return reasons, result

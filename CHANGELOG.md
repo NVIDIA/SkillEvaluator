@@ -6,6 +6,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `tier3 compare-versions --json` now reports the evidence digest of each
+  resolved run. Pass both independently saved values with `--expect-evidence`
+  to withhold the verdict if a retained comparison input changed. The command
+  scores the same reward rows it checked.
+
 - The custom grader guide shows how identical arm means can yield a gain,
   a tie, a loss or no paired score in `tier3 import-metrics`.
 

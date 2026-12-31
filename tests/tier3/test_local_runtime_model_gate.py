@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -197,8 +198,9 @@ def test_doctor_reports_an_outdated_cli_as_a_failed_prerequisite(monkeypatch: py
 
 
 @pytest.mark.parametrize("command", [[], ["evaluate", "--autopilot"]], ids=["direct", "autopilot"])
+@pytest.mark.parametrize("from_config", [False, True], ids=["cli-model", "config-model"])
 def test_outdated_cli_stops_before_starter_generation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str], from_config: bool
 ) -> None:
     pytest.importorskip("harbor")
     from click.testing import CliRunner
@@ -218,11 +220,26 @@ def test_outdated_cli_stops_before_starter_generation(
         EvaluationService, "create_autopilot_dataset", lambda *_args, **_kwargs: pytest.fail("must not generate")
     )
 
-    result = CliRunner().invoke(
-        cli,
-        ["tier3", *command, str(tmp_path), "--env-mode", "local", "--agent-model", "codex=gpt-6.1-sol"],
-    )
+    args = ["tier3", *command, str(tmp_path), "--env-mode", "local"]
+    evals = tmp_path / "evals"
+    if from_config:
+        evals.mkdir()
+        agents = {"codex": {"model": "gpt-6.1-sol\x1b]0;demo-label\x07\nsecond"}}
+        (evals / "config.yml").write_text(
+            json.dumps({"schema_version": 1, "harbor": {"agents": agents}}), encoding="utf-8"
+        )
+        expected_model = r"gpt-6.1-sol\nsecond"
+    else:
+        args.extend(["--agent-model", "codex=gpt-6.1-sol"])
+        expected_model = "gpt-6.1-sol"
+
+    result = CliRunner().invoke(cli, args)
 
     assert result.exit_code != 0
-    assert "gpt-6.1-sol needs 0.159.1 or later" in result.output
-    assert not (tmp_path / "evals").exists()
+    assert f"{expected_model} needs 0.159.1 or later" in result.stderr
+    assert "\x1b" not in result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    if from_config:
+        assert list(evals.iterdir()) == [evals / "config.yml"]
+    else:
+        assert not evals.exists()

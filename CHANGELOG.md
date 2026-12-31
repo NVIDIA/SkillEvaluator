@@ -104,6 +104,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Embedding requests now use a 30-second read timeout per attempt and retry
+  at most once by default. A scan can send several batches. Set a separate
+  job timeout to bound the whole scan.
+
 - The PII scan reports credential formats that it passed as clean: GitHub
   fine-grained, OAuth, app user and refresh tokens, the roughly 520-character
   GitHub App installation tokens, Discord webhooks with a 19-digit ID (every

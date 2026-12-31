@@ -7,6 +7,7 @@ import copy
 import hashlib
 import io
 import json
+from functools import partial
 from pathlib import Path
 
 import click
@@ -144,17 +145,18 @@ def test_latest_skips_a_run_without_a_recorded_revision(evaluation, monkeypatch)
     assert "unrecorded" in str(comparison["rejected_candidates"])
 
 
-@pytest.fixture(params=["digest", "commit"])
+@pytest.fixture(params=[("skill", "commit"), ("commit", "skill"), ("commit", "content"), ("content", "commit")])
 def disjoint_revisions(request, evaluation, monkeypatch):
-    def digest_only(*args, **options):
-        return evaluation(*args, evaluated_source=None, **options)
-
-    def commit_only(*args, **options):
+    def evaluate(kind, version, *args, **options):
+        if kind == "skill":
+            return evaluation(version, *args, evaluated_source=None, **options)
+        if kind == "content":
+            options["evaluated_source"] = {"content_digest": f"sha256:{version * 64}"}
         with monkeypatch.context() as patch:
             patch.setattr(runner, "publication_target_from_path", lambda _path: None)
-            return evaluation(*args, **options)
+            return evaluation(version, *args, **options)
 
-    return (digest_only, commit_only) if request.param == "digest" else (commit_only, digest_only)
+    return tuple(partial(evaluate, kind) for kind in request.param)
 
 
 def test_latest_rejects_disjoint_revision_fields(disjoint_revisions):
@@ -163,6 +165,7 @@ def test_latest_rejects_disjoint_revision_fields(disjoint_revisions):
     comparison = second("a", compare_to="latest")["prior_version_comparison"]
 
     assert comparison["status"] == "unavailable"
+    assert "no shared revision evidence" in comparison["rejected_candidates"][0]["reasons"][0]
     assert "regression" not in comparison
 
 

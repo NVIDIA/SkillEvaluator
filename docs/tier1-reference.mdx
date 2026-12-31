@@ -5,8 +5,6 @@ description: "Validation rules, profiles, scanner contracts, reports, and troubl
 ---
 
 For your first check, follow [Tier 1: Validation](/skills/skillevaluator/tier1-validation).
-This reference keeps the detailed rules and advanced workflows in one place.
-
 
 Run Tier 1 directly to check a skill's structure, security, quality, and
 dependencies. First, [install SkillEvaluator](/skills/skillevaluator/installation#install),
@@ -486,6 +484,8 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     ```
 
     The LLM pass requires a configured provider. It enriches the static result but does not replace static findings or make missing scanner evidence pass.
+
+    **Description and behavior mismatches (TP4).** Compare the reported code with the role the skill assigns to it. A renderer can read scores computed by another script. An upload to an undeclared host still warrants review. TP4 applies across the skill, including code in a guide. When an older scanner points to `SKILL.md:1` and its evidence identifies one scanned fragment, SkillEvaluator shows the fragment's file and first line. In JSON, `metadata.end_line` and `metadata.location_precision` (`source_span`) identify the extent of the scanned code, which can include several statements.
 
     SkillSpector's text pattern analyzers cannot read images, so it reports the analysis of a skill that references a PNG or JPEG file as `partial`. SkillEvaluator accepts that gap with a warning instead of `INCOMPLETE` only when the report shows no other gap apart from the missing references described next, and no fatal scope exclusion, and each referenced image is a regular, single-link (not hard-linked), non-executable file whose bytes have the chunk structure of a PNG or the marker structure of a JPEG and that is not reached through a symlink. The gap is accepted for at most 256 images and 128 MiB of image data in total. An image is never accepted inside a `hooks`, `scripts`, `tools`, `agents`, `commands`, `prompts`, `rules`, `team-rules` or `workflows` directory at any depth, or under a top-level `config`, `skills`, `.mcp`, `.agents`, `.claude`, `.codex`, `.continue`, `.cursor`, `.gemini` or `.windsurf` directory (names compared without regard to case). The structure check corroborates the file type; it does not decode the image or prove that it renders. PNG IDAT compressed data and ancillary chunks, and JPEG entropy-coded data and APPn or COM segments, are not inspected and can still carry other bytes. The image content itself is not assessed. Any other partial reason, except the missing references described next and the hooks described below, still leaves the scan `INCOMPLETE`. SkillSpector also reports a High `AE1` (incomplete referenced artifact analysis) finding for such an image; from v2.12.0 it omits that finding when the skill renders a PNG with Markdown image syntax, such as `![Logo](assets/logo.png)`. An `AE1` finding fails the check like any other High finding.
 

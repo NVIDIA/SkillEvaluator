@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Incomplete SkillSpector scans name parser_diagnostic spans, causes, and checks.
+"""Locations from SkillSpector's parser diagnostics and TP4 code evidence.
 
 SkillSpector 2.13.4 records ``static_parse_limit`` on some JavaScript helpers
 with ``start_line`` empty and the span, cause and check only in
@@ -17,6 +17,7 @@ import pytest
 from tests.validators.test_security import (
     _REGULAR_ANALYZERS,
     _ledger_exception,
+    _skillspector_json_report,
     _skillspector_partial_report,
     _validate_skillspector_payload,
 )
@@ -25,9 +26,90 @@ from skillevaluator.reporting.json_reporter import JSONReporter
 from skillevaluator.validators.security import (
     _SKILLSPECTOR_PARSE_LIMIT_ADVICE,
     _SKILLSPECTOR_REFERENCE_REJECTION_HINT,
+    SecurityValidator,
     _skillspector_incomplete_analysis_error,
     _skillspector_ledger_exception_label,
 )
+
+
+def _tp4_issue(path: str = "scripts/render.py") -> dict:
+    return {
+        "id": "TP4",
+        "pattern": "Description-behavior mismatch",
+        "finding": "Sends results to an undeclared host",
+        "severity": "HIGH",
+        "location": {"file": "SKILL.md", "start_line": 1, "end_line": None},
+        "evidence": {"code_path": path, "code_start_line": 17, "code_end_line": 34},
+    }
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["manifest-anchor", "native-span"])
+@patch("skillevaluator.validators.security.Tools")
+def test_tp4_reports_each_scanned_helper_and_keeps_the_blocking_verdict(
+    mock_tools, sample_skill_dir: Path, native: bool
+) -> None:
+    issues = [_tp4_issue("scripts/collect.py"), _tp4_issue()]
+    for issue in issues:
+        helper = sample_skill_dir / issue["evidence"]["code_path"]
+        helper.parent.mkdir(exist_ok=True)
+        helper.write_text("pass\n" * 34, encoding="utf-8")
+        if native:
+            issue["location"] = {"file": f"scripts/{helper.name}", "start_line": 17, "end_line": 34}
+        issue["occurrences"] = [dict(issue["location"])]
+    payload = _skillspector_json_report(issues)
+    payload["risk_assessment"].update(score=50, severity="MEDIUM", recommendation="CAUTION")
+    result = _validate_skillspector_payload(
+        mock_tools,
+        sample_skill_dir,
+        payload,
+        validator=SecurityValidator(use_llm=False, content_type="skill"),
+    )
+    SecurityValidator._deduplicate_skillspector_findings(result)
+    assert result.status == "failed", result.errors
+    findings = json.loads(JSONReporter().render(result))["findings"]
+    assert {(row["file_path"], row["line_number"], row["metadata"]["end_line"]) for row in findings} == {
+        ("scripts/collect.py", 17, 34),
+        ("scripts/render.py", 17, 34),
+    }
+    assert all(row["severity"] == "high" and row["metadata"]["location_precision"] == "source_span" for row in findings)
+    assert all(row["metadata"]["file_role"] == "agent_executable" for row in findings)
+    assert len({row["finding_id"] for row in findings}) == 1
+    assert len({row["occurrence_id"] for row in findings}) == 2
+    legacy, _ = SecurityValidator._convert_skillspector_issue(_tp4_issue())
+    assert legacy.occurrence_id in {row["occurrence_id"] for row in findings}
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"id": "TP1"},
+        {"evidence": None},
+        {"evidence": ["scripts/render.py"]},
+        {"evidence": {"code_path": "scripts/render.py", "code_start_line": 1}},
+        {"evidence": _tp4_issue("../outside.py")["evidence"]},
+        {"evidence": _tp4_issue("/outside.py")["evidence"]},
+        {"evidence": _tp4_issue("C:/outside.py")["evidence"]},
+        {"evidence": _tp4_issue("docs/../other.py")["evidence"]},
+        {"evidence": _tp4_issue("scripts/\nrender.py")["evidence"]},
+        {"evidence": _tp4_issue("scripts/\u202erender.py")["evidence"]},
+        {"evidence": _tp4_issue()["evidence"] | {"code_start_line": True}},
+        {"evidence": _tp4_issue()["evidence"] | {"code_end_line": 16}},
+        {"evidence": _tp4_issue()["evidence"] | {"code_end_line": 10**50}},
+        {"location": {"file": "scripts/original.py", "start_line": 3}},
+        {"location": {"file": "SKILL.md", "start_line": 7}},
+        {"occurrences": [{"file": "SKILL.md", "start_line": 1}, {"file": "other.md", "start_line": 5}]},
+        {"occurrences": [{"file": "other.md", "start_line": 5}]},
+        {"occurrences": "bad"},
+    ],
+)
+def test_tp4_respects_specific_locations_and_ignores_unusable_evidence(override: dict) -> None:
+    issue = _tp4_issue() | override
+    finding, blocking = SecurityValidator._convert_skillspector_issue(issue)
+    assert blocking
+    assert finding.file_path == issue["location"]["file"]
+    assert finding.line_number == issue["location"]["start_line"]
+    assert "end_line" not in finding.metadata
+
 
 _FIXTURE = Path(__file__).parents[1] / "fixtures" / "skillspector-2.13.4-mjs-runtime-parse-limit-no-llm.json"
 _RUNTIME_DIAGNOSTIC = {

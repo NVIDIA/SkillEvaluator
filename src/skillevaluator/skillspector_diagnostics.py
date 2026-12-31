@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Bounded projections of scanner completeness evidence, never scan verdicts."""
+"""Bounded projections of scanner evidence, never scan verdicts."""
 
 from __future__ import annotations
 
 import json
 import unicodedata
+from collections.abc import Mapping
 
 # Per-result and per-record caps keep the JSON report bounded against a hostile
 # or runaway scanner payload. Real libraries stay well below them: a 227-skill
@@ -42,6 +43,42 @@ def _count(value: object) -> int:
 
 def _line_number(value: object) -> int | None:
     return value if type(value) is int and 0 < value <= 1_000_000_000 else None
+
+
+def tp4_code_span(issue: Mapping[str, object]) -> tuple[str, int, int] | None:
+    """Recover the scanned fragment from a TP4 report without guessing a culprit line.
+
+    Older scanners anchor every mismatch to SKILL.md:1. Keep any more specific
+    location authoritative and never move a group of occurrences to one helper.
+    """
+    from skillevaluator.skillspector_references import report_path
+
+    evidence = issue.get("evidence")
+    location = issue.get("location")
+    if issue.get("id") != "TP4" or not isinstance(evidence, dict) or not isinstance(location, dict):
+        return None
+    path = evidence.get("code_path")
+    start = _line_number(evidence.get("code_start_line"))
+    end = _line_number(evidence.get("code_end_line"))
+    if start is None or end is None or end < start:
+        return None
+    # Only promote a canonical relative path. Never turn redacted or normalized
+    # evidence into a link to a different file.
+    if not isinstance(path, str) or len(path) > 4096 or not path.isprintable() or report_path(path) != path:
+        return None
+    file = location.get("file")
+    line = location.get("start_line") or location.get("line")
+    last = location.get("end_line")
+    legacy = file == "SKILL.md" and line == 1 and last in (None, 1)
+    if not legacy and (file != path or line != start or last not in (None, end)):
+        return None
+    occurrences = issue.get("occurrences")
+    if occurrences is not None and occurrences != []:
+        if not isinstance(occurrences, list) or len(occurrences) != 1 or not isinstance(occurrences[0], dict):
+            return None
+        if any(occurrences[0].get(k) != location.get(k) for k in ("file", "start_line", "end_line")):
+            return None
+    return path, start, end
 
 
 def parser_diagnostic_record(value: object) -> dict | None:

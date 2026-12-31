@@ -29,6 +29,7 @@ from skillevaluator.tier3.eval_core.atif_helpers import (
 )
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text
 from skillevaluator.tier3.eval_core.declarative_checks import validate_declarative_checks
+from skillevaluator.tier3.eval_core.optional_reference import normalize_expected_behaviors
 
 SCHEMA = "skillevaluator.grader-qualification/v1"
 CATEGORIES = {"positive", "negative", "edge", "failure_recovery", "unavailable_evidence", "non_use", "baseline"}
@@ -169,8 +170,16 @@ def load_suite(directory):
                         "behavior label list cannot be combined with entry.checks; the verifier scores "
                         "checks together with judged behaviors, so use a scalar pass or fail label"
                     )
-                if len(label) != len(entry.get("expected_behavior", [])) or any(type(v) is not bool for v in label):
+                behaviors = entry.get("expected_behavior", [])
+                if len(label) != len(behaviors) or any(type(v) is not bool for v in label):
                     raise ValueError("behavior label length must match expected_behavior and contain booleans")
+                # The verifier numbers steps after dropping empty references.
+                for index, behavior in enumerate(behaviors, 1):
+                    if not normalize_expected_behaviors([behavior]):
+                        raise ValueError(
+                            f"{case_id}: expected_behavior step {index} is skipped by the verifier. "
+                            "Remove it and its matching behavior_check label."
+                        )
             elif not isinstance(label, str) or label not in set(VERDICTS) - {"error"}:
                 raise ValueError(f"invalid expected metric label: {metric}")
         label = case["label"]

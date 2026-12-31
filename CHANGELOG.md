@@ -126,6 +126,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `tier3 validate-grader` rejects per-step Behavior labels for blank or
+  placeholder requirements that the verifier skips. This prevents later
+  judgments from being compared with the wrong labels.
+
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
 - When agent timeouts leave comparable cases, reports show a partial

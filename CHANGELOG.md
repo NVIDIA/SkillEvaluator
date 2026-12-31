@@ -130,6 +130,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - `tier3 validate` now explains that negative cases count toward dataset size
   even when `custom_only` skips the standard check for unwanted skill activation.
   This coverage note leaves `--strict` exit codes unchanged.
+- `tier3 validate-grader` now checks category minima against cases with a
+  label for at least one required metric. If too few cases qualify, the
+  preflight stops before provider access or verifier attempts.
 - Tier 2 Markdown duplicate findings end their reported line ranges on the last
   line of the matched text, excluding trailing blank lines.
 - The quality score no longer reports "Description uses first/second person" for

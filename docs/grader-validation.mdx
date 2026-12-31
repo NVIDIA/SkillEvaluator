@@ -369,7 +369,15 @@ checks separately report `expected_cases`, `observed_cases`, `expected_met` and
 coverage counts a case once per class, even if it has many steps in that class;
 one case with both pass and fail steps can count once in each. Aggregate
 behavior_check expected classes use the suite's metric threshold. Repeats never
-create additional cases. A category's observed count includes cases with a required
+create additional cases.
+
+For `expected_cases`, a category counts each selected case once if it has at
+least one label for a required metric, including an expected abstention.
+For example, a scalar `behavior_check` label supplies no `behavior_steps`
+judgments. A steps-only policy cannot count that case toward its category
+minimum. The report's `coverage.categories` still counts all selected cases.
+
+A category's observed count includes cases with a required
 known-class observation scored pass/fail, or a required explicitly expected N/A or
 insufficient-evidence observation correctly matched. Correct abstentions demonstrate
 representative category evidence without creating binary scored-class cases or

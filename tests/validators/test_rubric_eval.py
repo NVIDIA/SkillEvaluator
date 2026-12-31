@@ -65,25 +65,25 @@ def _complete_checks(
 
 
 class TestExtractJson:
-    def test_plain_json(self):
-        result = _extract_json('{"score": 85, "overall_pass": true}')
-        assert result["score"] == 85
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ('{"score": 85, "overall_pass": true}', 85),
+            ('Here is the result:\n{"score": 75, "summary": "ok"}', 75),
+            ('```json\n{"score": 90}\n```\nExample:\n```\n{example}\n```', 90),
+            ('See {details}:\n```JSON\n{"score": 90}\n```', 90),
+            ('```python\nd = {"x": True}\n```\n\n{"score": 90}', 90),
+            ('See {note}:\n{"score": 90}\nNote: {applies to v2}', 90),
+            ('{"score": 90, "summary": "Use ```json { }```"}', 90),
+        ],
+    )
+    def test_extracts_json_object(self, raw, expected):
+        assert _extract_json(raw)["score"] == expected
 
-    def test_json_in_code_fence(self):
-        result = _extract_json('```json\n{"score": 90}\n```')
-        assert result["score"] == 90
-
-    def test_json_with_preamble(self):
-        result = _extract_json('Here is the result:\n{"score": 75, "summary": "ok"}')
-        assert result["score"] == 75
-
-    def test_empty_raises(self):
-        with pytest.raises(json.JSONDecodeError):
-            _extract_json("")
-
-    def test_no_json_raises(self):
-        with pytest.raises(json.JSONDecodeError):
-            _extract_json("This is just text with no JSON")
+    def test_invalid_inputs_raise(self):
+        for raw in ("", "no json", '[{"a": 1}]', 'Here:\n[{"a": 1}]', '{"a": 1}\n{"b": 2}', '{"a": [{"b": 1}'):
+            with pytest.raises(json.JSONDecodeError):
+                _extract_json(raw)
 
 
 class TestRubricJudge:

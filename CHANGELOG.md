@@ -35,6 +35,10 @@ All notable changes to SkillEvaluator are documented in this file.
   missing, logged-out or failing CLI leaves the scan incomplete.
   `opencode_cli` still needs an API-key provider for `--llm-verify`.
 
+- `tier3 import-traces` compares outcomes, final outputs, tool calls and
+  results on skipped duplicate inputs with the first retained candidate.
+  Review differences in the dry run or `candidates.json` before promotion.
+
 - Add `discoverability.name_convention` to the `--quality-config` file. It sets
   `points`, `message` and `suggestion` for the check that a skill's folder name
   starts with a lowercase letter and has only lowercase letters, digits, hyphens

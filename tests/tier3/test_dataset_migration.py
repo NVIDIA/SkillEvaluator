@@ -57,7 +57,11 @@ def test_cli_previews_without_writing_and_writes_only_explicit_new_output(tmp_pa
 
 @pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
 def test_jsonl_migration_preserves_unicode_separators(tmp_path: Path, separator: str) -> None:
-    entries = [_case(id="a", question=f"First{separator}Last"), _case(id="b"), _case(id="c")]
+    entries = [
+        _case(id="a", question=f"First{separator}Last"),
+        _case(id="b", question=f"a{separator * 2}b"),
+        _case(id="c"),
+    ]
     source = tmp_path / "legacy.jsonl"
     lines = [json.dumps(entry, ensure_ascii=False) for entry in entries]
     source.write_bytes((lines[0] + "\r\n\n" + lines[1] + "\r" + lines[2] + "\n").encode("utf-8"))
@@ -65,7 +69,15 @@ def test_jsonl_migration_preserves_unicode_separators(tmp_path: Path, separator:
     assert load_dataset_entries(source) == entries
     result = CliRunner().invoke(cli, ["tier3", "migrate-dataset", str(source), "--skill-name", "demo"])
     assert result.exit_code == 0, result.output
-    assert [entry["prompt"] for entry in json.loads(result.output)["evals"]] == [entry["question"] for entry in entries]
+    prompts = [entry["question"] for entry in entries]
+    assert [entry["prompt"] for entry in json.loads(result.output)["evals"]] == prompts
+    for suffix in (".json", ".yaml", ".yml"):
+        destination = tmp_path / f"converted{suffix}"
+        result = CliRunner().invoke(
+            cli, ["tier3", "migrate-dataset", str(source), "--skill-name", "demo", "--output", str(destination)]
+        )
+        assert result.exit_code == 0, result.output
+        assert [entry["question"] for entry in load_dataset_entries(destination)] == prompts
 
 
 @pytest.mark.parametrize("suffix", [".json", ".jsonl", ".yaml", ".yml"])

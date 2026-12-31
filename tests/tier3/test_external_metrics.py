@@ -282,6 +282,33 @@ def test_documented_simulator_import_end_to_end(tmp_path):
     ) in markdown
 
 
+@pytest.mark.parametrize(
+    ("baseline_attempt", "delta", "pairs"),
+    [(1, 0.4, 1), (2, 0.0, 1), (3, -0.1, 1), (4, None, 0)],
+)
+def test_same_arm_means_allow_different_paired_results(tmp_path, baseline_attempt, delta, pairs):
+    example = Path(__file__).resolve().parents[2] / "docs" / "assets" / "paired-lift.json"
+    data = json.loads(example.read_text())
+    (baseline,) = (row for row in data["observations"] if row["arm"] == "without_skill")
+    assert baseline["attempt"] == 3
+    baseline["attempt"] = baseline_attempt
+    source = tmp_path / "input.json"
+    source.write_text(json.dumps(data))
+    output = tmp_path / "report"
+    report = import_external_metrics(source, output)
+
+    assert report["arms"]["with_skill"]["custom_metrics"]["convergence_rate"] == 0.6
+    assert report["arms"]["without_skill"]["custom_metrics"]["convergence_rate"] == 0.5
+    assert report["custom_lift"]["convergence_rate"] == {
+        "delta": delta,
+        "improvement": delta,
+        "paired_cases": pairs,
+        "paired_attempts": pairs,
+    }
+    displayed = "NO SCORE" if delta is None else f"{delta:.4f}"
+    assert f"| {displayed} | {displayed} | {pairs}/{pairs} |" in (output / "external_metrics.md").read_text()
+
+
 def test_invalid_import_writes_nothing(payload, tmp_path):
     payload["observations"][0]["custom_metrics"]["timing_error_fraction"] = "not a score"
     source = tmp_path / "source.json"

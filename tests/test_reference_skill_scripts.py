@@ -139,6 +139,26 @@ def test_task_list_shows_cancelled_tasks(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("operation", ["list", "next"])
+def test_task_list_queries_do_not_write_state(operation: str, tmp_path: Path) -> None:
+    missing = tmp_path / "missing" / "todo.md"
+    absent = _run_script("tasks", operation, env={"TASK_LIST_STATE_PATH": str(missing)})
+
+    state_path = tmp_path / "todo.md"
+    original = "# Tasks\n\n## Pending\n- [ ] task_1: hello (pending)\n\nremember the milk\n"
+    state_path.write_text(original, encoding="utf-8")
+    before = state_path.stat().st_mtime_ns
+    queried = _run_script("tasks", operation, env={"TASK_LIST_STATE_PATH": str(state_path)})
+
+    assert absent.returncode == queried.returncode == 0
+    assert absent.stderr == queried.stderr == ""
+    assert not missing.exists()
+    assert not missing.parent.exists()
+    assert state_path.read_text(encoding="utf-8") == original
+    assert state_path.stat().st_mtime_ns == before
+    assert "hello" in queried.stdout
+
+
 def test_task_list_with_only_cancelled_tasks_shows_them(tmp_path: Path) -> None:
     env = {"TASK_LIST_STATE_PATH": str(tmp_path / "todo.md")}
 

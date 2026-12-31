@@ -1045,6 +1045,13 @@ def _skill_identity_names(skill_path: Path) -> tuple[str, ...]:
     return tuple(names)
 
 
+def should_trigger_type_error(entry: Mapping[str, Any]) -> str | None:
+    """Return the message for a non-boolean ``should_trigger``, or None when omitted or boolean."""
+    if "should_trigger" in entry and not isinstance(entry["should_trigger"], bool):
+        return f"should_trigger must be true or false, got {type(entry['should_trigger']).__name__}."
+    return None
+
+
 def dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
     """Report invalid authored field types before runtime normalization.
 
@@ -1072,8 +1079,9 @@ def dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
         )
     elif expected_skill and not expected_skill.strip():
         errors.append("expected_skill contains only whitespace. Name the skill, or use null for a negative case.")
-    if "should_trigger" in entry and not isinstance(entry["should_trigger"], bool):
-        errors.append(f"should_trigger must be true or false, got {type(entry['should_trigger']).__name__}.")
+    trigger_error = should_trigger_type_error(entry)
+    if trigger_error is not None:
+        errors.append(trigger_error)
 
     for field_name in ("assertions", "expected_behavior"):
         value = entry.get(field_name)

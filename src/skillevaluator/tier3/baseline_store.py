@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import shutil
 import stat
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -288,18 +289,49 @@ def comparison_mismatches(current: dict[str, Any], source: dict[str, Any]) -> li
     return reasons
 
 
+def reward_row_digest(name: str, row: Any) -> bytes:
+    """Bind a persisted trial directory to its final, redacted JSON value."""
+    encoded = json.dumps([name, row], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode("ascii")).digest()
+
+
+def reward_rows_digest(digests: list[bytes]) -> str:
+    """Keep multiplicity, independent of collection and directory traversal order."""
+    return "sha256-v1:" + hashlib.sha256(b"".join(sorted(digests))).hexdigest()
+
+
+def reuse_baseline_rows(run_dir: Path, agent: str, trials_dir: Path) -> tuple[list[dict[str, Any]], str]:
+    """Copy the same verified reward snapshot used for scoring."""
+    summary = json.loads((run_dir / agent / "without-skill/summary.json").read_text(encoding="utf-8"))
+    rows = load_condition_rows(run_dir, agent, "without_skill", summary=summary, copy_to=trials_dir)
+    return rows, summary["reward_rows_digest"]
+
+
 def load_baseline_rows(run_dir: Path, agent: str) -> list[dict[str, Any]]:
     """Load the retained without-skill arm."""
     return load_condition_rows(run_dir, agent, "without_skill")
 
 
-def load_condition_rows(run_dir: Path, agent: str, arm: str) -> list[dict[str, Any]]:
+def load_condition_rows(
+    run_dir: Path,
+    agent: str,
+    arm: str,
+    *,
+    summary: dict[str, Any] | None = None,
+    copy_to: Path | None = None,
+) -> list[dict[str, Any]]:
     """Restore collector-owned annotations from their public persistence envelope."""
     if arm not in {"with_skill", "without_skill"}:
         raise ValueError("Unknown retained condition")
-    paths = sorted((run_dir / agent / arm.replace("_", "-") / "trials").glob("*/reward.json"))
+    label = arm.replace("_", "-")
+    directory = run_dir / agent / label
+    paths = sorted((directory / "trials").glob("*/reward.json"))
     if not paths:
-        raise ValueError(f"{agent}: missing {arm.replace('_', '-')} reward rows")
+        raise ValueError(f"{agent}: missing {label} reward rows")
+    if summary is None:
+        summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
+    digests = []
+    snapshot = {}
     rows = []
     for path in paths:
         try:
@@ -307,8 +339,12 @@ def load_condition_rows(run_dir: Path, agent: str, arm: str) -> list[dict[str, A
                 raise ValueError("linked baseline evidence")
             if path.stat().st_size > 2 * 1024 * 1024:
                 raise ValueError("oversized baseline evidence")
-            row = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
+            content = path.read_bytes()
+            row = json.loads(content.decode("utf-8"))
+            digests.append(reward_row_digest(path.parent.name, row))
+            if copy_to is not None:
+                snapshot[path] = content
+        except (OSError, ValueError, RecursionError) as exc:
             raise ValueError(f"{agent}: corrupt reward.json ({path.parent.name})") from exc
         if not isinstance(row, dict) or not isinstance(row.get("baseline_evidence"), dict):
             raise ValueError(f"{agent}: reward.json lacks reusable case/attempt evidence")
@@ -321,6 +357,17 @@ def load_condition_rows(run_dir: Path, agent: str, arm: str) -> list[dict[str, A
         row.update(annotations)
         row["_authoritative_entry_id"] = True
         rows.append(row)
+    if not isinstance(summary, dict) or summary.get("reward_rows_digest") != reward_rows_digest(digests):
+        raise ValueError(f"{agent}: {label} reward coverage cannot be verified (missing or mismatched digest)")
+    if copy_to is not None:
+        for path, content in snapshot.items():
+            target = copy_to / path.parent.name
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "reward.json").write_bytes(content)
+            for artifact in ("trajectory.json", "result.json"):
+                source = path.with_name(artifact)
+                if source.is_file() and not source.is_symlink():
+                    shutil.copyfile(source, target / artifact)
     return rows
 
 
@@ -428,7 +475,9 @@ def condition_eligibility(
                 or summary.get("trial_failures")
             ):
                 reasons.append(f"{agent}: {arm_label} summary is incomplete or failed")
-            rows = load_condition_rows(run_dir, agent, arm)
+            if summary.get("reward_rows_digest") != condition.get("reward_rows_digest"):
+                raise ValueError(f"{arm_label} reward digest differs between summary and result")
+            rows = load_condition_rows(run_dir, agent, arm, summary=summary)
             scored, failures = _partition_scoreable_rewards(rows)
             policy = identity["attempt_policy"]
             execution = _condition_execution_summary(

@@ -4185,17 +4185,17 @@ def test_collection_masks_exact_run_secret_values_in_persisted_trial_copies(tmp_
     raw_trajectory = (raw / "trajectory.json").read_text(encoding="utf-8")
     plain_copy = _redacted_artifact_text(Path("trajectory.json"), raw_trajectory, run_secrets)
     assert plain_copy is not None and "<redact" in plain_copy and not holds(plain_copy)
-    # Masking changes neither the scores nor the persisted reward records, except for the judge's quoted text.
-    assert {k: v for k, v in masked["agents"]["opencode"].items() if k != "output_dir"} == {
-        k: v for k, v in control["agents"]["opencode"].items() if k != "output_dir"
-    }
+    # Only the digests of rows whose published text changed should differ.
+    left, right = masked["agents"]["opencode"], control["agents"]["opencode"]
+    for arm in ("with_skill", "without_skill"):
+        a, b = (agent["conditions"][arm].pop("reward_rows_digest") for agent in (left, right))
+        assert (a != b) == scored
+    assert {k: v for k, v in left.items() if k != "output_dir"} == {k: v for k, v in right.items() if k != "output_dir"}
     rewards = sorted(p.relative_to(results) for p in results.rglob("reward.json"))
     assert bool(rewards) == scored
     for reward in rewards:
-        masked_reward, control_reward = (
-            json.loads((root / reward).read_text(encoding="utf-8"))
-            for root in (results, tmp_path / "control" / "results")
-        )
+        masked_reward = json.loads((results / reward).read_bytes())
+        control_reward = json.loads((tmp_path / "control" / "results" / reward).read_bytes())
         for text, record in ((masked_reward, "<redact"), (control_reward, plain)):
             assert record in text["details"]["accuracy"].pop("reason") and record in text.pop("security_message")
         assert masked_reward == control_reward

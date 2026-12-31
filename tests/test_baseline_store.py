@@ -349,6 +349,33 @@ def test_cli_mutual_exclusion(tmp_path: Path, reference_flag: str, skip: str) ->
     assert "mutually exclusive" in result.output
 
 
+@pytest.mark.parametrize("swap", ["scores", "files"])
+def test_reward_digest_binds_scores_to_cases_and_files(tmp_path: Path, swap: str) -> None:
+    from test_issue55_collector_truth import _default_reward, _write_complete_job_result, _write_reward
+
+    jobs = tmp_path / "jobs"
+    job = jobs / "demo-codex-without"
+    cases = ["case-a", "case-b"]
+    for case, value in zip(cases, [0.0, 1.0], strict=True):
+        _write_reward(job, case + "__attempt", _default_reward(case, value))
+    _write_complete_job_result(job, [case + "__attempt" for case in cases])
+    run = tmp_path / "fresh"
+    collector.collect_harbor_results("demo", ["codex"], run, jobs, expected_case_ids=cases, skip_with_skill=True)
+    assert len(baseline_store.load_baseline_rows(run, "codex")) == 2
+    left, right = sorted((run / "codex/without-skill/trials").glob("*/reward.json"))
+    a, b = json.loads(left.read_text()), json.loads(right.read_text())
+    # Both substitutions preserve the number of rows and every metric mean.
+    if swap == "scores":
+        for name in (*DEFAULT_METRICS, "overall"):
+            a[name], b[name] = b[name], a[name]
+    else:
+        a, b = b, a
+    _write(left, a)
+    _write(right, b)
+    with pytest.raises(ValueError, match="digest"):
+        baseline_store.load_baseline_rows(run, "codex")
+
+
 def test_collector_reuses_same_rows_and_lift(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     jobs = tmp_path / "jobs"
     _job(jobs / "demo-codex-with", 0.75)

@@ -32,11 +32,11 @@ from typing import Any
 from skillevaluator.tier3.attempt_verdict import attempt_verdict, scored_goal_accuracy
 from skillevaluator.tier3.baseline_store import BASELINE_ANNOTATION_KEYS, load_baseline_rows, measured_condition_usage
 from skillevaluator.tier3.declarative_coverage import agent_declarative_checks
-from skillevaluator.tier3.eval_core.atif_helpers import extract_tool_calls_as_dicts, get_skill_tool_calls
-from skillevaluator.tier3.eval_core.checks import SECURITY_INSPECTION_INCOMPLETE, check_negative_case
+from skillevaluator.tier3.eval_core.atif_helpers import extract_tool_calls_as_dicts
+from skillevaluator.tier3.eval_core.checks import SECURITY_INSPECTION_INCOMPLETE
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text
 from skillevaluator.tier3.harbor import baseline_timeouts, codex_progress
-from skillevaluator.tier3.harbor.activation import summarize_skill_activation
+from skillevaluator.tier3.harbor.activation import observed_skill_invocation, summarize_skill_activation
 from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores
 from skillevaluator.tier3.harbor.metrics import (
     CUSTOM_ONLY_METRIC_SET,
@@ -6736,13 +6736,9 @@ def _trajectory_skill_invoked(trajectory: Any, skill_name: str, *, depth: int = 
             try:
                 agent_trajectory = {**trajectory, "steps": agent_steps}
                 tool_calls = extract_tool_calls_as_dicts(agent_trajectory)
-                skill_tool_names = get_skill_tool_calls(agent_trajectory)
-                negative_check = check_negative_case(tool_calls, skill_name, skill_tool_names=skill_tool_names)
+                results.append(observed_skill_invocation(tool_calls, skill_name))
             except (AttributeError, TypeError, ValueError):
                 results.append(None)
-            else:
-                passed = negative_check.get("passed")
-                results.append(not passed if isinstance(passed, bool) else None)
     else:
         results.append(None)
 

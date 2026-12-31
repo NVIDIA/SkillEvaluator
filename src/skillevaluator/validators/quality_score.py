@@ -106,8 +106,11 @@ _ARGUMENT_ARROW_OR_COMPARISON_RE = re.compile(r"(?<!\S)(?:->|=>|>=)(?!\S)|(?<![^
 # A straight quote after a digit is an inch mark, not the start of a quotation. A curly,
 # guillemet or corner quotation may hold others of its own kind that hold none themselves
 # (``«a «b» c»``). An opening mark that is never closed hides nothing, and the scan stays linear.
+# A ``«`` opens a quotation only at the start, after a space or after ``(`` or ``[``. After a
+# word or punctuation it closes a ``»…«`` quotation (Danish, German), as in ``»why?« and I``,
+# and the text up to the next ``»`` is not a quotation.
 _QUOTED_TEXT_RE = re.compile(
-    r'(?<!\d)"[^"]*"|“(?:[^“”]|“[^“”]*”)*”|«(?:[^«»]|«[^«»]*»)*»|「(?:[^「」]|「[^「」]*」)*」'
+    r'(?<!\d)"[^"]*"|“(?:[^“”]|“[^“”]*”)*”|(?<![^\s(\[])«(?:[^«»]|«[^«»]*»)*»|「(?:[^「」]|「[^「」]*」)*」'
 )
 _URL_EDGE_C0_OR_SPACE_RE = re.compile(r"^[\x00-\x20]+|[\x00-\x20]+$")
 

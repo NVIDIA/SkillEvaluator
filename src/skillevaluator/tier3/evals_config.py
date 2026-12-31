@@ -812,7 +812,7 @@ def _resources(value: Any, config_path: Path) -> dict[str, int]:
 
 
 def _validate_env_name(name: Any, config_path: Path, field: str) -> str:
-    if not isinstance(name, str) or not _ENV_NAME_RE.match(name):
+    if not isinstance(name, str) or not _ENV_NAME_RE.fullmatch(name):
         raise EvalsConfigError(f"{config_path}: {field} entries must be valid environment variable names")
     return name
 

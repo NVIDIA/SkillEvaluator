@@ -91,6 +91,10 @@ def _count(value: Any) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
+def _blank_status(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
 def _identity(config: dict, result: dict) -> dict:
     recorded = _mapping(result.get("comparison_identity"))
     facts = {**recorded, **result}
@@ -197,25 +201,32 @@ def _run_rows(run_dir: Path, selected_agent: str | None) -> list[tuple[dict, dic
             baseline = _mapping(result.get("baseline", config.get("baseline")))
             result_path = run_dir / "result.json"
             legacy_completed = not result_path.exists() and is_legacy_completed_run_dir(run_dir)
-            status = (
-                "legacy"
-                if legacy_completed
-                else result.get("execution_status")
-                or ("corrupt" if result_error and result_path.exists() else "incomplete")
-            )
+            run_status = result.get("execution_status")
             reasons = [error for error in (config_error, result_error) if error]
             if legacy_completed:
+                status = "legacy"
                 reasons = [error for error in reasons if error != result_error]
                 reasons.append("legacy run: no run-level result.json; case coverage not recorded")
-            if not isinstance(status, str):
+            elif _blank_status(run_status):
+                status = "corrupt" if result_error and result_path.exists() else "incomplete"
+            elif not isinstance(run_status, str):
                 status = "corrupt"
                 reasons.append("invalid run execution status")
+            else:
+                status = run_status
             if result.get("run_id", run_dir.name) != run_dir.name:
                 reasons.append("result run id disagrees with directory")
                 status = "corrupt"
-            agent_status = payload.get("execution_status") or result.get("execution_status")
-            if agent_status is not None and agent_status != "succeeded":
-                reasons.append(f"agent status is {agent_status}")
+            agent_status = payload.get("execution_status")
+            effective_status = run_status if agent_status is None else agent_status
+            if _blank_status(effective_status):
+                if result_error is None:
+                    scope = "agent and run" if _blank_status(run_status) else "agent"
+                    reasons.append(f"missing {scope} execution status")
+            elif agent_status is not None and not isinstance(agent_status, str):
+                reasons.append("invalid agent execution status")
+            elif isinstance(effective_status, str) and effective_status != "succeeded":
+                reasons.append(f"agent status is {effective_status}")
             if baseline.get("mode") == "skipped" or without_condition.get("execution_status") == "skipped":
                 reasons.append("without-skill baseline was skipped")
             if with_condition.get("execution_status") == "skipped":

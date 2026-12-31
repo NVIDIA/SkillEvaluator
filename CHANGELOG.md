@@ -167,12 +167,17 @@ All notable changes to SkillEvaluator are documented in this file.
   `missing_shebang` and `no_input_validation`) and lose 5 Reliability points with
   "Scripts may lack error handling: `__init__.py`".
   Script lint still checks it for deep nesting and magic numbers.
-- Script lint no longer reports `magic_numbers` for a number assigned to an
-  UPPER_CASE name at module or class level, such as `TIMEOUT = 30`, including
-  one under an `if`, `try`, `with` or loop block at that level. The finding
+- Script lint no longer reports `magic_numbers` for a value made only of
+  literals, arithmetic on them and literal tuples, lists, sets or dicts and
+  assigned to an UPPER_CASE name, or to several by unpacking, at module or
+  class level, such as `TIMEOUT = 30`, `SECONDS_PER_DAY = 24 * 60 * 60`,
+  `RETRY_DELAYS = (1, 2, 4)` or `WIDTH, HEIGHT = 800, 600`, including one
+  under an `if`, `try`, `with` or loop block at that level. The finding
   suggests extracting magic numbers to named constants, but doing so kept the
-  finding. A raw number elsewhere, including an UPPER_CASE assignment inside a
-  function or an expression that uses the constant, is still reported.
+  finding. A raw number elsewhere is still reported, including an UPPER_CASE
+  assignment inside a function, a value that uses a name or a call, such as
+  `TIMEOUT * 60` or `bytearray(4096)`, and an unpacking with a lowercase
+  name, such as `TIMEOUT, retries = 30, 5`.
 - Tier 1 quality failures now show extra decimals when a score such as
   69.975 would round up to the required 70. If six decimals still hide the
   difference, the message says the score fell short before rounding. Scores,

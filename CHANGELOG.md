@@ -120,6 +120,9 @@ All notable changes to SkillEvaluator are documented in this file.
   `response.incomplete` on Responses) instead of as a finished answer. An agent
   whose model keeps hitting the limit or the filter now stops with an error
   instead of finishing on a partial or empty reply.
+- Tier 3 version comparisons and baseline reuse now check the saved reward row
+  count before scoring a retained run. A missing step could previously turn a
+  regression into an apparent improvement even when every attempt was present.
 - Multi-agent Tier 3 findings reports now rank agents that have validated
   not-applicable (`N/A`) metrics, such as `behavior_check` when a dataset omits
   assertions or `accuracy` and `goal_accuracy` when it omits `expected_output`,

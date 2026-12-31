@@ -643,6 +643,9 @@ evidence; it may itself have reused a no-skill baseline. An incompatible
 explicit id is refused before agent execution. `--compare-to latest` searches
 newest first for an eligible different skill revision, records bounded rejected
 candidates, and continues without a version comparison if none is available.
+Both `--compare-to latest` and `--prior latest` require a shared type of
+revision evidence and compare the first field both runs record, checking
+the skill digest, source commit, then source content digest.
 An explicitly selected identical skill identity is allowed but flagged as
 not a version change.
 

@@ -1074,7 +1074,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     The rule checks the skill's folder name, not the frontmatter `name`. The finding appends the folder name in single quotes to `message`, as in `Skill name not following convention: 'My_Skill'`. This pattern allows underscores. The Correctness check on the frontmatter `name` does not.
 
-    **README link.** Correctness deducts points when a Markdown link in `SKILL.md` points to an existing `README.md` in the skill root. The rule is set in the `correctness` section under `readme_link`. It has no settings other than `points`, `message` and `suggestion`, and the link check stays in code. An omitted key keeps its packaged value and `points: 0` turns the rule off, so it adds no finding:
+    **Fixed Correctness checks.** The `correctness.windows_paths` rule detects Windows-style paths under `scripts`, `references` or `assets` using the existing pattern. It supports `points` (default `10`), `message` (default `Windows-style paths detected`) and `suggestion` (default `Use forward slashes for cross-platform compatibility`); `points: 0` disables the warning. Omitted fields keep their packaged values. **README link.** Correctness deducts points when a Markdown link in `SKILL.md` points to an existing `README.md` in the skill root. The rule is set in the `correctness` section under `readme_link`. It has no settings other than `points`, `message` and `suggestion`, and the link check stays in code. An omitted key keeps its packaged value and `points: 0` turns the rule off, so it adds no finding:
 
     ```yaml title="quality.yaml"
     correctness:

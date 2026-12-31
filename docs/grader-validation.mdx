@@ -122,6 +122,35 @@ All checks run whenever the suite is loaded, even with `--check-suite`.
 These checks anchor a reviewed label; a substring alone does not prove semantic
 correctness. Authors must independently establish the expected outcome.
 
+## Check for repeated evidence
+
+Two cases can have different IDs and still use the same recording. Before
+treating assessment cases as held out, run
+`skillevaluator tier3 validate-grader --check-suite --json` on the bundled
+suite or supply your suite directory after `validate-grader`.
+
+Read `evidence_overlap` in the offline check or `coverage.evidence_overlap`
+in the saved report. Each count is the number of **distinct values** that
+match. Three copies of one file contribute one repeated trajectory.
+
+- `repeated_sources` counts declared `(kind, origin, trace_id)` tuples that
+  occur in multiple selected cases.
+- `repeated_trajectories` uses SHA-256 of the exact file bytes, so it also
+  finds copies under different filenames.
+- `repeated_source_trajectory_pairs` counts combinations that repeat together.
+  For example, two sources using the same two files once each give two
+  repeated sources, two repeated trajectories and zero repeated pairs.
+- `sources_shared_with_tuning` and `trajectories_shared_with_tuning` compare
+  selected assessment cases with **all** tuning cases, even with `--case`.
+  Both counts are `null` when no selected assessment case has a trajectory,
+  including with `--split tuning`. A zero means the comparison found no match.
+
+Cases with no trajectory and verifier repeats do not contribute. Review
+matches before interpreting coverage. Identical outputs can arise separately,
+and reformatting a file changes its digest. Zero matches cannot establish
+independence. These diagnostics leave labels, policy decisions and exit
+codes unchanged.
+
 ## Reading the report
 
 Each attempt runs the template in a separate subprocess with an isolated entry,
@@ -211,6 +240,35 @@ deterministic checks, model judgments and composite overall.
 details and contract metadata), `judge_attempts.json` and
 `expected-vs-observed.json`. Contract provenance is read from the rich sidecar
 because the shipped verifier intentionally keeps Harbor's reward numeric-only.
+
+## Review re-exported trajectories
+
+An exporter can change a file's bytes and session ID without adding an
+observation. From a source checkout with SkillEvaluator installed, run this
+offline check before freezing a suite. Replace the example directory with
+your own to check both splits together.
+
+```bash
+python scripts/audit_grader_trajectories.py examples/grader-qualification-pilot
+```
+
+The synthetic pilot prints `[]`. Each match lists `assessment` and `tuning`
+case IDs with the same ordered ATIF `steps`. A group with IDs on both sides
+deserves a check for leakage. `variants` counts distinct file contents in
+that group, so a value above one catches matches a byte comparison alone
+would miss. Cases without recordings are skipped.
+
+The comparison ignores fields outside `steps`, JSON layout and object key
+order. It follows consistent renaming of unique, nonblank `tool_call_id`
+strings and their `source_call_id` references in observation results. A
+duplicate call ID or unresolved reference leaves IDs literal throughout the
+recording. Swapping two results between calls changes the comparison.
+Message whitespace, tool arguments, numeric spellings and array order matter.
+Fix duplicate JSON keys or non-finite numbers in a trajectory before retrying.
+
+Review the original provenance. Separate runs can produce identical steps,
+and edits inside a step can hide reuse. This check does not establish
+independence or change qualification.
 
 ## Reproducible qualification procedure
 

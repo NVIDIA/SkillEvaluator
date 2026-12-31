@@ -9,6 +9,7 @@ import json
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -1343,3 +1344,99 @@ def test_policy_rejects_legacy_gate_flags_before_provider(monkeypatch, qualifica
     assert result.exit_code == 2, result.output
     assert "cannot combine" in result.output
     assert not output.exists()
+
+
+def test_audit_groups_reexports_across_splits_without_reassigning_results(suite_dir):
+    from scripts.audit_grader_trajectories import audit
+
+    suite = gv.load_suite(suite_dir)
+    original = suite["cases"][0]
+    data = json.loads((suite_dir / original["trajectory"]).read_text())
+    assert audit(suite_dir) == []
+    suite["cases"].append(dict(original, id="same-file"))
+    missing = next(case for case in suite["cases"] if case["trajectory"] is None)
+    suite["cases"].append(dict(missing, id="also-missing"))
+
+    def export(name):
+        path = suite_dir / f"{name}.json"
+        path.write_text(json.dumps(data, sort_keys=True).replace("Read", r"\u0052ead"))
+        source = dict(original["source"], trace_id=name)
+        suite["cases"].append(dict(original, id=name, source=source, split="tuning", trajectory=path.name))
+
+    export("reformatted")
+    data["session_id"] = "other"
+    first, second = data["steps"][1:3]
+    a, b = (step["tool_calls"][0]["tool_call_id"] for step in (first, second))
+    for step, name in ((first, b), (second, a)):
+        step["tool_calls"][0]["tool_call_id"] = name
+        step["observation"]["results"][0]["source_call_id"] = name
+    export("renamed")
+    first["observation"]["results"][0]["source_call_id"] = a
+    second["observation"]["results"][0]["source_call_id"] = b
+    export("rewired")
+    write_suite(suite_dir, suite)
+    assert audit(suite_dir) == [
+        {"assessment": [original["id"], "same-file"], "tuning": ["reformatted", "renamed"], "variants": 3}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ({"message": "14"}, {"message": "14 "}),
+        ({"n": True}, {"n": 1}),
+        ({"n": "1"}, {"n": 1}),
+        ({"n": ["1"]}, {"n": 1}),
+        ({"n": [1, 2]}, {"n": [2, 1]}),
+        (
+            {"tool_calls": [{"tool_call_id": "a", "arguments": {"tool_call_id": "a"}}]},
+            {"tool_calls": [{"tool_call_id": "b", "arguments": {"tool_call_id": "b"}}]},
+        ),
+        (
+            {"tool_calls": [{"tool_call_id": "a"}, {"tool_call_id": "a"}]},
+            {"tool_calls": [{"tool_call_id": "b"}, {"tool_call_id": "b"}]},
+        ),
+        (
+            {"tool_calls": [{"tool_call_id": "a"}], "observation": {"results": [{"source_call_id": "unknown"}]}},
+            {"tool_calls": [{"tool_call_id": "b"}], "observation": {"results": [{"source_call_id": "unknown"}]}},
+        ),
+    ],
+)
+def test_audit_preserves_step_content(left, right):
+    from scripts.audit_grader_trajectories import _step_digest
+
+    def digest(step):
+        return _step_digest(json.dumps({"steps": [step]}))
+
+    assert digest(left) != digest(right)
+
+
+@pytest.mark.parametrize("invalid", ['"x":1,"x":2', '"x":NaN', '"x":Infinity'])
+def test_audit_rejects_ambiguous_json(invalid):
+    from scripts.audit_grader_trajectories import _step_digest
+
+    with pytest.raises(ValueError, match=r"duplicate JSON key|non-finite JSON number"):
+        _step_digest('{"steps":[{' + invalid + "}]}")
+
+
+def test_audit_cli_pilot(capsys):
+    from scripts.audit_grader_trajectories import main
+
+    main([str(Path(__file__).resolve().parents[2] / "examples/grader-qualification-pilot")])
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "[]"
+    assert not captured.err
+
+
+def test_audit_cli_names_case_on_bad_trajectory(suite_dir, capsys):
+    from scripts.audit_grader_trajectories import main
+
+    case = gv.load_suite(suite_dir)["cases"][0]
+    path = suite_dir / case["trajectory"]
+    path.write_text(path.read_text().replace("{", '{"x":1,"x":2,', 1))
+    with pytest.raises(SystemExit) as error:
+        main([str(suite_dir)])
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert f"{case['id']}: duplicate JSON key" in captured.err

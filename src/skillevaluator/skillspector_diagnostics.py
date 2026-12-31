@@ -45,6 +45,19 @@ def _line_number(value: object) -> int | None:
     return value if type(value) is int and 0 < value <= 1_000_000_000 else None
 
 
+def _tp4_location(record: object) -> tuple[str, int, int | None] | None:
+    """Read either start-line spelling, rejecting contradictory or ill-typed records."""
+    if not isinstance(record, dict) or not isinstance(record.get("file"), str):
+        return None
+    lines = [_line_number(record[k]) for k in ("start_line", "line") if record.get(k) is not None]
+    if not lines or lines[0] is None or len(set(lines)) != 1:
+        return None
+    end = _line_number(record.get("end_line"))
+    if record.get("end_line") is not None and end is None:
+        return None
+    return record["file"], lines[0], end
+
+
 def tp4_code_span(issue: Mapping[str, object]) -> tuple[str, int, int] | None:
     """Recover the scanned fragment from a TP4 report without guessing a culprit line.
 
@@ -54,8 +67,10 @@ def tp4_code_span(issue: Mapping[str, object]) -> tuple[str, int, int] | None:
     from skillevaluator.skillspector_references import report_path
 
     evidence = issue.get("evidence")
-    location = issue.get("location")
-    if issue.get("id") != "TP4" or not isinstance(evidence, dict) or not isinstance(location, dict):
+    if issue.get("id") != "TP4" or not isinstance(evidence, dict):
+        return None
+    location = _tp4_location(issue.get("location"))
+    if location is None:
         return None
     path = evidence.get("code_path")
     start = _line_number(evidence.get("code_start_line"))
@@ -66,18 +81,17 @@ def tp4_code_span(issue: Mapping[str, object]) -> tuple[str, int, int] | None:
     # evidence into a link to a different file.
     if not isinstance(path, str) or len(path) > 4096 or not path.isprintable() or report_path(path) != path:
         return None
-    file = location.get("file")
-    line = location.get("start_line") or location.get("line")
-    last = location.get("end_line")
+    file, line, last = location
     legacy = file == "SKILL.md" and line == 1 and last in (None, 1)
     if not legacy and (file != path or line != start or last not in (None, end)):
         return None
     occurrences = issue.get("occurrences")
-    if occurrences is not None and occurrences != []:
-        if not isinstance(occurrences, list) or len(occurrences) != 1 or not isinstance(occurrences[0], dict):
-            return None
-        if any(occurrences[0].get(k) != location.get(k) for k in ("file", "start_line", "end_line")):
-            return None
+    if (
+        occurrences is not None
+        and occurrences != []
+        and (not isinstance(occurrences, list) or len(occurrences) != 1 or _tp4_location(occurrences[0]) != location)
+    ):
+        return None
     return path, start, end
 
 

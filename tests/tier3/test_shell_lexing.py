@@ -89,33 +89,37 @@ def test_staged_invocation_analysis_uses_only_staged_helpers(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("command", "strip_comments", "expected"),
+    ("command", "comment_shell", "expected"),
     [
-        ("chmod \\\n  777 /etc/passwd", False, ["chmod", "777", "/etc/passwd"]),
-        ("python3 \\\r\n  -u scripts/run.py", False, "python3 \\\r\n  -u scripts/run.py"),
-        ("ch\\\nmod 777 /etc/passwd", False, ["chmod", "777", "/etc/passwd"]),
-        ('echo "hello \\\nworld"', False, ["echo", "hello world"]),
-        ('echo "a\\"b" \\\n  c', False, ["echo", 'a"b', "c"]),
-        ('echo "a\\\\" \\\n  b', False, ["echo", "a\\", "b"]),
-        ('echo "foo\\"\\\nbar"', False, ["echo", 'foo"bar']),
-        ('echo "foo\\\\\nbar"', False, ["echo", "foo\\ ; bar"]),
-        ("echo \"$'foo\\\nbar'\"", False, ["echo", "$'foobar'"]),
-        ("echo 'hello \\\nworld'", False, ["echo", "hello \\ ; world"]),
-        ("printf %s $'hello \\\nworld'", False, ["printf", "%s", "$hello \\ ; world"]),
-        ("printf %s $'a\\'b' \\\n  c", False, "printf %s $'a\\'b'   c"),
-        ("echo foo\\\\\necho bar", False, ["echo", "foo\\", ";", "echo", "bar"]),
-        ("echo foo\\\\\\\necho bar", False, ["echo", "foo\\echo", "bar"]),
-        ("echo \\' \\\n  bar", False, ["echo", "'", "bar"]),
-        ("echo foo#bar \\\nbaz", False, ["echo", "foo#bar", "baz"]),
-        ("echo a # note \\\necho b", False, ["echo", "a", "#", "note", " ", ";", "echo", "b"]),
-        ("echo a # note \\\necho b", True, ["echo", "a", "#", ";", "echo", "b"]),
+        ("chmod \\\n  777 /etc/passwd", None, ["chmod", "777", "/etc/passwd"]),
+        ("python3 \\\r\n  -u scripts/run.py", None, "python3 \\\r\n  -u scripts/run.py"),
+        ("ch\\\nmod 777 /etc/passwd", None, ["chmod", "777", "/etc/passwd"]),
+        ('echo "hello \\\nworld"', None, ["echo", "hello world"]),
+        ('echo "a\\"b" \\\n  c', None, ["echo", 'a"b', "c"]),
+        ('echo "a\\\\" \\\n  b', None, ["echo", "a\\", "b"]),
+        ('echo "foo\\"\\\nbar"', None, ["echo", 'foo"bar']),
+        ('echo "foo\\\\\nbar"', None, ["echo", "foo\\ ; bar"]),
+        ("echo \"$'foo\\\nbar'\"", None, ["echo", "$'foobar'"]),
+        ("echo 'hello \\\nworld'", None, ["echo", "hello \\ ; world"]),
+        ("printf %s $'hello \\\nworld'", None, ["printf", "%s", "$hello \\ ; world"]),
+        ("printf %s $'a\\'b' \\\n  c", None, "printf %s $'a\\'b'   c"),
+        ("echo foo\\\\\necho bar", None, ["echo", "foo\\", ";", "echo", "bar"]),
+        ("echo foo\\\\\\\necho bar", None, ["echo", "foo\\echo", "bar"]),
+        ("echo \\' \\\n  bar", None, ["echo", "'", "bar"]),
+        ("echo foo#bar \\\nbaz", None, ["echo", "foo#bar", "baz"]),
+        ("echo a # note \\\necho b", None, ["echo", "a", "#", "note", " ", ";", "echo", "b"]),
+        ("echo a # note \\\necho b", "bash", ["echo", "a", "#", ";", "echo", "b"]),
+        # Only Bash joins the dollar and opening parenthesis into a substitution.
+        ('echo "$\\\n(printf " # hi")" |& cat', "bash", []),
+        ('echo "$\\\n(printf " # hi")" |& cat', "zsh", ["echo", "$(printf ", "#"]),
     ],
 )
-def test_line_continuations_follow_posix_quoting(command, strip_comments, expected):
+def test_line_continuations_follow_posix_quoting(command, comment_shell, expected):
     if isinstance(expected, str):
         assert shell_lexing._strip_line_continuations(command) == expected
     else:
-        assert shell_lexing._shell_tokens(command, strip_comment_text=strip_comments) == expected
+        tokens = shell_lexing._shell_tokens(command, strip_comment_text=comment_shell is not None, _shell=comment_shell)
+        assert tokens == expected
 
 
 @pytest.mark.parametrize(

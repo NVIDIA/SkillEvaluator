@@ -335,10 +335,10 @@ def _read_continued_text(
                 word_start = True
                 index = end + 1
                 continue
-            if char == "$" and index + 1 < length and text[index + 1] == "'":
+            if char == "$" and text.startswith("'", index + 1):
                 quote = "ansi-c"
                 word_start = False
-                out.append("$'")
+                out.append(text[index : index + 2])
                 index += 2
                 continue
             if char in "'\"":
@@ -355,14 +355,15 @@ def _read_continued_text(
 
 def _shell_tokens(cmd: Any, *, strip_comment_text: bool = False, _shell: str | None = None) -> list[str]:
     source = str(cmd)
+    if strip_comment_text and "#" in source:
+        # Bash and Zsh recognize different expansion openers across a
+        # continuation. Resolve comments while the original spelling is visible.
+        uncommented = _without_shell_comment_text(source, shell=_shell)
+        if uncommented is None:
+            return []
+        source = uncommented
     # Join only genuine LF continuations before normalizing line endings.
     normalized = _strip_line_continuations(source).replace("\r\n", "\n").replace("\r", "\n")
-    if strip_comment_text and "#" in normalized:
-        # Comments end at physical newlines, before those become separators.
-        normalized = _without_shell_comment_text(normalized, shell=_shell)
-        if normalized is None:
-            return []
-        source = normalized
     normalized = normalized.replace("\n", " ; ")
     normalized = _keep_attached_descriptors(_mark_quoted_syntax(normalized))
     lexer = shlex.shlex(normalized, posix=True, punctuation_chars=True)

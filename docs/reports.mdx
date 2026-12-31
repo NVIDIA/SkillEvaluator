@@ -1604,6 +1604,19 @@ marked failed, the entry also says that the agent and the Tier 3 run are
 marked failed. The Tier 3 row of the tier status table names the agent and
 arm.
 
+If only agent timeouts prevented a complete comparison, look for
+`agents.<agent>.partial_comparison` in `result.json`. It gives the paired and
+expected case counts, quality verdict, pass rates for each arm and overall
+lift. A case needs all required attempts scored in both arms to contribute.
+If different cases time out in each arm, the comparison excludes both.
+The usual activation and comparable-score checks still apply.
+The run keeps its failed execution status and remains ineligible for
+publication. The partial comparison does not rank the agent.
+When rebuilding a report, SkillEvaluator checks the comparison’s
+`evidence_digest` against its values and both saved arm summaries. If a
+summary is missing or the files no longer match, the report omits the
+partial comparison and keeps the execution failures visible.
+
 The canonical JSON payload lists the same facts in `coverage_notices`, one
 entry per failed arm:
 

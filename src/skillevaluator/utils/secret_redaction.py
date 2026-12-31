@@ -112,9 +112,8 @@ def variants(tokens: set[str]) -> tuple[str, ...]:
         for value in forms:
             candidates = [value]
             if not context and len(value) >= 16:
-                if len(value) > 512:
-                    raise ValueError("A credential is too long for safe partial-value redaction.")
-                candidates.extend(value[:length] for length in range(5, len(value)))
+                longest_prefix = len(value) if len(value) <= 512 else 64
+                candidates.extend(value[:length] for length in range(5, longest_prefix))
                 # Upstream text can also start inside a value, or start and end
                 # inside it. Match every window of 8 characters and suffixes of 8
                 # to 15, so no fragment of 8 or more characters is left.

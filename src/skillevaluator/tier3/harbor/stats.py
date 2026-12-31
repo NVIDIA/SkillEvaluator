@@ -16,6 +16,8 @@ statistics contract.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import random
 import statistics
@@ -87,6 +89,13 @@ STATISTICS_BLOCKS = (
 RUN_STATISTICS_FIELDS = ("lift_uncertainty", "power_planning", "reliability")
 
 _SUCCEEDED = "succeeded"
+
+
+def partial_comparison_digest(comparison: dict[str, Any], summaries: Mapping[str, Any]) -> str:
+    """Detect stale statistics when either arm summary or the paired result changes on disk."""
+    result = {key: value for key, value in comparison.items() if key != "evidence_digest"}
+    encoded = json.dumps([summaries, result], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)

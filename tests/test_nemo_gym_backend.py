@@ -1363,7 +1363,7 @@ def test_timeout_multiplier_is_validated_and_recorded(
     result = _run_fake_gym(skill, tmp_path, timeout_multiplier=2.0, skip_baseline=True, max_cases=1)
     run_dir = Path(result["run_dir"])
     task_toml = next((run_dir / "_harbor-tasks" / "codex" / "with").glob("*/task.toml")).read_text()
-    assert tomllib.loads(task_toml)["agent"]["timeout_sec"] == 600.0
+    assert tomllib.loads(task_toml)["agent"]["timeout_sec"] == 1800.0
     run_config = json.loads((run_dir / "run_config.json").read_text())
     assert run_config["harbor"]["timeout_multiplier"] == 2.0
 

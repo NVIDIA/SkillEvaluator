@@ -593,13 +593,16 @@ def stage_wrapper_skill(
     *,
     evals_source: Path | None = None,
     max_cases: int = MAX_DATASET_CASES,
+    case_limit: int | None = None,
 ) -> WrapperSkill:
     """Write the wrapper skill and its combined dataset at ``destination`` (all or nothing).
 
     Member skills are copied without their evaluation directories, so datasets,
     answers, and fixtures are visible to the verifier only. An explicit
     ``evals_source`` replaces the member datasets. Case ids are deterministic
-    and unique; fixtures that collide across members are refused.
+    and unique; fixtures that collide across members are refused. The safety
+    bound ``max_cases`` applies to the whole dataset before sampling ``case_limit``
+    cases for execution.
     """
     import shutil
     import tempfile
@@ -613,7 +616,7 @@ def stage_wrapper_skill(
     name = wrapper_skill_name(package.plugin_name)
     temp = Path(tempfile.mkdtemp(prefix=f".{destination.name}-", dir=destination.parent))
     try:
-        entries, sources, fixtures = _collect_dataset(package, evals_source, max_cases=max_cases)
+        entries, sources, fixtures = _collect_dataset(package, evals_source, max_cases=max_cases, case_limit=case_limit)
         if not entries:
             raise MissingDatasetError("plugin has no evaluation dataset: pass an eval source or add member evals")
         if len(entries) > max_cases:
@@ -665,10 +668,11 @@ def _wrapper_markdown(name: str, package: PreparedRuntimePackage) -> str:
 
 
 def _collect_dataset(
-    package: PreparedRuntimePackage, evals_source: Path | None, *, max_cases: int
+    package: PreparedRuntimePackage, evals_source: Path | None, *, max_cases: int, case_limit: int | None
 ) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, bytes | None]]:
     seen: set[str] = set()
-    entries: list[dict[str, Any]] = []
+    cases: list[DatasetCase] = []
+    datasets: dict[str, Path] = {}
     sources: dict[str, str] = {}
     fixtures: dict[str, bytes | None] = {}
     owners: dict[str, str] = {}
@@ -676,7 +680,7 @@ def _collect_dataset(
 
     def collect(dataset: Path, skill: str | None) -> None:
         source_entries = _read_dataset(dataset)
-        if len(entries) + len(source_entries) > max_cases:
+        if len(cases) + len(source_entries) > max_cases:
             raise PreparationError(f"plugin dataset exceeds the {max_cases}-case limit")
         for index, entry in enumerate(source_entries, start=1):
             case_id = _staged_case_id(entry, index, skill, seen)
@@ -690,15 +694,19 @@ def _collect_dataset(
             if skill is not None:
                 combined["plugin_eval_source_skill"] = skill
                 combined.setdefault("expected_skill", skill)
-            # Resolve against the original dataset before moving it. In
-            # particular, absent files means this member's defaults, never
-            # defaults belonging to another member in the combined dataset.
-            combined["files"] = _collect_case_inputs(dataset, entry, case_id, fixtures, owners)
-            entries.append(combined)
             sources[case_id] = dataset.relative_to(root).as_posix() if skill else str(dataset)
+            datasets[case_id] = dataset
+            cases.append(DatasetCase(sources[case_id], combined, case_id, skill, index))
 
     for dataset, skill in _dataset_sources(package, evals_source):
         collect(dataset, skill)
+    entries = []
+    for case in sample_plugin_cases(cases, case_limit):
+        # Only selected cases materialize fixtures. An omitted files list
+        # still means this member's defaults, never another member's.
+        case_id = case.entry["id"]
+        case.entry["files"] = _collect_case_inputs(datasets[case_id], case.entry, case_id, fixtures, owners)
+        entries.append(case.entry)
     return entries, sources, fixtures
 
 
@@ -740,6 +748,51 @@ class DatasetCase(NamedTuple):
     entry: dict[str, Any]
     #: The id the wrapper stages this case under, which the runner and the reports use.
     case_id: str | None = None
+    #: Member used as the default expected skill when the wrapper stages the case.
+    member_skill: str | None = None
+    #: One-based position in the source dataset before any selection.
+    source_position: int | None = None
+
+
+def _case_skills(case: DatasetCase) -> frozenset[str]:
+    """Use the same routing default as the wrapper, including a member's implicit target."""
+    expected = case.entry.get("expected_skill", case.member_skill)
+    names = [expected] if expected else case.entry.get("expected_skills")
+    if not isinstance(names, list):
+        return frozenset()
+    return frozenset(name.strip().casefold() for name in names if isinstance(name, str) and name.strip())
+
+
+def sample_plugin_cases(cases: list[DatasetCase], limit: object) -> list[DatasetCase]:
+    """Select a reproducible mix of skills and negative controls, then restore dataset order."""
+    if limit is None:
+        return cases
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("max_cases must be >= 1")
+    if limit >= len(cases):
+        return cases
+
+    from skillevaluator.tier3.eval_core.checks import resolve_should_trigger
+
+    controls = []
+    counts: dict[frozenset[str], int] = {}
+    ranked = []
+    for index, case in enumerate(cases):
+        if resolve_should_trigger(case.entry) is False:
+            controls.append(index)
+            continue
+        skills = _case_skills(case)
+        # Take the first case of each skill before the second of any skill.
+        rank = counts.get(skills, 0)
+        ranked.append((rank, index))
+        counts[skills] = rank + 1
+
+    # Keep all controls that fit alongside one case per skill. Even when
+    # skills outnumber slots, reserve a control if we can run a positive too.
+    reserved = max(limit - len(counts), int(limit > 1))
+    chosen = controls[:reserved]
+    chosen.extend(index for _, index in sorted(ranked)[: limit - len(chosen)])
+    return [cases[index] for index in sorted(chosen)]
 
 
 def read_dataset_entries(package: PreparedRuntimePackage, evals_source: Path | None = None) -> list[DatasetCase]:
@@ -757,7 +810,7 @@ def read_dataset_entries(package: PreparedRuntimePackage, evals_source: Path | N
         except ValueError:
             source = str(dataset)
         cases.extend(
-            DatasetCase(source, entry, _staged_case_id(entry, index, skill, seen))
+            DatasetCase(source, entry, _staged_case_id(entry, index, skill, seen), skill, index)
             for index, entry in enumerate(_read_dataset(dataset), start=1)
         )
     return cases
@@ -846,14 +899,14 @@ def _read_regular(path: Path) -> bytes:
 
 
 def _read_dataset(path: Path) -> list[dict[str, Any]]:
-    from skillevaluator.tier3.dataset_utils import normalize_dataset_entries
+    from skillevaluator.tier3.dataset_utils import normalize_dataset_entries, split_jsonl_records
     from skillevaluator.utils.structured_data import StructuredDataError, load_bounded_json, load_bounded_yaml
 
     text = _read_regular(path).decode("utf-8", errors="strict")
     suffix = path.suffix.casefold()
     try:
         if suffix == ".jsonl":
-            data: Any = [load_bounded_json(line) for raw in text.splitlines() if (line := raw.strip())]
+            data: Any = [load_bounded_json(line) for raw in split_jsonl_records(text) if (line := raw.strip())]
         elif suffix == ".json":
             data = load_bounded_json(text)
         else:

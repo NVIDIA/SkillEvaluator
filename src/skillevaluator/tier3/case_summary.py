@@ -29,7 +29,7 @@ from skillevaluator.reporting.summary_copy import pass_at_k_summary
 from skillevaluator.reporting.terminal_styles import AMBER
 from skillevaluator.reporting.tier3_coverage import partial_comparison_message
 from skillevaluator.subject_wording import reword, subject_word
-from skillevaluator.tier3.attempt_verdict import attempt_verdict, scored_goal_accuracy
+from skillevaluator.tier3.attempt_verdict import attempt_verdict, pass_at_k_score, scored_goal_accuracy
 from skillevaluator.tier3.eval_core.checks import resolve_should_trigger
 from skillevaluator.tier3.harbor.metrics import trusted_observed_activation
 from skillevaluator.tier3.harbor.progress import redact_progress_detail, secret_values_from_environment
@@ -341,11 +341,8 @@ def _scored_trials(agent: Mapping[str, Any], key: str) -> dict[str, dict[str, An
         score = reward.get("overall") if isinstance(reward, Mapping) else None
         if isinstance(score, int | float) and not isinstance(score, bool):
             attempts = cases.setdefault(_trial_case_id(trial, reward), {"attempts": []})["attempts"]
-            verdict = attempt_verdict(
-                score,
-                threshold,
-                reward=reward,
-            )
+            score = pass_at_k_score(score)
+            verdict = attempt_verdict(score, threshold, reward=reward)
             attempts.append(
                 {
                     "attempt": len(attempts) + 1,
@@ -1637,7 +1634,7 @@ def _live_mark(trial: Path, run_dir: Path, pass_threshold: float) -> str | None:
         from skillevaluator.tier3.harbor.collector import _merge_reward_sidecars
 
         _merge_reward_sidecars(merged_rewards, trial / "verifier")
-        return PASS if attempt_verdict(score, pass_threshold, reward=merged_rewards).passed else FAIL
+        return PASS if attempt_verdict(pass_at_k_score(score), pass_threshold, reward=merged_rewards).passed else FAIL
     return ERROR
 
 

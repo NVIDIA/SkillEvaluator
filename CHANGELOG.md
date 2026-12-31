@@ -122,6 +122,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 early stopping and coverage now use the same four-decimal attempt
+  score as pass@k. Runs report conflicting collection settings as errors.
+  Reuse and version comparisons reject missing or conflicting attempt policies
+  and published pass decisions that disagree with the retained rewards.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
 - When agent timeouts leave comparable cases, reports show a partial

@@ -693,3 +693,94 @@ def test_compare_versions_help_documents_fail_on_regression():
     assert result.exit_code == 0, result.output
     assert f"--fail-on-regression {option.help}" in " ".join(result.stdout.split())
     assert "overall score only, any drop" in option.help
+
+
+@pytest.mark.parametrize("score,threshold,passed", [(0.49996, 0.5, True), (0.50001, 0.50001, False), (0.5, 0.5, True)])
+def test_attempt_policy_matches_early_stop_coverage_and_pass_at_k(tmp_path, score, threshold, passed):
+    job = tmp_path / "jobs/demo-opencode-with"
+    _job(job, score, grading_mode="custom_only")
+    result = runner.collect_harbor_results(
+        "demo",
+        ["opencode"],
+        tmp_path / "out",
+        job.parent,
+        skip_baseline=True,
+        expected_case_ids=["case-001"],
+        n_attempts=2,
+        stop_on_pass=True,
+        pass_threshold=threshold,
+        grading_mode="custom_only",
+    )
+    arm = result["agents"]["opencode"]
+    case = arm["pass_at_k"]["with_skill"]["cases"]["case-001"]
+    assert case["passed"] is passed
+    assert runner.harbor_job_passed(job, threshold) is passed
+    assert (arm["execution_status"] == "succeeded") is passed
+    assert arm["conditions"]["with_skill"]["expected_attempts"] == (1 if passed else 2)
+
+
+@pytest.mark.parametrize(
+    "field,value", [("pass_threshold", 0.9), ("n_attempts", 2), ("stop_on_pass", True), ("arm", 0.9)]
+)
+def test_attempt_policy_drift_during_collection_fails_run(evaluation, monkeypatch, field, value):
+    prior = evaluation("a", 0.2, grading_mode="custom_only")
+    collect = runner.collect_harbor_results
+
+    def drift(**options):
+        if field == "arm":
+            result = collect(**options)
+            result["agents"]["opencode"]["pass_at_k"]["with_skill"]["pass_threshold"] = value
+            return result
+        return collect(**{**options, field: value})
+
+    monkeypatch.setattr(runner, "collect_harbor_results", drift)
+    current = evaluation("b", 0.8, grading_mode="custom_only", compare_to=prior["run_id"])
+    assert current["execution_status"] == "failed"
+    assert "attempt policy" in str(current["execution_errors"])
+    assert current["prior_version_comparison"]["status"] == "unavailable"
+    assert current["comparison_identity"]["attempt_policy"] == prior["comparison_identity"]["attempt_policy"]
+
+
+@pytest.mark.parametrize("arm", ["with_skill", "without_skill"])
+@pytest.mark.parametrize(
+    "change", ["threshold", "cap", "stop", "formula", "agent", "file", "missing", "decision", "denominator", "flag"]
+)
+def test_attempt_policy_disagreement_blocks_comparison_or_reuse(evaluation, arm, change):
+    prior = evaluation("a", 0.2, grading_mode="custom_only")
+    current = evaluation("b", 0.8, grading_mode="custom_only")
+    folder = Path(prior["run_dir"])
+    path = folder / "opencode" / arm.replace("_", "-") / "summary.json"
+    summary = json.loads(path.read_text())
+    if change == "missing":
+        (folder / "attempt_policy.json").unlink()
+    elif change == "file":
+        _write(folder / "attempt_policy.json", {**prior["attempt_policy"], "pass_threshold": 0.9})
+    elif change == "agent":
+        prior["agents"]["opencode"]["pass_at_k"][arm]["pass_threshold"] = 0.9
+        _write(folder / "result.json", prior)
+    else:
+        if change == "formula":
+            summary["score_policy"] = "other"
+        elif change in {"decision", "denominator", "flag"}:
+            for record in (summary["pass_at_k"], prior["agents"]["opencode"]["pass_at_k"][arm]):
+                attempt = record["cases"]["case-001"]["attempts"][0]
+                if change == "denominator":
+                    record["total_cases"] += 1
+                else:
+                    attempt["passed"] = int(attempt["passed"]) if change == "flag" else not attempt["passed"]
+            _write(folder / "result.json", prior)
+        else:
+            summary["pass_at_k"].update(
+                {"threshold": {"pass_threshold": 0.9}, "cap": {"k": True}, "stop": {"stop_on_pass": 0}}[change]
+            )
+        _write(path, summary)
+    if arm == "with_skill":
+        gate = _gate(evaluation, current, current["run_id"], prior["run_id"], "--json", "--fail-on-regression")
+        assert gate.exit_code == 1
+        comparison = json.loads(gate.stdout)
+        assert comparison["status"] == "unavailable" and not comparison["agents"]
+        assert "regression" not in comparison and "policy" in str(comparison["reasons"])
+    else:
+        refused = evaluation("c", grading_mode="custom_only", reuse_baseline=prior["run_id"])
+        assert "policy" in str(refused.get("error"))
+        assert len(evaluation.launches) == 2

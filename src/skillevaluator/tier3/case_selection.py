@@ -358,7 +358,7 @@ def _rebuilt_with_skill_cases(
     the way the collector scores pass@k, so a failed multi-step trial is never
     counted as one passing attempt per step.
     """
-    from skillevaluator.tier3.attempt_verdict import attempt_verdict
+    from skillevaluator.tier3.attempt_verdict import attempt_verdict, pass_at_k_score
     from skillevaluator.tier3.case_summary import (
         _MAX_TRIAL_PATHS_SCANNED,
         _SAFE_TRIAL,
@@ -407,14 +407,12 @@ def _rebuilt_with_skill_cases(
             for step, row in enumerate(group)
         ]
         for logical in _logical_attempt_rewards(logical_rows):
-            # Score the attempt the way the collector does, rounding before comparing with threshold.
-            score = _overall_score(logical)
+            score = pass_at_k_score(_overall_score(logical))
             if score is None:
                 continue
-            rounded = round(score, 4)
             attempts = case(case_id)["attempts"]
-            verdict = attempt_verdict(rounded, threshold, reward=logical)
-            attempts.append({"attempt": len(attempts) + 1, "score": rounded, "passed": verdict.passed})
+            verdict = attempt_verdict(score, threshold, reward=logical)
+            attempts.append({"attempt": len(attempts) + 1, "score": score, "passed": verdict.passed})
 
     failures = _mapping_get(payload.get("trial_failures"), "with_skill")
     errored: dict[str, int] = {}

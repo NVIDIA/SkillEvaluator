@@ -242,6 +242,10 @@ ran, and reports mark it publication-incomplete when cases were skipped. By cont
 `--n-concurrent` and `--max-agents` control parallelism and elapsed time; they
 do not reduce the total planned trials or model work.
 
+Early stopping and pass@k compare the logical attempt score rounded to four
+decimal places against the exact pass threshold. For example, a custom score
+of `0.49996` reaches `0.5` under this rule. Required checks still apply.
+
 When `--rerun-failed` needs to reconstruct missing case outcomes from a
 retained run, it stops if a selected agent's with-skill trial directory has
 more than 4,096 entries. It needs the complete trial groups to recover verdicts.
@@ -622,6 +626,15 @@ not establish actual judge-model agreement. Reused resource measurements are
 historical observations from the source run, not fresh consumption or independent
 evidence in this run; consider these limits alongside task outcomes when
 interpreting resource differences.
+
+For both reuse and version comparisons, keep `attempt_policy.json` with the run.
+The runner checks the attempt limit, pass threshold and early stopping setting
+against the plan it made before launch. When reading the selected arm,
+SkillEvaluator checks the recorded policies and replays pass@k from retained
+rewards. Missing policy evidence or a discrepancy in the counts or published
+pass decisions makes the arm ineligible. Rerun the evaluation if these records
+are unavailable. Agreement covers the recorded decisions. It cannot establish
+how the grader would behave on other inputs.
 
 ### Compare skill versions
 

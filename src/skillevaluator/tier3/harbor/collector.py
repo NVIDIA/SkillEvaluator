@@ -29,7 +29,7 @@ from itertools import islice
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from skillevaluator.tier3.attempt_verdict import attempt_verdict, scored_goal_accuracy
+from skillevaluator.tier3.attempt_verdict import attempt_verdict, pass_at_k_score, scored_goal_accuracy
 from skillevaluator.tier3.baseline_store import BASELINE_ANNOTATION_KEYS, load_baseline_rows, measured_condition_usage
 from skillevaluator.tier3.declarative_coverage import agent_declarative_checks
 from skillevaluator.tier3.eval_core.atif_helpers import extract_tool_calls_as_dicts
@@ -5279,11 +5279,7 @@ def harbor_job_passed(job_dir: Path, pass_threshold: float) -> bool:
         return False
     rewards, _ = _partition_scoreable_rewards(_extract_rewards(job_dir))
     return any(
-        attempt_verdict(
-            _overall_score(reward),
-            pass_threshold,
-            reward=reward,
-        ).passed
+        attempt_verdict(pass_at_k_score(_overall_score(reward)), pass_threshold, reward=reward).passed
         for reward in _logical_attempt_rewards(rewards)
     )
 
@@ -5618,7 +5614,7 @@ def _pass_summary(
             if verdict.security_clean is not None:
                 scored_security += 1
                 security_clean_count += int(verdict.security_clean or verdict.security_exempt)
-        overall = score_of(reward)
+        overall = pass_at_k_score(score_of(reward))
         if overall is None:
             continue
         grouped.setdefault(entry_id, []).append((reward, overall))
@@ -5655,10 +5651,9 @@ def _pass_summary(
         best_score: float | None = None
         first_pass_attempt: int | None = None
         scored_ordinals: set[int] = set()
-        for idx, (reward, overall) in enumerate(sorted(attempts, key=lambda item: _attempt_sort_key(item[0])), start=1):
+        for idx, (reward, score) in enumerate(sorted(attempts, key=lambda item: _attempt_sort_key(item[0])), start=1):
             idx = _attempt_ordinal(reward) or idx
             scored_ordinals.add(idx)
-            score = round(overall, 4)
             applicable_metrics = shared_metrics_by_case.get(entry_id) if shared_metrics_by_case is not None else None
             verdict = attempt_verdict(
                 score,
@@ -7422,7 +7417,7 @@ def _recovered_timeout_attempts(
             continue
         payload = _read_json(directory / "result.json")
         if isinstance(payload, dict):
-            passed = attempt_verdict(_overall_score(reward), pass_threshold, reward=reward).passed
+            passed = attempt_verdict(pass_at_k_score(_overall_score(reward)), pass_threshold, reward=reward).passed
             completed.append((reward, payload, passed))
     recovered = []
     for directory in sorted(job_dir.iterdir()):
@@ -7575,7 +7570,7 @@ def _condition_execution_summary(
     expected_set = set(expected_ids)
     logical_passed: dict[str, bool] = {}
     for reward in _logical_attempt_rewards(rewards):
-        score = _overall_score(reward)
+        score = pass_at_k_score(_overall_score(reward))
         if score is not None:
             logical_passed[str(reward.get("_trial_root_name") or reward.get("_trial_name") or "")] = attempt_verdict(
                 score, pass_threshold, reward=reward
@@ -7602,7 +7597,9 @@ def _condition_execution_summary(
                 "case_id": case_id,
                 "steps": {step_name} if step_name else set(),
                 "reward": reward,
-                "passed": logical_passed.get(root, attempt_verdict(score, pass_threshold, reward=reward).passed),
+                "passed": logical_passed.get(
+                    root, attempt_verdict(pass_at_k_score(score), pass_threshold, reward=reward).passed
+                ),
                 "attempt_ordinal": _attempt_ordinal(reward),
             }
             continue

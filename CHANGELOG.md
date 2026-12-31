@@ -159,6 +159,13 @@ All notable changes to SkillEvaluator are documented in this file.
   never closed hides nothing. A quotation may hold others of its own kind, as
   in `«a «b» c»`, if they hold none themselves. The plugin quality score
   follows the same rule.
+- The quality score checks the words between two quotations in the `»…«` style
+  used in Danish and German. In `Use when the user says »fix the build« and I
+  can run »make test«`, the `«` that closes the first quotation was read as
+  opening a `«…»` quotation that ended at the next `»`, so `and I can run` was
+  skipped and "Description uses first/second person" was not reported. A `«`
+  now opens a quotation only at the start of the description, after a space,
+  or after `(` or `[`. The plugin quality score follows the same rule.
 - Context deduplication reads Python scripts that start with a UTF-8 byte order
   mark. It skipped them without a message at the default log level, so repeated
   docstrings were never compared. It also missed a Markdown heading directly

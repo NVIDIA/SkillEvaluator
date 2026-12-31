@@ -104,6 +104,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Whitespace-only `SKILL_EVAL_EMBEDDING_PROVIDER`, `SKILL_EVAL_EMBEDDING_API_KEY`,
+  and `SKILL_EVAL_EMBEDDING_BASE_URL` values now fall back the same way empty
+  values do: `openai-compatible` falls back to `SKILL_EVAL_LLM_API_KEY` and
+  `SKILL_EVAL_LLM_BASE_URL`, `openai` falls back to `OPENAI_BASE_URL` or the
+  default OpenAI endpoint, and surrounding spaces on real values are stripped.
 - The PII scan reports credential formats that it passed as clean: GitHub
   fine-grained, OAuth, app user and refresh tokens, the roughly 520-character
   GitHub App installation tokens, Discord webhooks with a 19-digit ID (every

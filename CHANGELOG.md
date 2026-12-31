@@ -259,11 +259,12 @@ All notable changes to SkillEvaluator are documented in this file.
   limit it hit (1 MiB per file or 8 MiB in total), and its fix hint says to
   make the file smaller, remove it, or validate a copy without it. The check
   still fails.
-- The Tier 3 dimension and insights judges now apply the shared strict JSON
-  decode hooks and 128-level nesting limit to bare and whole-reply fenced
-  replies as well as prose-wrapped ones, rejecting duplicate keys,
-  `NaN`/`Infinity`, overflowing floats, and over-nested payloads instead of
-  decoding them with bare `json.loads`.
+- The Tier 3 dimension and insights judges now reject the entire reply if
+  a JSON key repeats, a value is `NaN` or `Infinity`, a number overflows,
+  or nesting exceeds 128 levels. The same rules now apply to bare JSON,
+  fenced JSON and JSON surrounded by prose. Neither judge asks again.
+  Invalid insights leave the report without LLM conclusions or
+  recommendations. Invalid dimensions fall back to deterministic scores.
 - Tier 1 now uses SkillSpector 2.14.0 for managed scans and new CI images.
   Older automatically discovered scanners fall back to the managed wheel.
   Linked Markdown guides can show literal code fences without making the scan

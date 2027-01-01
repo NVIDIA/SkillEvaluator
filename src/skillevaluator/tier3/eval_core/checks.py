@@ -16551,17 +16551,20 @@ def _mcp_call_targets_root(name: str, args: dict[str, Any], identity: tuple[str,
 def _is_setup_noise(cmd: str, depth: int = 0) -> bool:
     """Whether shell text runs a help, version, lookup or install command.
 
-    Comments, here-document bodies and quoted arguments with spaces are data,
-    such as the prose of a report the command writes. A ``sh -c`` payload and
-    a command substitution are read as commands.
+    Comments, here-document bodies and quoted strings are data, such as the
+    prose of a report the command writes. A ``sh -c`` payload and a command
+    substitution are read as commands.
     """
     bounds = [0, *_shell_text_regions(cmd)[1], len(cmd)]
     code = "".join(cmd[bounds[index] : bounds[index + 1]] for index in range(0, len(bounds), 2))
-    if _WASTE_RE.search(_QUOTED_STRING_RE.sub(lambda text: "x" if len(text[0].split()) > 1 else text[0], code)):
+    marks = [0, *_shell_text_regions(code)[0], len(code)]
+    # Every other piece is a quoted string, which is data.
+    if _WASTE_RE.search("x".join(code[marks[index] : marks[index + 1]] for index in range(0, len(marks), 2))):
         return True
     nested = _shell_substitution_payloads(code)[0]
     tokens = _shell_tokens(_script_invocation._mark_quoted_newlines(code))
-    for separator, words in groupby(tokens, _SHELL_SEPARATORS.__contains__):
+    # The tokenizer keeps neighbouring punctuation together, such as the ");" of "$(...);".
+    for separator, words in groupby(tokens, lambda word: bool(word) and not word.strip(";&|()")):
         command = [] if separator else list(words)
         # One payload for each command, however many of its words name a shell.
         shell = next(

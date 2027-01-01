@@ -158,7 +158,7 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Tier 3 tool efficiency no longer counts a command as wasted because its
   text contains a help, version, lookup or install word. Comments,
-  here-document bodies and quoted arguments with spaces are data, so writing
+  here-document bodies and quoted text are data, so writing
   "revenue rose, which is above plan" to a report or commenting inline Python
   counts as work. Commands that run `which`, `pip install`, `--help` and the
   like stay wasted, also in most `sh -c` and `$(...)` commands. Affected

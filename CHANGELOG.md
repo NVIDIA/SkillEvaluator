@@ -83,6 +83,17 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- Add an opt-in `correctness.competing_output_formats` rule to the
+  `--quality-config` file. With points, the quality check reports two
+  neighbouring instructions in `SKILL.md` that each allow only one output
+  format and name different ones, such as `Return only JSON. Return only XML.`
+  The rule compares English wording only and makes no model call. It skips
+  conditions, priorities, code and quoted text, and gives at most one LOW
+  finding per skill. The packaged rule has `points: 0`, so scores, findings
+  and `finding_id`s do not change until a custom file turns it on. The
+  packaged `quality_config` digest changes once. A custom file keeps its
+  digest.
+
 - `tier3 validate-grader` now reports when repeated Accuracy judgments
   fail different criteria at the same score. The JSON report counts each
   combination of failed criteria by case. Qualification gates are unchanged.
@@ -159,9 +170,21 @@ All notable changes to SkillEvaluator are documented in this file.
 - The bundled `task-list` helper rejects starting a second task while one is
   already in progress, keeping the one-active-task workflow its skill describes.
 
+- Tier 3 tool efficiency no longer counts a command as wasted because its
+  text contains a help, version, lookup or install word. Comments,
+  here-document bodies and quoted text are data, so writing
+  "revenue rose, which is above plan" to a report or commenting inline Python
+  counts as work. Commands that run `which`, `pip install`, `--help` and the
+  like stay wasted, also in most `sh -c` and `$(...)` commands. Affected
+  `skill_efficiency` scores rise.
+
 - Tier 2 Markdown deduplication recognizes top-level ATX headings with up to
   three leading spaces and keeps heading-like text in HTML blocks and nested
   containers within its surrounding section. Evidence line ranges stay accurate.
+
+- A placeholder password in one skill, such as `postgresql://user:pass@host`, no
+  longer leaves every skill of a CI run without a report. Credential redaction
+  took the letters for a part of report fields and statuses such as `passed`.
 
 - NeMo Gym leaves only the affected attempt unscored when a verifier
   reward contains a non-finite number or an integer outside the JSON
@@ -243,6 +266,13 @@ All notable changes to SkillEvaluator are documented in this file.
   Workflow grading respects the order of native calls and excludes copied history.
 - Tier 2 Markdown duplicate findings end their reported line ranges on the last
   line of the matched text, excluding trailing blank lines.
+- Tier 3 scores an attempt when `python` was missing and `python3` did its job
+  more than five commands later, or the other way around. That far away, the
+  command must run the same script or module, and its exit code must show that
+  it worked. Such an attempt was left unscored as `environment_invalid`, and the
+  run failed.
+- Tier 3 no longer counts a Claude Code command as a success when it only
+  started in the background.
 - The quality score no longer reports "Description uses first/second person" for
   words inside these quotation marks: `"…"`, `“…”`, `«…»` or `「…」`. A
   description such as `Use when the user says "configure my build"` quotes a
@@ -422,6 +452,15 @@ All notable changes to SkillEvaluator are documented in this file.
   limit it hit (1 MiB per file or 8 MiB in total), and its fix hint says to
   make the file smaller, remove it, or validate a copy without it. The check
   still fails.
+- `validate` on a plugin no longer ends the security scan `INCOMPLETE` when a
+  bundled skill names a file it writes at run time, such as `output/notes.md`.
+  It shows the same warning as for the skill on its own. The scan stays
+  `INCOMPLETE` when that line, or a line with a path that SkillSpector rejects
+  because it leaves the skill, names the plugin, its folder, or any file or
+  folder of the plugin that the skill's own scan did not inspect. It also stays
+  `INCOMPLETE` when the plugin holds a binary file, such as an image, outside
+  its skills, or when a `SKILL.md` in the plugin root names a run-time output
+  file too.
 - After a call to the `bedrock` provider, the prompt that asks the model for
   Tier 3 fix suggestions no longer has ordinary words masked, such as
   `apt[REDACTED]s.txt` for `apt-packages.txt`. LiteLLM sets `TIKTOKEN_CACHE_DIR`
@@ -664,6 +703,14 @@ All notable changes to SkillEvaluator are documented in this file.
   when it starts with a lower-case letter or `_` and has a word such as `pass`
   and no digit, because a password can start with `$`. A password that is
   partly literal, such as `${DB_PASSWORD:-secret}`, is still reported.
+- The PII check reports a JDBC URL for its password, no longer for its address.
+  `jdbc:postgresql://localhost:5432/app` holds no secret and passes now. A literal
+  password or token in the URL (`?user=app&password=...`, `;accessToken=...`) is
+  reported, also when the URL has no port and passed before, and so is a password
+  after the URL on the same line, such as `-password=...`, `"password": "..."` or
+  `getConnection("jdbc:...", "app", "...")`. Variables are skipped as in other
+  database URLs, and so are code such as `password=password` and text such as
+  `password: see Vault`.
 - The PII check no longer reports a short signed number as an international phone
   number. Four digits after a `+` were enough, so a percentage such as
   `+49.53%`, a count such as `+1700`, a UTC offset such as `+0530` and a code
@@ -924,6 +971,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `openai-compatible` provider: chat, Codex and the Anthropic Messages
   endpoint for Claude Code on one key, with a separate embedding provider
   required for Tier 2.
+- The provider recipes in Configuration add a Voight tab for the
+  `openai-compatible` provider: chat and Codex on one base URL and key, the
+  Anthropic Messages endpoint for Claude Code, and a separate embedding
+  provider for Tier 2.
 - The provider recipes in Configuration add a GMI Cloud tab for the
   `openai-compatible` provider: chat and OpenCode on the GMI Cloud base URL,
   with a note that Tier 2 needs a separate embedding provider.

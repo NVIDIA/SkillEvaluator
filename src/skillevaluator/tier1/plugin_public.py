@@ -22,6 +22,7 @@ _PLUGIN_ROOT_MARKER = "${CLAUDE_PLUGIN_ROOT}"
 _ROOTED_INLINE_LINK = re.compile(
     r"(?<![!\\])\[[^\[\]\\]{1,256}\]\((?P<destination>\$\{CLAUDE_PLUGIN_ROOT\}/(?P<target>[A-Za-z0-9._/-]{1,512}))\)"
 )
+_WEB_LINK = re.compile(r"https?://|mailto:|#", re.IGNORECASE)
 _COMPONENT_SOURCE_FIELDS = ("source_identity", "source_url", "source_digest")
 
 
@@ -133,6 +134,120 @@ def _verified_root_reference_notes(data: dict, view: Path, root_components: set[
     ]
 
 
+def _is_web_link(reference: dict, source: bytes | None) -> bool:
+    """Whether *reference* starts, at its reported column, with a web or mail address or an anchor."""
+    lines = (source or b"").decode("utf-8", errors="replace").split("\n")
+    line, column = reference.get("line"), reference.get("column")
+    return (
+        type(line) is type(column) is int
+        and 1 <= line <= len(lines)
+        and column >= 1
+        and _WEB_LINK.match(lines[line - 1], column - 1) is not None
+    )
+
+
+def _plugin_reference_notes(
+    data: dict, view: Path, unit: str, trees: tuple[Path, ...], root_components: set[str]
+) -> list[str] | None:
+    """Account for every missing reference of a nested skill whose own files pass the standalone rules.
+
+    A reference is to a file the plugin does not have, such as one the skill
+    writes at run time, only when its line names neither the plugin nor its
+    folder, nor an entry of the plugin that this skill's scan did not inspect.
+    That includes files another unit inspected and files left out of staging.
+    *trees* are the plugin's source and its staged copy, so a file that either
+    one holds counts. No line with a reference that SkillSpector rejected, such
+    as a path that leaves the skill, may name one either, web links aside.
+    Every other missing reference needs the proof of
+    :func:`_verified_root_reference_notes`.
+    """
+    from skillevaluator.plugin_formats import manifest_identity
+    from skillevaluator.plugin_inventory import _ALL_ROOT_VARIABLES
+    from skillevaluator.plugin_manifest import locate_plugin_manifest
+    from skillevaluator.validators.security import (
+        _skillspector_bundled_file_bytes,
+        _skillspector_missing_reference_warning,
+        _skillspector_name_keys,
+        _skillspector_reference_line_avoids,
+        _skillspector_unscanned_paths,
+        _SkillspectorMatchBudget,
+    )
+
+    completeness, components = data["analysis_completeness"], data["components"]
+    references = completeness["references"]
+    if not _report_is_from_unit(data, view) or any(
+        reference.get("status") != "missing" and not _report_reference_has_no_gap(reference) for reference in references
+    ):
+        return None
+    inspected = [
+        {"path": f"{unit}/{row['path']}"}
+        for row in components
+        if isinstance(row, dict) and isinstance(row.get("path"), str)
+    ]
+    # A tree too large to list proves no file absent, but links can still be verified.
+    uninspected = [_skillspector_unscanned_paths(tree, inspected) for tree in trees]
+    names = {part for paths in uninspected for path in paths or () for part in path.split("/")}
+    names |= {trees[0].name, "CODEX_PLUGIN_ROOT", *(variable.strip("${}") for variable in _ALL_ROOT_VARIABLES)}
+    selected = locate_plugin_manifest(trees[-1])
+    for manifest in (selected, *selected.additional):
+        name = manifest_identity(manifest.manifest_type, manifest.parse_for_audit())
+        if isinstance(name, str) and name.strip():
+            names.add(name.strip())
+        else:
+            # A line could use a name that is not known here, so no file is taken as absent.
+            uninspected.append(None)
+    keys, parent = _skillspector_name_keys(names), _skillspector_name_keys([".."])
+    budget = _SkillspectorMatchBudget()
+    rejected = [dict(reference, status="missing") for reference in references if reference["status"] == "rejected"]
+
+    def read(path: object) -> bytes | None:
+        return _skillspector_bundled_file_bytes(path, components, view)
+
+    def names_plugin_entry(path: object, line: object, evidence: list[dict]) -> bool:
+        source, row = read(path), {"path": path, "start_line": line}
+        if (
+            None in uninspected
+            or source is None
+            or not _skillspector_reference_line_avoids(source, row, evidence, keys, budget)
+        ):
+            return True
+        # Look for ".." apart, with "…" for any "...", which the matcher reads as "..". A line with a brace,
+        # or with an encoded character that could be one, keeps its "...", which a shell may expand. A single
+        # "." is not looked for: it is the skill's own folder, and often ends a sentence right after a path.
+        text = source.decode("utf-8", errors="replace").split("\n")[line - 1]
+        if not re.search(r"[{&%]", text):
+            text = text.replace("...", "…")
+        text = " ".join(text.split())
+        row, quoted = {"path": path, "start_line": 1}, {"source_path": path, "line": 1, "status": "missing"}
+        return not _skillspector_reference_line_avoids(
+            text.encode(), row, [{**quoted, "evidence": text}], parent, budget
+        )
+
+    absent, named = [], []
+    for row in completeness["ledger_exceptions"]:
+        (named if names_plugin_entry(row["path"], row["start_line"], references) else absent).append(row)
+    if absent and any(
+        not _is_web_link(reference, read(reference.get("source_path")))
+        and names_plugin_entry(reference.get("source_path"), reference.get("line"), rejected)
+        for reference in rejected
+    ):
+        return None
+    notes = [_skillspector_missing_reference_warning(absent)] if absent else []
+    if named:
+        lines = {(row["path"], row["start_line"]) for row in named}
+        rest = [
+            reference
+            for reference in references
+            if reference.get("status") != "missing" or (reference["source_path"], reference["line"]) in lines
+        ]
+        named_data = {**data, "analysis_completeness": {**completeness, "ledger_exceptions": named, "references": rest}}
+        verified = _verified_root_reference_notes(named_data, view, root_components)
+        if verified is None:
+            return None
+        notes += verified
+    return notes
+
+
 def _baseline_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
     return (metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns)
 
@@ -196,8 +311,10 @@ def run_public_plugin_validation(
     skill owns, accepts SkillSpector missing references as a skill scan does:
     it is judged against the plugin's source tree, whose listing marks a file
     left out of the staged copy, or a file of a nested skill, as not inspected,
-    so a line that names one stays incomplete. A nested skill can prove an
-    explicit plugin-root link against its source and the root scan inventory.
+    so a line that names one stays incomplete. Once the root unit's own scan is
+    complete, a nested skill's missing references are accepted the same way,
+    and it can prove an explicit plugin-root link against its source and the
+    root scan inventory.
 
     An explicit *hook_waivers* file binds the entire packaged plugin to a
     single security scan of the reviewed snapshot. The other tree checks
@@ -328,7 +445,11 @@ def run_public_plugin_validation(
                     scanned_root, reference_root = plugin_root, self.target_root or plugin_root
                 elif view in snapshot_by_view and self.target_root in (None, plugin_root) and inspected_root_components:
                     reconciler = partial(
-                        _verified_root_reference_notes, view=view, root_components=inspected_root_components
+                        _plugin_reference_notes,
+                        view=view,
+                        unit=snapshot_by_view[view].relative_to(snapshot.resolve()).as_posix(),
+                        trees=(plugin_root, snapshot),
+                        root_components=inspected_root_components,
                     )
 
                 accepted = super()._validate_skillspector_report(

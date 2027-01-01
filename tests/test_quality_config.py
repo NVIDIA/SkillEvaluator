@@ -1174,6 +1174,7 @@ def test_guide_length_quality_rule(
         ),
     ],
 )
+@pytest.mark.parametrize("meta_state", ["missing", "null"])
 @pytest.mark.parametrize(
     ("settings", "deduction", "message", "suggestion"),
     [
@@ -1188,6 +1189,7 @@ def test_metadata_field_quality_rules(
     field_name: str,
     rule_name: str,
     default_suggestion: str,
+    meta_state: str,
     settings: str | None,
     deduction: int,
     message: str | None,
@@ -1204,7 +1206,8 @@ def test_metadata_field_quality_rules(
     present_value = "example-team" if field_name == "author" else "[notes]"
     manifest.write_text(content.format(meta=f"metadata:\n  {field_name}: {present_value}\n"), encoding="utf-8")
     baseline = validator.validate(tmp_path).metadata["quality_scores"]["dimensions"]["correctness"]
-    manifest.write_text(content.format(meta=""), encoding="utf-8")
+    absent_meta = "" if meta_state == "missing" else f"metadata:\n  {field_name}: null\n"
+    manifest.write_text(content.format(meta=absent_meta), encoding="utf-8")
     scored = validator.validate(tmp_path).metadata["quality_scores"]["dimensions"]["correctness"]
 
     assert baseline["score"] - scored["score"] == deduction
@@ -1424,6 +1427,10 @@ def test_reserved_terms_are_stored_without_surrounding_whitespace(tmp_path: Path
             r"correctness\.windows_paths\.points must be a non-negative",
         ),
         (
+            "correctness: {competing_output_formats: {formats: [JSON]}}\n",
+            r"unknown key\(s\) in correctness\.competing_output_formats: formats",
+        ),
+        (
             "correctness: {windows_paths: {pattern: abc}}\n",
             r"unknown key\(s\) in correctness\.windows_paths: pattern",
         ),
@@ -1597,6 +1604,7 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
         "reserved_name",
         "readme_link",
         "windows_paths",
+        "competing_output_formats",
         "resource_docs",
         "lib_resource_docs",
         "examples",

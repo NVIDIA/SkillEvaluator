@@ -119,8 +119,10 @@ skill_execution = mean(activation, script_execution, workflow_order, error_recov
 - On a negative case (`should_trigger: false`), the mean is not used: the score
   is `check_negative_case`'s own 1.0 (the skill was correctly not triggered) or
   0.0 (it was).
-- If `error_recovery` reports `environment_invalid` — the skill's declared
-  tooling was missing from the environment — the verifier stops, writes the
+- If `error_recovery` reports `environment_invalid` — tooling that the skill
+  needs was missing from the environment, and nothing
+  [did its job](/skills/skillevaluator/agents-and-sandboxes#custom-dockerfiles)
+  later — the verifier stops, writes the
   trial with `evaluation_status: "failed"` and no metric scores, and the
   collector leaves it UNSCORED, excluded from the arm averages rather than
   counted as a zero.
@@ -617,6 +619,10 @@ One Reliability rule is opt-in: `error_handling.unbounded_retry` is packaged wit
 `points: 0`, so it deducts nothing until a custom file gives it points. It then
 reports an instruction that repeats an action without a bound, such as
 `Retry until success.`, once per skill.
+One Correctness rule is opt-in too: `correctness.competing_output_formats` is
+packaged with `points: 0`. With points, it reports two neighbouring instructions
+that each allow only one output format and name different ones, such as
+`Return only JSON. Return only XML.`, once per skill.
 The token budget in force is reported as `metrics.recommended_max_tokens`; see
 [Tier 1 reference](/skills/skillevaluator/tier1-reference#the-checks).
 

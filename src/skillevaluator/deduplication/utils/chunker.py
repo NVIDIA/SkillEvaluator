@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-HEADING_PATTERN = re.compile(r"^(#{1,6})[ \t]+(.+)", re.MULTILINE)
+HEADING_PATTERN = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+)", re.MULTILINE)
 SHELL_FUNC_PATTERN = re.compile(r"^(?:function\s+)?(\w+)\s*\(\)\s*\{", re.MULTILINE)
 # Lines end at \r\n, \r or \n, as in markdown-it; str.splitlines() also breaks
 # at form feeds and Unicode separators, which would shift fences and line numbers.
@@ -155,12 +155,12 @@ def chunk_markdown(
 ) -> list[ContentChunk]:
     """Split markdown into heading-level sections with line tracking."""
     lines = _LINE_PATTERN.findall(collected.content)
-    # A heading-like line in a fenced example is literal content, not a section.
-    fenced_lines = {
-        line + collected.line_offset + 1
+    # Only top-level ATX headings are section boundaries. Heading-like text
+    # in literal blocks or nested containers belongs to the enclosing section.
+    heading_lines = {
+        token.map[0] + collected.line_offset + 1
         for token in MarkdownIt("commonmark").parse(collected.content)
-        if token.type == "fence" and token.map is not None
-        for line in range(*token.map)
+        if token.type == "heading_open" and token.level == 0 and token.map is not None
     }
     sections: list[ContentChunk] = []
     current_heading = "(preamble)"
@@ -168,7 +168,7 @@ def chunk_markdown(
     current_lines: list[str] = []
 
     for i, line in enumerate(lines, start=collected.line_offset + 1):
-        match = None if i in fenced_lines else HEADING_PATTERN.match(line)
+        match = HEADING_PATTERN.match(line) if i in heading_lines else None
         if match:
             if current_lines:
                 raw_text = "".join(current_lines)

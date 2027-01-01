@@ -419,6 +419,15 @@ All notable changes to SkillEvaluator are documented in this file.
   limit it hit (1 MiB per file or 8 MiB in total), and its fix hint says to
   make the file smaller, remove it, or validate a copy without it. The check
   still fails.
+- `validate` on a plugin no longer ends the security scan `INCOMPLETE` when a
+  bundled skill names a file it writes at run time, such as `output/notes.md`.
+  It shows the same warning as for the skill on its own. The scan stays
+  `INCOMPLETE` when that line, or a line with a path that SkillSpector rejects
+  because it leaves the skill, names the plugin, its folder, or any file or
+  folder of the plugin that the skill's own scan did not inspect. It also stays
+  `INCOMPLETE` when the plugin holds a binary file, such as an image, outside
+  its skills, or when a `SKILL.md` in the plugin root names a run-time output
+  file too.
 - After a call to the `bedrock` provider, the prompt that asks the model for
   Tier 3 fix suggestions no longer has ordinary words masked, such as
   `apt[REDACTED]s.txt` for `apt-packages.txt`. LiteLLM sets `TIKTOKEN_CACHE_DIR`

@@ -137,6 +137,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
+- Tier 3 Harbor compares named custom metrics on equally weighted shared
+  cases in live runs and version comparisons. Reports leave lift unavailable
+  when the two arms score the metric on disjoint cases.
+
 - When agent timeouts leave comparable cases, reports show a partial
   verdict, pass rates and lift with paired coverage. The missing attempts
   remain visible and the run stays ineligible for publication.

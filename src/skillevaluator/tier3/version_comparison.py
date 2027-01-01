@@ -199,6 +199,7 @@ def compare_versions(
                 average_custom_metrics(prior_rows),
                 current_rows,
                 prior_rows,
+                expected_case_ids=identity["expected_case_ids"],
                 include_overall=not current_metrics and not prior_metrics,
             )
             overall = lift.get("overall") or custom_lift.get("overall")

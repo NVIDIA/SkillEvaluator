@@ -27,6 +27,7 @@ from skillevaluator.tier3.harbor import runner, runtime_preflight
 from skillevaluator.tier3.result_display import render_evaluation_result
 from skillevaluator.tier3.version_comparison import compare_versions, select_prior_version, version_comparison_lines
 from test_baseline_store import _job, _write
+from test_issue55_collector_truth import _default_reward, _write_complete_job_result, _write_reward
 
 
 @pytest.fixture
@@ -52,12 +53,15 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(runner, "render_agent_eval_html_report", lambda *_args, **_kwargs: tmp_path / "report.html")
 
     def emit(_skill, target, **_kwargs):
-        task = target / "case-001"
-        task.mkdir(parents=True)
-        (task / "task.toml").write_text(
-            'schema_version = "1.3"\n[task]\nname = "case-001"\n[metadata]\nentry_id = "case-001"\n'
-        )
-        return [task]
+        tasks = []
+        for case in active["cases"]:
+            task = target / case
+            task.mkdir(parents=True)
+            (task / "task.toml").write_text(
+                f'schema_version = "1.3"\n[task]\nname = "{case}"\n[metadata]\nentry_id = "{case}"\n'
+            )
+            tasks.append(task)
+        return tasks
 
     monkeypatch.setattr(runner, "generate_harbor_tasks", emit)
     active = {}
@@ -66,13 +70,25 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     def launch(**kwargs):
         launches.append(kwargs)
         for condition, suffix, score in (("with_skill", "with", active["score"]), ("baseline", "without", 0.5)):
-            if kwargs[condition] is not None:
-                _job(kwargs["jobs_dir"] / f"demo-opencode-{suffix}", score, grading_mode=active["grading"])
+            if kwargs[condition] is None:
+                continue
+            job = kwargs["jobs_dir"] / f"demo-opencode-{suffix}"
+            if active["custom"] is None:
+                _job(job, score, grading_mode=active["grading"])
+                continue
+            for case, metrics in active["custom"][suffix].items():
+                trial = f"{case}__attempt"
+                _write(
+                    job / trial / "result.json", {"trial_name": trial, "task_id": {"path": str(job / "tasks" / case)}}
+                )
+                _write_reward(job, trial, {**_default_reward(case, score), "custom_metrics": metrics})
+            _write_complete_job_result(job, [f"{case}__attempt" for case in active["cases"]])
         return []
 
     monkeypatch.setattr(runner, "_run_agent_pair", launch)
 
-    def evaluate(version="a", score=0.8, **options):
+    def evaluate(version="a", score=0.8, *, custom=None, **options):
+        active.update(custom=custom, cases=list(custom["with"]) if custom else ["case-001"])
         active.update(score=score, grading=options.get("grading_mode", "default"))
         (skill / "SKILL.md").write_text(f"---\nname: demo\ndescription: Arithmetic note\n---\nVersion {version}\n")
         options.setdefault("evaluated_source", {"repository": "example/skill", "commit": version * 40})
@@ -110,6 +126,50 @@ def test_live_and_readback_share_regression_math(evaluation, grading_mode):
     assert evaluation.launches[-1]["baseline"] is None
     readback = compare_versions(Path(current["run_dir"]), Path(prior["run_dir"]))
     assert readback == {key: value for key, value in comparison.items() if key != "rejected_candidates"}
+
+
+def test_sparse_custom_lift_survives_collection_report_and_version_readback(evaluation):
+    # Both arms scored quality twice. Only case-a overlaps, and the sign reverses.
+    # The attempt-like suffixes belong to distinct declared cases.
+    treatment = {"case-a": {"quality": 0.4}, "case-a-attempt1": {"quality": 1, "cost": 1}, "case-a-attempt2": {}}
+    control = {"case-a-attempt2": {"quality": 0, "cost": 0}, "case-a-attempt1": {}, "case-a": {"quality": 0.6}}
+    prior = evaluation(custom={"with": control, "without": control})
+    assert "error" not in prior, prior.get("error")
+    current = evaluation("b", custom={"with": treatment, "without": control}, compare_to=prior["run_id"])
+    assert "error" not in current, current.get("error")
+    run = Path(current["run_dir"])
+    agent = current["agents"]["opencode"]
+    assert agent["custom_with_skill"] == {"quality": 0.7, "cost": 1.0}
+    assert agent["custom_without_skill"] == {"quality": 0.3, "cost": 0.0}
+    assert agent["custom_lift"] == {
+        "cost": {"paired_cases": 0},
+        "quality": {"with_skill": 0.4, "without_skill": 0.6, "delta": -0.2, "direction": "down", "paired_cases": 1},
+    }
+    assert json.loads((run / "opencode/custom_lift.json").read_text()) == agent["custom_lift"]
+    result = agent_eval_result_from_directory(evaluation.skill, run, use_llm_judge=False)
+    report = result.metadata["agent_eval"]
+    cards = {card["id"]: card for card in report["agents"]["opencode"]["evaluator_cards"]}
+    assert cards["quality"]["lift"] == -0.2
+    assert cards["cost"]["lift"] is None
+    assert cards["quality"]["comparison_basis"] == {"paired_cases": 1}
+    assert cards["cost"]["comparison_basis"] == {"paired_cases": 0}
+    html = HTMLReporter().render_all([result])
+    assert "Lift compares 1 shared case. Arm scores include all scored trials." in html
+    assert "No case was scored by both arms." in html
+    # The caption must also survive without a standard lift basis.
+    custom_only = copy.deepcopy(current)
+    custom_only["metric_set"] = "custom-only"
+    custom_only["agents"]["opencode"]["lift"] = {}
+    stream = io.StringIO()
+    render_evaluation_result(custom_only, console=Console(file=stream, width=200), verbose=True)
+    text = stream.getvalue()
+    assert "Named custom lift compares shared cases only" in text
+    assert "quality (1 shared)" in text
+    assert "cost (no shared cases)" in text
+    for comparison in (current["prior_version_comparison"], compare_versions(run, Path(prior["run_dir"]))):
+        assert comparison["agents"]["opencode"]["custom_metrics"] == {
+            "quality": {"current": 0.4, "prior": 0.6, "delta": -0.2}
+        }
 
 
 def test_explicit_incompatible_refuses_before_execution(evaluation):

@@ -319,6 +319,12 @@ independence or change qualification.
    (including fallback), goal method, thresholds, repeats and concurrency.
    The suite digest frames each relative filename, byte length and contents,
    covering suite.json plus all referenced trajectories, even unselected ones.
+   `--check-suite` reports the bytes read during validation. Only a full run
+   rechecks each trajectory against those bytes before staging it for an
+   attempt. It checks every suite file again while building
+   the report. If a file differs, the command exits with code 2 and writes no
+   `grader-validation.json`. Earlier attempt files may remain. Restore the
+   reviewed suite and rerun in an empty output directory.
 7. Add independently reviewed cases when coverage gaps matter; version changes
    and rerun the frozen assessment suite. Do not claim a particular case count
    establishes statistical sufficiency.
@@ -425,12 +431,19 @@ criteria impose no category minimum.
 | `evaluated` / `failed` | Coverage and rates are available, but at least one rate exceeds its limit; equality passes. |
 | `evaluated` / `insufficient_evidence` | A required metric/rate, expected/scored class coverage or expected/observed category coverage is missing. This takes precedence when an available rate also exceeds a limit; every reason is retained. |
 
-Rates and Wilson intervals retain the attempt-level denominators described above;
-no new success or scoring formula is introduced. Evaluated report attempt IDs
-and any declared provenance case IDs/split must match the selected assessment
-scope; the evaluator rejects broader/subset scope mismatches instead of borrowing
-unselected cases' rates. Observation case identities must match their attempt too.
-In particular, zero denominators produce unavailable rates, never accepted zero-error results. Structured
+When you pass an existing report to Python's `evaluate_qualification`, its attempts
+and any declared case IDs and split must match the selected assessment cases.
+Each declared repeat must appear once per case. Each attempt must contain the
+same judgments and expected labels as the selected case, including individual
+behavior steps. Order does not matter.
+
+For example, swapping two reference labels preserves the case IDs and class
+counts but can turn two correct verdicts into two errors. The function raises
+`ValueError` on a scope or label mismatch, or if an available required rate,
+numerator or denominator disagrees with the observations. These checks do not
+rerun the verifier. Rates and Wilson intervals keep their attempt-level
+denominators. A missing rate or zero denominator still yields
+`insufficient_evidence`. Structured
 `qualification.reasons` identify missing metrics/rates, class/category coverage
 shortfalls and exceeded limits; human output names the same causes.
 

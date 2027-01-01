@@ -2998,7 +2998,8 @@ def test_runner_rejects_custom_in_skill_results_root_before_creating_output(
 
 
 def test_root_dataset_sufficiency_uses_best_agent_selected_by_report(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     def collect(*, n_attempts, pass_threshold, stop_on_pass, **_kwargs):
         policy = {"pass_threshold": pass_threshold, "stop_on_pass": stop_on_pass}

@@ -616,6 +616,12 @@ not sources. Keep the original fresh run if you want to reuse it again.
 Keep its `attempt_policy.json` for the pass@k replay described under
 [Compare skill versions](/skills/skillevaluator/tier3-run-reference#compare-skill-versions).
 
+For both baseline reuse and version comparisons, the number of saved
+`reward.json` files in the selected arm must match `num_reward_rows` in its
+`summary.json`. One attempt can have several steps. If a step is missing,
+restore the complete arm or rerun the evaluation. A missing or invalid row
+count also makes that arm ineligible.
+
 An incompatible explicit id fails before agent jobs launch and lists the
 rejection reasons. `latest` searches completed runs newest first; if none is
 compatible, evaluation runs a fresh baseline and records bounded rejection
@@ -629,6 +635,29 @@ historical observations from the source run, not fresh consumption or independen
 evidence in this run; consider these limits alongside task outcomes when
 interpreting resource differences.
 
+### Verify saved rewards
+
+Version comparison and baseline reuse check the selected arm's saved
+`reward.json` files against `reward_rows_digest` in its `summary.json` and the
+corresponding condition in `result.json`. The digest covers each trial directory
+name and the full redacted reward, including step annotations. JSON whitespace
+and object key order can change without invalidating the evidence.
+
+The runner keeps each selected baseline digest through collection. If a
+different summary and matching rewards replace that arm during execution,
+collection fails before scoring or copying the replacement.
+
+A missing or inconsistent digest makes that arm ineligible. Restore the
+complete original run or repeat the evaluation. Runs saved before this field
+was introduced can still be viewed. They need a fresh evaluation for reuse
+or comparison.
+
+The unkeyed digest is stored in the run. It catches partial restores and
+changes to reward files alone. An edit that also updates the digest in
+both `summary.json` and `result.json` can pass this check. To detect deliberate
+changes, compare against an independently stored record from a trusted run.
+Separate trajectory files are outside this check.
+
 ### Compare skill versions
 
 Add `--compare-to RUN` to compare the current with-skill arm with a retained
@@ -641,6 +670,10 @@ skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR
 skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR --json
 skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR --fail-on-regression
 ```
+
+Each with-skill arm, current and prior, must retain every `reward.json`
+counted in its `summary.json` field `num_reward_rows`. See
+[Reuse a baseline](/skills/skillevaluator/tier3-run-reference#reuse-a-baseline).
 
 Both runs must have compatible datasets/cases, agents and resolved models
 (including pinned reasoning efforts), environment, judge/scoring policy,
@@ -656,7 +689,7 @@ An explicitly selected identical skill identity is allowed but flagged as
 not a version change.
 
 Keep `attempt_policy.json` for both the current and prior runs. The same
-requirement applies to baseline reuse. For every run, the runner checks the attempt limit, pass threshold and early stopping setting
+requirement applies to baseline reuse. For every Harbor run, the runner checks the attempt limit, pass threshold and early stopping setting
 against the plan it made before launch. When reading the selected arm,
 SkillEvaluator checks the recorded policies and replays pass@k from retained
 rewards. It compares required-check counts and each published attempt's

@@ -47,6 +47,10 @@ DEFAULT_VALUE = re.compile(r"(?:\$\{[\w.]+(?::[-=]?|[-=])|[-=])?(.+?)\}+")
 ORDINARY_PART = re.compile("(?!.*[a-z][A-Z])[A-Za-z_-]+")
 # So many characters before a JDBC password show where it starts in cut text.
 JDBC_CONTEXT = 10
+# Elsewhere, a password is cut where a marker follows its first characters, or where the
+# line or a quoted text ends after an assignment. A skill's path has neither.
+CUT_MARKER = re.compile(r"\s?(?:\.{3}|\u2026|<truncated>)")
+ASSIGNED = re.compile(r"""(?i)(?:[=:"'`>]|passw(?:or)?d|pwd|token|secret|\s-p)\s{0,9}\Z""")
 
 
 def _split_jdbc(token: str) -> tuple[str, str] | None:
@@ -182,17 +186,21 @@ class Redactor:
         if len(tokens) > 4096 or sum(len(token) for token in tokens) > 256 * 1024:
             raise ValueError("Credential redaction values exceed their limit.")
         self.tokens = frozenset(tokens)
-        # The passwords that can follow the last characters before a JDBC password, sorted.
+        # A placeholder password such as "pass" is also a part of longer words,
+        # and "passed" is a status in every report. Match it only on its own.
+        words = {token for token in tokens if re.fullmatch("[a-z]{1,7}", token)}
+        # JDBC passwords, sorted, by the last characters before them and, if they are
+        # masked in all text, by their first five.
         self.jdbc: dict[str, list[str]] = {}
+        self.jdbc_starts: dict[str, list[str]] = {}
         for token in {form for value in tokens for form in _visible_forms(value)}:
             if jdbc := _split_jdbc(token):
                 for before, password in set(zip(_encoded(jdbc[0][-JDBC_CONTEXT:]), _encoded(jdbc[1]), strict=True)):
                     self.jdbc.setdefault(before, []).append(password)
-        for passwords in self.jdbc.values():
+                    if jdbc[1] in tokens and jdbc[1] not in words:
+                        self.jdbc_starts.setdefault(password[:5], []).append(password)
+        for passwords in (*self.jdbc.values(), *self.jdbc_starts.values()):
             passwords.sort()
-        # A placeholder password such as "pass" is also a part of longer words,
-        # and "passed" is a status in every report. Match it only on its own.
-        words = {token for token in tokens if re.fullmatch("[a-z]{1,7}", token)}
         # The letter of a flag ("-ppass") or an escape ("\npass", "%3apass", "\u003apass") is not a part of a word.
         start = r"(?:(?<![a-z])|(?<=[-\\\d][a-z]))"
         self.words = re.compile(f"{start}(?:{'|'.join(sorted(words))})(?![a-z])") if words else None
@@ -207,31 +215,44 @@ class Redactor:
         alternatives = (re.escape(first) + "(?:" + "|".join(rest) + ")" for first, rest in groups.items())
         self.pattern = re.compile("|".join(alternatives)) if values else None
 
-    def _mask_cut_jdbc(self, text: str) -> str:
-        """Mask the start of a JDBC password where a report cuts the connection string inside it."""
-        cuts = []
-        for size in {len(before) for before in self.jdbc}:
-            for start in range(size, len(text)):
-                if passwords := self.jdbc.get(text[start - size : start]):
-                    rest = text[start : start + 2000]
-                    # The password that shares the most with the text is next to it in sorted order.
-                    index = bisect_left(passwords, rest)
-                    shared = [
-                        (len(commonprefix([p, rest])), rest.startswith(p))
-                        for p in passwords[max(0, index - 1) : index + 1]
-                    ]
-                    length, complete = max(shared)
-                    # A complete password is a value of its own, or an ordinary word.
-                    if length and not complete:
-                        cuts.append((start, start + length))
-        masked, position = [], 0
-        for start, end in sorted(cuts):
-            masked += text[position:start], REDACTED
-            position = max(position, end)
-        return "".join(masked) + text[position:]
+    def _jdbc_spans(self, text: str) -> list[tuple[int, int]]:
+        """Find JDBC passwords in the text, also where a report cuts the text inside one."""
+        spans = []
+        for known in (self.jdbc, self.jdbc_starts):
+            for size in {len(key) for key in known}:
+                for index in range(len(text) - size + 1):
+                    if passwords := known.get(text[index : index + size]):
+                        start = index + size if known is self.jdbc else index
+                        rest = text[start : start + 2000]
+                        # The password that shares the most with the text is next to it in sorted order.
+                        place = bisect_left(passwords, rest)
+                        near = passwords[max(0, place - 1) : place + 1]
+                        length, complete = max((len(commonprefix([p, rest])), rest.startswith(p)) for p in near)
+                        end = start + length
+                        if complete or (length and (known is self.jdbc or self._is_cut(text, start, end))):
+                            spans.append((start, end))
+        return spans
+
+    @staticmethod
+    def _is_cut(text: str, start: int, end: int) -> bool:
+        if CUT_MARKER.match(text, end):
+            return True
+        return text[end : end + 1] in {"", *"\r\n'\"`"} and bool(ASSIGNED.search(text[max(0, start - 20) : start]))
 
     def text(self, text: str) -> str:
-        text = self._mask_cut_jdbc(text)
+        if spans := self._jdbc_spans(text):
+            # Find the other values in the same text. Masking one value first can
+            # change the start of another one, which would then stay readable.
+            for pattern in (self.pattern, self.words, DATABASE_USERINFO):
+                spans.extend(
+                    (match.end(1) if pattern is DATABASE_USERINFO else match.start(), match.end())
+                    for match in (pattern.finditer(text) if pattern else ())
+                )
+            masked, position = [], 0
+            for start, end in sorted(spans):
+                masked += text[position:start], REDACTED
+                position = max(position, end)
+            text = "".join(masked) + text[position:]
         if self.pattern:
             # Windows of one value are replaced one at a time; show one marker.
             text = REPEATED_REDACTED.sub(REDACTED, self.pattern.sub(REDACTED, text))

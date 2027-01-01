@@ -692,9 +692,9 @@ def test_database_password_is_collected_in_decoded_form():
     matched = "postgres://user:encoded%2Fpassword@host.local/db"
     assert "encoded/password" in sensitive_values("database_credentials", matched)
     call = 'getConnection("jdbc:h2:mem:orders", "sa", "'
-    for word in ("sa1", "postgres", "1234"):
+    for word in ("sa1", "postgres", "1234567"):
         assert sensitive_values("database_credentials", call + word) == {call + word}
-    for password in ("HxHxHxHx", "HUNTER", "Hunter"):
+    for password in ("HxHxHxHx", "HUNTER", "Hunter", "postgress", "12345678"):
         assert sensitive_values("database_credentials", call + password) == {call + password, password}
     assert Redactor({call + "HunterBunny"}).text("nterBunny app") == "[REDACTED] app"
     assert Redactor({call + "YourPassword"}).text("Password") == "Password"
@@ -703,8 +703,19 @@ def test_database_password_is_collected_in_decoded_form():
     line = f"{url} -Djavax.net.ssl.keyStorePassword={other}"
     assert sensitive_values("database_credentials", url, line) == {url, "postgres", other}
     redactor = Redactor({call + password for password in ("3k4k", "3k4k5k6k7k", "2k3k", "4k5k", "9k8k")})
-    assert redactor.text(call + "3k4k5k6...") == call + "[REDACTED]..."
+    assert redactor.text(call + "3k4k5k6...") == "[REDACTED]..."
     assert redactor.text(call + '3k4k")') == '[REDACTED]")'
+    # Masking a part of one password must not hide the start of another credential.
+    other = "jdbc:h2:mem:old;PASSWORD=post-it-9-note"
+    redactor = Redactor({call + "post-it-9", "post-it-9", other, "post-it-9-note", "pages", "x;PASSWORD=pony-two"})
+    assert redactor.text(call + 'postgres://svc:hunter2@db/x"') == call + '[REDACTED]gres://[REDACTED]@db/x"'
+    assert redactor.text(call + "post-it-9-note)") == "[REDACTED])"
+    assert redactor.text(call + 'pages"') == call + '[REDACTED]"'
+    assert redactor.text("x;PASSWORD=pony-two") == "[REDACTED]"
+    redactor = Redactor({call + "postgres"})
+    assert redactor.text('", "sa", "postgres") in postgr...') == '", "sa", "[REDACTED]") in postgr...'
+    redactor = Redactor({"jdbc:h2:mem:orders;PASSWORD=scratch", "scratch"})
+    assert redactor.text("in the scratchpad or scratch") == "in the scratchpad or [REDACTED]"
     values = sensitive_values("database_credentials", call + "my-password")
     assert values == {call + "my-password", "my-password"}
     assert Redactor(values).text("my-password is a password") == "[REDACTED] is a password"
@@ -845,6 +856,9 @@ JDBC_LINES = (
     "jdbc:mysql://db{n}.internal/orders?user=svc&passwd={password}",
     "jdbc:oracle:thin:@db{n}.internal:1521:ORCL?clientId=svc&clientSecret={password}",
     "sqoop import --connect jdbc:oracle:thin:@db{n}.internal:1521:ORCL --password ${{DB_PASSWORD:-{password}}}",
+    "flyway -url=jdbc:oracle:thin:@db{n}.internal:1521:ORCL -password=${{DB_PASSWORD:={password}}}",
+    "flyway -url=jdbc:oracle:thin:@db{n}.internal:1521:ORCL -password=${{DB_CREDENTIAL-{password}}}",
+    "jdbc:mysql://db{n}.internal/orders?user=svc&password=${{DB_CREDENTIAL:={password}}}",
     "url: ${{DB_URL:jdbc:h2:mem:orders{n};USER=sa;PASSWORD=${{DB_CREDENTIAL:{password}}}}}",
 )
 
@@ -871,8 +885,10 @@ def test_redactor_masks_a_short_jdbc_password_in_cut_text(line):
 
     password = "".join(f"{digit}k" for digit in range(3, 10))
     line = line.format(n=1, password=password)
-    tokens = collect_sensitive_bytes([line.encode()])
+    other = "DATABASE_URL=postgres://svc:3-Hunt-3@prod.internal/orders"
+    tokens = collect_sensitive_bytes([f"{line}\n{other}".encode()])
     before, after = line.split(password)
+    assert Redactor(tokens).text(before[-10:] + "3-Hunt-3" + after) == before[-10:] + "[REDACTED]" + after
     for cut in range(1, len(password) - 7):
         for start, end in (("Not jdbc:h2:mem:x, but\n", ""), ("", "..."), ("Found '", "\u2026' in SKILL.md")):
             safe = Redactor(tokens).text(start + before + password[:-cut] + end)
@@ -905,6 +921,21 @@ def test_placeholder_jdbc_password_does_not_match_a_skill_path(tmp_path, passwor
     redactor = Redactor(collect_sensitive_values(skill))
     assert redactor.text(path) == path
     assert redactor.text(f"PGPASSWORD={password}") == "PGPASSWORD=[REDACTED]"
+    options = ("--password ", "--db-passwd ", "--pwd ", "--token ", "--client-secret ", "mysql -p")
+    for cut in (password[:5], password[:-3]):
+        texts = [
+            f'DB = "{cut}...',
+            f"Set up {cut}\u2026 in SKILL.md",
+            f"{cut} \u2026[clipped]",
+            f"{cut}<truncated>",
+            f"password: {cut}\nnext",
+        ]
+        texts += [f"(matcher 'DB=\"{cut}')", f'(matcher "DB={cut}")', f"`DB={cut}` in SKILL.md", f"DB={cut}\r\nnext"]
+        for text in (*texts, *(option + cut for option in options)):
+            assert redactor.text(text) == text.replace(cut, "[REDACTED]")
+        # The same words are ordinary text where nothing is cut.
+        for text in (f"DB={cut} is set", f"Set up {cut}"):
+            assert redactor.text(text) == text
 
 
 def test_retained_markdown_and_sarif_are_rendered_from_redacted_json(tmp_path):

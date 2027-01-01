@@ -12,6 +12,7 @@ from skillevaluator.quality_config import (
     load_quality_config_with_provenance,
     quality_config_digest,
 )
+from skillevaluator.validators.quality_score import QualityScoreValidator
 
 
 def test_packaged_default_quality_config_is_available() -> None:
@@ -1053,6 +1054,43 @@ def test_packaged_name_convention_matches_former_hard_coded_values() -> None:
     assert type(rule["points"]) is int
 
 
+@pytest.mark.parametrize(
+    ("settings", "deduction", "message", "suggestion"),
+    [
+        (
+            None,
+            5,
+            "SKILL.md references README.md (pulls human-facing docs into agent context)",
+            "Keep README.md human-facing and unreferenced; move any agent-facing content into SKILL.md or a references/ file",
+        ),
+        ("points: 8", 8, "SKILL.md references README.md (pulls human-facing docs into agent context)", None),
+        ("points: 7, message: Local README link, suggestion: Move the link", 7, "Local README link", "Move the link"),
+        ("points: 0", 0, None, None),
+    ],
+)
+def test_readme_link_quality_rule(
+    tmp_path: Path, settings: str | None, deduction: int, message: str | None, suggestion: str | None
+) -> None:
+    (tmp_path / "SKILL.md").write_text(
+        "---\nname: example-skill\ndescription: Use when summarizing meeting notes.\n---\n"
+        "\n## Examples\n\nSee [the overview](README.md).\n",
+        encoding="utf-8",
+    )
+    config_path = None if settings is None else _write_config(tmp_path, f"correctness: {{readme_link: {{{settings}}}}}")
+    validator = QualityScoreValidator(quality_config=config_path)
+    baseline = validator.validate(tmp_path).metadata["quality_scores"]["dimensions"]["correctness"]
+
+    (tmp_path / "README.md").write_text("# Overview\n", encoding="utf-8")
+    scored = validator.validate(tmp_path).metadata["quality_scores"]["dimensions"]["correctness"]
+
+    assert baseline["score"] - scored["score"] == deduction
+    issues = [issue for issue in scored["issues"] if issue not in baseline["issues"]]
+    assert [issue["message"] for issue in issues] == ([] if message is None else [message])
+    assert all(issue["severity"] == "warning" for issue in issues)
+    if suggestion is not None:
+        assert issues[0]["suggestion"] == suggestion
+
+
 def test_custom_file_with_only_name_convention_points_keeps_every_other_packaged_value(tmp_path: Path) -> None:
     config_path = tmp_path / "quality.yaml"
     config_path.write_text("discoverability:\n  name_convention:\n    points: 4\n", encoding="utf-8")
@@ -1257,6 +1295,10 @@ def test_reserved_terms_are_stored_without_surrounding_whitespace(tmp_path: Path
             r"correctness\.reserved_name\.points must be a non-negative",
         ),
         (
+            "correctness: {readme_link: {points: -1}}\n",
+            r"correctness\.readme_link\.points must be a non-negative",
+        ),
+        (
             'correctness:\n  reserved_name:\n    terms: [claude, "claude "]\n',
             r"duplicate entry 'claude' in correctness\.reserved_name\.terms",
         ),
@@ -1392,6 +1434,7 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
     }
     assert set(packaged["correctness"]) == {
         "reserved_name",
+        "readme_link",
         "resource_docs",
         "lib_resource_docs",
         "examples",

@@ -48,7 +48,7 @@ from skillevaluator.tier3.case_ids import (
     validate_output_directory_path,
 )
 from skillevaluator.tier3.evals_spec import dockerfile_escape_char, dockerfile_first_instruction_error
-from skillevaluator.tier3.harbor import DEFAULT_LLM_VERIFIER_TIMEOUT_SEC
+from skillevaluator.tier3.harbor import DEFAULT_AGENT_TIMEOUT_SEC, DEFAULT_LLM_VERIFIER_TIMEOUT_SEC
 from skillevaluator.tier3.harbor.credential_policy import (
     VERIFIER_JUDGE_MODEL_ENV_VARS as _VERIFIER_JUDGE_MODEL_ENV_VARS,
 )
@@ -1565,6 +1565,7 @@ def build_eval_base_image(
     evaluator_skill_path: Path | None = None,
     excluded_roots: Sequence[Path] = (),
     force_rebuild: bool = False,
+    skip_skill_deps: bool = False,
     action_out: list[str] | None = None,
 ) -> str:
     """Pre-build a Docker base image with verifier and public-provider dependencies.
@@ -1587,16 +1588,11 @@ def build_eval_base_image(
         and _validate_custom_dockerfile(evaluator_source / "evals" / "environment" / "Dockerfile") is None
     )
 
-    if has_custom_dockerfile:
-        extra_pip, extra_apt = _collect_all_skill_deps(
-            None,
-            reference_skills_dir,
-            workspace_skill_paths,
-            excluded_roots=excluded_roots,
-        )
+    if skip_skill_deps:
+        extra_pip, extra_apt = [], []
     else:
         extra_pip, extra_apt = _collect_all_skill_deps(
-            skill_path,
+            None if has_custom_dockerfile else skill_path,
             reference_skills_dir,
             workspace_skill_paths,
             excluded_roots=excluded_roots,
@@ -2302,7 +2298,7 @@ entry_id = {_toml_quote(entry_id)}
 has_skill = {str(has_skill).lower()}
 
 [agent]
-timeout_sec = 300.0
+timeout_sec = {DEFAULT_AGENT_TIMEOUT_SEC}
 
 [verifier]
 timeout_sec = {DEFAULT_LLM_VERIFIER_TIMEOUT_SEC}
@@ -4297,6 +4293,7 @@ def _write_dockerfile(
     exclude_skill_name: str | None = None,
     base_image: str = "",
     custom_dockerfile_mode: str = "rebase",
+    skip_skill_deps: bool = False,
     repo_context_skill_path: Path | None = None,
     repo_context_mode: str = "linked",
     compose_env_names: set[str] | None = None,
@@ -4515,8 +4512,8 @@ def _write_dockerfile(
         (env_dir / "Dockerfile").chmod(0o644)
         return
 
-    pip_reqs = _collect_txt_deps(skills_dir, "requirements.txt")
-    apt_pkgs = _collect_txt_deps(skills_dir, "apt-packages.txt")
+    pip_reqs = [] if skip_skill_deps else _collect_txt_deps(skills_dir, "requirements.txt")
+    apt_pkgs = [] if skip_skill_deps else _collect_txt_deps(skills_dir, "apt-packages.txt")
 
     dockerfile_lines = [
         "FROM python:3.12-slim",
@@ -5947,6 +5944,20 @@ def _check_native_source_does_not_stage_target(
                 )
 
 
+@dataclass
+class TaskLimit:
+    """Cap task preparation across arms and retain the full count for partial-run reporting."""
+
+    limit: int
+    total: int | None = None
+
+    def select[T](self, cases: list[T]) -> list[T]:
+        if self.total is not None and self.total != len(cases):
+            raise ValueError("Dataset size changed between task staging calls")
+        self.total = len(cases)
+        return cases[: self.limit]
+
+
 def _stage_native_harbor_tasks_into(
     skill_path: Path,
     output_dir: Path,
@@ -5970,6 +5981,7 @@ def _stage_native_harbor_tasks_into(
     agent_workdir: str | None = None,
     baseline_aliases_prevalidated: bool = False,
     arm_suffix: str = "",
+    task_limit: TaskLimit | None = None,
 ) -> list[Path]:
     """Build native Harbor tasks inside a private, caller-owned directory.
 
@@ -5997,6 +6009,11 @@ def _stage_native_harbor_tasks_into(
     if not source_task_dirs:
         raise ValueError(f"No Harbor task directories with task.toml found in {native_dir}")
     validate_case_ids(path.name for path in source_task_dirs)
+    validate_case_ids(_native_entry_id(path) for path in source_task_dirs)
+    skipped = set()
+    if task_limit is not None:
+        skipped = {task.name for task in source_task_dirs[task_limit.limit :]}
+        source_task_dirs = task_limit.select(source_task_dirs)
     for source_task_dir in source_task_dirs:
         _native_task_workdir(
             source_task_dir,
@@ -6005,16 +6022,25 @@ def _stage_native_harbor_tasks_into(
             runtime_env=runtime_env,
             verifier_env=verifier_env,
         )
-    validate_case_ids(_native_entry_id(path) for path in source_task_dirs)
     _ = task_resources
     _ = agent_workdir
 
     if output_dir.exists():
         shutil.rmtree(output_dir)
+
+    # The secure copier expands platform aliases such as /var on macOS.
+    native_root = native_dir.resolve(strict=True)
+
+    def ignore_skipped_tasks(directory: str, names: list[str]) -> set[str]:
+        ignored = set(_NATIVE_SOURCE_IGNORE(directory, names))
+        if Path(directory) == native_root:
+            ignored.update(skipped)
+        return ignored
+
     copytree_secure(
         native_dir,
         output_dir,
-        ignore=_NATIVE_SOURCE_IGNORE,
+        ignore=ignore_skipped_tasks,
     )
     output_dir.mkdir(parents=True, exist_ok=True)
     task_dirs = _native_task_dirs(output_dir)
@@ -6197,6 +6223,7 @@ def stage_native_harbor_tasks(
     evaluator_skill_path: Path | None = None,
     _baseline_alias_validation: _BaselineAliasValidation | None = None,
     arm_suffix: str = "",
+    task_limit: TaskLimit | None = None,
 ) -> list[Path]:
     """Stage native tasks privately, then publish one exact output snapshot."""
     _reject_baseline_pre_agent_setup(with_skill=with_skill, pre_agent_setup=pre_agent_setup)
@@ -6227,6 +6254,7 @@ def stage_native_harbor_tasks(
                 evaluator_skill_path=private_skill_path,
                 _baseline_alias_validation=_baseline_alias_validation,
                 arm_suffix=arm_suffix,
+                task_limit=task_limit,
             )
 
     baseline_aliases_prevalidated = False
@@ -6295,6 +6323,7 @@ def stage_native_harbor_tasks(
             agent_workdir=agent_workdir,
             baseline_aliases_prevalidated=baseline_aliases_prevalidated,
             arm_suffix=arm_suffix,
+            task_limit=task_limit,
         )
         relative_tasks = [task.relative_to(private_output) for task in private_tasks]
         if output_requires_provenance:
@@ -6344,6 +6373,7 @@ def _generate_harbor_tasks_into(
     grading_mode: str = "default",
     base_image: str = "",
     custom_dockerfile_mode: str = "rebase",
+    skip_skill_deps: bool = False,
     copy_repo: bool = False,
     repo_context_exclude_paths: Sequence[Path] = (),
     private_repo_context_exclude_paths: Sequence[Path] = (),
@@ -6355,6 +6385,7 @@ def _generate_harbor_tasks_into(
     agent_workdir: str | None = None,
     baseline_aliases_prevalidated: bool = False,
     arm_suffix: str = "",
+    task_limit: TaskLimit | None = None,
     plant_canary: bool = False,
     canary_mcp_servers: Sequence[str] = (),
 ) -> list[Path]:
@@ -6373,6 +6404,7 @@ def _generate_harbor_tasks_into(
         grading_mode: ``default``, ``default_plus_custom``, or ``custom_only``.
         base_image: Pre-built Docker image tag to use as base (skips heavy pip
             installs in per-task Dockerfiles).  Empty string = full build.
+        skip_skill_deps: Keep staged skills but omit their auto-detected pip and apt installs.
         custom_dockerfile_mode: ``rebase`` replaces a valid custom Dockerfile's
             FROM with the eval base image. ``preserve`` keeps the custom FROM and
             appends verifier/runtime dependencies.
@@ -6422,6 +6454,8 @@ def _generate_harbor_tasks_into(
 
     mcp_servers = _load_mcp_servers(evaluator_skill_path, allowed_runtime_env=runtime_env)
     prepared_entries = _preflight_generated_tasks(entries, output_dir)
+    if task_limit is not None:
+        prepared_entries = task_limit.select(prepared_entries)
     output_dir.mkdir(parents=True, exist_ok=True)
     task_dirs: list[str] = []
     task_paths: list[Path] = []
@@ -6502,6 +6536,7 @@ def _generate_harbor_tasks_into(
             exclude_skill_name=skill_path.name,
             base_image=base_image,
             custom_dockerfile_mode=custom_dockerfile_mode,
+            skip_skill_deps=skip_skill_deps,
             repo_context_skill_path=skill_path,
             repo_context_mode="full" if copy_repo else "linked",
             compose_env_names=set(runtime_env or {}),
@@ -6890,6 +6925,7 @@ def generate_harbor_tasks(
     grading_mode: str = "default",
     base_image: str = "",
     custom_dockerfile_mode: str = "rebase",
+    skip_skill_deps: bool = False,
     copy_repo: bool = False,
     repo_context_exclude_paths: Sequence[Path] = (),
     runtime_env: dict[str, str] | None = None,
@@ -6901,6 +6937,7 @@ def generate_harbor_tasks(
     evaluator_skill_path: Path | None = None,
     _baseline_alias_validation: _BaselineAliasValidation | None = None,
     arm_suffix: str = "",
+    task_limit: TaskLimit | None = None,
     plant_canary: bool = False,
     canary_mcp_servers: Sequence[str] = (),
 ) -> list[Path]:
@@ -6927,6 +6964,7 @@ def generate_harbor_tasks(
                 grading_mode=grading_mode,
                 base_image=base_image,
                 custom_dockerfile_mode=custom_dockerfile_mode,
+                skip_skill_deps=skip_skill_deps,
                 copy_repo=copy_repo,
                 repo_context_exclude_paths=repo_context_exclude_paths,
                 runtime_env=runtime_env,
@@ -6938,6 +6976,7 @@ def generate_harbor_tasks(
                 evaluator_skill_path=private_skill_path,
                 _baseline_alias_validation=_baseline_alias_validation,
                 arm_suffix=arm_suffix,
+                task_limit=task_limit,
                 plant_canary=plant_canary,
                 canary_mcp_servers=canary_mcp_servers,
             )
@@ -6995,6 +7034,7 @@ def generate_harbor_tasks(
             grading_mode=grading_mode,
             base_image=base_image,
             custom_dockerfile_mode=custom_dockerfile_mode,
+            skip_skill_deps=skip_skill_deps,
             copy_repo=copy_repo,
             repo_context_exclude_paths=(
                 *repo_context_exclude_paths,
@@ -7010,6 +7050,7 @@ def generate_harbor_tasks(
             agent_workdir=agent_workdir,
             baseline_aliases_prevalidated=baseline_aliases_prevalidated,
             arm_suffix=arm_suffix,
+            task_limit=task_limit,
             plant_canary=plant_canary,
             canary_mcp_servers=canary_mcp_servers,
         )

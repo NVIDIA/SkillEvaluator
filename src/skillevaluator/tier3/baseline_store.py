@@ -17,6 +17,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from skillevaluator.tier3.evidence_digest import evidence_digest
 from skillevaluator.tier3.results_location import ordered_run_directories, run_directory_sort_key
 
 _NON_COMPARISON_FIELDS = frozenset(
@@ -291,8 +292,7 @@ def comparison_mismatches(current: dict[str, Any], source: dict[str, Any]) -> li
 
 def reward_row_digest(name: str, row: Any) -> bytes:
     """Bind a persisted trial directory to its final, redacted JSON value."""
-    encoded = json.dumps([name, row], sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return hashlib.sha256(encoded.encode("ascii")).digest()
+    return evidence_digest([name, row])
 
 
 def reward_rows_digest(digests: list[bytes]) -> str:
@@ -328,8 +328,14 @@ def load_condition_rows(
     paths = sorted((directory / "trials").glob("*/reward.json"))
     if not paths:
         raise ValueError(f"{agent}: missing {label} reward rows")
+    # A single surviving step can still satisfy logical attempt coverage.
     if summary is None:
         summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
+    expected = summary.get("num_reward_rows") if isinstance(summary, dict) else None
+    if not isinstance(expected, int) or isinstance(expected, bool) or expected < 1:
+        raise ValueError(f"{agent}: invalid or missing {label} reward row count")
+    if len(paths) != expected:
+        raise ValueError(f"{agent}: {label} reward row count mismatch (expected {expected}, found {len(paths)})")
     digests = []
     snapshot = {}
     rows = []

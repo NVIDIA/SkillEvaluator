@@ -20,6 +20,7 @@ from skillevaluator.plugin_inventory import plugin_inventory_for_root
 from skillevaluator.tier3 import plugin_execution as px
 from skillevaluator.tier3.harbor import adapter, collector, runner
 from skillevaluator.tier3.harbor.metrics import DEFAULT_METRIC_SET, DEFAULT_METRICS
+from skillevaluator.tier3.harbor.report_data import load_agent_data
 from skillevaluator.tier3.plugin_comparisons import ComparisonOptions, ComparisonRuntime
 from skillevaluator.tier3.plugin_prepare import prepare_runtime_package, stage_wrapper_skill, wrapper_skill_name
 from test_tier3_progress import _stub_runner
@@ -45,8 +46,8 @@ def _package(root: Path):
     return prepare_runtime_package(inventory)
 
 
-def _harbor_result(job: Path, tasks: list[Path], attempts: int) -> None:
-    """Real Harbor model shapes, deterministic complete rewards, no agent/provider."""
+def _harbor_result(job: Path, tasks: list[Path], attempts: int, *, timeout: bool = False) -> None:
+    """Real Harbor model shapes, deterministic rewards, no agent/provider."""
     from harbor.models.job.result import JobResult, JobStats
     from harbor.models.trial.result import TrialResult
 
@@ -99,7 +100,9 @@ def _harbor_result(job: Path, tasks: list[Path], attempts: int) -> None:
                 "metric_set": DEFAULT_METRIC_SET,
                 **dict.fromkeys(DEFAULT_METRICS, score),
             }
-            (trial / "verifier/reward.json").write_text(json.dumps(reward))
+            timed_out = timeout and variant in {"with", "without"} and task == tasks[-1]
+            if not timed_out:
+                (trial / "verifier/reward.json").write_text(json.dumps(reward), encoding="utf-8")
             result = TrialResult.model_validate(
                 {
                     "id": UUID(int=len(trials) + 2),
@@ -115,7 +118,15 @@ def _harbor_result(job: Path, tasks: list[Path], attempts: int) -> None:
                         "model_info": {"name": "fixture-model"},
                     },
                     "agent_result": {"n_input_tokens": 10, "n_output_tokens": 2},
-                    "verifier_result": {"rewards": dict.fromkeys(DEFAULT_METRICS, score)},
+                    "verifier_result": None if timed_out else {"rewards": dict.fromkeys(DEFAULT_METRICS, score)},
+                    "exception_info": {
+                        "exception_type": "AgentTimeoutError",
+                        "exception_message": "Agent execution timed out",
+                        "exception_traceback": "",
+                        "occurred_at": now,
+                    }
+                    if timed_out
+                    else None,
                     "started_at": now,
                     "finished_at": now,
                     "step_results": None,
@@ -163,7 +174,16 @@ def test_fake_harbor_native_setup_confirms_the_full_arm_and_caches_its_init_even
     assert len(events) == 2
 
 
-def _engine(monkeypatch, root: Path, *, arm_count: int, route: str | None, keep: bool, ordinary: bool = False):
+def _engine(
+    monkeypatch,
+    root: Path,
+    *,
+    arm_count: int,
+    route: str | None,
+    keep: bool,
+    ordinary: bool = False,
+    timeout: bool = False,
+):
     package = _package(root / "plugin")
     real_pair = runner._run_agent_pair
     _, skill = _stub_runner(
@@ -214,7 +234,7 @@ def _engine(monkeypatch, root: Path, *, arm_count: int, route: str | None, keep:
             if len(calls) >= 2:
                 first_wave.set()
         assert first_wave.wait(timeout=10), "runner did not share the requested condition budget"
-        _harbor_result(kwargs["jobs_dir"] / kwargs["job_name"], tasks, kwargs["n_attempts"])
+        _harbor_result(kwargs["jobs_dir"] / kwargs["job_name"], tasks, kwargs["n_attempts"], timeout=timeout)
         with lock:
             active -= kwargs["n_concurrent"]
         return True, ""
@@ -292,6 +312,15 @@ def test_real_runner_emits_private_arms_with_shared_cases_resources_and_budget(t
     }
     selected = by_variant["with"]["task_names"]
     assert len(selected) == 2
+    selection = json.loads((Path(result["run_dir"]) / "run_config.json").read_text())["case_selection"]
+    assert selection == {
+        "policy": "skill_balanced",
+        "limit": 2,
+        "total": 5,
+        "selected": 2,
+        "skipped": 3,
+        "selected_ids": selected,
+    }
     for call in calls:
         assert call["task_names"] == selected
         assert call["n_attempts"] == 2 and call["expected_trials"] == 4
@@ -344,6 +373,19 @@ def test_comparison_evidence_is_saved_before_real_runner_cleanup(tmp_path, monke
     assert json.loads((run_dir / "claude-code/statistics.json").read_text())["lift_ladder"] == ladder
     assert runtime.expected_case_ids
     assert json.loads(Path(result["result_path"]).read_text())["private_comparisons"]
+
+
+@pytest.mark.parametrize("arm_count", [3, 4])
+def test_extra_arms_preserve_partial_timeout_comparison_after_cleanup(tmp_path, monkeypatch, arm_count):
+    result, *_ = _engine(monkeypatch, tmp_path, arm_count=arm_count, route=None, keep=False, timeout=True)
+    assert result["execution_status"] == "failed"
+    partial = result["agents"]["claude-code"]["partial_comparison"]
+    assert (partial["paired_cases"], partial["expected_cases"]) == (1, 2)
+    assert result["private_comparisons"]["agents"]["claude-code"]["partial_comparison"] == partial
+    run_dir = Path(result["run_dir"])
+    saved = json.loads((run_dir / "claude-code/statistics.json").read_text(encoding="utf-8"))
+    assert saved["partial_comparison"] == partial
+    assert load_agent_data(run_dir)["claude-code"]["partial_comparison"] == partial
 
 
 def test_ordinary_runner_has_two_arms_and_no_private_comparison_side_effects(tmp_path, monkeypatch):

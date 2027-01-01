@@ -1615,6 +1615,9 @@ def test_an_assignment_before_a_command_is_that_commands_environment(check, comm
 @pytest.mark.parametrize(
     ("command", "expected"),
     [
+        ("cat <<'EOF' \\\n  > out.txt\nbody\nEOF\npython3 scripts/run.py", 1.0),
+        ("cat <<'EOF' \\\n  > out.txt\npython3 scripts/run.py\nEOF", 0.75),
+        ("cat <<'EOF' \\\n  <<'B' > out.txt\nbody\nEOF\nsecond\nB\npython3 scripts/run.py", 1.0),
         ("python3 <<A <<B run.py\nx\nA\ny\nB", 1.0),
         ("python3 <<-A <<B run.py\n\tx\n\tA\ny\nB", 1.0),
         ("python3 <<A <<B <<C run.py\nx\nA\ny\nB\nz\nC", 1.0),
@@ -1626,12 +1629,9 @@ def test_an_assignment_before_a_command_is_that_commands_environment(check, comm
     ],
 )
 def test_every_heredoc_declared_on_a_line_takes_its_body_in_order(check, command, expected) -> None:
-    """Every heredoc declared on one line, across commands joined on that line
-    included, reads its body after the line ends, in the order declared, as
-    bash, dash, zsh, ksh, mksh and busybox ash all do up to the number each
-    accepts on a line (the limit is tested separately). The second declaration
-    is not left in the command's words, and a body that is data (a line inside
-    B's body) is not walked as a command.
+    """Heredoc bodies begin after the whole logical header and are read in
+    declaration order. A script named only in a data body is not invoked.
+    Limits on the number of declarations per line are tested separately.
     """
     assert check(_bash(command, "done"), EXPECTED_SCRIPT)["score"] == expected
 
@@ -2495,7 +2495,7 @@ def test_only_a_plain_first_command_is_credited_before_a_refused_line(check, com
         (f"python3 run.py; then\n{_REFUSED}", 0.75),
         (f"if python3 run.py; fi\n{_REFUSED}", 0.75),
         (f"python3 run.py (x)\n{_REFUSED}", 0.75),
-        (f"python3 run.py\\\necho a\n{_REFUSED}", 0.75),
+        (f"python3 run.py\\\necho a\n{_REFUSED}", 0.0),
         (f'echo "$(echo "a\npython3 run.py\nb")"\n{_REFUSED}', 0.75),
         # The same commands complete: they run, and keep their credit.
         (f"python3 run.py '>'\n{_REFUSED}", 1.0),
@@ -2515,10 +2515,7 @@ def test_a_line_refused_on_its_own_is_not_credited_before_a_refused_line(check, 
     busybox ash, which then run nothing (measured); ksh accepts an empty
     command and ``2>#out``. A carriage return before the newline is part of
     the word before it: ``python3 run.py\\r`` opens ``run.py\\r``, and an
-    escaped newline joins the next line to the word. None of these is a
-    plain pipeline, so none is credited and the text stays partial, as at
-    4594693, including the forms some shells run (``python3 run.py;\\r``).
-    A CR on the refused line itself does not touch the command before it.
+    escaped newline joins ``run.py`` to ``echo``, changing the script name.
     """
     assert check(_bash(command), EXPECTED_SCRIPT)["score"] == expected
 
@@ -2577,6 +2574,9 @@ _LAST_STAGE_BINDING = 'printf "" | for f in run.py; do :; done; python3 "$f"'
         (_LAST_STAGE_BINDING, None, 0.0),
         ('printf "" | { f=run.py; }; python3 "$f"', "/bin/zsh", 1.0),
         ('printf "" | { f=run.py; }; python3 "$f"', "/bin/bash", 0.0),
+        ("python3 \\\n  scripts/run.py\nA=1 for g in x; do :; done", "/bin/zsh", 0.75),
+        ("python3 \\\n  scripts/run.py\nA=1 for g in x; do :; done", "/bin/bash", 1.0),
+        ("python3 \\\n  scripts/run.py\nA=1 for g in x; do :; done", "/bin/dash", 1.0),
         ("python3 run.py\nA=1 for g in x; do :; done", "/bin/zsh", 0.75),
         ("python3 run.py\nA=1 for g in x; do :; done", "/bin/bash", 1.0),
         ("python3 run.py\nA=1 for g in x; do :; done", "/bin/dash", 1.0),

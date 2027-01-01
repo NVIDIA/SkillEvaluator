@@ -293,6 +293,13 @@ discoverability:
 
 # Correctness rules. They overlay the same way as the sections above.
 correctness:
+  # A Markdown link in SKILL.md points to the README.md in the skill root.
+  readme_link:
+    points: 5
+    message: "SKILL.md references README.md (pulls human-facing docs into agent context)"
+    suggestion: >-
+      Keep README.md human-facing and unreferenced; move any agent-facing
+      content into SKILL.md or a references/ file
   # The frontmatter name contains one of the terms as a whole word (any case). This is an
   # error-level rule: its finding is HIGH and fails the quality check whatever the score.
   # The finding appends the matched terms to the message. A term may contain only letters,

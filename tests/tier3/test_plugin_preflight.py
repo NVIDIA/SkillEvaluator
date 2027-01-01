@@ -26,6 +26,7 @@ from skillevaluator.tier3.plugin_prepare import (
     DatasetCase,
     prepare_runtime_package,
     read_dataset_entries,
+    sample_plugin_cases,
     stage_wrapper_skill,
 )
 
@@ -94,6 +95,64 @@ def test_a_field_problem_names_its_file_and_case(fields, fragment):
     assert problem.startswith("evals/evals.json, case 'x': ") and fragment in problem
 
 
+@pytest.mark.parametrize(
+    ("value", "type_name"),
+    [("false", "str"), ("true", "str"), (0, "int"), (1, "int"), (["no"], "list"), (None, "NoneType")],
+)
+def test_a_should_trigger_that_is_not_a_boolean_is_rejected(value, type_name):
+    entry = {"id": "x", "prompt": "p", "should_trigger": value}
+    readiness = check_dataset(_cases(entry), ["a", "b"])
+
+    assert (readiness.n_problems, len(readiness.problems)) == (1, 1)
+    assert readiness.problems[0] == (
+        f"evals/evals.json, case 'x': should_trigger must be true or false, got {type_name}."
+    )
+
+
+def test_omitted_and_boolean_should_trigger_values_are_accepted():
+    cases = [{"id": "one", "prompt": "p"}, {"id": "two", "prompt": "p", "should_trigger": False}]
+
+    readiness = check_dataset(_cases(*cases), ["a", "b"])
+
+    assert readiness.n_problems == 0 and readiness.problems == ()
+
+
+def test_signal_fields_can_be_skipped_while_should_trigger_is_still_checked():
+    entry = {"id": "x", "prompt": "p", "expected_tools": "Read", "should_trigger": "false"}
+
+    full = check_dataset(_cases(entry), ["a", "b"])
+    only_trigger = check_dataset(_cases(entry), ["a", "b"], signal_fields=False)
+    clean = check_dataset(_cases({"id": "x", "prompt": "p", "expected_tools": "Read"}), ["a", "b"], signal_fields=False)
+
+    assert full.n_problems == 2
+    assert (only_trigger.n_problems, only_trigger.problems) == (
+        1,
+        ("evals/evals.json, case 'x': should_trigger must be true or false, got str.",),
+    )
+    assert (clean.n_problems, clean.problems) == (0, ())
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ({"should_trigger": "false"}, "should_trigger must be true or false, got str."),
+        ({"should_trigger": 1}, "should_trigger must be true or false, got int."),
+        ({"should_trigger": None}, "should_trigger must be true or false, got NoneType."),
+        ({"should_trigger": True}, None),
+        ({}, None),
+    ],
+)
+def test_should_trigger_rule_is_shared_with_single_skill_validation(entry, expected):
+    from skillevaluator.tier3.evals_spec import should_trigger_type_error
+
+    readiness = check_dataset(_cases({"id": "x", "prompt": "p", **entry}), ["a", "b"])
+
+    assert should_trigger_type_error(entry) == expected
+    assert readiness.n_problems == (1 if expected else 0)
+    if expected:
+        assert readiness.problems[0] == f"evals/evals.json, case 'x': {expected}"
+
+
 def test_only_the_first_five_problems_are_listed_and_the_total_is_stated():
     bad = [{"id": f"case-{index}", "prompt": "p", "expected_tools": "Read"} for index in range(1, 8)]
     readiness = check_dataset(_cases(*bad, source="skills/a/evals/evals.json"), ["a", "b"])
@@ -102,9 +161,7 @@ def test_only_the_first_five_problems_are_listed_and_the_total_is_stated():
     with pytest.raises(DatasetFieldsError) as raised:
         readiness.require_valid_fields()
     lines = str(raised.value).splitlines()
-    assert (
-        lines[0] == "The evaluation dataset has 7 behavior-signal field problems (first 5 shown). No agent was started."
-    )
+    assert lines[0] == "The evaluation dataset has 7 field problems (first 5 shown). No agent was started."
     assert len(lines) == 6 and lines[1].startswith("  - skills/a/evals/evals.json, case 'case-1': expected_tools")
 
 
@@ -115,6 +172,22 @@ def test_a_case_without_an_id_is_named_by_its_position_in_its_file():
     problems = check_dataset(cases, []).problems
 
     assert [problem.split(": ", 1)[0] for problem in problems] == ["one.json, case '#2'", "two.json, case '#1'"]
+
+
+def test_sampled_case_without_an_id_keeps_its_position_in_the_source_file(tmp_path):
+    rows = [
+        {"prompt": "First A.", "expected_skill": "a"},
+        {"prompt": "Second A.", "expected_skill": "a"},
+        {"prompt": "Use B.", "expected_skill": "b", "expected_tools": "Read"},
+    ]
+    root = _bundle(tmp_path / "bundle", {}, root_dataset=rows)
+    cases = read_dataset_entries(_package(root), root / "evals/evals.json")
+    sample = sample_plugin_cases(cases, 2)
+
+    assert [case.case_id for case in sample] == ["case-001", "case-003"]
+    (problem,) = check_dataset(sample, ["a", "b"]).problems
+    assert problem.startswith("evals/evals.json, case '#3': expected_tools")
+    assert check_dataset(cases, ["a", "b"]).problems == (problem,)
 
 
 def test_problem_text_never_carries_terminal_controls():

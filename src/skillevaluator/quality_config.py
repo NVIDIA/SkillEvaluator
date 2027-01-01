@@ -204,8 +204,8 @@ class NameTooShortRule(TypedDict):
     min_chars: int
 
 
-class NameConventionRule(TypedDict):
-    """Deduction when the skill's folder name breaks the naming pattern fixed in code."""
+class FixedCheckRule(TypedDict):
+    """Deduction for a check whose trigger is fixed in code."""
 
     points: int | float
     message: str
@@ -223,7 +223,7 @@ class DiscoverabilityConfig(TypedDict):
     broad_description: BroadDescriptionRule
     purpose_heading: HeadingsRule
     name_too_short: NameTooShortRule
-    name_convention: NameConventionRule
+    name_convention: FixedCheckRule
 
 
 class ReservedNameRule(TypedDict):
@@ -239,6 +239,7 @@ class CorrectnessConfig(TypedDict):
     """Correctness rules; a rule with points 0 is skipped."""
 
     reserved_name: ReservedNameRule
+    readme_link: FixedCheckRule
     resource_docs: TermsRule
     lib_resource_docs: TermsRule
     examples: MarkedSectionRule
@@ -452,6 +453,7 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
     },
     "correctness": {
         "reserved_name": {"terms": _validate_reserved_terms},
+        "readme_link": {},
         "resource_docs": _TERMS,
         "lib_resource_docs": _TERMS,
         "examples": {**_MARKERS, "headings": _validate_headings},

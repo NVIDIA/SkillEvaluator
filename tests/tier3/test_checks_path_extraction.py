@@ -220,6 +220,17 @@ def test_check_routing_detects_wrong_skill_via_file_path():
                 ("cd $SKILLS/a && ", ".."),
             )
         ),
+        # A read from the file's first line starts with its frontmatter, which a fence left open before it does not
+        # hide, so the mention of the expected skill in its text does not count.
+        (
+            "pdf-tools",
+            "pdf-tools-legacy",
+            {
+                "action": "exec_command",
+                "action_input": {"cmd": "head -n 2 README.md && cat /workspace/skills/legacy/SKILL.md"},
+                "observation": "```bash\n---\nname: pdf-tools-legacy\n---\nSuperseded by pdf-tools.\n",
+            },
+        ),
     ),
 )
 def test_check_routing_accepts_alternate_skill_with_partial_credit(expected: str, alternate: str, call: dict):
@@ -332,6 +343,12 @@ _SMOKE_OBS = "---\nname: sandbox-smoke\n---\n# Sandbox Smoke Skill\n"
 _RULE_THEN_EXAMPLE = (
     "Run the sandbox-smoke checks.\n\n---\n\nStart a new skill with:\n```yaml\n---\nname: my-new-skill\n---\n```\n"
 )
+# A `sed` range past the frontmatter whose first `---` is in a fenced YAML example; a shorter or other fence
+# run inside the fence does not close it, and a blank line may come before the `---`.
+_FENCED_EXAMPLE = "Run the sandbox-smoke checks.\n\nStart a new skill with:\n{}\n---\nname: my-new-skill\n---\n{}\n"
+_FENCES = (("```yaml", "```"), ("~~~ yaml\n```", "~~~"), ("````markdown\n```", "```\n````"), ("```yaml\n", "```"))
+# A filter after a read: what it prints may start past the frontmatter, so code fences count for the read.
+_FILTER = " | cut -c1-200"
 
 
 @pytest.mark.parametrize(
@@ -398,6 +415,55 @@ _RULE_THEN_EXAMPLE = (
         (
             f"ls /workspace/skills && sed -n '10,80p' {_SMOKE_DIR}/SKILL.md",
             "other-skill\nsandbox-smoke-skill\nRun the sandbox-smoke checks.\n---\nExample:\n---\nname: my-new-skill\n",
+        ),
+        # Nor is a `---` in a Markdown code fence: the range shows no name, and its mention counts.
+        *(
+            (cmd, f"{listing}{_FENCED_EXAMPLE.format(*fence)}")
+            for cmd, listing in (
+                ("sed -n '10,80p' sandbox-smoke/SKILL.md 2>/dev/null || sed -n '10,80p' other-skill/SKILL.md", ""),
+                (
+                    f"ls /workspace/skills && sed -n '10,80p' {_SMOKE_DIR}/SKILL.md",
+                    "other-skill\nsandbox-smoke-skill\n",
+                ),
+            )
+            for fence in _FENCES
+        ),
+        # The fence lines, and a blank line in the fence, may carry `cat -n` numbers.
+        *(
+            (
+                f"ls /workspace/skills && cat -n {_SMOKE_DIR}/SKILL.md | sed -n '10,80p'",
+                "other-skill\nsandbox-smoke-skill\n"
+                + "".join(
+                    f"{number:6}\t{text}\n"
+                    for number, text in enumerate(_FENCED_EXAMPLE.format(opening, "```").splitlines(), start=10)
+                ),
+            )
+            for opening in ("```yaml", "```yaml\n")
+        ),
+        # A pager's range, and a `sed` range after a substitution given with -e, show no name from the example either.
+        *(
+            (
+                f"ls /workspace/skills && {read} {_SMOKE_DIR}/SKILL.md",
+                f"other-skill\nsandbox-smoke-skill\n{_FENCED_EXAMPLE.format('```yaml', '```')}",
+            )
+            for read in ("bat -r 10:80", "bat --line-range=10:80", "more +10", "sed -n -e 's/\\r$//' -e '10,80p'")
+        ),
+        # An earlier command may leave a fence open. A read from the file's first line starts with its frontmatter,
+        # which no fence hides. For a read piped into a filter, a fence with other text in it first hides no
+        # frontmatter. Opened right before the frontmatter, it hides it, and the example that follows is still no
+        # name.
+        *(
+            (
+                f"head -n 2 README.md && cat {_SMOKE_DIR}/SKILL.md{pipe}",
+                f"{readme}{_SMOKE_OBS}{_FENCED_EXAMPLE.format('```', '```')}",
+            )
+            for pipe in ("", _FILTER)
+            for readme in ("```bash\npip install x\n", "```bash\n")
+        ),
+        # A code block that an earlier command prints whole does not change how the next fence is read.
+        (
+            f"head -n 3 README.md && sed -n '10,80p' {_SMOKE_DIR}/SKILL.md",
+            f"```bash\npip install x\n```\n{_FENCED_EXAMPLE.format('```yaml', '```')}",
         ),
         # A literal folder after a `..` is the folder; when a `..` hides it, a mention counts.
         ("cat $PWD/../sandbox-smoke/SKILL.md", "Run the checks.\n"),
@@ -744,6 +810,11 @@ _WRONG_SKILL_READS = (
     f"ls /workspace/skills && cat {_OTHER_SKILL}",
 )
 _SKILLS_LISTING = "other-skill\nsandbox-smoke\n"
+# A README that shows the SKILL.md format in a code fence.
+_TEMPLATE_README = (
+    "# Skills\n\nEach folder holds one skill.\n\n```markdown\n---\nname: my-skill-name\n"
+    "description: What this skill does\n---\n\n# My Skill Name\n\nInstructions go here.\n```\n"
+)
 
 
 @pytest.mark.parametrize(
@@ -823,6 +894,124 @@ _SKILLS_LISTING = "other-skill\nsandbox-smoke\n"
             )
         ),
         (f"echo --- && cat {_OTHER_SKILL}", f"---\n{_OTHER_OBS}For smoke tests use the sandbox-smoke skill.\n", 0.0),
+        # Code fences after the frontmatter do not hide it, also for a read piped into a filter.
+        *(
+            (cmd + pipe, f"{listing}{_OTHER_OBS}{_FENCED_EXAMPLE.format(*fence)}", 0.0)
+            for cmd, listing in (
+                (f"sed -n '1,80p' sandbox-smoke/SKILL.md 2>/dev/null || sed -n '1,80p' {_OTHER_SKILL}", ""),
+                (f"ls /workspace/skills && sed -n '1,80p' {_OTHER_SKILL}", _SKILLS_LISTING),
+            )
+            for pipe in ("", _FILTER)
+            for fence in _FENCES
+        ),
+        # Nor does a fence that the command line prints itself.
+        *(
+            (
+                f"echo '```' && cat {_OTHER_SKILL}{pipe}",
+                f"```\n{_OTHER_OBS}For smoke tests use the sandbox-smoke skill.\n",
+                0.0,
+            )
+            for pipe in ("", _FILTER)
+        ),
+        # Nor a fence that an earlier command's output leaves open, as other text comes first in it, also when a
+        # code block in the guide closes it later, or the guide is numbered.
+        *(
+            (
+                f"head -n 3 README.md && cat {_OTHER_SKILL}{pipe}",
+                f"{readme}{_OTHER_OBS}{body}For smoke tests use the sandbox-smoke skill.\n",
+                0.0,
+            )
+            for pipe in ("", _FILTER)
+            for readme in ("```bash\npip install x\n", "# Notes\n```\n\nfoo\n")
+            for body in ("", "```\nrun\n```\n")
+        ),
+        *(
+            (
+                f"head -n 2 README.md && cat -n {_OTHER_SKILL}{pipe}",
+                "```bash\npip install x\n"
+                + "".join(f"{number:6}\t{text}\n" for number, text in enumerate(_OTHER_OBS.splitlines(), start=1))
+                + "     4\tUse sandbox-smoke.\n",
+                0.0,
+            )
+            for pipe in ("", _FILTER)
+        ),
+        # Nor a line that only looks like a fence: indented four spaces, or with a backtick after a backtick run.
+        *(
+            (
+                f"head -n 2 README.md && cat {_OTHER_SKILL}{pipe}",
+                f"{readme}{_OTHER_OBS}Use sandbox-smoke for smoke tests.\n",
+                0.0,
+            )
+            for pipe in ("", _FILTER)
+            for readme in ("Usage:\n    ```bash\n", "Run ```ls``` first.\n```ls``` lists skills.\n")
+        ),
+        # A read from the file's first line starts with its frontmatter, so no fence before it hides it: not one
+        # that an earlier command's output opens right before it, also with a blank line or as a closing fence
+        # line read as an opener, nor a fenced SKILL.md example printed whole before it, which is read first.
+        # Without a terminal, `less`, `more` and `bat` print as `cat` does, and so does `sed` with `p` or with only
+        # substitutions.
+        *(
+            (f"{earlier} && {read}", f"{printed}{_OTHER_OBS}For smoke tests use the sandbox-smoke skill.\n", 0.0)
+            for earlier, printed in (
+                ("head -n 1 README.md", "```bash\n"),
+                ("head -n 2 README.md", "~~~\n\n"),
+                ("tail -n 2 README.md", "make test\n```\n"),
+            )
+            for read in (
+                f"cat {_OTHER_SKILL}",
+                f"head -n 80 {_OTHER_SKILL}",
+                f"sed -n '1,80p' {_OTHER_SKILL}",
+                f"cat {_OTHER_SKILL} | head -50",
+                f"less {_OTHER_SKILL}",
+                f"more {_OTHER_SKILL}",
+                f"bat {_OTHER_SKILL}",
+                f"sed -n p {_OTHER_SKILL}",
+                f"sed 's/\\r$//' {_OTHER_SKILL}",
+            )
+        ),
+        # `less` ignores `+10` without a terminal, and a `more` or `bat` range from line 1 prints it first.
+        *(
+            (
+                f"head -n 1 README.md && {read} {_OTHER_SKILL}",
+                f"```bash\n{_OTHER_OBS}For smoke tests use the sandbox-smoke skill.\n",
+                0.0,
+            )
+            for read in ("less +10", "more +1", "bat -r 1:80", "bat --line-range :80", "bat -r 10:20 -r :5")
+        ),
+        (
+            f"head -n 1 README.md && nl -ba {_OTHER_SKILL} | sed -n '1,120p'",
+            "```bash\n"
+            + "".join(f"{number:6}\t{text}\n" for number, text in enumerate(_OTHER_OBS.splitlines(), start=1))
+            + "     4\tUse sandbox-smoke.\n",
+            0.0,
+        ),
+        *(
+            (cmd, f"{readme}{guide}", activation)
+            for readme in (_TEMPLATE_README, "Skill format:\n```yaml\n---\nname: example\n---\n```\n")
+            for cmd, guide, activation in (
+                (
+                    f"cat README.md && cat {_OTHER_SKILL}",
+                    f"{_OTHER_OBS}For smoke tests use the sandbox-smoke skill.\n",
+                    0.0,
+                ),
+                (
+                    "cat README.md; sed -n '1,40p' /workspace/skills/sandbox-smoke-legacy/SKILL.md",
+                    "---\nname: sandbox-smoke-legacy\n---\nRun the old checks.\n",
+                    0.0,
+                ),
+            )
+        ),
+        # A `||` fallback that may have run instead is named by the frontmatter that a fence before it does not hide,
+        # also after a first read that may start past the frontmatter.
+        *(
+            (
+                f"{earlier}; {first} sandbox-smoke/SKILL.md 2>/dev/null || cat {_OTHER_SKILL}",
+                f"{printed}{_OTHER_OBS}Do other things.\n",
+                0.0,
+            )
+            for earlier, printed in (("tail -n 2 README.md", "make test\n```\n"), ("cat README.md", _TEMPLATE_README))
+            for first in ("cat", "sed -n '10,80p'")
+        ),
     ),
 )
 def test_routing_rejects_wrong_skill_sed(cmd: str, observation: str, activation: float):
@@ -860,6 +1049,52 @@ def test_quoted_frontmatter_value_with_a_long_whitespace_run_is_scored_in_linear
         assert check_activation(tool_calls, "sandbox-smoke")["score"] == 0.0
 
     in_pieces, whole = _masking_seconds(score, make_output, 2_000, 20_000)
+    assert _grows_linearly(in_pieces, whole), (in_pieces, whole)
+
+
+# Many reads in one command line of `size` characters, each adding `line` to the output before its `tail`:
+# (prefix, read, line, tail, size).
+_REPEATED_READS = {
+    # One file after a listing that names a longer folder: its frontmatter, within the scanned start, decides.
+    "one-file-after-a-listing": (
+        "ls /workspace/skills && ",
+        f"cat {_OTHER_SKILL}",
+        "sandbox-smoke-old\n",
+        _OTHER_OBS,
+        40_000,
+    ),
+    # One file after a listing, with an output that does not grow: only the command line grows with the reads.
+    "one-file-after-a-listing-same-output": (
+        "ls /workspace/skills && ",
+        "sed 2p a/SKILL.md",
+        "",
+        _SKILLS_LISTING + _OTHER_OBS,
+        80_000,
+    ),
+    # Paths the shell expands: a mention of the skill anywhere in the output decides.
+    "expanded-folders": ("", "cat $SKILL_DIR/SKILL.md", "other-skill " * 100 + "\n", "", 40_000),
+}
+
+
+@pytest.mark.parametrize(
+    ("prefix", "read", "line", "tail", "size"), _REPEATED_READS.values(), ids=_REPEATED_READS.keys()
+)
+def test_many_shell_reads_in_one_command_are_scored_in_linear_time(
+    prefix: str, read: str, line: str, tail: str, size: int
+):
+    # Each read searched the output again for a frontmatter name or a mention: twice the reads over twice the
+    # output took four times as long. Both are found once per command. The same-output row, whose command line
+    # alone grows, also fails a step that searches the command line again for each read.
+    def make_command(length: int) -> str:
+        return prefix + "; ".join([read] * (length // len(read)))
+
+    def score(command: str) -> None:
+        output = line * command.count("SKILL.md") + tail
+        tool_calls = [{"action": "exec_command", "action_input": {"cmd": command}, "observation": output}]
+        assert check_routing(tool_calls, "sandbox-smoke")["score"] == 0.0
+        assert check_activation(tool_calls, "sandbox-smoke")["score"] == 0.0
+
+    in_pieces, whole = _masking_seconds(score, make_command, size // 10, size)
     assert _grows_linearly(in_pieces, whole), (in_pieces, whole)
 
 

@@ -192,7 +192,7 @@ a trial that has already answered until the agent timeout. Neither
 background tasks back on. If a skill needs a single command to run
 longer, raise Claude Code's default in `evals/config.yml` with
 `harbor.runtime_env: {BASH_DEFAULT_TIMEOUT_MS: "240000"}` (milliseconds), and
-keep it below the trial's agent timeout: 300 seconds times the timeout
+keep it below the trial's agent timeout of 900 seconds times the timeout
 multiplier (`--timeout-multiplier` or `harbor.timeout_multiplier`) for
 generated tasks.
 

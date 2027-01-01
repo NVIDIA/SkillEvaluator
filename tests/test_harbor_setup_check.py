@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from skillevaluator.tier3.evals_config import load_evals_config
-from skillevaluator.tier3.harbor import runner, runtime_preflight, setup_check
+from skillevaluator.tier3.harbor import DEFAULT_AGENT_TIMEOUT_SEC, runner, runtime_preflight, setup_check
 
 
 @pytest.fixture
@@ -271,7 +271,7 @@ def test_setup_timeout_scales_only_the_injected_healthcheck(skill, tmp_path, nat
     if native:
         assert "healthcheck" not in (source / "task.toml").read_text()
     else:
-        assert task["agent"]["timeout_sec"] == 300  # Harbor scales this separately.
+        assert task["agent"]["timeout_sec"] == DEFAULT_AGENT_TIMEOUT_SEC  # Harbor scales this separately.
 
 
 def test_first_selected_case_is_staged(skill, tmp_path):

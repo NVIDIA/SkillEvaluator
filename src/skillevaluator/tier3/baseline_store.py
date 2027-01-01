@@ -373,10 +373,10 @@ def condition_eligibility(
             raise ValueError("invalid result/config")
     except (OSError, ValueError):
         return ["missing or corrupt result/config"], {}
-    if collected_result is None and run_directory_sort_key(run_dir, require_completed_result=True) is None:
-        return ["run is not completed under the current result contract"], result
     if snapshot is not None:
         snapshot.config = config
+    if collected_result is None and run_directory_sort_key(run_dir, require_completed_result=True) is None:
+        return ["run is not completed under the current result contract"], result
     baseline = result.get("baseline", config.get("baseline", {}))
     if require_fresh:
         if not isinstance(baseline, dict):
@@ -444,6 +444,10 @@ def condition_eligibility(
                 reasons.append(f"{agent}: {arm_label} summary is incomplete or failed")
             rows = load_condition_rows(run_dir, agent, arm)
             scored, failures = _partition_scoreable_rewards(rows)
+            # Comparisons only consume the snapshot after all eligibility checks succeed.
+            if snapshot is not None:
+                snapshot.summaries[agent] = summary
+                snapshot.rows[agent] = rows
             policy = identity["attempt_policy"]
             execution = _condition_execution_summary(
                 scored,
@@ -457,9 +461,6 @@ def condition_eligibility(
             )
             if failures or execution["execution_status"] != "succeeded":
                 reasons.append(f"{agent}: {arm_label} reward coverage is incomplete or unscoreable")
-            elif snapshot is not None:
-                snapshot.summaries[agent] = summary
-                snapshot.rows[agent] = rows
         except (OSError, ValueError, TypeError, KeyError) as exc:
             reasons.append(f"{agent}: missing or corrupt {arm_label} evidence: {exc}")
     return reasons, result

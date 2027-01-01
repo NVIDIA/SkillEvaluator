@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -14,6 +13,7 @@ from typing import Any
 
 from skillevaluator.source_identity import evaluated_source_revision
 from skillevaluator.tier3.baseline_store import ConditionSnapshot, comparison_identity, condition_eligibility
+from skillevaluator.tier3.evidence_digest import evidence_digest
 from skillevaluator.tier3.results_location import _run_timestamp, ordered_run_directories, run_directory_sort_key
 
 
@@ -53,6 +53,19 @@ def _same_skill_revision(current: dict[str, Any], prior: dict[str, Any]) -> bool
     return current_revision == prior_revision
 
 
+def _revision_evidence(skill: dict[str, Any]) -> tuple[Any, Any, Any]:
+    source = skill.get("evaluated_source") if isinstance(skill.get("evaluated_source"), dict) else {}
+    return _skill_revision(skill)[1], source.get("commit"), source.get("content_digest")
+
+
+def _latest_rejection(current: dict[str, Any], prior: dict[str, Any]) -> str | None:
+    # Compare the strongest evidence recorded by both runs, keeping commits and content digests distinct.
+    for left, right in zip(_revision_evidence(current), _revision_evidence(prior), strict=True):
+        if left and right:
+            return "skill identity is unchanged" if left == right else None
+    return "no shared revision evidence: each revision field is unrecorded in at least one run"
+
+
 def _eligible(
     run_dir: Path,
     identity: dict[str, Any],
@@ -66,6 +79,8 @@ def _eligible(
         reasons, result = condition_eligibility(
             run_dir, agents, identity, "with_skill", collected_result=collected_result, snapshot=snapshot
         )
+        if not snapshot.config and reasons:
+            return reasons, result
         recorded = result.get("comparison_identity", {})
         if set(recorded.get("config", {}).get("agents", {})) != set(agents):
             reasons.append("agent selection changed")
@@ -114,10 +129,10 @@ def select_prior_version(
             continue
         reasons, result = _eligible(candidate, identity)
         provenance = _provenance(identity, result, candidate)
-        if requested == "latest" and (
-            provenance["identical_skill"] or not any(_skill_revision(identity.get("skill", {})))
-        ):
-            reasons.append("skill identity is unchanged or unrecorded; not a different skill revision")
+        if requested == "latest":
+            reason = _latest_rejection(provenance["current_skill_identity"], provenance["source_skill_identity"])
+            if reason:
+                reasons.append(reason)
         if reasons:
             if requested != "latest":
                 raise ValueError(f"Cannot compare to {requested}: " + "; ".join(reasons))
@@ -135,11 +150,10 @@ def select_prior_version(
 
 def _evidence_sha256(run_id: str, result: dict[str, Any], snapshot: ConditionSnapshot) -> str:
     """Identify parsed comparison inputs independently of JSON layout or selector role."""
-    digest = hashlib.sha256(b"skillevaluator-compare-versions-v1\0")
-    encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"), allow_nan=False)
-    for chunk in encoder.iterencode([run_id, result, snapshot.config, snapshot.summaries, snapshot.rows]):
-        digest.update(chunk.encode("ascii"))
-    return digest.hexdigest()
+    return evidence_digest(
+        [run_id, result, snapshot.config, snapshot.summaries, snapshot.rows],
+        prefix=b"skillevaluator-compare-versions-v1\0",
+    ).hex()
 
 
 def compare_versions(

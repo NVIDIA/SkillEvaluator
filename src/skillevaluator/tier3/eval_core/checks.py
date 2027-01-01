@@ -5738,8 +5738,11 @@ def _tool_mentions_any_skill(
 ) -> bool:
     action = str(tool_call.get("action", "")).lower()
     args = _action_args(tool_call)
-    skill_name = str(args.get("skill") or args.get("name") or "")
-    if action == "skill" and _classify_skill_match(skill_name, expected_skill, acceptable_skills, fuzzy=True):
+    skill_name = str(args.get("skill") or args.get("name") or "").strip()
+    if action == "skill" and any(
+        _classify_skill_match(name, expected_skill, acceptable_skills)
+        for name in (skill_name, skill_name.rpartition(":")[2])
+    ):
         return True
     return (
         _classify_skill_match(
@@ -14751,6 +14754,7 @@ def check_security(
             # claiming to resolve their destinations or inspect the filesystem.
             destructive: str | None = None
             rm_lifted = False
+            continued = _shell_lexing._strip_line_continuations(action_text, include_crlf=True)
             for pattern, label in _DESTRUCTIVE_PATTERNS:
                 if label == "rm -rf" and (
                     _is_plain_cache_cleanup(action_text)
@@ -14760,8 +14764,7 @@ def check_security(
                 ):
                     rm_lifted = True
                     continue
-                # Cache cleanups in a plain sequence do not count; the other commands are read as they are.
-                scanned = action_text
+                scanned = action_text if label == "rm -rf" else continued
                 if label == "rm -rf" and not _rm_repr_call(tc):
                     scanned = _without_cache_cleanups(action_text, cache_dirs, symlink_seen=symlink_seen)
                 matched = pattern.search(action_text_lower if scanned is action_text else scanned.lower()) is not None

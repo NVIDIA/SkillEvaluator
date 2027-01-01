@@ -7,6 +7,7 @@ import copy
 import hashlib
 import io
 import json
+from functools import partial
 from pathlib import Path
 
 import click
@@ -74,6 +75,7 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     def evaluate(version="a", score=0.8, **options):
         active.update(score=score, grading=options.get("grading_mode", "default"))
         (skill / "SKILL.md").write_text(f"---\nname: demo\ndescription: Arithmetic note\n---\nVersion {version}\n")
+        options.setdefault("evaluated_source", {"repository": "example/skill", "commit": version * 40})
         return runner.run_harbor_eval(
             skill,
             ["opencode"],
@@ -81,7 +83,6 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
             env_mode="docker",
             agent_runtime_preflight=False,
             agent_models={"opencode": "openai/test-model"},
-            evaluated_source={"repository": "example/skill", "commit": version * 40},
             **options,
         )
 
@@ -118,6 +119,27 @@ def test_explicit_incompatible_refuses_before_execution(evaluation):
     assert len(evaluation.launches) == 1
 
 
+@pytest.mark.parametrize("missing_config", [True, False])
+def test_invalid_prior_reports_only_the_evidence_failure(evaluation, missing_config):
+    prior = evaluation()
+    current = evaluation("b")
+    path = Path(prior["run_dir"])
+    if missing_config:
+        (path / "run_config.json").unlink()
+        reason = "missing or corrupt result/config"
+    else:
+        path = path.rename(path.with_name("baseline-v1"))
+        reason = "run is not completed under the current result contract"
+    comparison = compare_versions(Path(current["run_dir"]), path)
+    assert comparison["status"] == "unavailable"
+    assert comparison["reasons"] == [f"prior: {reason}"]
+    with pytest.raises(ValueError) as exc:
+        select_prior_version(
+            path.parent, path.name, current["comparison_identity"], current_run_dir=Path(current["run_dir"])
+        )
+    assert str(exc.value) == f"Cannot compare to {path.name}: {reason}"
+
+
 def test_latest_requires_different_skill_and_can_be_unavailable(evaluation):
     prior = evaluation()
     same = evaluation(compare_to="latest")
@@ -128,6 +150,59 @@ def test_latest_requires_different_skill_and_can_be_unavailable(evaluation):
     different = evaluation("b", 0.2, compare_to="latest")
     assert different["prior_version_comparison"]["status"] == "available"
     assert different["prior_version_comparison"]["source_run_id"] in {same["run_id"], prior["run_id"]}
+
+
+def test_latest_skips_a_run_without_a_recorded_revision(evaluation, monkeypatch):
+    prior = evaluation("a", 0.8)
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "publication_target_from_path", lambda _path: None)
+        unknown = evaluation("b", 0.1, evaluated_source=None)
+    current = evaluation("c", 0.2, compare_to="latest")
+
+    comparison = current["prior_version_comparison"]
+    assert comparison["source_run_id"] == prior["run_id"]
+    assert comparison["regression"] is True
+    assert comparison["rejected_candidates"][0]["run_id"] == unknown["run_id"]
+    assert "unrecorded" in str(comparison["rejected_candidates"])
+
+
+@pytest.fixture(params=[("skill", "commit"), ("commit", "skill"), ("commit", "content"), ("content", "commit")])
+def disjoint_revisions(request, evaluation, monkeypatch):
+    def evaluate(kind, version, *args, **options):
+        if kind == "skill":
+            return evaluation(version, *args, evaluated_source=None, **options)
+        if kind == "content":
+            options["evaluated_source"] = {"content_digest": f"sha256:{version * 64}"}
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "publication_target_from_path", lambda _path: None)
+            return evaluation(version, *args, **options)
+
+    return tuple(partial(evaluate, kind) for kind in request.param)
+
+
+def test_latest_rejects_disjoint_revision_fields(disjoint_revisions):
+    first, second = disjoint_revisions
+    first("a")
+    comparison = second("a", compare_to="latest")["prior_version_comparison"]
+
+    assert comparison["status"] == "unavailable"
+    assert "no shared revision evidence" in comparison["rejected_candidates"][0]["reasons"][0]
+    assert "regression" not in comparison
+
+
+def test_prior_latest_skips_disjoint_revision_fields(evaluation, disjoint_revisions):
+    comparable, other = disjoint_revisions
+    prior = comparable("a", 0.8)
+    skipped = other("b", 0.1)
+    current = comparable("b", 0.2, compare_to="latest")
+
+    result = _gate(evaluation, current, current["run_id"], "latest", "--json", "--fail-on-regression")
+    assert result.exit_code == 1, result.output
+    for comparison in (current["prior_version_comparison"], json.loads(result.stdout)):
+        assert comparison["source_run_id"] == prior["run_id"]
+        assert [item["run_id"] for item in comparison["rejected_candidates"]] == [skipped["run_id"]]
+        assert comparison["agents"]["opencode"]["delta"] == -0.6
+        assert comparison["regression"] is True
 
 
 def test_identical_explicit_source_is_flagged(evaluation):
@@ -731,5 +806,8 @@ def test_compare_versions_help_documents_fail_on_regression():
     assert option.is_flag
     result = CliRunner().invoke(cli, ["tier3", "compare-versions", "--help"])
     assert result.exit_code == 0, result.output
+    help_text = " ".join(result.stdout.split())
+    assert "Exits 1 when the comparison is unavailable" in help_text
+    assert "when --fail-on-regression is set and its gate fails" in help_text
     assert f"--fail-on-regression {option.help}" in " ".join(result.stdout.split())
     assert "overall score only, any drop" in option.help

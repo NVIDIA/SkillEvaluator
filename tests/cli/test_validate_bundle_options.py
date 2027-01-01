@@ -50,13 +50,15 @@ from tier3.test_public_plugin_workflow import _scored_run
 
 ENGINE_MARKER = "ENGINE STARTED"
 RUN_NAME = "20261110_010001"
-# The five options, in the order both commands list them.
-OPTIONS = ("plugin_load", "lift_mode", "probe_mcp", "probe_mcp_env", "trial_retries")
+# The bundle options, in the order both commands list them.
+OPTIONS = ("plugin_load", "lift_mode", "skip_skill_deps", "probe_mcp", "probe_mcp_env", "trial_retries")
 REQUIRES_BUNDLE = "require a bundle target (--type plugin)."
 # Each option as it is written on the command line, and the flag text a refusal names for it.
 GIVEN = {
     "--plugin-load": ["--plugin-load", "native"],
     "--lift-mode": ["--lift-mode", "both"],
+    "--skip-skill-deps": ["--skip-skill-deps"],
+    "--install-skill-deps": ["--install-skill-deps"],
     "--probe-mcp": ["--probe-mcp"],
     "--no-probe-mcp": ["--no-probe-mcp"],
     "--trial-retries": ["--trial-retries", "0"],
@@ -287,7 +289,7 @@ def test_an_option_added_to_the_table_appears_on_both_commands(monkeypatch, tmp_
         help_text = CliRunner().invoke(command, ["--help"])
         assert help_text.exit_code == 0, help_text.output
         assert "--extra-probe" in help_text.output
-        assert [param.name for param in command.params][-6:] == [*OPTIONS, "extra_probe"]
+        assert [param.name for param in command.params][-(len(OPTIONS) + 1) :] == [*OPTIONS, "extra_probe"]
     # The table is the only place a name is listed: the command pops it before it reaches the skill command.
     bundle = _bundle(tmp_path / "bundle")
     ran = CliRunner().invoke(rebuilt, [str(bundle), "-a", "opencode", "--progress", "off", "--extra-probe"])
@@ -297,7 +299,7 @@ def test_an_option_added_to_the_table_appears_on_both_commands(monkeypatch, tmp_
     assert built[1]["extra_probe"] is True and built[1]["trial_retries"] == 2
 
 
-def test_validate_help_lists_the_five_options_in_the_tier_3_panel():
+def test_validate_help_lists_the_bundle_options_in_the_tier_3_panel():
     output = CliRunner().invoke(cli, ["validate", "--help"]).output.splitlines()
     heading = next(index for index, line in enumerate(output) if line.startswith(f"{_TIER3_GROUP}:"))
     # The panel ends at the next heading, which starts in the first column.
@@ -308,6 +310,8 @@ def test_validate_help_lists_the_five_options_in_the_tier_3_panel():
         "--tolerate-baseline-timeouts",
         "--plugin-load",
         "--lift-mode",
+        "--skip-skill-deps",
+        "--install-skill-deps",
         "--probe-mcp",
         "--probe-mcp-env",
         "--trial-retries",
@@ -337,6 +341,24 @@ def test_validate_help_says_what_a_bundle_does_for_tier_3():
         "Not for a bundle: asking for it with Tier 3 is a usage error.",
     ):
         assert _flat(phrase) in flat, phrase
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [((), None), (("--skip-skill-deps",), True), (("--install-skill-deps",), False)],
+)
+def test_skill_dependency_choice_reaches_plugin_options_on_both_commands(tmp_path, monkeypatch, given, expected):
+    bundle = _bundle(tmp_path / "bundle")
+    calls = _workflow(monkeypatch)
+
+    through_validate = _validate(bundle, tmp_path / "out", "--tiers", "1,3", *given)
+    through_command = CliRunner().invoke(
+        cli, ["tier3", "evaluate-plugin", str(bundle), "-a", "opencode", "--progress", "off", *given]
+    )
+
+    assert through_validate.exit_code == 0, through_validate.output
+    assert through_command.exit_code == 0, through_command.output
+    assert [call.plugin_options.skip_skill_deps for call in calls] == [expected, expected]
 
 
 # --trial-retries --------------------------------------------------------------------------------------------

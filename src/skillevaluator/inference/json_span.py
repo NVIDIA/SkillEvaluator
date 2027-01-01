@@ -155,7 +155,9 @@ def parse_single_json_reply(reply: str) -> Any:
     if content.startswith("```") and content.endswith("```") and "\n" in content:
         content = content.split("\n", 1)[1].rsplit("```", 1)[0].strip()
     try:
-        return json.loads(content)
+        if not json_nesting_within_limit(content):
+            raise ValueError(f"JSON nests deeper than {MAX_JSON_NESTING} levels")
+        return json.loads(content, **STRICT_JSON_DECODE_HOOKS)
     except ValueError:
         answers = _reply_answers(reply)
         if answers is None or len(answers) != 1:

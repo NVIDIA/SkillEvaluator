@@ -61,8 +61,11 @@ home_paths:
 # address may be a person's and is reported.
 # A Google Cloud service account is the login of a workload, not of a person. Google
 # uses gserviceaccount.com only for service accounts, so the whole domain is excluded.
+# Nobody reads mail sent to a no-reply address, such as noreply@anthropic.com in a
+# commit trailer, and GitHub's users.noreply.github.com stands in for an address that
+# its owner keeps private. A longer name (jane-noreply@) may be a person's.
 emails:
-  - pattern: '(?<![A-Za-z0-9._%+-])(?!git@(?:(?:[a-z0-9-]+\.)*(?:github\.com|gitlab\.com|bitbucket\.org)(?:-[a-z0-9-]*)?\.*(?![a-z0-9.-])|[a-z0-9.-]+:\.{0,2}[\w~/${<]))[A-Za-z0-9._%+-]+@(?!(?:[a-z0-9-]+\.)*(?:example\.(?:com|net|org)|test\.com|gserviceaccount\.com|test|example|invalid|localhost)\.*(?![a-z0-9.-])|odata\.)[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+  - pattern: '(?<![A-Za-z0-9._%+-])(?!_*(?:no[-_]?reply|do[-_]?not[-_]?reply)@|git@(?:(?:[a-z0-9-]+\.)*(?:github\.com|gitlab\.com|bitbucket\.org)(?:-[a-z0-9-]*)?\.*(?![a-z0-9.-])|[a-z0-9.-]+:\.{0,2}[\w~/${<]))[A-Za-z0-9._%+-]+@(?!(?:[a-z0-9-]+\.)*(?:example\.(?:com|net|org)|test\.com|gserviceaccount\.com|users\.noreply\.github\.com|test|example|invalid|localhost)\.*(?![a-z0-9.-])|odata\.)[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
     severity: high
     description: Non-placeholder email address
     suggestion: "Keep the metadata.author attribution. Replace other contact addresses with a handle, a contact-directory link, or user@example.com; use a reviewed --pii-waivers entry if the address is required."

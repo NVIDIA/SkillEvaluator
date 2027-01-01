@@ -103,6 +103,10 @@ def test_command_succeeded_uses_anchored_shared_exit_status():
         ("bash -c 'python scripts/x.py; echo done'", "Process exited with code 0"),
         ("python scripts/x.py && pytest -q", "Process exited with code 1"),
         ("cd /workspace && ! python scripts/x.py bad.json", "Exit code: 1"),
+        ('python3 scripts/x.py ; echo "failed ; python3 scripts/x.py"', "Exit code: 0"),
+        ('python3 scripts/x.py ; python3 "2>" /dev/null scripts/x.py', "Exit code: 0"),
+        ('python3 scripts/x.py ; "if" python3 scripts/x.py', "Exit code: 0"),
+        ('python3 scripts/x.py ; python3 "" scripts/x.py', "Exit code: 0"),
     ],
 )
 def test_command_succeeded_does_not_attribute_ambiguous_shell_status(command, observation):
@@ -121,12 +125,24 @@ def test_command_succeeded_does_not_attribute_ambiguous_shell_status(command, ob
         "python scripts/x.py && pytest -q",
         "python scripts/x.py || python scripts/x.py",
         "python scripts/x.py && ! python scripts/x.py bad.json",
+        'cd /workspace && python3 scripts/x.py --msg "it\'s ok"',
+        'cd /workspace && FOO="a b" python3 2>/dev/null scripts/x.py',
+        "cd /workspace && python3 < /dev/null scripts/x.py 2>&1",
     ],
 )
 def test_zero_exit_proves_script_success(command):
     result = _evaluate(
         {"type": "command_succeeded", "script": "scripts/x.py"},
         calls=[_call(command, observation="Process exited with code 0")],
+    )
+
+    assert result["passed"] is True
+
+
+def test_zero_exit_attributes_quoted_script_path_with_spaces():
+    result = _evaluate(
+        {"type": "command_succeeded", "script": "my scripts/calc.py"},
+        calls=[_call('cd /workspace && python3 "my scripts/calc.py"', observation="Exit code: 0")],
     )
 
     assert result["passed"] is True

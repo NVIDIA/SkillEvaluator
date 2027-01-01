@@ -45,6 +45,7 @@ from skillevaluator.tier3.harbor.installed_agents import SkillEvaluatorCodex
 from skillevaluator.tier3.harbor.local_agents import (
     SetupNetworkErrorAgent,
     SkillEvaluatorClaudeCode,
+    SkillEvaluatorGatewayClaudeCode,
     SkillEvaluatorGatewayCodex,
     SkillEvaluatorGatewayOpenCode,
     SkillEvaluatorLocalClaudeCode,
@@ -268,6 +269,10 @@ class NativeContainerClaudeCode(_NativeClaudeCodeMixin, SkillEvaluatorClaudeCode
     failures renamed) with the plugin loaded through ``--plugin-dir``: the same base as the baseline arms."""
 
 
+class NativeGatewayClaudeCode(_NativeClaudeCodeMixin, SkillEvaluatorGatewayClaudeCode):
+    """Gateway-routed Claude Code with the plugin loaded through ``--plugin-dir``."""
+
+
 class NativeNvidiaBuildClaudeCode(_NativeClaudeCodeMixin, SkillEvaluatorNvidiaBuildClaudeCode):
     """NVIDIA Build-routed Claude Code with the plugin loaded through ``--plugin-dir``."""
 
@@ -355,6 +360,10 @@ class PrivateClaudeCode(SetupNetworkErrorAgent, ClaudeCode):
 
 class PrivateContainerClaudeCode(SetupNetworkErrorAgent, SkillEvaluatorClaudeCode):
     """Container Claude Code with setup-only network error classification."""
+
+
+class PrivateGatewayClaudeCode(SetupNetworkErrorAgent, SkillEvaluatorGatewayClaudeCode):
+    """Gateway Claude Code with setup-only network error classification."""
 
 
 class PrivateNvidiaBuildClaudeCode(SetupNetworkErrorAgent, SkillEvaluatorNvidiaBuildClaudeCode):

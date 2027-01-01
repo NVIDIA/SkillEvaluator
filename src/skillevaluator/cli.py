@@ -1379,11 +1379,11 @@ def _ensure_autopilot_dataset(
                 # leave existing authored sources untouched above.
                 params = {**evaluation_params, "skill_path": skill_path}
                 with _source_snapshot(skill_path) as source_path:
-                    environment_kwargs = _preflight_source(source_path, params)
-                if environment_kwargs is not None:
+                    prerequisites = _preflight_source(source_path, params)
+                if prerequisites is not None:
                     if prepare_environment is not None:
                         prepare_environment()
-                    _preflight_environment(params, environment_kwargs=environment_kwargs)
+                    _preflight_environment(params, **prerequisites)
             from skillevaluator.tier3.generate_dataset import skill_md_truncation_notice
 
             # Read before the fallback below: an unusable budget setting is an error, not a reason for a template case.
@@ -2744,7 +2744,10 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     default=None,
     cls=GroupedOption,
     help_group=_TIER3_GROUP,
-    help="Run only the first N eval cases (default: every case); a partial run is not publication evidence.",
+    help=(
+        "Run at most N cases (default: every case). Bundles sample across skills and negative controls. "
+        "Single skills use the first N. A partial run is not publication evidence."
+    ),
 )
 @click.option(
     "--case",
@@ -4518,7 +4521,10 @@ def _tier2_workflow(
     "--max-cases",
     type=click.IntRange(min=1),
     default=None,
-    help="Run only the first N eval cases (default: every case); a partial run is not publication evidence.",
+    help=(
+        "Run at most N cases (default: every case). Bundles sample across skills and negative controls. "
+        "Single skills use the first N. A partial run is not publication evidence."
+    ),
 )
 @click.option(
     "--case",
@@ -4661,13 +4667,8 @@ def evaluate(
     from skillevaluator.tier3.harbor.progress import create_progress_reporter
 
     _reject_conflicting_case_selection(case_ids, rerun_failed, max_cases)
-    if skip_baseline and skip_with_skill:
-        # Reject before --autopilot can spend a generation call on a run that cannot start.
-        raise click.UsageError("--skip-baseline and --skip-with-skill are mutually exclusive (no arm would run)")
-    if reuse_baseline and (skip_baseline or skip_with_skill):
-        raise click.UsageError("--reuse-baseline is mutually exclusive with --skip-baseline and --skip-with-skill")
-    if compare_to and skip_with_skill:
-        raise click.UsageError("--compare-to is mutually exclusive with --skip-with-skill")
+    if conflict := arm_conflict(skip_baseline, skip_with_skill, reuse_baseline, compare_to):
+        raise click.UsageError(conflict)
     from skillevaluator.tier3.evals_config import EvalsConfigError, load_evals_config
 
     evaluation_root = skill_path
@@ -5386,7 +5387,8 @@ def compare_versions_command(
 ) -> None:
     """Compare two retained skill versions without execution or writes.
 
-    Exits 1 on unavailable evidence or a failed regression gate.
+    Exits 1 when the comparison is unavailable, including an --expect-evidence
+    mismatch, or when --fail-on-regression is set and its gate fails.
     """
     from skillevaluator.tier3 import version_comparison as versions
     from skillevaluator.tier3.results_location import resolve_results_root
@@ -5542,7 +5544,12 @@ from skillevaluator.tier3.interaction_commands import interact_command
 
 tier3.add_command(interact_command, "interact")
 
-from skillevaluator.tier3.workflow import build_tier3_workflow, evaluate_with_snapshot_check, require_valid_tier3_source
+from skillevaluator.tier3.workflow import (
+    arm_conflict,
+    build_tier3_workflow,
+    evaluate_with_snapshot_check,
+    require_valid_tier3_source,
+)
 
 tier3.workflow = build_tier3_workflow(evaluate)
 cli.add_command(harbor_view, "harbor-view")

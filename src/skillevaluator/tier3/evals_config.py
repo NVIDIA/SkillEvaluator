@@ -263,10 +263,12 @@ def _validate_config(raw: dict[str, Any], config_path: Path) -> dict[str, Any]:
         plugin_raw = raw["plugin"]
         if not isinstance(plugin_raw, dict):
             raise EvalsConfigError(f"{config_path}: plugin must be a mapping")
-        unknown = _unknown_keys(plugin_raw, {"load", "lift_mode"}, config_path, "plugin")
+        unknown = _unknown_keys(plugin_raw, {"load", "lift_mode", "skip_skill_deps"}, config_path, "plugin")
         if unknown:
             raise EvalsConfigError(f"{config_path}: unknown plugin key(s): {', '.join(sorted(unknown))}")
-        plugin = {}
+        plugin: dict[str, Any] = {}
+        if "skip_skill_deps" in plugin_raw:
+            plugin["skip_skill_deps"] = _bool(plugin_raw["skip_skill_deps"], config_path, "plugin.skip_skill_deps")
         for key, choices in (
             ("load", {"wrapper", "native", "auto"}),
             ("lift_mode", {"effectiveness", "integration", "both", "ladder"}),

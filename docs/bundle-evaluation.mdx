@@ -13,7 +13,9 @@ gate (see [Use it in the combined gate](#use-it-in-the-combined-gate)).
 
 PyPI 1.4.0 includes bundle evaluation, native loading, and hook census.
 [Install all tiers](/skills/skillevaluator/installation#all-tiers), then check
-that this command lists `--plugin-load`.
+that this command lists `--plugin-load`. The balanced sample, gateway support
+for native Claude Code, `--skip-skill-deps` and partial timeout comparisons
+are available on GitHub `main` after 1.5.0.
 
 ```bash title="Verify bundle evaluation support"
 skillevaluator tier3 evaluate-plugin --help
@@ -96,6 +98,41 @@ To ask whether the bundle adds anything beyond its skills, the dataset also need
 cross-component cases, and it can declare behavior-signal fields. Both are
 described in [Bundle cases](/skills/skillevaluator/eval-datasets#bundle-cases).
 
+### Sample a bundle
+
+Use `--max-cases 5` or `harbor.max_cases: 5` for a small, repeatable run.
+SkillEvaluator selects cases before copying their inputs or building task
+folders. Every agent and arm runs the same sample in dataset order.
+
+The sample takes one case per `expected_skill` before taking a second,
+using the member folder when a member case omits the field. For a root
+case that specifies only `expected_skills`, the sample groups cases by the
+set of named skills. A case with
+`should_trigger: false` or, when that field is absent, an empty or null
+`expected_skill` is a negative control. With room for at least two cases,
+the sample reserves a control if one exists and keeps additional controls
+when they fit alongside one case per skill. A one-case run prefers a positive
+case. Use `--case` to choose particular case IDs.
+
+### Skip automatic dependency installation
+
+By default the image build combines pip and apt packages from staged skills.
+If member skills require incompatible versions, you can skip automatic installs
+for a smoke test.
+
+```bash
+skillevaluator tier3 evaluate-plugin ./my-bundle \
+  --agents claude-code,codex --plugin-load auto \
+  --max-cases 5 --n-attempts 1 --skip-skill-deps
+```
+
+This skips packages from `requirements.txt` and `apt-packages.txt` in every
+arm, including shared base images. The skills and their files remain available.
+The verifier keeps its dependencies, and commands in a custom Dockerfile
+still run. A script that needs an omitted package may fail at runtime.
+For repeat runs set `plugin.skip_skill_deps: true` in `evals/config.yml`.
+Use `--install-skill-deps` to override that setting for one run.
+
 ## Where results go
 
 A run writes to `<results>/<bundle folder name>/<run ID>/`, where `<results>`
@@ -135,6 +172,12 @@ baseline arm is the same ordinary run in every mode.
 | `wrapper` | The default: the generated wrapper described in [What a run does](#what-a-run-does). Skills, rules and MCP servers are the only component types it loads. |
 | `native` | Each component the agent's adapter supports is staged where that harness reads it (see the matrix below). The run stops before any trial for an agent or environment that cannot do it. |
 | `auto` | `native` where the agent and environment support it. Otherwise the wrapper, with the reason recorded in the run and printed as `(fell back)`. Hermes stays on the wrapper. |
+
+Claude Code supports native loading through an OpenAI-compatible gateway
+that serves the Anthropic Messages API. The baseline, native and loose-parts
+arms keep the same gateway and catalog model ID. If a custom agent route
+has no native adapter, `auto` keeps that route and uses the wrapper when
+the bundle can run that way.
 
 The option overrides `plugin.load` in `evals/config.yml`; with neither, the
 wrapper is used. A mode other than `wrapper` is announced with the arms, just before
@@ -323,8 +366,8 @@ together, and `--case`, `--rerun-failed`, or `--max-cases` gives every arm the s
 The run checks the cases it will run before any agent starts. They come from the
 dataset the wrapper will stage, which is the combined member datasets or the root
 `evals/` dataset that replaces them (see [Add a dataset](#add-a-dataset)), cut to
-`--case` or `harbor.cases`, to `--rerun-failed`, or to the first `--max-cases` cases
-(else `harbor.max_cases`) when one of those selectors is set, so a
+`--case` or `harbor.cases`, to `--rerun-failed`, or to the [bundle sample](#sample-a-bundle)
+from `--max-cases` (else `harbor.max_cases`) when one of those selectors is set, so a
 cross-component case outside the selection does not count:
 
 - `integration` needs a [cross-component case](/skills/skillevaluator/eval-datasets#bundle-cases).
@@ -735,9 +778,9 @@ would, under the same cost controls (`--case`, `--rerun-failed`, `--max-cases`, 
 arms, a loading mode other than `wrapper` and any setup retries before the first
 trial, as the command does.
 
-- **Options.** `validate` takes the five run options of the command
-  (`--plugin-load`, `--lift-mode`, `--probe-mcp` and `--no-probe-mcp`,
-  `--probe-mcp-env`, `--trial-retries`), declared once for both commands, and its own
+- **Options.** `validate` takes the bundle run options
+  (`--plugin-load`, `--lift-mode`, `--skip-skill-deps` and `--install-skill-deps`,
+  `--probe-mcp` and `--no-probe-mcp`, `--probe-mcp-env`, `--trial-retries`), declared once for both commands, and its own
   Tier 3 flags, such as `--agents`, `--env-mode`, `--n-attempts` and
   `--skip-baseline`. `--policy`, `--profile` and `--repo-root` go to the run too.
   `PATH` is the bundle root or a manifest file, as for the command. The
@@ -834,7 +877,9 @@ The run stops, with a message that says why, when it finds any of these:
   before the bundle is read);
 - lift mode `integration` on a dataset with no cross-component case, or a
   behavior-signal field that cannot be scored (see
-  [Dataset readiness](#dataset-readiness)).
+  [Dataset readiness](#dataset-readiness));
+- a `should_trigger` that is not `true` or `false` in any dataset row, including
+  rows the run does not select.
 
 These stop the run with exit status 1, except that a linked or unparseable
 `evals/config.yml`, `--max-cost-usd` without a price file, `--skip-baseline`

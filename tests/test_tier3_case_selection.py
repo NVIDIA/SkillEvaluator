@@ -403,6 +403,8 @@ def test_plugin_bundle_selection_uses_the_ids_the_wrapper_stages(tmp_path: Path)
     # The readiness check sees the same ids, in the same order, as the dataset the runner reads.
     assert [case.case_id for case in entries] == [entry["id"] for entry in staged]
     assert [case.case_id for case in entries] == ["a-one", "a-case-002", "a-One-2", "b-one"]
+    assert _select(entries, tmp_path, max_cases=2) == ["a-one", "b-one"]
+    assert _select(entries, tmp_path, harbor={"max_cases": 3}) == ["a-one", "a-case-002", "b-one"]
 
     assert _select(entries, tmp_path, case_ids=["a-one"]) == ["a-one"]
     assert _select(entries, tmp_path, case_ids=["a-case-002"]) == ["a-case-002"]
@@ -414,6 +416,93 @@ def test_plugin_bundle_selection_uses_the_ids_the_wrapper_stages(tmp_path: Path)
             _select(entries, tmp_path, case_ids=authored)
     with pytest.raises(ValueError, match=r"Unknown case id"):
         _select(entries, tmp_path, harbor={"cases": ["one"]})
+
+
+def test_plugin_sample_balances_skills_and_keeps_negative_controls_in_dataset_order(tmp_path: Path) -> None:
+    cases = [
+        *({"expected_skill": "alpha"} for _ in range(5)),
+        {"expected_skill": "Beta"},
+        {"expected_skill": "beta"},
+        {"expected_skill": "gamma"},
+        {"expected_skill": None},
+        {"expected_skill": "alpha", "should_trigger": False},
+    ]
+    entries = [DatasetCase("evals/evals.json", case, str(i)) for i, case in enumerate(cases)]
+    assert _select(entries, tmp_path, max_cases=5) == ["0", "5", "7", "8", "9"]
+    assert _select(entries, tmp_path, harbor={"max_cases": 7}) == ["0", "1", "5", "6", "7", "8", "9"]
+    assert _select(entries, tmp_path, max_cases=2) == ["0", "8"]
+    assert _select(entries, tmp_path, max_cases=1) == ["0"]
+    assert _select(entries, tmp_path, max_cases=11) == [str(i) for i in range(10)]
+    assert _select(entries[-2:], tmp_path, max_cases=1) == ["8"]
+
+
+def test_root_cases_group_cross_component_targets_by_skill_set(tmp_path: Path) -> None:
+    entries = [
+        DatasetCase("evals/evals.json", {"cross_component": True, "expected_skills": skills}, str(i))
+        for i, skills in enumerate((["a", "b"], ["B", " a "], ["a", "c"]))
+    ]
+    assert _select(entries, tmp_path, max_cases=2) == ["0", "2"]
+
+
+def test_plugin_limit_applies_before_staging_member_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from skillevaluator.tier3 import plugin_prepare
+    from skillevaluator.tier3.plugin_execution import evaluate_prepared_plugin
+
+    package = _staged_bundle(tmp_path / "bundle")
+    original = plugin_prepare._collect_case_inputs
+    prepared = []
+
+    def collect(dataset, entry, owner, fixtures, owners):
+        prepared.append(owner)
+        return original(dataset, entry, owner, fixtures, owners)
+
+    def evaluate(options):
+        rows = json.loads((options.skill_path / "evals/evals.json").read_text())
+        assert [row["id"] for row in rows] == ["a-one", "b-one"]
+        return {"execution_status": "succeeded"}
+
+    monkeypatch.setattr(plugin_prepare, "_collect_case_inputs", collect)
+    evaluate_prepared_plugin(
+        package,
+        EvaluationOptions(skill_path=tmp_path / "bundle", agents="codex", max_cases=2),
+        work_dir=tmp_path,
+        evaluate=evaluate,
+    )
+    assert prepared == ["a-one", "b-one"]
+
+
+def test_configured_plugin_limit_selects_the_same_controls_for_preflight_and_staging(tmp_path: Path) -> None:
+    from skillevaluator.evaluation.options import PluginOptions
+    from skillevaluator.tier3.plugin_workflow import evaluate_plugin
+
+    root = tmp_path / "bundle"
+    _staged_bundle(root)
+    (root / "evals").mkdir()
+    (root / "evals/config.yml").write_text("schema_version: 1\nharbor:\n  max_cases: 5\n")
+    cases = [{"id": f"a-{i}", "prompt": f"Request {i}", "expected_skill": "a"} for i in range(135)]
+    cases[1]["expected_tools"] = "invalid on an unselected case"
+    cases.extend(
+        [
+            {"id": "b", "prompt": "Use b.", "expected_skill": "b"},
+            {"id": "either", "prompt": "Use a skill.", "expected_skill": None, "should_trigger": True},
+            {"id": "negative", "prompt": "Unrelated.", "expected_skill": None},
+            {"id": "opt-out", "prompt": "Do not use a.", "expected_skill": "a", "should_trigger": False},
+        ]
+    )
+    (root / "evals/evals.json").write_text(json.dumps(cases))
+
+    def evaluate(options):
+        rows = json.loads((options.skill_path / "evals/evals.json").read_text())
+        assert [row["id"] for row in rows] == ["a-0", "b", "either", "negative", "opt-out"]
+        return {"execution_status": "succeeded"}
+
+    result = evaluate_plugin(
+        EvaluationOptions(skill_path=root, agents="codex", results_dir=tmp_path / "results"),
+        plugin_options=PluginOptions(),
+        evaluate=evaluate,
+    )
+    assert result["execution_status"] == "succeeded"
+    assert len(result["plugin_provenance"]["case_sources"]) == 139
 
 
 def test_plugin_bundle_rerun_failed_matches_staged_failed_ids(tmp_path: Path) -> None:

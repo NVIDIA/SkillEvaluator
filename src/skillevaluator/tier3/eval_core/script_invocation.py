@@ -1663,8 +1663,8 @@ def _heredoc_body_spans(text: str, reading: str) -> list[tuple[int, int]] | None
             if budget <= 0:
                 return None
             continue
-        line_end = text.find("\n", after)
-        header = _heredoc_header(text[after:] if line_end == -1 else text[after:line_end])
+        line, line_end = _shell_lexing._read_continued_text(text, after, one_line=True)
+        header = _heredoc_header(line)
         if header is None:
             return None
         _, strings, terminators = header
@@ -1835,16 +1835,14 @@ def _plain_pipeline(unit: str, reading: str, arithmetic_parens: bool) -> bool:
     trailing ``;`` or ``&``. Not a reserved word, a group or an assignment
     where a command starts, a parenthesis, ``&&`` or ``||``, a substitution,
     a redirection operator without its operand, a here-string (a missing
-    operand is read from the next line), or a carriage return or an escaped
-    newline, which the walk reads as a line's end and the shells as part of
-    the word before it (``python3 run.py\\r`` opens ``run.py\\r``, and
-    ``python3 run.py\\`` joins the next line to ``run.py``). Anything else
-    is not plain, which only withholds credit.
+    operand is read from the next line), or a carriage return. Join escaped
+    newlines in command text only, leaving heredoc bodies untouched.
     """
-    if "\r" in unit or "\\\n" in unit or _NESTED_QUOTING_RE.search(unit):
+    if "\r" in unit or _NESTED_QUOTING_RE.search(unit):
         return False
     analysed, _, here_strings = _split_heredocs(unit, reading)
-    if here_strings:
+    analysed = _shell_lexing._strip_line_continuations(analysed)
+    if here_strings or _NESTED_QUOTING_RE.search(analysed):
         return False
     marked = _mark_quoted_newlines(_mark_literal_dollars(analysed)).replace("\n", f" {_UNIT_NEWLINE} ")
     tokens = [
@@ -2364,8 +2362,8 @@ def _split_heredocs(command_text: str, reading: str = "bash") -> tuple[str, str,
             budget -= 1
             here_strings += 1
             continue
-        line_end = rest.find("\n")
-        header = _heredoc_header(rest if line_end == -1 else rest[:line_end])
+        line, line_end = _shell_lexing._read_continued_text(rest, one_line=True)
+        header = _heredoc_header(line)
         if header is None:
             # Nothing names the end of a body, so the rest of the text is data.
             data.append(rest)

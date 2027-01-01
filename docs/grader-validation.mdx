@@ -241,6 +241,33 @@ details and contract metadata), `judge_attempts.json` and
 `expected-vs-observed.json`. Contract provenance is read from the rich sidecar
 because the shipped verifier intentionally keeps Harbor's reward numeric-only.
 
+## When the Accuracy score stays the same
+
+A judge can mark only `FORMAT_FOLLOWED` false on one repeat and only
+`FACTUALLY_ACCURATE` false on another. Both score 0.8 and pass at the default
+threshold. Verdict variability and score spread are both zero.
+
+In the source checkout, look under `metrics.accuracy.criteria` in the saved
+report. For `--split all`, read each split separately under `by_split`.
+
+- `same_score_variability` counts judgments where repeats at the same score
+  disagree on which criteria failed. The denominator counts judgments with
+  at least two usable attempts at a common score. Each case counts once,
+  even if several scores repeat. With no comparable judgments the rate is null.
+- `by_judgment` counts each distinct set of failed criteria for each labelled
+  case. An empty `failed` list means all five passed. The Accuracy row in
+  `attempts[].observations` carries `failed_criteria` for that repeat.
+- `unavailable_attempts` counts scored passes and failures whose five criteria
+  are incomplete or inconsistent with the recorded scores. Errors, abstentions
+  and N/A judgments remain in the verdict summary and do not increase this count.
+  A split with no Accuracy labels has zero unavailable attempts, a null
+  variability rate and an empty `by_judgment` map.
+
+Compare the same cases on fixed evidence. Check the answering model and fallback
+details before interpreting a change. Sampling alone can change which criteria
+fail. These counts describe observed decisions and leave qualification gates,
+scores and exit codes unchanged.
+
 ## Review re-exported trajectories
 
 An exporter can change a file's bytes and session ID without adding an

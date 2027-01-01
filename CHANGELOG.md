@@ -62,6 +62,10 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- `tier3 validate-grader` now reports when repeated Accuracy judgments
+  fail different criteria at the same score. The JSON report counts each
+  combination of failed criteria by case. Qualification gates are unchanged.
+
 - `tier3 validate-grader` reports repeated sources and trajectory files
   among selected cases and overlap with tuning data, including during
   `--check-suite`. Qualification decisions are unchanged.

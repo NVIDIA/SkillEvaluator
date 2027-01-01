@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import threading
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -646,6 +647,9 @@ def judge_server(monkeypatch):
                     ),
                     "reason": "evidence matches",
                 }
+                if state.get("deductions"):
+                    for name in state["deductions"].pop(0):
+                        reply["criteria"][name] = False
             elif "achieved" in prompt:
                 reply = {"user_goal": "compute", "end_state": "14", "achieved": True, "reason": "met"}
             else:
@@ -702,6 +706,9 @@ def test_real_template_cli(judge_server, tmp_path):
     assert result.exit_code == 0, result.output
     report = json.loads(result.output)
     assert report["coverage"]["attempts"] == 6
+    criteria = report["metrics"]["accuracy"]["criteria"]
+    assert criteria["unavailable_attempts"] == 0
+    assert criteria["same_score_variability"] == gv.rate(0, 2)
     assert report["metrics"]["overall"]["expected_insufficient"]["correctly_abstained"] == 2
     assert report["metrics"]["skill_execution"]["confusion_matrix"]["not_applicable"]["not_applicable"] == 2
     reward = report["attempts"][0]["reward"]
@@ -713,6 +720,99 @@ def test_real_template_cli(judge_server, tmp_path):
     assert "test-secret-never-in-provenance" not in json.dumps(report)
     assert (output / "arithmetic/attempt-1/judge_attempts.json").exists()
     assert json.loads((output / "grader-validation.json").read_text()) == report
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_accuracy_rubric_swap_with_stable_verdict(judge_server, tmp_path, as_json):
+    judge_server["deductions"] = [["FORMAT_FOLLOWED"], ["FACTUALLY_ACCURATE"], ["FORMAT_FOLLOWED"]]
+    args = ["tier3", "validate-grader", "--case", "arithmetic", "--repeats", "3", "-o", str(tmp_path)]
+    result = CliRunner().invoke(cli, args + (["--json"] if as_json else []))
+    assert result.exit_code == 0, result.output
+    report = json.loads((tmp_path / "grader-validation.json").read_text())
+    if as_json:
+        assert json.loads(result.output) == report
+    else:
+        assert "Accuracy criteria changed at the same score in 1/1 comparable judgments" in result.output
+    assert [attempt["reward"]["accuracy"] for attempt in report["attempts"]] == [0.8] * 3
+    for metric in ("accuracy", "overall"):
+        summary = report["metrics"][metric]
+        assert summary["confusion_matrix"]["pass"]["pass"] == 3
+        assert summary["variability"] == gv.rate(0, 1)
+        assert summary["score_spread_by_judgment"] == {f"arithmetic:{metric}": 0}
+    assert report["metrics"]["accuracy"]["criteria"] == {
+        "unavailable_attempts": 0,
+        "same_score_variability": gv.rate(1, 1),
+        "by_judgment": {
+            "arithmetic:accuracy": [
+                {"failed": ["FACTUALLY_ACCURATE"], "count": 1},
+                {"failed": ["FORMAT_FOLLOWED"], "count": 2},
+            ]
+        },
+    }
+
+
+def _accuracy_rows(case_id, *deductions):
+    case = {"id": case_id, "expected": {"overall": "pass", "metrics": {"accuracy": "pass"}}}
+    names = ("ACTION_CORRECT", "FACTUALLY_ACCURATE", "TASK_ADDRESSED", "ACTIONABLE", "FORMAT_FOLLOWED")
+    for failed in deductions:
+        criteria = {name: name not in failed for name in names}
+        score = sum(criteria.values()) / 5
+        reward = {"accuracy": score, "details": {"accuracy": {"criteria": criteria, "score": score}}}
+        yield gv.observations(case, reward, gv.DEFAULT_THRESHOLDS)[1]
+
+
+@pytest.mark.parametrize(
+    ("deductions", "changed", "comparable"),
+    [
+        ([[]], 0, 0),
+        ([[], []], 0, 1),
+        ([[], ["ACTIONABLE"]], 0, 0),
+        ([["ACTIONABLE"], [], ["ACTION_CORRECT"]], 1, 1),
+        ([["ACTIONABLE"], ["ACTIONABLE"], [], []], 0, 1),
+        ([["ACTIONABLE", "TASK_ADDRESSED"], ["TASK_ADDRESSED", "ACTIONABLE"]], 0, 1),
+        ([["ACTIONABLE", "TASK_ADDRESSED"], ["ACTION_CORRECT", "FORMAT_FOLLOWED"]], 1, 1),
+        ([["ACTIONABLE", "FORMAT_FOLLOWED"], ["ACTION_CORRECT", "TASK_ADDRESSED"]], 1, 1),
+    ],
+)
+def test_accuracy_rubric_groups_by_case_and_score(deductions, changed, comparable):
+    rows = [*_accuracy_rows("a", *deductions), *_accuracy_rows("b", ["FACTUALLY_ACCURATE"])]
+    for ordered in (rows, rows[::-1]):
+        diagnostic = gv.summarize(ordered)["criteria"]
+        assert diagnostic["same_score_variability"] == gv.rate(changed, comparable)
+        assert diagnostic["unavailable_attempts"] == 0
+        profiles = diagnostic["by_judgment"]["a:accuracy"]
+        assert {tuple(p["failed"]): p["count"] for p in profiles} == Counter(tuple(sorted(d)) for d in deductions)
+        assert diagnostic["by_judgment"]["b:accuracy"] == [{"failed": ["FACTUALLY_ACCURATE"], "count": 1}]
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda d: d.pop("criteria"),
+        lambda d: d["criteria"].pop("ACTIONABLE"),
+        lambda d: d["criteria"].update(OTHER=True),
+        lambda d: d["criteria"].update(ACTIONABLE=1),
+        lambda d: d.update(excluded_criteria=["ACTIONABLE"]),
+        lambda d: d.update(score=0.6),
+        lambda d: d.update(status="error"),
+        lambda d: d.update(status="not_applicable"),
+        lambda d: d["criteria"].update(ACTIONABLE=False),
+    ],
+)
+def test_accuracy_rubric_incomplete_attempt_is_visible(mutation):
+    case = {"id": "a", "expected": {"overall": "pass", "metrics": {"accuracy": "pass"}}}
+    criteria = dict.fromkeys(["ACTION_CORRECT", "FACTUALLY_ACCURATE", "TASK_ADDRESSED", "ACTIONABLE"], True)
+    detail = {"score": 0.8, "criteria": {**criteria, "FORMAT_FOLLOWED": False}}
+    mutation(detail)
+    reward = {"accuracy": 0.8, "details": {"accuracy": detail}}
+    rows = [*_accuracy_rows("a", ["ACTION_CORRECT"]), gv.observations(case, reward, gv.DEFAULT_THRESHOLDS)[1]]
+    summary = gv.summarize(rows)
+    assert summary["attempts"] == 2
+    assert summary["criteria"] == {
+        "unavailable_attempts": 0 if "status" in detail else 1,
+        "same_score_variability": gv.rate(0, 0),
+        "by_judgment": {"a:accuracy": [{"failed": ["ACTION_CORRECT"], "count": 1}]},
+    }
 
 
 def test_attempt_uses_resolved_provider_environment(monkeypatch, tmp_path):
@@ -888,6 +988,39 @@ def test_verifier_provenance_rejects_files_outside_source_root(monkeypatch, tmp_
     assert not (output / "grader-validation.json").exists()
 
 
+def test_empty_accuracy_split_has_zero_criteria(suite_dir, judge_server, tmp_path):
+    suite = gv.load_suite(suite_dir)
+    for case in suite["cases"]:
+        if case["split"] == "tuning":
+            case["expected"]["metrics"].pop("accuracy", None)
+    write_suite(suite_dir, suite)
+    args = [
+        "tier3",
+        "validate-grader",
+        str(suite_dir),
+        "--split",
+        "all",
+        "--case",
+        "arithmetic",
+        "--case",
+        "tuning-add",
+        "--repeats",
+        "1",
+        "-o",
+        str(tmp_path / "all"),
+        "--json",
+    ]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    splits = json.loads(result.output)["by_split"]
+    assert splits["tuning"]["accuracy"]["criteria"] == {
+        "unavailable_attempts": 0,
+        "same_score_variability": gv.rate(0, 0),
+        "by_judgment": {},
+    }
+    assert "criteria" not in splits["tuning"]["overall"]
+
+
 def test_split_separation_and_gates(judge_server, tmp_path):
     result = CliRunner().invoke(
         cli,
@@ -912,6 +1045,10 @@ def test_split_separation_and_gates(judge_server, tmp_path):
     assert result.exit_code == 0, result.output
     report = json.loads(result.output)
     assert report["metrics"] == {}
+    for split, case in [("assessment", "arithmetic"), ("tuning", "tuning-wrong")]:
+        criteria = report["by_split"][split]["accuracy"]["criteria"]
+        assert criteria["by_judgment"] == {f"{case}:accuracy": [{"failed": [], "count": 1}]}
+        assert criteria["same_score_variability"] == gv.rate(0, 0)
     assert report["by_split"]["assessment"]["overall"]["cases"] == 1
     assert report["by_split"]["tuning"]["overall"]["false_pass_rate"]["rate"] == 1
     assert gv.gate_failures(report, {"false_pass_rate": 0}) == []

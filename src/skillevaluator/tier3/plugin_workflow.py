@@ -244,14 +244,17 @@ def evaluate_plugin(
     )
     # Check the cases the run will use before any arm is planned, so a run that cannot show what was asked
     # for, or whose signal fields cannot be scored, stops here instead of after the agents have run. The
-    # wrapper needs the configured limit before task setup. Any CLI selector overrides that limit.
+    # wrapper needs the configured limit before task setup. Any CLI selector overrides that limit. Non-boolean
+    # ``should_trigger`` is refused in every row, as staging keeps all of them.
     from skillevaluator.publication_identity import publication_target_name
 
     member_names = [Path(str(member.path)).name for member in package.skills]
     if not options.case_ids and not options.rerun_failed and options.max_cases is None:
         options = replace(options, max_cases=config.get("harbor", {}).get("max_cases"))
+    all_entries = read_dataset_entries(package, dataset)
+    check_dataset(all_entries, member_names, signal_fields=False).require_valid_fields()
     entries = _cases_the_run_will_use(
-        read_dataset_entries(package, dataset),
+        all_entries,
         options=options,
         harbor=config.get("harbor", {}),
         results_dir=results_dir,

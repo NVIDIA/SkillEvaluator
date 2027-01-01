@@ -219,11 +219,10 @@ All notable changes to SkillEvaluator are documented in this file.
   Workflow grading respects the order of native calls and excludes copied history.
 - Tier 2 Markdown duplicate findings end their reported line ranges on the last
   line of the matched text, excluding trailing blank lines.
-- Tier 3 scores an attempt when another program did the job of a missing one:
-  `python3` ran in place of `python`, or `uv`, `pipx` or pip installed the same
-  package that another of them could not. Such an attempt was left unscored as
-  `environment_invalid`, and the run failed. An attempt stays unscored when
-  nothing replaced the missing program.
+- Tier 3 scores an attempt when `python` was missing and `python3` did its job,
+  or the other way around. A later command must run the same script or module,
+  and its exit code must show that it worked. Such an attempt was left unscored
+  as `environment_invalid`, and the run failed.
 - The quality score no longer reports "Description uses first/second person" for
   words inside these quotation marks: `"…"`, `“…”`, `«…»` or `「…」`. A
   description such as `Use when the user says "configure my build"` quotes a

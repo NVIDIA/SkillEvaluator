@@ -430,103 +430,106 @@ def test_skill_fault_overrides_environment_in_score(checker):
     assert scored["score"] is not None
 
 
-_UV = "uv tool install 'demo-cli[all]'"
-_UV_REQUIREMENTS = "uv pip install -r requirements.txt"
+# Codex returns early from a command that still runs; its output so far may hold any text.
+_STILL_RUNS = _call("", "Process running with session ID 7\nOutput:\nexit code 0") | {
+    "action": "exec_command",
+    "action_input": {"cmd": "python3 run.py"},
+}
 
 
 @pytest.mark.parametrize(
     "missing,failed,later,recovered",
     [
-        # python3 stands in for python when it surely ran and did some work.
-        ("python", "mkdir -p out && python run.py", "python3 run.py", True),
-        ("python", "python run.py", "cd /app && /usr/bin/python3.11 run.py 2>&1 | tail -3", True),
-        ("python", "python run.py", "# don't stop\npython3 - <<'PY'\nprint(1)\nPY", True),
-        ("python", "python run.py", 'bash -lc "timeout 60 python3 run.py"', True),
-        ("python", "python run.py", "command -v python3 && cd /app && python3 run.py", True),
+        ("python", "python3 --version; python scripts/run.py", "python3 scripts/run.py", True),
+        ("python", "python run.py", "cd /app && PYTHONPATH=. timeout 60 /usr/bin/python3.11 ./run.py 2>&1", True),
         ("python3", "python3 run.py", "python run.py", True),
-        ("python", "python run.py", "python3 --version", False),
-        ("python", "python run.py", "which python3", False),
-        ("python", "python run.py", 'echo "x; python3 run.py"', False),
-        ("python", "python run.py", "cat > n.md <<'EOF'\nit's\npython3 run.py\nEOF", False),
-        ("python", "python run.py", "ls # ; python3 run.py", False),
-        ("python", "python run.py", "python3 run.py 2>/dev/null || true", False),
-        ("python", "python run.py", "python3 run.py >/dev/null 2>&1; echo done", False),
-        ("python", "python run.py", "command -v python3 && python3 run.py; echo done", False),
-        ("python", "python run.py", "if command -v python3; then python3 run.py; fi", False),
-        ("python", "python run.py", "! python3 run.py", False),
-        ("python", "python run.py", ("python3 run.py || true", "bash: python3: command not found"), False),
-        ("python", "python run.py", ("python3 run.py | tail -1", "ImportError: No module named x"), False),
-        # A version that the skill asks for by number is not any Python, and a script's own call is not replaced.
+        ("python", "python run.py", "ln -s /usr/bin/python3 ~/bin/python && python run.py", True),
+        ("python", "python -m pytest -q", "set -e\npython3 --version && python3 -m pytest tests && ls | sort", True),
+        ("python", "python -c 'print(1)'", "python3 - <<'PY'\nprint(1)\nPY", True),
+        ("python", "python <<'PY'\nprint(1)\nPY", "python3 -c 'print(1)'", True),
+        ("python", "python -m pip install demo", "python3 -m pip install demo 2>&1", True),
+        ("python", "python a.py; python b.py", ["python3 a.py", "python3 b.py"], True),
+        ("python", "python run.py", [_call("python3 run.py", "exit code 1"), "python3 run.py"], True),
+        # Other work, or a job that is not clear.
+        ("python", "python a.py; python b.py | head", "python3 a.py", False),
+        ("python", "python run.py", "python3 other.py", False),
+        ("python", "python run.py", "python3 -c 'print(1)'", False),
+        ("python", "python -m pytest -q", "python3 -m json.tool a.json", False),
+        ("python", "python -m pip install demo", "python3 -m pip list", False),
+        ("python", "python --version", "python3 --version", False),
+        ("python", "python $SCRIPT", "python3 $SCRIPT", False),
+        ("python", "bash run.sh", "python3 run.py", False),
+        ("python", "python run.py", "python2 run.py", False),
         ("python3.13", "python3.13 run.py", "python3 run.py", False),
-        ("python", "bash scripts/run.sh", "python3 -c 'print(1)'", False),
-        # An install needs the same package from uv, pipx or pip.
-        ("python", "python -m pip install demo-cli", "python3 -m pip install demo-cli", True),
-        ("python", "python -m pip install demo-cli", "python3 run.py", False),
+        # Something else was missing or failed too.
+        ("python docker", "python run.py; docker info", "python3 run.py", False),
         (
             "python",
-            "python -m pip install demo-cli",
-            ("python3 -m pip install demo-cli | tail", "No module named pip"),
+            _call("python run.py; make", "bash: python: command not found\nexit code 2"),
+            "python3 run.py",
             False,
         ),
-        ("uv", _UV, "python3 -m venv .venv && .venv/bin/python -m pip install -U 'demo_cli[all]>=1'", True),
-        ("uv", "uv tool install --python python3.13 demo-cli", "pipx install demo-cli", True),
-        ("uv", _UV, ("pipx install demo-cli || pip install demo-cli", "bash: pipx: command not found"), True),
-        ("uv", _UV, ("pipx install demo-cli || true", "bash: pipx: command not found"), False),
-        ("uv", _UV, ("pip install demo-cli | tail -1", "ERROR: No matching distribution found"), False),
-        ("uv", _UV, "pip install demo-cli-extras", False),
-        ("uv", _UV, "pip install uv", False),
-        ("uv", _UV, "pip install --no-binary demo-cli other", False),
-        ("uv", _UV, "pip show demo-cli", False),
-        ("uv", "uv pip install demo-cli other", "pip install demo-cli", False),
-        ("uv", "uv run demo-cli", "pip install demo-cli", False),
-        ("uv", _UV_REQUIREMENTS, "pip install --requirement=requirements.txt", True),
-        ("uv", _UV_REQUIREMENTS, "pip install -r other/requirements.txt", False),
-        ("uv", _UV_REQUIREMENTS, "pip install requests", False),
-        ("uv", "uv pip install .", "pip install requests", False),
-        # A version check names no package, so the install must be of one that the skill names.
-        ("uv", "uv --version", "pip install demo-cli", True),
-        ("uv", "uv --version", "pip install requests", False),
-        ("docker", "docker --version", "pip install demo-cli", False),
-        ("docker", "docker info", "which docker", False),
-        ("docker", "docker info", "command -v docker || { echo none; exit 0; }\ndocker info", False),
-        # Every missing program needs a stand-in, or has to run later itself.
-        ("uv docker", f"{_UV}; docker info", "pip install demo-cli", False),
-        ("python docker", "python run.py; docker info", "python3 run.py && docker info", True),
+        # The same job, without proof that it ran and succeeded.
+        ("python", "python run.py", [_call("python3 run.py", "done")], False),
+        ("python", "python run.py", [_STILL_RUNS], False),
+        ("python", "python run.py", "python3 run.py | tail -1", False),
+        ("python", "python run.py", "python3 run.py |& tail -1", False),
+        ("python", "python run.py", "python3 run.py; echo EXIT=$?", False),
+        ("python", "python run.py", "python3 run.py & sleep 1", False),
+        ("python", "python run.py", "python3 run.py 2>/dev/null || true", False),
+        ("python", "python run.py", "ls || python3 run.py", False),
+        ("python", "python run.py", "! python3 run.py", False),
+        ("python", "python run.py", "[ -d .venv ] || exit 0; python3 run.py", False),
+        ("python", "python run.py", "exec ls; python3 run.py", False),
+        ("python", "python run.py", "trap 'exit 0' EXIT; python3 run.py", False),
+        ("python", "python run.py", "echo $(cd /app; python3 run.py)", False),
+        ("python", "python run.py", "echo `cd /app; python3 run.py && ls`", False),
+        ("python", "python run.py", "ls # ; python3 run.py", False),
+        ("python", "python run.py", "cat > n.md <<'EOF'\npython3 run.py\nEOF", False),
     ],
 )
-def test_missing_program_needs_a_stand_in(checker, missing, failed, later, recovered):
-    diagnostic = "\n".join(f"bash: line 1: {name}: command not found" for name in missing.split())
-    later, output = later if isinstance(later, tuple) else (later, "done")
+def test_python_and_python3_stand_in_for_each_other(checker, missing, failed, later, recovered):
+    if isinstance(failed, str):
+        diagnostic = "\n".join(f"bash: line 1: {name}: command not found" for name in missing.split())
+        failed = _call(failed, f"{diagnostic}\nexit code 127")
+    later = later if isinstance(later, list) else [later]
     # Five unrelated commands first, so the looser rule for nearby commands cannot match.
-    calls = [_call(failed, f"{diagnostic}\nexit code 127"), *[_call("ls /tmp", "exit code 0")] * 5]
-    result = checker(
-        [*calls, _call(later, f"{output}\nexit code 0")],
-        dependency_context={"skill_text": "Run python or python3.13 run.py. Needs docker and uv or pip for demo-cli."},
-    )
+    calls = [failed, *[_call("ls /tmp", "exit code 0")] * 5]
+    calls += [_call(call, "done\nexit code 0") if isinstance(call, str) else call for call in later]
+    result = checker(calls, dependency_context={"skill_text": "Needs docker and python, python3 or python3.13."})
     assert result["failures"][0]["recovered"] is recovered
     assert (result.get("status") == "environment_invalid") is not recovered
-    assert result["passed"] is (True if recovered else None)
+    # Without a mention in the skill, a missing python is still the agent's own unrecovered failure.
+    assert checker(calls, dependency_context={})["score"] == 0.0
 
 
-@pytest.mark.parametrize("unit", ["ls a; ", "(( ", "if a; then b; fi\n", "cat <<E\nit's\nE\n"])
-def test_stand_in_search_reads_a_long_command_in_linear_time(unit):
-    context = {"skill_text": "Run python run.py"}
+def test_nearby_python3_call_needs_no_proof(checker):
+    calls = [_call("python run.py", "bash: python: command not found\nexit code 127")]
+    calls.append(_call("python3 run.py | tail -1", "done"))
+    result = checker(calls, dependency_context={"skill_text": "python run.py"})
+    assert result["failures"][0]["recovered"] is True
 
+
+_LONG_COMMANDS = {
+    "commands": lambda length: "ls a; " * (length // 6),
+    "parentheses": lambda length: "(( " * (length // 3),
+    "heredocs": lambda length: "cat <<E\nit's\nE\n" * (length // 15),
+    "missing-names": lambda length: "\n".join(f"word{index}" for index in range(length // 10)),
+}
+
+
+@pytest.mark.parametrize("make_command", _LONG_COMMANDS.values(), ids=_LONG_COMMANDS.keys())
+def test_stand_in_search_reads_a_long_command_in_linear_time(make_command):
     def score(command: str) -> None:
-        calls = [_call(f"{command}\npython run.py", "bash: python: command not found"), *[_call("true", "")] * 5]
-        calls.append(_call(command, ""))
-        assert check_error_recovery(calls, dependency_context=context)["status"] == "environment_invalid"
+        missing = ["python", *(word for word in command.split() if word.startswith("word"))]
+        output = "\n".join(f"bash: {name}: command not found" for name in missing)
+        calls = [_call(f"{command}\npython run.py", f"{output}\nexit code 127")]
+        calls += [*[_call("true", "exit code 0")] * 5, _call(f"{command}\npython3 other.py", "exit code 0")]
+        result = check_error_recovery(calls, "scripts/run.py", dependency_context={"skill_text": "python run.py"})
+        assert result["status"] == "environment_invalid"
 
-    in_pieces, whole = _masking_seconds(score, lambda length: unit * (length // len(unit)), 2_000, 20_000)
+    in_pieces, whole = _masking_seconds(score, make_command, 2_000, 20_000)
     assert _grows_linearly(in_pieces, whole), (in_pieces, whole)
-
-
-def test_guarded_stand_in_without_exit_status_stays_unscored(checker):
-    calls = [_call("cd /app; python run.py", "bash: python: command not found")]
-    context = {"skill_text": "Run python run.py"}
-    guarded = checker([*calls, _call("test -d .venv && python3 run.py", "")], dependency_context=context)
-    assert guarded["status"] == "environment_invalid"
-    assert checker([*calls, _call("python3 run.py", "")], dependency_context=context)["passed"] is True
 
 
 def test_failure_with_no_retry_is_not_first_attempt_clean(checker):

@@ -213,6 +213,8 @@ All notable changes to SkillEvaluator are documented in this file.
   report. No report quotes that generated file.
 - A skill with a private key example whose body is `REDACTED` no longer keeps the
   reports of a CI run from being published.
+- A file with a line over 8,192 characters, such as an SVG with an embedded image,
+  no longer stops a CI run without reports. The limit is now 65,536 characters.
 
 - NeMo Gym leaves only the affected attempt unscored when a verifier
   reward contains a non-finite number or an integer outside the JSON

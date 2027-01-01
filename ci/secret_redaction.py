@@ -25,7 +25,9 @@ MAX_TOTAL_BYTES = 128 * 1024 * 1024
 MAX_FILES = 10000
 MAX_TOKENS = 4096
 MAX_TOKEN_BYTES = 1024 * 1024
-MAX_LINE_CHARS = 8192
+# Minified files, embedded images and long prompts need lines of this size. Some
+# patterns take quadratic time on hostile text, so do not read any length.
+MAX_LINE_CHARS = 64 * 1024
 # The PII patterns need a quoted value. Also collect NVIDIA API keys and the
 # unquoted KEY=value and Bearer forms. Such a value must contain letters and
 # digits, so ordinary words and variable names are not collected. Lengths are

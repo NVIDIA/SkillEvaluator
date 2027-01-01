@@ -142,7 +142,7 @@ are removed from retained reports and annotations. Retained Markdown and SARIF
 are rendered from the redacted JSON. When a credential or an LLM key is present,
 raw scanner logs are withheld; the structured reports remain available. The
 preflight is bounded to 10,000 files, 32 MiB per file, 128 MiB per skill and
-8,192 characters per line, with bounded redaction values. It leaves out the
+65,536 characters per line, with bounded redaction values. It leaves out the
 generated `skill.oms.sig` at the root of a skill, which no report quotes. A copy
 in a folder below, such as a signed skill inside another one, is still read and
 must meet these limits. If the preflight cannot safely inspect or redact the

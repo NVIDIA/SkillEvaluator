@@ -3829,7 +3829,13 @@
                                     <div class="t3-delta {{ ev_lift_class }}" style="margin-top:0.4rem; display:inline-block;">{{ "%+.2f" | format(card.lift) }} lift</div>
                                 {% endif %}
                                 {% set lift_excluded_cases = card.comparison_basis.excluded_cases if card.comparison_basis else 0 %}
-                                {% if lift_excluded_cases %}
+                                {% if card.comparison_basis and card.comparison_basis.paired_cases is defined %}
+                                    {% set shared = card.comparison_basis.paired_cases %}
+                                    <div class="t3-dim-hint t3-eval-lift-note">
+                                        {% if shared %}Lift compares {{ shared }} shared {{ 'case' if shared == 1 else 'cases' }}. Arm scores include all scored trials.
+                                        {% else %}No lift. No case was scored by both arms.{% endif %}
+                                    </div>
+                                {% elif lift_excluded_cases %}
                                     {% set one_lift_excluded_case = lift_excluded_cases == 1 %}
                                     {% set lift_excluded_label = lift_excluded_cases ~ (' case' if one_lift_excluded_case else ' cases') %}
                                     {# Only a card with both arm scores can say they include the cases. #}

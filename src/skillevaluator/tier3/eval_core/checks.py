@@ -5738,8 +5738,11 @@ def _tool_mentions_any_skill(
 ) -> bool:
     action = str(tool_call.get("action", "")).lower()
     args = _action_args(tool_call)
-    skill_name = str(args.get("skill") or args.get("name") or "")
-    if action == "skill" and _classify_skill_match(skill_name, expected_skill, acceptable_skills, fuzzy=True):
+    skill_name = str(args.get("skill") or args.get("name") or "").strip()
+    if action == "skill" and any(
+        _classify_skill_match(name, expected_skill, acceptable_skills)
+        for name in (skill_name, skill_name.rpartition(":")[2])
+    ):
         return True
     return (
         _classify_skill_match(

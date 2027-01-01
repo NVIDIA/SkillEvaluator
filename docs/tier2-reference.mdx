@@ -179,6 +179,13 @@ yields no function chunk. Braces and line numbers are indexed in one pass over
 the script, so a script with many functions or unclosed headers is not
 rescanned once per header.
 
+Markdown sections begin at top-level ATX headings, including headings with up to
+three leading spaces. Heading-like text inside fenced code, HTML blocks, and
+nested containers stays in its enclosing section. CommonMark HTML blocks such as
+`<details>` and `<div>` end at the next blank line, not at their closing tag.
+Leave a blank line between a closing tag such as `</details>` and the next
+heading to start a new section.
+
 Each embedding input is capped at 3,000 characters, including long table rows,
 Python docstrings, and shell functions. Oversized Markdown sections are packed
 paragraph by paragraph up to the cap, and paragraphs under 80 characters stay

@@ -463,7 +463,7 @@ def test_credential_detected_in_one_skill_is_redacted_from_another_skill(tmp_pat
             _assert_no_secret(path.read_bytes())
 
 
-@pytest.mark.parametrize("password", ["pass", "line", "generate-a-random-secret"])
+@pytest.mark.parametrize("password", ["pass", "line", "generate-a-random-secret", "discover-discover"])
 def test_placeholder_password_in_one_skill_leaves_every_report_readable(tmp_path, password):
     workspace, reports = tmp_path / "workspace", tmp_path / "reports"
     url = f"postgresql://user:{password}@db.local/app"
@@ -514,16 +514,19 @@ def test_redactor_refuses_to_change_schema_keys():
     from skillevaluator.utils.secret_redaction import Redactor
 
     tokens = {_fixture_value(), "ab9" * 8, "correcthorsebattery", "occurrence-secret-value", "skill_name_goes_here"}
-    redactor = Redactor(tokens | {"pass", "line", "Hunter"})
-    for key in (_fixture_value()[:20], "x/" + "ab9" * 4, "correcthorsebattery", "mysql://svc:pw1@db"):
+    redactor = Redactor(tokens | {"pass", "line", "default", "password", "Hunter"})
+    for key in (_fixture_value()[:20], "ab9" * 4, "correcthorsebattery", "mysql://svc:pw1@db", "root:pass"):
         with pytest.raises(ValueError, match="report keys"):
             redactor.object({key: 1})
     # A field name that shares letters with a credential does not hold it.
-    report = {"occurrence_count": 1, "skill_name": "", "passed": True, "line": 7, "status": "passed"}
+    report = {"occurrence_count": 1, "RULE.skill_name": "low", "passed": True, "line": 7, "1": "passed"}
     assert redactor.object(report) == report
-    # Only a lower-case word can be a part of another word.
-    text = "bypassed: pass, user%3Apass%40db, svcHunter"
-    assert redactor.text(text) == "bypassed: [REDACTED], user%3A[REDACTED]%40db, svc[REDACTED]"
+    # Only a lower-case word of up to seven letters can be a part of another word.
+    text = "bypassed defaults: pass, user%3Apass%40db, svcHunter, mypassword"
+    assert redactor.text(text) == "bypassed defaults: [REDACTED], user%3A[REDACTED]%40db, svc[REDACTED], my[REDACTED]"
+    # The letter of a flag or an escape is not a part of the password's word.
+    for before in ("mysql -uroot -p", "mysql%3a%2f%2froot%3a", r'"a\n', r"root\u003a", r"root\x3a", "\x1b[1m"):
+        assert redactor.text(f"{before}pass app") == f"{before}[REDACTED] app"
 
 
 def test_pii_source_masks_multiple_credentials_in_one_line(tmp_path):

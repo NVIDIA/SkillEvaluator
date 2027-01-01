@@ -138,7 +138,9 @@ class Redactor:
         # A placeholder password such as "pass" is also a part of longer words,
         # and "passed" is a status in every report. Match it only on its own.
         words = {token for token in tokens if re.fullmatch("[a-z]{1,7}", token)}
-        self.words = re.compile(f"(?<![a-z])(?:{'|'.join(sorted(words))})(?![a-z])") if words else None
+        # The letter of a flag ("-ppass") or an escape ("\npass", "%3apass", "\u003apass") is not a part of a word.
+        start = r"(?:(?<![a-z])|(?<=[-\\\d][a-z]))"
+        self.words = re.compile(f"{start}(?:{'|'.join(sorted(words))})(?![a-z])") if words else None
         values = variants(tokens - words)
         if sum(len(value) for value in values) > 1024 * 1024:
             raise ValueError("Credential redaction patterns exceed their limit.")
@@ -159,12 +161,13 @@ class Redactor:
         return DATABASE_USERINFO.sub(lambda match: match.group(1) + REDACTED, text)
 
     def _key_holds_credential(self, key: str) -> bool:
-        # A report field is named in lower-case words, which can share letters
-        # with a credential: "generated_at" with "generate-a-random-secret".
+        # Report fields ("generated_at") and policy rules ("SCHEMA.author_format")
+        # have fixed names in lower-case words, which can share letters with a
+        # credential such as "generate-a-random-secret". Any other key is free text.
+        if not re.fullmatch(r"(?:[A-Z_]+\.)?[a-z][a-z0-9_]*", key):
+            return self.text(key) != key
         pieces = self.pattern.findall(key) if self.pattern else []
-        return bool(DATABASE_USERINFO.search(key)) or any(
-            piece in self.tokens or not re.fullmatch("[a-z_]+", piece) for piece in pieces
-        )
+        return any(piece in self.tokens or not re.fullmatch("[a-z_]+", piece) for piece in pieces)
 
     def object(self, value: object) -> object:
         if isinstance(value, str):

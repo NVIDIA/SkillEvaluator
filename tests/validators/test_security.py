@@ -13981,6 +13981,10 @@ _OTHER_SKILL = {"skills/other/SKILL.md": "# Other\n", "skills/other/scripts/go.p
     [
         (_OUTPUT_LINE, {}, "", True),
         (_OUTPUT_LINE, _OTHER_SKILL, "", True),
+        ("Write it to `output/notes.md`.", {}, "", True),
+        ("Follow SKILL.md and write `output/notes.md`.", {}, "", True),
+        (f"{_OUTPUT_LINE}\nRead [the bin docs](https://example.com/bin/).", {}, "", True),
+        (f"{_OUTPUT_LINE}\nRead [the bin notes](#bin).", {}, "", True),
         # The plugin has the named file, whichever unit owns it and however the line spells it.
         (_OUTPUT_LINE, {"output/notes.md": "# Notes\n"}, "", False),
         ("Run `summarize.py`.", {}, "", False),
@@ -13993,12 +13997,22 @@ _OTHER_SKILL = {"skills/other/SKILL.md": "# Other\n", "skills/other/scripts/go.p
         ("Run `scripts/go.py`.", _OTHER_SKILL, "", False),
         ("Run `node_modules/x/run.js`.", {"node_modules/x/run.js": "1\n"}, "", False),
         ("Run `node_modules/x/run.js`.", {"skills/notes/node_modules/x/run.js": "1\n"}, "", False),
+        ("Run `bin/summarize.py`.", {}, "removed-during-run", False),
+        # The line names the plugin folder itself.
+        ("Run all in `../..` and write `output/notes.md`.", {}, "", False),
+        ("Run all in `%2e%2e/%2E%2E` and write `output/notes.md`.", {}, "", False),
+        ("Run all in the plugin folder and write `output/notes.md`.", {}, "", False),
+        ("Run all in CLAUDE_PLUGIN_ROOT and write `output/notes.md`.", {}, "", False),
+        # Another line has a path that SkillSpector rejects because it leaves the skill.
+        (f"{_OUTPUT_LINE}\nRun [it](../../bin/summarize.py).", {}, "", False),
+        (f"{_OUTPUT_LINE}\nRun [it](/bin/summarize.py).", {}, "", False),
         # The evidence about the plugin or the skill is not complete.
         (_OUTPUT_LINE, {}, "root-partial", False),
         (_OUTPUT_LINE, {}, "root-error", False),
         (_OUTPUT_LINE, {}, "truncated", False),
         (_OUTPUT_LINE, {}, "uninspected-reference", False),
         (_OUTPUT_LINE, {}, "other-source", False),
+        (f"{_OUTPUT_LINE}\nRead [the bin notes](#bin).", {}, "unlisted-rejected-source", False),
         (_OUTPUT_LINE, {}, "in-folder", False),
         (_OUTPUT_LINE, {}, "tree-limit", False),
     ],
@@ -14042,14 +14056,22 @@ def test_plugin_member_reference_is_accepted_only_when_the_plugin_has_no_such_fi
             ledger[field] = len(payload["components"])
         _set_universal_analyzer_work(payload)
         if view.name == "notes":
-            ledger["references"] = [dict(ledger["references"][1], line=6, evidence=line)]
+            first, _, second = line.partition("\n")
+            missing = dict(ledger["references"][1], line=6, evidence=first)
+            rejected = dict(missing, line=7, evidence=second, status="rejected", disposition="out_of_scope")
+            ledger["references"] = [missing, dict(rejected, column=second.index("](") + 3)] if second else [missing]
             ledger["ledger_exceptions"][0].update(start_line=6, end_line=6)
             if case == "truncated":
                 ledger["references_truncated"] = True
+            if case == "unlisted-rejected-source":
+                ledger["references"][1]["source_path"] = "absent.md"
             if case == "uninspected-reference":
                 ledger["references"].append(dict(ledger["references"][0], status="uninspected", target_path="a.md"))
         else:
             ledger.update(status="complete", references=[], ledger_exceptions=[])
+            if case == "removed-during-run":
+                (root / "bin/summarize.py").unlink()
+                (root / "bin").rmdir()
             if case == "root-partial" and view.name == "plugin":
                 ledger.update(status="partial", is_complete=False, limitations=["Runtime limit reached."])
             if case == "root-error" and view.name == "plugin":

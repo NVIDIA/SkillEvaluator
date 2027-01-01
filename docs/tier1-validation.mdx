@@ -130,8 +130,11 @@ and destination evidence for the scan to pass. Findings at the destination
 still count toward the security result.
 
 A member skill can also name a file it writes at run time, such as
-`output/notes.md`. The scan passes with a warning when the line names no file
-or folder of the plugin outside that skill's own scanned files.
+`output/notes.md`. The scan passes with a warning when the line names neither
+the plugin folder nor a file or folder of the plugin outside that skill's own
+scanned files. The same goes for lines with a path that leaves the skill folder.
+Neither this nor the link check applies when the plugin holds a binary file,
+such as an image, outside its skills. [Exact conditions](/skills/skillevaluator/tier1-reference#the-checks)
 
 To run Tier 3 on the bundle in the same command, use `--tiers 1,3` instead of
 `--tiers 1`. That starts a paid live run; see

@@ -22,6 +22,10 @@ _PLUGIN_ROOT_MARKER = "${CLAUDE_PLUGIN_ROOT}"
 _ROOTED_INLINE_LINK = re.compile(
     r"(?<![!\\])\[[^\[\]\\]{1,256}\]\((?P<destination>\$\{CLAUDE_PLUGIN_ROOT\}/(?P<target>[A-Za-z0-9._/-]{1,512}))\)"
 )
+# Spellings of the plugin folder itself. "." is not one: it is the skill's own
+# folder, and a sentence often ends in a "." right after a path in backticks.
+_PLUGIN_FOLDER_NAMES = ("..", "CLAUDE_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT")
+_WEB_LINK = re.compile(r"https?://|mailto:|#", re.IGNORECASE)
 _COMPONENT_SOURCE_FIELDS = ("source_identity", "source_url", "source_digest")
 
 
@@ -133,16 +137,32 @@ def _verified_root_reference_notes(data: dict, view: Path, root_components: set[
     ]
 
 
+def _is_web_link(reference: dict, source: bytes | None) -> bool:
+    """Whether *reference* starts, at its reported column, with a web or mail address or an anchor."""
+    lines = (source or b"").decode("utf-8", errors="replace").split("\n")
+    line, column = reference.get("line"), reference.get("column")
+    return (
+        type(line) is type(column) is int
+        and 1 <= line <= len(lines)
+        and column >= 1
+        and _WEB_LINK.match(lines[line - 1], column - 1) is not None
+    )
+
+
 def _plugin_reference_notes(
-    data: dict, view: Path, unit: str, plugin_root: Path, root_components: set[str]
+    data: dict, view: Path, unit: str, trees: tuple[Path, ...], root_components: set[str]
 ) -> list[str] | None:
     """Account for every missing reference of a nested skill whose own files pass the standalone rules.
 
     A reference is to a file the plugin does not have, such as one the skill
-    writes at run time, only when its line names no entry of the plugin's
-    source tree that this skill's scan did not inspect. That includes files
-    another unit inspected and files left out of staging. Every other
-    reference needs the proof of :func:`_verified_root_reference_notes`.
+    writes at run time, only when its line names neither the plugin folder nor
+    an entry of the plugin that this skill's scan did not inspect. That
+    includes files another unit inspected and files left out of staging.
+    *trees* are the plugin's source and its staged copy, so a file that either
+    one holds counts. No line with a reference that SkillSpector rejected, such
+    as a path that leaves the skill, may name one either, web links aside.
+    Every other missing reference needs the proof of
+    :func:`_verified_root_reference_notes`.
     """
     from skillevaluator.validators.security import (
         _skillspector_bundled_file_bytes,
@@ -165,18 +185,32 @@ def _plugin_reference_notes(
         if isinstance(row, dict) and isinstance(row.get("path"), str)
     ]
     # A tree too large to list proves no file absent, but links can still be verified.
-    uninspected = _skillspector_unscanned_paths(plugin_root, inspected)
-    keys = _skillspector_name_keys(part for path in uninspected or () for part in path.split("/"))
+    uninspected = [_skillspector_unscanned_paths(tree, inspected) for tree in trees]
+    names = {part for paths in uninspected for path in paths or () for part in path.split("/")}
+    keys = _skillspector_name_keys({*names, *_PLUGIN_FOLDER_NAMES, trees[0].name})
     budget = _SkillspectorMatchBudget()
+    rejected = [dict(reference, status="missing") for reference in references if reference["status"] == "rejected"]
+
+    def read(path: object) -> bytes | None:
+        return _skillspector_bundled_file_bytes(path, components, view)
+
+    def names_plugin_entry(path: object, line: object, evidence: list[dict]) -> bool:
+        source, row = read(path), {"path": path, "start_line": line}
+        return (
+            None in uninspected
+            or source is None
+            or not _skillspector_reference_line_avoids(source, row, evidence, keys, budget)
+        )
+
     absent, named = [], []
     for row in completeness["ledger_exceptions"]:
-        source = _skillspector_bundled_file_bytes(row["path"], components, view)
-        avoids = (
-            uninspected is not None
-            and source is not None
-            and _skillspector_reference_line_avoids(source, row, references, keys, budget)
-        )
-        (absent if avoids else named).append(row)
+        (named if names_plugin_entry(row["path"], row["start_line"], references) else absent).append(row)
+    if absent and any(
+        not _is_web_link(reference, read(reference.get("source_path")))
+        and names_plugin_entry(reference.get("source_path"), reference.get("line"), rejected)
+        for reference in rejected
+    ):
+        return None
     notes = [_skillspector_missing_reference_warning(absent)] if absent else []
     if named:
         lines = {(row["path"], row["start_line"]) for row in named}
@@ -393,7 +427,7 @@ def run_public_plugin_validation(
                         _plugin_reference_notes,
                         view=view,
                         unit=snapshot_by_view[view].relative_to(snapshot.resolve()).as_posix(),
-                        plugin_root=plugin_root,
+                        trees=(plugin_root, snapshot),
                         root_components=inspected_root_components,
                     )
 

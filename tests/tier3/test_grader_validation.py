@@ -1116,6 +1116,7 @@ def test_step_policy_cannot_cover_a_category_with_only_a_scalar_label(
     assert decision["metrics"]["behavior_steps"]["expected_class_counts"] == {"pass": 2, "fail": 1}
     assert decision["categories"]["unavailable_evidence"]["expected_cases"] == 0
     assert [r["code"] for r in decision["reasons"]] == ["expected_category_coverage"]
+    assert "selected cases with a label on a required metric" in decision["reasons"][0]["message"]
     if offline:
         assert receipt["status"] == "valid"
         assert not output.exists()

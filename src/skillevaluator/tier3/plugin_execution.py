@@ -23,6 +23,7 @@ from skillevaluator.tier3.plugin_native import (
     NativePluginSource,
     PluginLoadError,
     native_agent_import_path,
+    refuse_or_fall_back,
 )
 
 if TYPE_CHECKING:
@@ -95,6 +96,7 @@ class NativeRuntimeHooks:
     trial_init_events: dict[Path, Mapping[str, Any]] = field(default_factory=dict)
     observer: RuntimeEvidenceObserver | None = None
     plant_canary: bool = False
+    plugin_case_count: int | None = None
 
     @property
     def canary_mcp_servers(self) -> tuple[str, ...]:
@@ -140,7 +142,21 @@ class NativeRuntimeHooks:
         decision = self.decisions.get(agent)
         if decision is None or not decision.native:
             return self.baseline_agent_import_path(agent, base_import_path)
-        return native_agent_import_path(agent, base_import_path)
+        try:
+            return native_agent_import_path(agent, base_import_path)
+        except PluginLoadError as exc:
+            # An unknown backend must keep its own routing. Resolve auto before
+            # staging so the wrapper, comparisons and load report agree.
+            if not decision.allow_wrapper_fallback:
+                raise
+            if (
+                self.package is not None
+                and not self.package.runnable
+                and not any(other.native for name, other in self.decisions.items() if name != agent)
+            ):
+                raise PluginLoadError(f"plugin has no runnable component after fallback: {exc}") from None
+            self.decisions = {**self.decisions, agent: refuse_or_fall_back("auto", agent, str(exc))}
+            return self.baseline_agent_import_path(agent, base_import_path)
 
     def baseline_agent_import_path(self, agent: str, base_import_path: str | None) -> str | None:
         from skillevaluator.tier3.plugin_native import private_agent_import_path
@@ -444,7 +460,6 @@ def evaluate_prepared_plugin(
     from skillevaluator.tier3.plugin_native import (
         apply_native_refusals,
         native_component_types,
-        refuse_or_fall_back,
         resolve_plugin_load,
     )
     from skillevaluator.tier3.plugin_prepare import bind_runtime_results, stage_wrapper_skill, wrapper_skill_name
@@ -483,12 +498,21 @@ def evaluate_prepared_plugin(
     temp = Path(tempfile.mkdtemp(prefix="skilleval-plugin-", dir=work_dir))
     try:
         wrapper = stage_wrapper_skill(
-            package, temp / wrapper_skill_name(package.plugin_name), evals_source=evals_source
+            package,
+            temp / wrapper_skill_name(package.plugin_name),
+            evals_source=evals_source,
+            case_limit=options.max_cases,
         )
     except BaseException:
         shutil.rmtree(temp, ignore_errors=True)
         raise
-    hooks = NativeRuntimeHooks(package.native_source, decisions, package=package, plant_canary=canary_check)
+    hooks = NativeRuntimeHooks(
+        package.native_source,
+        decisions,
+        package=package,
+        plant_canary=canary_check,
+        plugin_case_count=len(wrapper.case_sources),
+    )
     comparison_runtime = None
     try:
         hooks.observer = (observer_factory or RuntimeEvidenceObserver)(
@@ -511,7 +535,6 @@ def evaluate_prepared_plugin(
         },
         "wrapper_skill": wrapper.name,
         "case_sources": dict(wrapper.case_sources),
-        "load_decisions": {agent: decision.to_dict() for agent, decision in decisions.items()},
         "audit": [vars(row) for row in package.audit],
         "incomplete_reasons": list(package.incomplete_reasons),
         "complete": package.complete,
@@ -522,6 +545,9 @@ def evaluate_prepared_plugin(
         evaluate = EvaluationService().evaluate
 
     def publish_with_evidence(outcome: PrivateRunOutcome) -> None:
+        outcome.provenance["load_decisions"] = {
+            agent: decision.to_dict() for agent, decision in hooks.decisions.items()
+        }
         if hooks.stagings:
             outcome.provenance["native_evidence"] = hooks.evidence
         if hooks.evidence_error:

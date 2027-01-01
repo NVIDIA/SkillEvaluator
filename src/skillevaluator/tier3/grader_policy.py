@@ -228,13 +228,14 @@ def _decision(cases, thresholds, policy, report=None):
         }
         for phase, actual in (("expected", counts[category]), ("observed", observed_counts[category])):
             if (phase == "expected" or evaluated) and actual < minimum:
+                basis = " (selected cases with a label on a required metric)" if phase == "expected" else ""
                 reasons.append(
                     {
                         "code": f"{phase}_category_coverage",
                         "category": category,
                         "actual": actual,
                         "minimum": minimum,
-                        "message": f"{category}: {phase} category case coverage {actual} below {minimum}",
+                        "message": f"{category}: {phase} category case coverage {actual} below {minimum}{basis}",
                     }
                 )
     insufficient = any(reason["code"] != "rate_exceeded" for reason in reasons)

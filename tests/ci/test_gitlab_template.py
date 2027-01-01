@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Contracts for the reusable GitLab job and consumer overrides."""
 
+import json
 from pathlib import Path
 
 import yaml
@@ -11,7 +12,7 @@ ROOT = Path(__file__).parents[2]
 
 def test_user_can_override_included_global_defaults():
     config = yaml.safe_load((ROOT / "ci/gitlab/skill-evaluation.yml").read_text())
-    job = config["skill-evaluation"]
+    job = config[".skillevaluator-image"]
     for name in ("SKILL_EVAL_PATHS", "SKILL_EVAL_MIN_SCORE", "SKILL_EVAL_SCAN_MODE"):
         assert name in config["variables"]
         assert name not in job.get("variables", {})
@@ -24,7 +25,7 @@ def _run_template(tmp_path, extra_env, *, scanner_exit=0, existing_report=False)
     import subprocess
 
     config = yaml.safe_load((ROOT / "ci/gitlab/skill-evaluation.yml").read_text())
-    script = config["skill-evaluation"]["script"][0]
+    script = config[".skillevaluator-image"]["script"][0]
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     if existing_report:
@@ -157,3 +158,100 @@ def test_gitlab_template_ignores_the_outer_ci_environment(tmp_path, monkeypatch)
     )
     assert result.returncode == 0
     assert evidence == ["changed", "a" * 40, "b" * 40, "80"]
+
+
+def test_instance_jobs_are_opt_in_and_collect_independent_evidence():
+    config = yaml.safe_load((ROOT / "ci/gitlab/skill-evaluation.yml").read_text())
+    assert config["skill-evaluation"] == {"extends": ".skillevaluator-image"}
+    assert config[".skillevaluator-image"]["image"]["name"] == "$SKILL_EVAL_IMAGE"
+    report = config[".skillevaluator-instance-report"]
+    assert "image" not in report
+    for tier in (1, 2, 3):
+        worker = config[f".skillevaluator-instance-tier{tier}"]
+        assert worker["allow_failure"] and worker["needs"] == []
+        assert worker["variables"]["GIT_DEPTH"] == "0"
+        assert worker["artifacts"]["when"] == "always"
+        assert worker["artifacts"]["paths"] == [f"skill-evidence/tier{tier}/"]
+        assert report["needs"][tier - 1] == {
+            "job": f"skill-evaluation-tier{tier}",
+            "artifacts": True,
+            "optional": tier != 1,
+        }
+        if tier > 1:
+            assert worker["rules"] == [{"when": "never"}]
+            assert worker["tags"] == ["$SKILL_EVAL_TRUSTED_RUNNER"]
+            assert worker["environment"] == {"name": "skillevaluator", "action": "prepare"}
+        else:
+            assert "environment" not in worker
+    assert report["artifacts"]["when"] == "always"
+    assert report["artifacts"]["reports"]["junit"].endswith("tier1/*/*.junit.xml")
+
+
+def test_instance_worker_and_report_contract(tmp_path):
+    import os
+    import subprocess
+
+    config = yaml.safe_load((ROOT / "ci/gitlab/skill-evaluation.yml").read_text())
+    ci = tmp_path / "ci"
+    (ci / "skill-eval").mkdir(parents=True)
+    (ci / "skill-eval.py").write_text(
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "Path('calls').write_text(json.dumps([sys.argv[1:], os.getenv('SKILL_EVAL_LLM_API_KEY')]))\n"
+        "sys.exit(7)\n"
+    )
+    # Simulate the runner's interpreter and wheel install without network access.
+    python = tmp_path / "python3.12"
+    python.write_text(
+        '#!/bin/sh\nset -eu\nfor dest in "$@"; do :; done\n'
+        'mkdir -p "$dest/bin"\n'
+        'printf \'#!/bin/sh\\ntest -z "$SKILL_EVAL_LLM_API_KEY" || exit 99\\necho "$@" > pip-args\\n\' '
+        '> "$dest/bin/python"\n'
+        'printf \'#!/bin/sh\\necho "skillevaluator, version 1.5.0"\\n\' > "$dest/bin/skillevaluator"\n'
+        'chmod +x "$dest/bin/"*\n'
+    )
+    python.chmod(0o755)
+    for tier in (1, 2, 3):
+        (ci / f"skill-eval/tier{tier}.txt").write_text("skillevaluator==1.5.0\n")
+    sha = "b" * 40
+    git = tmp_path / "git"
+    git.write_text(f'#!/bin/sh\necho "{sha}"\n')
+    git.chmod(0o755)
+    env = {
+        "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+        "CI_PROJECT_DIR": str(tmp_path),
+        "CI_COMMIT_SHA": sha,
+        "CI_PIPELINE_SOURCE": "schedule",
+        "CI_COMMIT_BRANCH": "main",
+        "CI_DEFAULT_BRANCH": "main",
+        "CI_COMMIT_REF_PROTECTED": "true",
+        "CI_ENVIRONMENT_NAME": "skillevaluator",
+        "SKILL_EVAL_TRUSTED_RUNNER": "isolated",
+        "SKILL_EVAL_LLM_API_KEY": "fixture",
+    }
+
+    def execute(job, **changes):
+        script = "\n".join(config[f".skillevaluator-instance-{job}"]["script"])
+        return subprocess.run(["bash", "-ec", script], cwd=tmp_path, env={**env, **changes}, check=False).returncode
+
+    calls = tmp_path / "calls"
+    for change in (
+        {"CI_PIPELINE_SOURCE": "merge_request_event"},
+        {"CI_COMMIT_REF_PROTECTED": "false"},
+        {"CI_COMMIT_BRANCH": "topic"},
+        {"CI_COMMIT_SHA": "a" * 40},
+        {"CI_ENVIRONMENT_NAME": "other"},
+        {"SKILL_EVAL_TRUSTED_RUNNER": ""},
+    ):
+        assert execute("tier2", **change) not in (0, 7)
+        assert not calls.exists()
+    for tier in (1, 2, 3):
+        assert execute(f"tier{tier}") == 7
+        args, key = json.loads(calls.read_text())
+        assert args[:4] == ["--tier", str(tier), "--out", "skill-evidence"]
+        assert key == ("fixture" if tier > 1 else None)
+        assert "--require-hashes" in (tmp_path / "pip-args").read_text()
+    assert execute("report") == 7
+    args, key = json.loads(calls.read_text())
+    assert args[:3] == ["--collect", "--evidence", "skill-evidence"]
+    assert key is None

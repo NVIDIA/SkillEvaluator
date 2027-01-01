@@ -938,6 +938,7 @@ def test_generated_task_verifier_timeout_covers_all_structured_judge_attempts(tm
     # Accuracy, custom goal, and behavior can each make two sequential
     # 90-second provider attempts. Leave a full minute for verifier overhead.
     assert task["verifier"]["timeout_sec"] >= (3 * 2 * 90) + 60
+    assert task["agent"]["timeout_sec"] == 900.0
 
 
 def test_generated_task_keeps_evaluator_provider_variables_out_of_agent_environment(tmp_path) -> None:

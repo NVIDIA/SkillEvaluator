@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from math import isfinite
@@ -27,6 +28,8 @@ else:
     from checks import _command_text, _exit_status, _is_execution_action, _tool_call_shell
 
 _cmd_executes_script = _script_invocation._cmd_executes_script
+_QUOTED_SYNTAX_MARK = _script_invocation._QUOTED_SYNTAX_MARK
+_REDIRECTION_WORD_RE = _script_invocation._REDIRECTION_WORD_RE
 _SHELL_SEPARATORS = _script_invocation._SHELL_SEPARATORS
 
 SUPPORTED_CHECK_TYPES = (
@@ -263,7 +266,7 @@ def _script_exit_status(call: dict[str, Any], script: str) -> int | None:
     index = len(segments) - 1
     while True:
         # Keep the original quoting for a single command.
-        candidate = command if len(segments) == 1 else " ".join(segments[index])
+        candidate = command if len(segments) == 1 else _reconstruct_segment(segments[index])
         if _cmd_executes_script(candidate, script, _shell=shell) is not True:
             # Only a successful && chain proves that earlier commands succeeded.
             if status != 0 or index == 0 or separators[index - 1] != "&&":
@@ -284,6 +287,23 @@ def _script_exit_status(call: dict[str, Any], script: str) -> int | None:
             return status
         # The script may have been skipped. The left side must also prove success.
         index -= 1
+
+
+def _reconstruct_segment(tokens: list[str]) -> str:
+    """Re-quote tokenized segment words while keeping unquoted redirections and negation."""
+    parts: list[str] = []
+    for token in tokens:
+        if token.startswith(_QUOTED_SYNTAX_MARK) and not token.startswith(_QUOTED_SYNTAX_MARK * 2):
+            raw = token[1:].replace(_QUOTED_SYNTAX_MARK * 2, _QUOTED_SYNTAX_MARK)
+            quoted = shlex.quote(raw)
+            parts.append(f"'{raw}'" if quoted == raw else quoted)
+            continue
+        raw = token.replace(_QUOTED_SYNTAX_MARK * 2, _QUOTED_SYNTAX_MARK)
+        if token == "!" or _REDIRECTION_WORD_RE.fullmatch(token):
+            parts.append(token)
+        else:
+            parts.append(shlex.quote(raw))
+    return " ".join(parts)
 
 
 def _pipeline_is_negated(words: list[str]) -> bool:

@@ -687,10 +687,16 @@ def test_preflight_rejects_extremely_long_lines_before_scanning(tmp_path, capsys
 
 
 def test_database_password_is_collected_in_decoded_form():
-    from skillevaluator.utils.secret_redaction import sensitive_values
+    from skillevaluator.utils.secret_redaction import Redactor, sensitive_values
 
     matched = "postgres://user:encoded%2Fpassword@host.local/db"
     assert "encoded/password" in sensitive_values("database_credentials", matched)
+    call = 'getConnection("jdbc:h2:mem:orders", "sa", "'
+    for word in ("sa1", "postgres"):
+        assert sensitive_values("database_credentials", call + word) == {call + word}
+    values = sensitive_values("database_credentials", call + "my-password")
+    assert values == {call + "my-password", "my-password"}
+    assert Redactor(values).text("my-password is a password") == "[REDACTED] is a password"
 
 
 def _assert_no_fragment(value: str | bytes, secret: str) -> None:
@@ -813,6 +819,49 @@ def test_redactor_masks_a_short_database_password_when_the_text_starts_inside_it
         assert "db.local/app" in safe
     ordinary = "Send the export to reporting@db.local after the run."
     assert redactor.text(ordinary) == ordinary
+
+
+JDBC_LINES = (
+    "jdbc:oracle:thin:@//db{n}.internal:1521/orders?user=svc&password={password}",
+    "flyway -url=jdbc:oracle:thin:@db{n}.internal:1521:ORCL -password={password} migrate",
+    "jdbc:h2:mem:orders{n};USER=sa;PASSWORD={password};MODE=Oracle",
+    "jdbc:sqlserver://db{n}.internal:1433;accessToken={password}",
+    'getConnection("jdbc:postgresql://db{n}.internal/orders", "svc", "{password}")',
+    '{{"url": "jdbc:oracle:thin:@db{n}.internal:1521:ORCL", "password": "{password}"}}',
+    "sqoop import --connect jdbc:mysql://db{n}.internal/orders --password {password} --table t",
+)
+
+
+@pytest.mark.parametrize("line", JDBC_LINES)
+def test_pii_scan_reports_many_jdbc_passwords_without_exposing_them(tmp_path, line):
+    skill, password = _skill(tmp_path), "Gh7" * 4
+    lines = [line.format(n=n, password=f"{password}{n}") for n in range(400)]
+    lines[0] += " in /Users/mreyes/production/passwords"
+    (skill / "connections.md").write_text("\n".join(lines) + "\n")
+    result = SecurityValidator(use_llm=False).validate_pii_only(skill)
+    assert sum(finding.check_name == "database_credentials" for finding in result.findings) == 400
+    path = next(finding for finding in result.findings if finding.check_name == "personal_paths")
+    # Words of the connection, such as "password" and "internal", are not secrets.
+    assert path.line_content.endswith(" in /Users/mreyes/production/passwords")
+    _assert_no_fragment(JSONReporter().render_all([result]), password)
+
+
+@pytest.mark.parametrize("line", JDBC_LINES)
+def test_redactor_masks_a_short_jdbc_password_in_cut_text(line):
+    from ci.secret_redaction import collect_sensitive_bytes
+
+    from skillevaluator.utils.secret_redaction import Redactor
+
+    password = "".join(f"{digit}k" for digit in range(3, 10))
+    line = line.format(n=1, password=password)
+    tokens = collect_sensitive_bytes([line.encode()])
+    before, after = line.split(password)
+    for cut in range(1, len(password) - 7):
+        safe = Redactor(tokens).text("Not jdbc:h2:mem:x, but\n" + before + password[:-cut])
+        assert safe == "Not jdbc:h2:mem:x, but\n" + before + "[REDACTED]"
+        assert Redactor(tokens).text(password[cut:] + after + "\nnext") == "[REDACTED]" + after + "\nnext"
+    for ordinary in (before + "${DB_PASSWORD}", "Hardcoded password: move the internal orders password to a vault."):
+        assert Redactor(tokens).text(ordinary) == ordinary
 
 
 def test_retained_markdown_and_sarif_are_rendered_from_redacted_json(tmp_path):

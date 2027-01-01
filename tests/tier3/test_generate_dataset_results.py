@@ -322,7 +322,16 @@ def test_to_agentskills_dataset_preserves_aces_metadata():
     assert dataset["evals"][0]["expected_script"] == "main.py"
 
 
-def test_dry_run_plain_refine_uses_generated_cases_without_a_trajectory(tmp_path):
+@pytest.fixture
+def clean_import_path(monkeypatch):
+    # An earlier generator call must not mask a change to the import path.
+    package_dir = str(Path(generate_dataset.__file__).resolve().parents[1])
+    paths = [entry for entry in sys.path if entry != package_dir]
+    monkeypatch.setattr(sys, "path", paths.copy())
+    return paths
+
+
+def test_dry_run_plain_refine_uses_generated_cases_without_a_trajectory(tmp_path, clean_import_path):
     skill = tmp_path / "my-skill"
     skill.mkdir()
     (skill / "SKILL.md").write_text(
@@ -331,6 +340,7 @@ def test_dry_run_plain_refine_uses_generated_cases_without_a_trajectory(tmp_path
     )
     result = generate_dataset.main([str(skill), "--grounding", "skill", "--no-llm", "--dry-run", "--refine"])
 
+    assert sys.path == clean_import_path
     assert result.status == "preview"
     assert result.cases_count == 1
     assert not (skill / "evals" / "evals.json").exists()
@@ -701,7 +711,7 @@ def test_concurrent_programmatic_generation_has_no_cross_talk(tmp_path):
     assert [result.dataset["skill_name"] for result in results] == ["alpha-skill", "beta-skill"]
 
 
-def test_agent_collect_returns_discovered_trajectory_sources(tmp_path, monkeypatch):
+def test_agent_collect_returns_discovered_trajectory_sources(tmp_path, monkeypatch, clean_import_path):
     skill = tmp_path / "my-skill"
     skill.mkdir()
     cases = [{"id": "case-001", "question": "Use my-skill.", "expected_skill": "my-skill"}]
@@ -727,6 +737,7 @@ def test_agent_collect_returns_discovered_trajectory_sources(tmp_path, monkeypat
 
     result = _run_agent_collect_trajectories(skill, cases, return_sources=True)
 
+    assert sys.path == clean_import_path
     assert result == discovered
 
 

@@ -805,6 +805,11 @@ def _render_agent_scores(
     basis = lift.get("basis")
     if isinstance(basis, Mapping) and basis.get("pairing") == "same_cases_per_metric":
         table.caption = "Lift compares the cases scored by both arms for each evaluator."
+    if show_baseline and any(isinstance(item, Mapping) and "paired_cases" in item for item in custom_lift.values()):
+        table.caption = (
+            str(table.caption or "")
+            + " Named custom lift compares shared cases only. Arm scores include all scored trials."
+        ).strip()
     if _not_applicable_metrics(data, "with_skill") or _not_applicable_metrics(data, "without_skill"):
         table.caption = (
             str(table.caption or "")
@@ -827,6 +832,10 @@ def _render_agent_scores(
                     else None
                 )
                 baseline_score, baseline_bar = _score_cell(baseline_value)
+                paired = persisted.get("paired_cases")
+                if type(paired) is int and paired >= 0:
+                    basis = f"{paired} shared" if paired else "no shared cases"
+                    row[0].append(f" ({basis})")
                 row.extend([baseline_score, baseline_bar, _delta_cell(delta, skipped=with_skipped)])
             table.add_row(*row)
 

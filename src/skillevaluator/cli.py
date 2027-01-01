@@ -5361,6 +5361,12 @@ def tier3_validate(skill_path: Path, as_json: bool, strict: bool, harbor_contrac
 @click.option("--results-dir", type=click.Path(file_okay=False, path_type=Path), default=None)
 @click.option("--json", "as_json", is_flag=True, help="Print the comparison as JSON.")
 @click.option(
+    "--expect-evidence",
+    nargs=2,
+    metavar="CURRENT_SHA256 PRIOR_SHA256",
+    help="Require both evidence digests saved independently from a trusted --json comparison.",
+)
+@click.option(
     "--fail-on-regression",
     is_flag=True,
     default=False,
@@ -5377,30 +5383,25 @@ def compare_versions_command(
     results_dir: Path | None,
     as_json: bool,
     fail_on_regression: bool,
+    expect_evidence: tuple[str, str] | None,
 ) -> None:
     """Compare two retained skill versions without execution or writes.
 
-    Exits 1 when the comparison is unavailable, or when --fail-on-regression
-    is set and its gate fails.
+    Exits 1 when the comparison is unavailable, including an --expect-evidence
+    mismatch, or when --fail-on-regression is set and its gate fails.
     """
+    from skillevaluator.tier3 import version_comparison as versions
     from skillevaluator.tier3.results_location import resolve_results_root
-    from skillevaluator.tier3.version_comparison import (
-        compare_retained_runs,
-        regression_gate_failures,
-        version_comparison_lines,
-    )
 
     root = resolve_results_root(skill_path, results_dir)
-    comparison = compare_retained_runs(root, current, prior)
+    comparison = versions.compare_retained_runs(root, current, prior, expect_evidence)
     if as_json:
         click.echo(json.dumps(comparison, indent=2))
     else:
         from rich.table import Table
         from rich.text import Text
 
-        if comparison.get("current_run_id"):
-            console.print(Text(f"Current run: {comparison['current_run_id']}"))
-        for line in version_comparison_lines(comparison):
+        for line in versions.retained_comparison_lines(comparison):
             console.print(Text(line))
         if comparison.get("status") == "available":
             table = Table("Agent", "Prior", "Current", "Delta", "Regression")
@@ -5413,7 +5414,7 @@ def compare_versions_command(
                     str(values["regression"]),
                 )
             console.print(table)
-    gate_failures = regression_gate_failures(root, comparison, current=current) if fail_on_regression else []
+    gate_failures = versions.regression_gate_failures(root, comparison, current=current) if fail_on_regression else []
     for failure in gate_failures:
         click.echo(failure, err=True)
     if comparison.get("status") != "available" or gate_failures:

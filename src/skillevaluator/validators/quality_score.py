@@ -675,14 +675,9 @@ class QualityScoreValidator(ValidatorBase):
         if examples["points"] and not qs.has_examples and not example_sections and not legacy_heading:
             dim.deduct(examples["points"], "info", examples["message"], examples["suggestion"])
 
-        # Windows-style paths
-        if re.search(r"(?:scripts|references|assets)\\[\w\\]+", content):
-            dim.deduct(
-                10,
-                "warning",
-                "Windows-style paths detected",
-                "Use forward slashes for cross-platform compatibility",
-            )
+        windows_paths = self.quality_config["correctness"]["windows_paths"]
+        if windows_paths["points"] and re.search(r"(?:scripts|references|assets)\\[\w\\]+", content):
+            dim.deduct(windows_paths["points"], "warning", windows_paths["message"], windows_paths["suggestion"])
 
         readme_link = self.quality_config["correctness"]["readme_link"]
         if readme_link["points"] and (skill_path / "README.md").exists() and self._references_readme(content):

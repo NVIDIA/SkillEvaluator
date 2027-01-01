@@ -246,6 +246,7 @@ class CorrectnessConfig(TypedDict):
 
     reserved_name: ReservedNameRule
     readme_link: FixedCheckRule
+    windows_paths: FixedCheckRule
     resource_docs: TermsRule
     lib_resource_docs: TermsRule
     examples: MarkedSectionRule
@@ -461,6 +462,7 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
     "correctness": {
         "reserved_name": {"terms": _validate_reserved_terms},
         "readme_link": {},
+        "windows_paths": {},
         "resource_docs": _TERMS,
         "lib_resource_docs": _TERMS,
         "examples": {**_MARKERS, "headings": _validate_headings},

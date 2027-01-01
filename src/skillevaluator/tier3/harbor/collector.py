@@ -9272,8 +9272,14 @@ def collect_harbor_results(
             all_results["agents"], tolerance_candidates, tolerance_rejected, launch_errors
         )
         tolerance_warnings: list[str] = []
+        from skillevaluator.tier3.harbor import run_statistics
+
         for agent in sorted(tolerated):
             baseline_timeouts.settle(all_results["agents"][agent], tolerance_records[agent])
+            # The agent reports no baseline or lift, so it keeps no paired comparison either.
+            run_statistics.withdraw_partial_comparison(
+                all_results, agent, agent_dir=output_dir / agent, output_dir=output_dir
+            )
             # Reports reload agents from disk, so the decision travels with the arms.
             _write_generated_root_json(
                 output_dir / agent / baseline_timeouts.RECORD_ARTIFACT, output_dir, tolerance_records[agent]

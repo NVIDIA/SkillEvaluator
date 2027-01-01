@@ -212,6 +212,19 @@ class TestPiiGroupingByValue:
             "postgresql://svc:{}@db.internal/app'.format('hunter2')",
             # A Unix socket URL has no host.
             "postgresql+psycopg2://admin:hunter22@/app?host=/run/db",
+            # A JDBC URL has the password in a parameter, with or without a port.
+            "jdbc:mysql://db.internal/app?user=svc&password=hunter2",
+            "jdbc:mysql://db.internal/app?user=svc&password=$ecret-hunter2",
+            "jdbc:sqlserver://db.internal:1433;databaseName=app;user=svc;Password=hunter2;encrypt=true",
+            "jdbc:oracle:thin:@//db.internal:1521/app?password=hunter2",
+            "jdbc:postgresql://a/app?password=${DB_PASSWORD} or jdbc:postgresql://b/app?password=hunter2",
+            # Or next to it, as another argument or key.
+            'DriverManager.getConnection("jdbc:postgresql://db.internal/app", "svc", "hunter2")',
+            "flyway -url=jdbc:postgresql://db.internal/app -user=svc -password=hunter2 migrate",
+            'sqoop import --connect "jdbc:mysql://db.internal/app" --username svc --password hunter2',
+            '{"url": "jdbc:postgresql://db.internal/app", "user": "svc", "password": "hunter2"}',
+            '["--url", "jdbc:mysql://db.internal/app", "--user", "svc", "--password", "hunter2"]',
+            "DB_URL=jdbc:postgresql://db.internal/app DB_PASSWORD=hunter2",
         ],
     )
     def test_database_url_with_a_password_is_reported(self, tmp_path, url):
@@ -243,6 +256,10 @@ class TestPiiGroupingByValue:
     )
     def test_database_url_whose_password_is_a_variable_is_clean(self, tmp_path, password):
         text = f"Use postgresql://app:{password}@db.internal/app or postgresql://app:{password}@/app?host=/run/db\n"
+        # Without a password, a JDBC URL is only an address.
+        text += (
+            f"Use jdbc:postgresql://localhost:5432/app or jdbc:mysql://db.internal:3306/app?password={password}&ssl=1\n"
+        )
         (tmp_path / "SKILL.md").write_text(text, encoding="utf-8")
         assert SecurityValidator().validate_pii_only(tmp_path).passed
 

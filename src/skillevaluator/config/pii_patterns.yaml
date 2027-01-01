@@ -158,10 +158,10 @@ database_credentials:
     description: Database connection string with credentials
     suggestion: "Use environment variable like $DATABASE_URL or config file reference"
 
-  - pattern: '(jdbc:[a-z]+://[^:]+:[0-9]+/[a-z0-9_-]+)'
+  - pattern: 'jdbc:(?:(?!jdbc:).)*?(?:(?:password|passwd|pwd)(?:["''`]?\s*[=:,]\s*["''`]|\s*=|\s*:\s*|\s+["''`])|-password\s+|["''],\s*["''][^"''-][^"'']*["''],\s*["''](?!-))(?!(?:\$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32})|\$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["'']\w+["'']\]|\((?:[\w.]+|["''](?-i:[A-Z][A-Z0-9_]*)["''])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w -]+>)[^\w\s&;,"''`]*(?:[\s&;,"''`]|$))(?=[^\s&;,"''`]*\w)[^\s&;,"''`]+'
     severity: high
-    description: JDBC connection string
-    suggestion: "Move connection string to environment variable or secure config"
+    description: JDBC connection string with credentials
+    suggestion: "Move the password to an environment variable or secure config"
 
   - pattern: '(?i)(connection|conn)[-_]?string.*password='
     severity: critical

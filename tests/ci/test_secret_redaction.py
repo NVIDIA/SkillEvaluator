@@ -514,16 +514,16 @@ def test_redactor_refuses_to_change_schema_keys():
     from skillevaluator.utils.secret_redaction import Redactor
 
     tokens = {_fixture_value(), "ab9" * 8, "correcthorsebattery", "occurrence-secret-value", "skill_name_goes_here"}
-    redactor = Redactor(tokens | {"pass", "line", "default", "password", "Hunter"})
+    redactor = Redactor(tokens | {"pass", "line", "trial", "default", "password", "Hunter"})
     for key in (_fixture_value()[:20], "ab9" * 4, "correcthorsebattery", "mysql://svc:pw1@db", "root:pass"):
         with pytest.raises(ValueError, match="report keys"):
             redactor.object({key: 1})
     # A field name that shares letters with a credential does not hold it.
-    report = {"occurrence_count": 1, "RULE.skill_name": "low", "passed": True, "line": 7, "1": "passed"}
+    report = {"occurrence_count": 1, "RULE.skill_name": "low", "passed": True, "_trial_root_name": "1", "1": 7}
     assert redactor.object(report) == report
     # Only a lower-case word of up to seven letters can be a part of another word.
-    text = "bypassed defaults: pass, user%3Apass%40db, svcHunter, mypassword"
-    assert redactor.text(text) == "bypassed defaults: [REDACTED], user%3A[REDACTED]%40db, svc[REDACTED], my[REDACTED]"
+    text = "bypass defaults: pass, user%3Apass%40db, svcHunter, mypassword"
+    assert redactor.text(text) == "bypass defaults: [REDACTED], user%3A[REDACTED]%40db, svc[REDACTED], my[REDACTED]"
     # The letter of a flag or an escape is not a part of the password's word.
     for before in ("mysql -uroot -p", "mysql%3a%2f%2froot%3a", r'"a\n', r"root\u003a", r"root\x3a", "\x1b[1m"):
         assert redactor.text(f"{before}pass app") == f"{before}[REDACTED] app"

@@ -185,10 +185,10 @@ class Redactor:
         return DATABASE_USERINFO.sub(lambda match: match.group(1) + REDACTED, text)
 
     def _key_holds_credential(self, key: str) -> bool:
-        # Report fields ("generated_at") and policy rules ("SCHEMA.author_format")
+        # Report fields ("generated_at", "_trial_root_name") and policy rules ("SCHEMA.author_format")
         # have fixed names in lower-case words, which can share letters with a
         # credential such as "generate-a-random-secret". Any other key is free text.
-        if not re.fullmatch(r"(?:[A-Z_]+\.)?[a-z][a-z0-9_]*", key):
+        if not re.fullmatch(r"(?:[A-Z_]+\.)?[a-z_][a-z0-9_]*", key):
             return self.text(key) != key
         pieces = self.pattern.findall(key) if self.pattern else []
         return any(piece in self.tokens or not re.fullmatch("[a-z_]+", piece) for piece in pieces)

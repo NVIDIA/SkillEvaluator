@@ -178,6 +178,7 @@ def compare_versions(
     expect_evidence: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     """Compute paired version deltas without changing either retained run."""
+    from skillevaluator.tier3.harbor.activation import summarize_skill_activation
     from skillevaluator.tier3.harbor.collector import (
         _compute_custom_lift,
         _compute_lift,
@@ -201,6 +202,12 @@ def compare_versions(
         prior_reasons, source = _eligible(prior_dir, identity, snapshot=prior_snapshot)
         if not current_reasons and current != checked:
             current_reasons.append("run record changed during comparison")
+        # A prior that never activated can measure a trigger fix. Check only the
+        # current run, using verified step rows before logical averaging loses activation.
+        if not current_reasons:
+            for agent in identity["config"]["agents"]:
+                if summarize_skill_activation(current_snapshot.rows[agent])["status"] == "never_activated":
+                    current_reasons.append(f"{agent}: skill never activated in with-skill trials")
         provenance = _provenance(identity, source, prior_dir)
         # Never attribute a replacement record's revision to the selected run.
         unavailable.update({key: selection[key] for key in provenance} if selection is not None else provenance)

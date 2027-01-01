@@ -67,6 +67,11 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     active = {}
     launches = []
 
+    def set_activation(row, used):
+        row.pop("overall", None)
+        row["skill_execution"] = float(used)
+        row.setdefault("details", {})["skill_execution"] = {"activation": {"passed": used, "score": float(used)}}
+
     def launch(**kwargs):
         launches.append(kwargs)
         for condition, suffix, score in (
@@ -75,7 +80,18 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         ):
             if kwargs[condition] is None:
                 continue
-            job = kwargs["jobs_dir"] / f"demo-opencode-{suffix}"
+            agent = kwargs["agent"]
+            job = kwargs["jobs_dir"] / f"demo-{agent}-{suffix}"
+            if condition == "with_skill" and active["step_activation"]:
+                _job(job, score)
+                trial = job / "case-001__attempt"
+                record = json.loads((trial / "result.json").read_text())
+                for step, used in zip(record["step_results"], active["step_activation"], strict=True):
+                    row = step["verifier_result"]["rewards"]
+                    set_activation(row, used)
+                    _write(trial / "steps" / step["step_name"] / "verifier/reward.json", row)
+                _write(trial / "result.json", record)
+                continue
             if active["custom"] is None:
                 _job(job, score, grading_mode=active["grading"])
                 if condition == "with_skill" and active["required_pass"]:
@@ -87,13 +103,20 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
                 _write(
                     job / trial / "result.json", {"trial_name": trial, "task_id": {"path": str(job / "tasks" / case)}}
                 )
-                _write_reward(job, trial, {**_default_reward(case, score), "custom_metrics": metrics})
+                reward = _default_reward(case, score)
+                if condition == "with_skill" and case in active["activation"]:
+                    used = active["activation"][case]
+                    set_activation(reward, used[agent] if isinstance(used, dict) else used)
+                _write_reward(job, trial, {**reward, "custom_metrics": metrics})
             _write_complete_job_result(job, [f"{case}__attempt" for case in active["cases"]])
         return []
 
     monkeypatch.setattr(runner, "_run_agent_pair", launch)
 
     def evaluate(version="a", score=0.8, *, custom=None, baseline_score=0.5, **options):
+        agents = options.pop("agents", ["opencode"])
+        active["activation"] = options.pop("activation", {})
+        active["step_activation"] = options.pop("step_activation", ())
         active["baseline_score"] = baseline_score
         active.update(custom=custom, cases=list(custom["with"]) if custom else ["case-001"])
         active.update(score=score, grading=options.get("grading_mode", "default"))
@@ -102,11 +125,11 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         options.setdefault("evaluated_source", {"repository": "example/skill", "commit": version * 40})
         return runner.run_harbor_eval(
             skill,
-            ["opencode"],
+            agents,
             output_dir=tmp_path / "results/demo",
             env_mode="docker",
             agent_runtime_preflight=False,
-            agent_models={"opencode": "openai/test-model"},
+            agent_models=dict.fromkeys(agents, "openai/test-model"),
             **options,
         )
 
@@ -180,6 +203,77 @@ def test_sparse_custom_lift_survives_collection_report_and_version_readback(eval
             "cost": {"paired_cases": 0},
             "quality": {"current": 0.4, "prior": 0.6, "delta": -0.2, "paired_cases": 1},
         }
+
+
+@pytest.mark.parametrize("agents,score", [(["opencode"], 1.0), (["codex", "opencode"], 0.2)])
+def test_never_activated_current_withholds_all_agent_deltas(evaluation, agents, score):
+    options = {"agents": agents, "custom": {"with": {"case": {}}, "without": {"case": {}}}}
+    prior = evaluation("a", 0.5, activation={"case": True}, **options)
+    activation = {"case": {name: name != "opencode" for name in agents}}
+    current = evaluation("b", score, activation=activation, compare_to=prior["run_id"], **options)
+    if "codex" in agents:
+        assert current["agents"]["codex"]["skill_activation"]["status"] == "activated"
+    agent = current["agents"]["opencode"]
+    assert agent["skill_activation"]["status"] == "never_activated"
+    assert agent["with_skill"]["accuracy"] == score and agent["lift"] == {}
+
+    # Retained summaries can be stale. The checked reward rows still record non-activation.
+    root = Path(current["run_dir"])
+    for path in (root / "result.json", root / "opencode/with-skill/summary.json"):
+        record = json.loads(path.read_text())
+        target = record["agents"]["opencode"] if path.name == "result.json" else record
+        target["skill_activation"]["status"] = "activated"
+        _write(path, record)
+    gated = _gate(evaluation, current, current["run_id"], prior["run_id"], "--json", "--fail-on-regression")
+    assert gated.exit_code == 1, gated.output
+    for comparison in (current["prior_version_comparison"], json.loads(gated.stdout)):
+        assert comparison["status"] == "unavailable"
+        assert comparison["agents"] == {} and "regression" not in comparison
+        assert "current: opencode: skill never activated" in str(comparison["reasons"])
+
+
+@pytest.mark.parametrize("latest", [False, True])
+def test_repaired_trigger_compares_to_never_activated_prior(evaluation, latest):
+    custom = {"with": {"case": {}}, "without": {"case": {}}}
+    prior = evaluation("a", 0.5, custom=custom, activation={"case": False})
+    assert prior["agents"]["opencode"]["skill_activation"]["status"] == "never_activated"
+    selector = "latest" if latest else prior["run_id"]
+    current = evaluation(
+        "b", 0.9, custom=custom, activation={"case": True}, compare_to=selector, reuse_baseline=prior["run_id"]
+    )
+    assert current["baseline"]["mode"] == "reused"
+    gated = _gate(evaluation, current, current["run_id"], selector, "--json", "--fail-on-regression")
+    assert gated.exit_code == 0, gated.output
+    for comparison in (current["prior_version_comparison"], json.loads(gated.stdout)):
+        assert comparison["source_run_id"] == prior["run_id"]
+        assert comparison["status"] == "available" and comparison["regression"] is False
+        assert comparison["agents"]["opencode"]["delta"] == 0.52
+
+
+@pytest.mark.parametrize(
+    "options,status",
+    [
+        ({"step_activation": (False, False)}, "never_activated"),
+        ({"step_activation": (False, True)}, "activated"),
+        ({"activation": {"a": False, "b": True}}, "activated"),
+        ({"activation": {"a": False}}, "unknown"),
+    ],
+)
+def test_activation_before_averaging_steps_or_cases(evaluation, options, status):
+    cases = {"a": {}, "b": {}}
+    custom = None if "step_activation" in options else {"with": cases, "without": cases}
+    prior = evaluation("a", 0.8, custom=custom)
+    score = (0.1, 0.3) if custom is None else 0.2
+    current = evaluation("b", score, custom=custom, compare_to=prior["run_id"], **options)
+    assert current["agents"]["opencode"]["skill_activation"]["status"] == status
+    gated = _gate(evaluation, current, current["run_id"], "latest", "--json", "--fail-on-regression")
+    assert gated.exit_code == 1, gated.output
+    for comparison in (current["prior_version_comparison"], json.loads(gated.stdout)):
+        if status == "never_activated":
+            assert comparison["status"] == "unavailable" and "regression" not in comparison
+            assert "current: opencode: skill never activated" in str(comparison["reasons"])
+        else:
+            assert comparison["status"] == "available" and comparison["regression"] is True
 
 
 def test_explicit_incompatible_refuses_before_execution(evaluation):
@@ -932,7 +1026,7 @@ def test_selection_rejects_a_different_recording_at_the_same_path(evaluation, mo
 
     prior = evaluation("a", 0.8)
     current = evaluation("b", 0.5) if mode.startswith("cli") else None
-    run, version, score = (current, "b", 1.0) if mode == "cli-current" else (prior, "a", 0.2)
+    run, version, score = (current, "b", 1.0) if mode == "cli-current" else (prior, "c", 0.2)
     slot = Path(run["run_dir"])
     original = _replace_recording(evaluation, monkeypatch, run, version, score)
     replacement = slot.rename(slot.parent / "_replay")

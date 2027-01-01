@@ -211,6 +211,28 @@ def test_many_behavior_steps_are_distinct_cases_per_class():
     assert gp.evaluate_qualification(value, selected, p)["status"] == "insufficient_evidence"
 
 
+@pytest.mark.parametrize("label", [None, "not_applicable", "insufficient_evidence"])
+def test_expected_category_coverage_matches_perfect_observations_on_required_metrics(label):
+    selected = cases()
+    for case in selected:
+        case["expected"]["metrics"]["behavior_check"] = [True, False] * 3
+    # A second positive case has an overall label but no step judgments.
+    extra = {"behavior_check": "pass"}
+    if label is not None:
+        extra["accuracy"] = label
+    selected.append(dict(selected[0], id="extra", expected={"overall": "pass", "metrics": extra}))
+    criteria = policy(required_metrics=["accuracy", "behavior_steps"], min_category_cases={"positive": 2})
+    before = gp.preflight_qualification(selected, gv.DEFAULT_THRESHOLDS, criteria)
+    after = gp.evaluate_qualification(report(selected, repeats=3), selected, criteria)
+    count = 1 if label is None else 2
+    assert before["categories"]["positive"]["expected_cases"] == count
+    assert before["categories"]["positive"]["observed_cases"] is None
+    assert after["categories"]["positive"]["expected_cases"] == count
+    assert after["categories"]["positive"]["observed_cases"] == count
+    assert before["status"] == ("insufficient_evidence" if label is None else "ready")
+    assert after["status"] == ("insufficient_evidence" if label is None else "passed")
+
+
 def test_tuning_observations_cannot_fill_assessment_coverage():
     selected = cases()
     tuning = copy.deepcopy(selected[1])

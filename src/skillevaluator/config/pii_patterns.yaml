@@ -16,8 +16,18 @@
 
 # Personal file paths. Proton's fixed per-game profile pfx/drive_c/users/steamuser/
 # names no person and is skipped in code (SecurityValidator._is_proton_virtual_profile).
+# A placeholder in place of the user name (<user>, {user}, $USER, %USERNAME%, * or ...)
+# names no person either. What may be a name is reported:
+# - a letter or digit after the placeholder, up to the next separator (<first>.doe,
+#   <b>alice</b>, %C3%93scar). A quote or backtick does not end the name, because it can be
+#   a literal one (%USERNAME%`doe, %USERNAME%''doe). Neither does the slash of a closing
+#   tag, a backslash on macOS, or a space in a Windows name (%USERNAME% doe\file).
+# - a value in the placeholder: ${USER:-alice}. Only words, and in ${...} only a variable,
+#   property or call, are skipped.
+# - a folder that ".." may lead to (/Users/$USER/../alice/), within the longest path (1024).
+# The atomic group (?>...) keeps a long run of placeholders from being scanned repeatedly.
 personal_paths:
-  - pattern: "/Users/[^/\\s]+/"
+  - pattern: '/Users/(?!(?>(?:(?:\$(?:env:)?\w+|\$\((?:id -un|\$?[\w:.]+)\)|\$?\{+ ?(?:env:)?[\w.()]+ ?\}+|\{+[\w .-]+\}+|<+[\w .-]+>+|%\w+%|\*+|\.{3,})[._-]*)+)(?!(?:[^/\s]|</\w+>)*\w)(?!.{0,1024}\.\.(?<![\w.]\.\.)(?![\w.])))[^/\s]+/'
     severity: high
     description: Personal macOS user path
     suggestion: "Use generic path like /path/to/file or environment variable like $HOME"
@@ -35,7 +45,7 @@ personal_paths:
       - "DELETE /users"
       - "api/users"
 
-  - pattern: "C:\\\\Users\\\\[^\\\\\\s]+"
+  - pattern: 'C:\\Users\\(?!(?>(?:(?:\$(?:env:)?\w+|\$\((?:id -un|\$?[\w:.]+)\)|\$?\{+ ?(?:env:)?[\w.()]+ ?\}+|\{+[\w .-]+\}+|<+[\w .-]+>+|%\w+%|\*+|\.{3,})[._-]*)+)(?!(?:[^/\\\s]|</\w+>)*\w)(?![^/\\:*?"<>|\n]*\w\\)(?!.{0,1024}\.\.(?<![\w.]\.\.)(?![\w.])))[^\\\s]+'
     severity: high
     description: Personal Windows user path
     suggestion: "Use generic path like C:\\path\\to\\file or %USERPROFILE% variable"

@@ -568,7 +568,8 @@ def test_type_specific_table_lists_every_type_specific_deduction() -> None:
     # The resource-documentation checks take their deduction from the packaged quality config.
     correctness = load_quality_config()["correctness"]
     source.update(
-        int(correctness[rule]["points"]) for rule in ("resource_docs", "lib_resource_docs", "script_docs", "api_docs")
+        int(correctness[rule]["points"])
+        for rule in ("resource_docs", "lib_resource_docs", "script_docs", "api_docs", "guide_length")
     )
 
     documented: Counter[int] = Counter()

@@ -858,17 +858,21 @@ def test_resolve_llm_provider_vertex_openapi_adc_missing_token(monkeypatch: pyte
         )
 
 
-def test_openai_provider_supports_skill_eval_llm_api_key() -> None:
-    """Resolve openai provider using SKILL_EVAL_LLM_API_KEY when OPENAI_API_KEY is not set."""
-    config = resolve_llm_provider(
-        {
-            "SKILL_EVAL_LLM_PROVIDER": "openai",
-            "SKILL_EVAL_LLM_API_KEY": "skill-eval-key-123",
-        }
-    )
+@pytest.mark.parametrize(
+    ("keys", "api_key", "credential_env"),
+    [
+        ({"SKILL_EVAL_LLM_API_KEY": "skill-eval-key-123"}, "skill-eval-key-123", "SKILL_EVAL_LLM_API_KEY"),
+        ({"OPENAI_API_KEY": "sk-test \n", "SKILL_EVAL_LLM_API_KEY": "other"}, "sk-test", "OPENAI_API_KEY"),
+        ({"OPENAI_API_KEY": " \n", "SKILL_EVAL_LLM_API_KEY": " sk-test"}, "sk-test", "SKILL_EVAL_LLM_API_KEY"),
+    ],
+)
+def test_openai_provider_supports_skill_eval_llm_api_key(keys: dict, api_key: str, credential_env: str) -> None:
+    """Resolve the first non-blank key, stripped, falling back to SKILL_EVAL_LLM_API_KEY."""
+    config = resolve_llm_provider({"SKILL_EVAL_LLM_PROVIDER": "openai", **keys})
     assert config.provider == "openai"
-    assert config.api_key == "skill-eval-key-123"
-    assert config.credential_env == "SKILL_EVAL_LLM_API_KEY"
+    assert config.api_key == api_key
+    assert config.credential_env == credential_env
+    assert config.child_environment()[credential_env] == api_key
 
 
 def test_openai_provider_vertex_openapi_with_explicit_key() -> None:
@@ -887,10 +891,11 @@ def test_openai_provider_vertex_openapi_with_explicit_key() -> None:
     assert config.credential_env == "SKILL_EVAL_LLM_API_KEY"
 
 
-def test_openai_provider_missing_both_keys_raises() -> None:
+@pytest.mark.parametrize("keys", [{}, {"OPENAI_API_KEY": " ", "SKILL_EVAL_LLM_API_KEY": "\n"}])
+def test_openai_provider_missing_both_keys_raises(keys: dict) -> None:
     """Raise ProviderConfigurationError when neither OPENAI_API_KEY nor SKILL_EVAL_LLM_API_KEY is set."""
     with pytest.raises(ProviderConfigurationError, match="OPENAI_API_KEY or SKILL_EVAL_LLM_API_KEY is required"):
-        resolve_llm_provider({"SKILL_EVAL_LLM_PROVIDER": "openai"})
+        resolve_llm_provider({"SKILL_EVAL_LLM_PROVIDER": "openai", **keys})
 
 
 @pytest.mark.parametrize(
@@ -1018,3 +1023,44 @@ def test_invalid_extra_headers_fail_without_echoing_values(raw: str, expected: s
     assert "SKILL_EVAL_LLM_EXTRA_HEADERS" in message
     assert expected in message
     assert "secret-value" not in message
+
+
+def test_openai_compatible_embedding_whitespace_overrides_fall_back_to_llm_config() -> None:
+    config = resolve_embedding_provider(
+        {
+            "SKILL_EVAL_EMBEDDING_PROVIDER": " openai-compatible ",
+            "SKILL_EVAL_EMBEDDING_API_KEY": "   ",
+            "SKILL_EVAL_EMBEDDING_BASE_URL": "\t ",
+            "SKILL_EVAL_LLM_API_KEY": "fallback-llm-key",
+            "SKILL_EVAL_LLM_BASE_URL": "https://gateway.example/v1/",
+        }
+    )
+
+    assert config.provider == "openai-compatible"
+    assert config.api_key == "fallback-llm-key"
+    assert config.base_url == "https://gateway.example/v1"
+    assert config.credential_env == "SKILL_EVAL_LLM_API_KEY"
+
+
+def test_openai_embedding_whitespace_provider_and_base_url_fall_back() -> None:
+    config = resolve_embedding_provider(
+        {
+            "SKILL_EVAL_EMBEDDING_PROVIDER": "   ",
+            "SKILL_EVAL_EMBEDDING_BASE_URL": "  \t ",
+            "OPENAI_API_KEY": "test-openai-key",
+        }
+    )
+
+    assert config.provider == "openai"
+    assert config.base_url == "https://api.openai.com/v1"
+    assert config.credential_env == "OPENAI_API_KEY"
+
+    custom = resolve_embedding_provider(
+        {
+            "SKILL_EVAL_EMBEDDING_PROVIDER": " openai ",
+            "SKILL_EVAL_EMBEDDING_BASE_URL": "  https://embeddings.example/v1/ ",
+            "OPENAI_API_KEY": "test-openai-key",
+        }
+    )
+    assert custom.provider == "openai"
+    assert custom.base_url == "https://embeddings.example/v1"

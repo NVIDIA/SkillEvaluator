@@ -37,7 +37,7 @@ from skillevaluator.tier3.eval_core.checks import SECURITY_INSPECTION_INCOMPLETE
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text
 from skillevaluator.tier3.harbor import baseline_timeouts, codex_progress
 from skillevaluator.tier3.harbor.activation import observed_skill_invocation, summarize_skill_activation
-from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores
+from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores, paired_custom_lift
 from skillevaluator.tier3.harbor.metrics import (
     CUSTOM_ONLY_METRIC_SET,
     CUSTOM_SCORE_POLICY,
@@ -6275,12 +6275,17 @@ def _compute_custom_lift(
     without_custom_scores: dict[str, float],
     with_rewards: list[dict[str, Any]],
     without_rewards: list[dict[str, Any]],
+    expected_case_ids: list[str] | None = None,
     *,
     include_overall: bool = False,
 ) -> dict[str, Any]:
     """Compute lift for user-owned custom metrics."""
-    lift: dict[str, Any] = {}
-
+    expected = set(expected_case_ids) if expected_case_ids else None
+    lift = paired_custom_lift(
+        [(_entry_id(row, expected), row) for row in with_rewards],
+        [(_entry_id(row, expected), row) for row in without_rewards],
+        with_custom_scores.keys() & without_custom_scores.keys(),
+    )
     if include_overall:
         w = _average_overall(with_rewards)
         wo = _average_overall(without_rewards)
@@ -6292,17 +6297,6 @@ def _compute_custom_lift(
                 "delta": delta,
                 "direction": "up" if delta > 0 else ("down" if delta < 0 else "flat"),
             }
-
-    for metric in sorted(set(with_custom_scores) & set(without_custom_scores)):
-        w = with_custom_scores[metric]
-        wo = without_custom_scores[metric]
-        delta = round(w - wo, 4)
-        lift[metric] = {
-            "with_skill": w,
-            "without_skill": wo,
-            "delta": delta,
-            "direction": "up" if delta > 0 else ("down" if delta < 0 else "flat"),
-        }
 
     return lift
 
@@ -9016,6 +9010,7 @@ def collect_harbor_results(
                 without_custom_scores,
                 with_logical_rewards,
                 without_logical_rewards,
+                expected_case_ids=agent_expected_case_ids,
                 include_overall=not with_scores and not without_scores,
             )
             if custom_lift:
@@ -9277,8 +9272,14 @@ def collect_harbor_results(
             all_results["agents"], tolerance_candidates, tolerance_rejected, launch_errors
         )
         tolerance_warnings: list[str] = []
+        from skillevaluator.tier3.harbor import run_statistics
+
         for agent in sorted(tolerated):
             baseline_timeouts.settle(all_results["agents"][agent], tolerance_records[agent])
+            # The agent reports no baseline or lift, so it keeps no paired comparison either.
+            run_statistics.withdraw_partial_comparison(
+                all_results, agent, agent_dir=output_dir / agent, output_dir=output_dir
+            )
             # Reports reload agents from disk, so the decision travels with the arms.
             _write_generated_root_json(
                 output_dir / agent / baseline_timeouts.RECORD_ARTIFACT, output_dir, tolerance_records[agent]

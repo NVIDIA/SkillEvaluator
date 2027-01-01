@@ -20,7 +20,11 @@ from typing import Any
 import pytest
 
 from skillevaluator.tier3.case_summary import ERROR, FAIL, PASS, case_marks, live_case_marks
-from skillevaluator.tier3.harbor.collector import DEFAULT_DIAGNOSTIC_ARTIFACT_MAX_BYTES, collect_harbor_results
+from skillevaluator.tier3.harbor.collector import (
+    DEFAULT_DIAGNOSTIC_ARTIFACT_MAX_BYTES,
+    REWARD_JSON_MAX_DEPTH,
+    collect_harbor_results,
+)
 from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS, mark_not_applicable
 from skillevaluator.tier3.nemo_gym.results import write_job_from_rollouts, write_task_case_ids
 
@@ -190,6 +194,64 @@ def test_mean_counts_a_metric_a_step_did_not_report_as_zero(tmp_path: Path) -> N
 
     result = json.loads((tmp_path / "job" / "case-1__gym001" / "result.json").read_text(encoding="utf-8"))
     assert result["verifier_result"]["rewards"] == {"overall": 0.75, "correctness": 0.25, "entry_id": "case-1"}
+
+
+@pytest.mark.parametrize(
+    ("strategy", "number"),
+    [
+        pytest.param("mean", "9" * 400, id="integer-overflow"),
+        pytest.param("mean", "1e400", id="float-overflow"),
+        pytest.param("final", str(2**60), id="unsafe-integer"),
+    ],
+)
+def test_invalid_step_reward_does_not_discard_later_attempts(tmp_path: Path, strategy: str, number: str) -> None:
+    second = _turn(tmp_path, "second", 1.0)
+    Path(second["verifier_logs_dir"], "reward.json").write_text(
+        f'{{"overall": 1, "correctness": {number}}}', encoding="utf-8"
+    )
+    rows = [
+        _episode([_turn(tmp_path, "first", 1.0), second], turn_reward_strategy=strategy),
+        _episode([_turn(tmp_path, "retry", 0.75)], turn_reward_strategy=strategy),
+    ]
+    job = tmp_path / "job"
+
+    errors = write_job_from_rollouts(rows, job, eval_name="codex__m", task_case_ids=CASES, n_attempts=2)
+
+    assert errors == ["case case-1 attempt 1: step 'second': the task verifier reported an invalid numeric reward"]
+    failed = json.loads((job / "case-1__gym001" / "result.json").read_text(encoding="utf-8"))
+    assert failed["verifier_result"] is None
+    assert failed["step_results"][1]["verifier_result"] is None
+    stats = json.loads((job / "result.json").read_text(encoding="utf-8"))["stats"]
+    assert stats["n_errors"] == 1
+    assert stats["evals"]["codex__m"]["reward_stats"]["reward"] == {"0.75": ["case-1__gym002"]}
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        pytest.param("1e400", "an invalid numeric reward", id="float-overflow"),
+        pytest.param('{"scores": [1e400]}', "an invalid numeric reward", id="nested-overflow"),
+        pytest.param(
+            "[" * REWARD_JSON_MAX_DEPTH + "]" * REWARD_JSON_MAX_DEPTH, "an oversized reward structure", id="depth"
+        ),
+    ],
+)
+def test_invalid_single_step_reward_keeps_the_retry_score(tmp_path: Path, value: str, reason: str) -> None:
+    first = _turn(tmp_path, "first", 1.0, task_id="case-1")
+    Path(first["verifier_logs_dir"], "reward.json").write_text(
+        f'{{"overall": 1, "correctness": {value}}}', encoding="utf-8"
+    )
+    rows = [first, _turn(tmp_path, "retry", 0.75, task_id="case-1")]
+    job = tmp_path / "job"
+
+    errors = write_job_from_rollouts(rows, job, eval_name="codex__m", task_case_ids=CASES, n_attempts=2)
+
+    assert errors == [f"case case-1 attempt 1: the task verifier reported {reason}"]
+    failed = json.loads((job / "case-1__gym001" / "result.json").read_text(encoding="utf-8"))
+    assert failed["verifier_result"] is None
+    stats = json.loads((job / "result.json").read_text(encoding="utf-8"))["stats"]
+    assert stats["n_errors"] == 1
+    assert stats["evals"]["codex__m"]["reward_stats"]["reward"] == {"0.75": ["case-1__gym002"]}
 
 
 def _second_turn_failure(base: Path, kind: str) -> tuple[dict[str, Any], str]:

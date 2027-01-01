@@ -565,9 +565,9 @@ All notable changes to SkillEvaluator are documented in this file.
   a placeholder. `/Users/<user>/`, `/Users/$USER/`, `/Users/*/`, `/Users/.../`,
   `C:\Users\<username>` or `C:\Users\%USERNAME%` in a skill was a HIGH
   `personal_paths` finding and failed the check. A name next to a placeholder, such
-  as `/Users/**alice**/`, a path that leaves the folder again, such as
-  `/Users/$USER/../alice/`, and a word such as `/Users/yourname/` are still
-  reported. Only the first path on a line is reported, so a personal path after a
+  as `/Users/**alice**/`, a fallback value, such as `/Users/${USER:-alice}/`, a path
+  with a `..` segment later on its line, such as `/Users/$USER/../alice/`, and a word
+  such as `/Users/yourname/` are still reported. Only the first path on a line is reported, so a personal path after a
   placeholder that used to be hidden is reported now. A `--pii-waivers` entry for a
   placeholder now matches no finding, so it is reported as a LOW `stale-pii-waiver`
   and can be removed.

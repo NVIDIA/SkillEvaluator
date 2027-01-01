@@ -34,7 +34,7 @@ BLOCKED = {
 class _Blocker:
     def find_spec(self, name, path=None, target=None):
         if name.split(".")[0] in BLOCKED:
-            raise ModuleNotFoundError(f"blocked extras-only module: {name}")
+            raise ModuleNotFoundError(f"blocked extras-only module: {name}", name=name)
         return None
 
 
@@ -96,6 +96,21 @@ with tempfile.TemporaryDirectory() as temporary_directory:
     assert validate_result.exit_code == 0, validate_result.output
     assert not (skill / "reports").exists()
     assert (temporary_root / "simple-reports" / "BENCHMARK.md").is_file()
+
+    autopilot = CliRunner().invoke(cli, ["tier3", "evaluate", str(skill), "--autopilot", "--progress", "off"])
+    assert "Install skillevaluator[tier3]" in autopilot.output, (autopilot.output, autopilot.exception)
+    assert not (skill / "evals").exists()
+
+    generated = CliRunner().invoke(cli, ["create-eval-dataset", str(skill), "--no-llm", "--grounding", "skill"])
+    assert generated.exit_code == 0, (generated.output, generated.exception)
+    assert (skill / "evals" / "evals.json").is_file()
+    checked = CliRunner().invoke(cli, ["tier3", "validate", str(skill), "--json"])
+    assert checked.exit_code == 0, (checked.output, checked.exception)
+
+    for args in (["tier3", "doctor"], ["tier3", "evaluate", str(skill)]):
+        live = CliRunner().invoke(cli, args)
+        assert live.exit_code == 1, (live.output, live.exception)
+        assert "Install skillevaluator[tier3]" in live.output, (live.output, live.exception)
 
 for tier in ("tier1", "tier2", "tier3"):
     help_result = CliRunner().invoke(cli, [tier, "--help"])

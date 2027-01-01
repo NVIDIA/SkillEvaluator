@@ -173,6 +173,9 @@ All notable changes to SkillEvaluator are documented in this file.
   researches on the web lost credit for every lookup. Affected
   `skill_efficiency` scores rise.
 
+- The base install can again create datasets with `--no-llm`, validate them
+  and scaffold Tier 3 tasks without importing the optional Harbor backends.
+
 - Tier 3 tool efficiency no longer counts a command as wasted because its
   text contains a help, version, lookup or install word. Comments,
   here-document bodies and quoted text are data, so writing

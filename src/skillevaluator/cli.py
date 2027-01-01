@@ -1353,6 +1353,8 @@ def _ensure_autopilot_dataset(
 
     service = EvaluationService()
     try:
+        import harbor  # noqa: F401 - check before autopilot writes a dataset
+
         if eval_source_exists():
             echo("Autopilot: reusing the existing evaluation source unchanged.")
             return "existing evaluation source — autopilot generation not needed"
@@ -1434,9 +1436,7 @@ def _ensure_autopilot_dataset(
         from skillevaluator.tier3.extras import is_missing_tier3_extra
 
         if is_missing_tier3_extra(exc):
-            raise click.ClickException(
-                "Tier 3 dependencies are not installed. Install skillevaluator[tier3] and try again."
-            ) from exc
+            raise click.ClickException(TIER3_EXTRA_MISSING) from exc
         raise click.ClickException(str(exc)) from exc
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
@@ -4686,8 +4686,7 @@ def evaluate(
     if effective_max_cost is not None and effective_price_file is None:
         raise click.UsageError("--max-cost-usd requires --price-file")
     service = EvaluationService()
-    # Resolved before the service is built so a non-canonical value is refused
-    # at the boundary rather than after a long live run has already started.
+    # Reject non-canonical values before a live run starts.
     evaluated_source = _evaluated_source_from_options(
         evaluated_source_repository,
         evaluated_source_revision,
@@ -4750,6 +4749,8 @@ def evaluate(
         environment_kwargs=_parse_environment_kwargs_cli(environment_kwarg, env_mode=env_mode),
     )
     try:
+        import harbor  # noqa: F401 - live evaluation requires the tier3 extra
+
         if plugin_options is None:  # a prepared runtime package builds its own cases
             require_valid_tier3_source(skill_path)
         if backend == "harbor" and env_mode == "local":
@@ -4778,10 +4779,8 @@ def evaluate(
             )
         elif backend == "harbor" and env_mode == "gke":
             from skillevaluator.tier3.commands import parse_agents
-            from skillevaluator.tier3.harbor.runner import (
-                is_gke_vertex_workload_identity_active,
-                is_gke_workload_identity_allowed,
-            )
+            from skillevaluator.tier3.harbor.gke_environment import is_gke_workload_identity_allowed
+            from skillevaluator.tier3.harbor.runner import is_gke_vertex_workload_identity_active
 
             if is_gke_vertex_workload_identity_active(
                 env_mode, parse_agents(agents)
@@ -4837,9 +4836,7 @@ def evaluate(
 
         if not is_missing_tier3_extra(exc):
             raise click.ClickException(str(exc)) from exc
-        raise click.ClickException(
-            "Tier 3 dependencies are not installed. Install skillevaluator[tier3] and try again."
-        ) from exc
+        raise click.ClickException(TIER3_EXTRA_MISSING) from exc
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -5174,6 +5171,8 @@ def _run_doctor(
         for selected in selected_tiers:
             if selected == "3":
                 try:
+                    import harbor  # noqa: F401 - check the runtime before reporting readiness
+
                     if verify_setup:
                         from skillevaluator.tier3.harbor.setup_check import setup_readiness_rows
                     elif as_json:

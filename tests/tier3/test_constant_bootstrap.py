@@ -14,7 +14,9 @@ from skillevaluator.tier3.harbor import stats
 
 
 @pytest.mark.parametrize("value", [0.0, 0.1, -0.3, 1.0])
-def test_constant_resamples_match_explicit_draws_without_sampling(monkeypatch: pytest.MonkeyPatch, value: float) -> None:
+def test_constant_resamples_match_explicit_draws_without_sampling(
+    monkeypatch: pytest.MonkeyPatch, value: float
+) -> None:
     deltas = [value] * 13
     rng = random.Random(42)
     expected = [math.fsum(rng.choices(deltas, k=len(deltas))) / len(deltas) for _ in range(30)]

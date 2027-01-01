@@ -167,6 +167,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 2 skip message in `validate` now says to install
+  `skillevaluator[tier2]` the same way you installed SkillEvaluator,
+  instead of the unsupported `make install EXTRAS=tier2`.
+
 - Tier 3 tool efficiency counts web searches, page fetches and Codex
   `view_image` calls as work. `WebSearch`, `WebFetch` and Codex
   `web_search_call` and `web_search` were counted as wasted, so a skill that
@@ -181,10 +185,6 @@ All notable changes to SkillEvaluator are documented in this file.
   like stay wasted, also in most `sh -c` and `$(...)` commands. Affected
   `skill_efficiency` scores rise.
 
-- Tier 3 bootstrap intervals and their zero-crossing warnings stay the same
-  when paired cases are renamed. Recomputing a report can change the interval
-  bounds and precision label. Scores and point estimates are unchanged.
-
 - Tier 2 Markdown deduplication recognizes top-level ATX headings with up to
   three leading spaces and keeps heading-like text in HTML blocks and nested
   containers within its surrounding section. Evidence line ranges stay accurate.
@@ -192,6 +192,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - A placeholder password in one skill, such as `postgresql://user:pass@host`, no
   longer leaves every skill of a CI run without a report. Credential redaction
   took the letters for a part of report fields and statuses such as `passed`.
+
+- Tier 3 `evaluate_qualification` rejects reports whose observations disagree
+  with the selected reference labels or declared repeats, or whose available
+  policy rates disagree with the recorded verdicts. Reusing case IDs after
+  swapping labels could previously carry a passing result forward.
 
 - NeMo Gym leaves only the affected attempt unscored when a verifier
   reward contains a non-finite number or an integer outside the JSON
@@ -233,6 +238,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 version comparisons and baseline reuse now check the saved reward row
   count before scoring a retained run. A missing step could previously turn a
   regression into an apparent improvement even when every attempt was present.
+
+- Tier 3 bootstrap intervals and their zero-crossing warnings stay the same
+  when paired cases are renamed. New calculations can change bounds, precision
+  labels, zero-crossing warnings and the ladder’s integration verdict.
+  Saved reports retain their stored bounds. Scores and point estimates stay the same.
 
 - `tier3 <skill>` now rejects `--compare-to` with `--skip-with-skill` before
   generating a starter dataset. In local mode, both the shortcut and

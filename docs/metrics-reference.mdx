@@ -478,10 +478,14 @@ The bootstrap resamples whole cases with replacement from a seeded stream
 expanded percentile tails to address overconfidence with 5–10 cases. The
 evaluator pairs scores by case ID first, then orders the paired differences
 by value for resampling. Renaming cases consistently in both arms leaves the
-interval and its zero-crossing warning unchanged. The lift ladder orders all
-step differences for a case together so each draw uses the same cases across
-steps. A different seed can still move the bounds. A single paired case
-yields a point estimate only.
+interval and its zero-crossing warning unchanged. A different seed can still
+move the bounds. A single paired case yields a point estimate only.
+
+The lift ladder draws the same cases for every step. It orders them by the
+`plugin` difference first, breaking ties with the other step differences.
+When the cases and scoring basis match, the `plugin` interval therefore
+matches Effectiveness lift. The ladder’s `bundle` interval can still differ
+slightly from standalone Bundle lift, which orders cases by its own differences.
 [`stats.py`, `paired_case_bootstrap`](https://github.com/NVIDIA/SkillEvaluator/blob/main/src/skillevaluator/tier3/harbor/stats.py)
 
 The interval is **report-only**. It is written to `<run>/<agent>/statistics.json`

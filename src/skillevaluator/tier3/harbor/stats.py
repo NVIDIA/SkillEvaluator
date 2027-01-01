@@ -547,10 +547,8 @@ def _constant_resample_mean(values: Sequence[float]) -> float | None:
 def _resample_means(deltas: Sequence[float], *, resamples: int, seed: int) -> list[float]:
     """The mean of each case resample, in draw order, from a ``random.Random(seed)`` stream.
 
-    ``rng.choices`` picks every index from the seed and ``len(deltas)`` alone,
-    never from the values, so two delta lists of the same length are resampled
-    at the same case indices. That is why the lift ladder's steps add up in
-    every resample, not only on their means.
+    This samples one ordered contrast. For joint draws, `_ladder_rungs`
+    samples case indices once across steps and supplies the resulting means.
     """
     constant = _constant_resample_mean(deltas)
     if constant is not None:
@@ -600,6 +598,11 @@ def paired_case_bootstrap(
     return result
 
 
+def _start_at_upper_tail(ascending: list[float]) -> bool:
+    """Start at the more extreme tail so reversing asymmetric contrasts mirrors the draws."""
+    return ascending > [-value for value in reversed(ascending)]
+
+
 def case_mean_bootstrap(
     values: Sequence[float],
     *,
@@ -644,10 +647,8 @@ def case_mean_bootstrap(
     tail = expanded_tail(n_cases, confidence)
     resamples = _effective_resamples(n_cases, resamples, confidence)
     if _means is None:
-        # Draw by contrast rank, never by case name. Start at the more extreme
-        # tail so swapping arms negates the same draws for asymmetric data.
         deltas.sort()
-        if deltas > [-value for value in reversed(deltas)]:
+        if _start_at_upper_tail(deltas):
             deltas.reverse()
         _means = _resample_means(deltas, resamples=resamples, seed=seed)
     means = sorted(_means)
@@ -1214,11 +1215,15 @@ def _ladder_rungs(
     than ``LIFT_CI_MIN_PAIRED_CASES`` pairs give a point estimate only.
     """
     definitions = {**LADDER_STEPS, "bundle": LADDER_BUNDLE}
-    # Sort whole contrast vectors once so every rung draws the same cases, even on ties.
+    # Match the standalone effectiveness interval. Break plugin ties with
+    # the other contrasts so all rungs share draws independent of case names.
+    plugin = list(definitions).index("plugin")
     rows = sorted(
         (tuple(scores[t][case] - scores[c][case] for t, c in definitions.values()) for case in case_ids),
-        reverse=True,
+        key=lambda row: (row[plugin], row),
     )
+    if _start_at_upper_tail([row[plugin] for row in rows]):
+        rows.reverse()
     resamples = _effective_resamples(len(case_ids))
     means: dict[str, list[float]] = {name: [] for name in definitions}
     if len(case_ids) >= 2:
@@ -1325,9 +1330,10 @@ def lift_ladder(
     Report-only. ``arms`` is keyed like :data:`LADDER_ARMS`; an arm that is
     absent leaves every case unscored and is listed in ``failed_arms``. All
     four arms are scored by :func:`common_case_scores`, so a case is kept only
-    when every arm scored it and passed load verification. Each step
-    (:data:`LADDER_STEPS`) and the common-basis Bundle lift go through
-    :func:`paired_case_bootstrap` over the same cases with the same seed, so
+    when every arm scored it and passed load verification. :func:`_ladder_rungs`
+    draws case indices once for all steps and the common-basis Bundle lift,
+    passing their resampled means to :func:`paired_case_bootstrap` via ``_means``.
+    Sharing those draws preserves
     ``skill + capability + integration = plugin`` per case, on the means, and
     in every resample (the intervals themselves are percentiles and do not
     add). ``by_case_type`` repeats the steps on the cross-component cases and

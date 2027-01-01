@@ -146,6 +146,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 2 Markdown deduplication recognizes top-level ATX headings with up to
+  three leading spaces and keeps heading-like text in HTML blocks and nested
+  containers within its surrounding section. Evidence line ranges stay accurate.
+
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
 - Tier 3 Harbor compares named custom metrics on equally weighted shared

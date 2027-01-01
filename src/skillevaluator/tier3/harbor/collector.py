@@ -29,6 +29,7 @@ from itertools import islice
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+from skillevaluator.tier3 import attempt_verdict as verdicts
 from skillevaluator.tier3.attempt_verdict import attempt_verdict, scored_goal_accuracy
 from skillevaluator.tier3.baseline_store import BASELINE_ANNOTATION_KEYS, measured_condition_usage, reuse_baseline_rows
 from skillevaluator.tier3.declarative_coverage import agent_declarative_checks
@@ -5279,11 +5280,7 @@ def harbor_job_passed(job_dir: Path, pass_threshold: float) -> bool:
         return False
     rewards, _ = _partition_scoreable_rewards(_extract_rewards(job_dir))
     return any(
-        attempt_verdict(
-            _overall_score(reward),
-            pass_threshold,
-            reward=reward,
-        ).passed
+        attempt_verdict(verdicts.pass_at_k_score(_overall_score(reward)), pass_threshold, reward=reward).passed
         for reward in _logical_attempt_rewards(rewards)
     )
 
@@ -5618,7 +5615,7 @@ def _pass_summary(
             if verdict.security_clean is not None:
                 scored_security += 1
                 security_clean_count += int(verdict.security_clean or verdict.security_exempt)
-        overall = score_of(reward)
+        overall = verdicts.pass_at_k_score(score_of(reward))
         if overall is None:
             continue
         grouped.setdefault(entry_id, []).append((reward, overall))
@@ -5655,10 +5652,9 @@ def _pass_summary(
         best_score: float | None = None
         first_pass_attempt: int | None = None
         scored_ordinals: set[int] = set()
-        for idx, (reward, overall) in enumerate(sorted(attempts, key=lambda item: _attempt_sort_key(item[0])), start=1):
+        for idx, (reward, score) in enumerate(sorted(attempts, key=lambda item: _attempt_sort_key(item[0])), start=1):
             idx = _attempt_ordinal(reward) or idx
             scored_ordinals.add(idx)
-            score = round(overall, 4)
             applicable_metrics = shared_metrics_by_case.get(entry_id) if shared_metrics_by_case is not None else None
             verdict = attempt_verdict(
                 score,
@@ -7414,7 +7410,9 @@ def _recovered_timeout_attempts(
             continue
         payload = _read_json(directory / "result.json")
         if isinstance(payload, dict):
-            passed = attempt_verdict(_overall_score(reward), pass_threshold, reward=reward).passed
+            passed = attempt_verdict(
+                verdicts.pass_at_k_score(_overall_score(reward)), pass_threshold, reward=reward
+            ).passed
             completed.append((reward, payload, passed))
     recovered = []
     for directory in sorted(job_dir.iterdir()):
@@ -7567,7 +7565,7 @@ def _condition_execution_summary(
     expected_set = set(expected_ids)
     logical_passed: dict[str, bool] = {}
     for reward in _logical_attempt_rewards(rewards):
-        score = _overall_score(reward)
+        score = verdicts.pass_at_k_score(_overall_score(reward))
         if score is not None:
             logical_passed[str(reward.get("_trial_root_name") or reward.get("_trial_name") or "")] = attempt_verdict(
                 score, pass_threshold, reward=reward
@@ -7594,7 +7592,9 @@ def _condition_execution_summary(
                 "case_id": case_id,
                 "steps": {step_name} if step_name else set(),
                 "reward": reward,
-                "passed": logical_passed.get(root, attempt_verdict(score, pass_threshold, reward=reward).passed),
+                "passed": logical_passed.get(
+                    root, attempt_verdict(verdicts.pass_at_k_score(score), pass_threshold, reward=reward).passed
+                ),
                 "attempt_ordinal": _attempt_ordinal(reward),
             }
             continue
@@ -8653,8 +8653,12 @@ def collect_harbor_results(
                         without_collected_rewards, without_digest = reuse_baseline_rows(
                             reused_baseline_dir, agent, agent_dir / "without-skill" / "trials", expected_digest=expected
                         )
-                    except (OSError, ValueError, RecursionError):
+                    except (OSError, ValueError, RecursionError) as exc:
                         without_job_failure = "Cannot verify reward evidence for the selected baseline"
+                        if type(exc) is ValueError:
+                            without_job_failure += ": " + _safe_diagnostic_text(
+                                str(exc), max_len=256, secret_values=exact_values
+                            )
                         (agent_dir / "without-skill").mkdir(exist_ok=True)
                         without_integrity_errors.append(without_job_failure)
                         without_collected_rewards, without_digest = [], None

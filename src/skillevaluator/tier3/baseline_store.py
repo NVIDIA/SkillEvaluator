@@ -385,6 +385,48 @@ def load_condition_rows(
     return rows
 
 
+def _matches_attempt_policy(record: object, planned: dict[str, Any], *, count_key: str = "max_attempts") -> bool:
+    """Match the launch plan without accepting JSON booleans as numbers."""
+    return (
+        isinstance(record, dict)
+        and type(record.get(count_key)) is int
+        and record[count_key] == planned.get("max_attempts")
+        and type(record.get("pass_threshold")) in (int, float)
+        and record["pass_threshold"] == planned.get("pass_threshold")
+        and record.get("stop_on_pass") is planned.get("stop_on_pass")
+        and type(record.get("stop_on_pass")) is bool
+    )
+
+
+def collection_matches_plan(result: dict[str, Any], planned: dict[str, Any]) -> bool:
+    """Check the collector and each successful arm before the runner fills in metadata."""
+    return _matches_attempt_policy(result.get("attempt_policy"), planned) and all(
+        _matches_attempt_policy(agent.get("pass_at_k", {}).get(arm), planned, count_key="k")
+        for agent in result["agents"].values()
+        for arm in ("with_skill", "without_skill")
+        if agent.get("conditions", {}).get(arm, {}).get("execution_status") == "succeeded"
+    )
+
+
+def _pass_decisions(summary: dict[str, Any]) -> str:
+    """Compare published decisions by case, keeping JSON flags distinct from numbers."""
+    counts = [summary[key] for key in ("total_cases", "passed_cases", "failed_cases", "attempts_used")]
+    cases = {
+        case_id: (
+            case["passed"],
+            case["first_pass_attempt"],
+            case["attempts_missing"],
+            case["attempts_skipped"],
+            [
+                (a["attempt"], a["passed"], a["required_failure"], a["security_clean"], a["security_exempt"])
+                for a in case["attempts"]
+            ],
+        )
+        for case_id, case in summary["cases"].items()
+    }
+    return json.dumps([counts, summary["required_checks"], cases], sort_keys=True)
+
+
 def baseline_eligibility(
     run_dir: Path, agents: list[str], identity: dict[str, Any]
 ) -> tuple[list[str], dict[str, Any]]:
@@ -412,7 +454,12 @@ def condition_eligibility(
     snapshot: ConditionSnapshot | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     """Validate a retained arm, or the runner's not-yet-published collection."""
-    from skillevaluator.tier3.harbor.collector import _condition_execution_summary, _partition_scoreable_rewards
+    from skillevaluator.tier3.harbor.collector import (
+        _condition_execution_summary,
+        _partition_scoreable_rewards,
+        _pass_summary,
+        _read_json,
+    )
 
     reasons: list[str] = []
     try:
@@ -473,10 +520,14 @@ def condition_eligibility(
         if source_identity.get("score_policy") != result.get("score_policy"):
             reasons.append("source comparison identity disagrees with score policy evidence")
         policy = result.get("attempt_policy", {})
-        if source_identity.get("attempt_policy") != {
-            key: policy.get(key) for key in ("max_attempts", "pass_threshold", "stop_on_pass")
-        }:
+        if not _matches_attempt_policy(source_identity.get("attempt_policy"), policy):
             reasons.append("source comparison identity disagrees with attempt policy evidence")
+        if agents:
+            collected = _read_json(run_dir / "attempt_policy.json")
+            if not _matches_attempt_policy(collected, policy) or collected.get("score_policy") != policy.get(
+                "score_policy"
+            ):
+                reasons.append("missing or conflicting collector attempt policy")
     for agent in agents:
         payload = result.get("agents", {}).get(agent, {})
         condition = payload.get("conditions", {}).get(arm, {})
@@ -510,19 +561,40 @@ def condition_eligibility(
                 snapshot.summaries[agent] = summary
                 snapshot.rows[agent] = rows
             policy = identity["attempt_policy"]
-            execution = _condition_execution_summary(
-                scored,
-                expected_case_ids=identity["expected_case_ids"],
-                expected_cases=len(identity["expected_case_ids"]),
-                n_attempts=policy["max_attempts"],
-                job_failure="",
-                stop_on_pass=policy["stop_on_pass"],
-                pass_threshold=policy["pass_threshold"],
-                reward_failures=failures,
-            )
+            # Publication caps are applied in launch order. The identity stores the sorted set.
+            case_ids = result["expected_case_ids"]
+            if not isinstance(case_ids, list) or sorted(case_ids) != identity["expected_case_ids"]:
+                raise ValueError("expected cases disagree with the attempt policy")
+            options = {
+                "expected_case_ids": case_ids,
+                "expected_cases": len(case_ids),
+                "n_attempts": policy["max_attempts"],
+                "stop_on_pass": policy["stop_on_pass"],
+                "pass_threshold": policy["pass_threshold"],
+            }
+            execution = _condition_execution_summary(scored, job_failure="", reward_failures=failures, **options)
             if failures or execution["execution_status"] != "succeeded":
                 reasons.append(f"{agent}: {arm_label} reward coverage is incomplete or unscoreable")
-        except (OSError, ValueError, TypeError, KeyError) as exc:
+                continue
+            recorded_passes = (summary.get("pass_at_k"), payload.get("pass_at_k", {}).get(arm))
+            if (
+                not summary.get("score_policy")
+                or summary.get("score_policy") != payload.get(f"score_policy_{arm}")
+                or not all(_matches_attempt_policy(item, policy, count_key="k") for item in recorded_passes)
+            ):
+                reasons.append(f"{agent}: {arm_label} policy disagrees with the run")
+                continue
+            detailed, published = recorded_passes
+            if "detail_projection" in published:
+                projection = {"artifact": f"{arm}_summary", "json_pointer": "/pass_at_k"}
+                if published["detail_projection"] != projection or published.get("cases") != {}:
+                    raise ValueError("invalid pass policy detail projection")
+                # Only the case list is projected. Replay both records' own totals and required checks.
+                published = {**published, "cases": detailed["cases"]}
+            decisions = _pass_decisions(_pass_summary(scored, **options))
+            if any(_pass_decisions(item) != decisions for item in (detailed, published)):
+                reasons.append(f"{agent}: {arm_label} pass decisions disagree with policy replay")
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             reasons.append(f"{agent}: missing or corrupt {arm_label} evidence: {exc}")
     return reasons, result
 

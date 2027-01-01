@@ -958,7 +958,9 @@ completed run directly:
 - **Baseline provenance** — `result.json` and `run_config.json` include a
   `baseline` block with mode `fresh`, `reused`, or `skipped`. Reused baselines
   record `source_run_id`, `source_evaluated_at`, `source_run_dir`, and
-  `source_identity`. A `latest` fallback records bounded `rejected_candidates`
+  `source_identity`. The `source_reward_digests` map records each agent's
+  selected baseline digest so collection can verify the rewards it reuses.
+  A `latest` fallback records bounded `rejected_candidates`
   and a `reuse_reason`. `comparison_identity` separates baseline configuration
   from skill revision. Each agent's `execution_counts` and `measured_usage`
   distinguish fresh execution from reused evidence (not new spend). Missing

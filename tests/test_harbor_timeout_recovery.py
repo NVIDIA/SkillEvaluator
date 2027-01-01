@@ -196,6 +196,17 @@ def collect(root: Path, *attempt_jobs: Path, stop_on_pass: bool = True, arm: str
     )
 
 
+@pytest.mark.parametrize("score,threshold,passed", [(0.49996, 0.5, True), (0.50001, 0.50001, False)])
+def test_transient_recovery_uses_published_attempt_score(tmp_path, score, threshold, passed):
+    failed = native_attempt(tmp_path / "attempts", 1, error_type="ApiRateLimitError")
+    retry = native_attempt(tmp_path / "attempts", 2, reward=score)
+    job = tmp_path / "merged"
+    _merge_attempt_jobs([failed, retry], job)
+    rewards = collector._extract_rewards(job)
+    recovered = collector._recovered_timeout_attempts(job, rewards, n_attempts=2, pass_threshold=threshold)
+    assert bool(recovered) is passed
+
+
 @pytest.mark.parametrize("error_type", RECOVERABLE_ERRORS)
 def test_fresh_scored_retry_preserves_timeout_history(tmp_path, error_type):
     failed = native_attempt(tmp_path / "attempts", 1, error_type=error_type)

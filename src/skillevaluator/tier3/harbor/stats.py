@@ -39,7 +39,7 @@ from skillevaluator.constants import (
     POWER_PLANNING_TARGET_LIFT,
     TOKEN_EFFICIENCY_HALF_LIFE,
 )
-from skillevaluator.tier3.attempt_verdict import attempt_verdict
+from skillevaluator.tier3.attempt_verdict import attempt_verdict, pass_at_k_score
 from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores
 from skillevaluator.tier3.harbor.metrics import (
     CUSTOM_SCORE_POLICY,
@@ -1681,7 +1681,7 @@ def _scored_pass_flags(trials: Sequence[TrialObservation], pass_threshold: float
         if score is None:
             continue
         flags.setdefault(trial.case_id, []).append(
-            attempt_verdict(round(score, 4), pass_threshold, reward=trial.reward).passed
+            attempt_verdict(pass_at_k_score(score), pass_threshold, reward=trial.reward).passed
         )
     return flags
 

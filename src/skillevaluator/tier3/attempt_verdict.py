@@ -137,6 +137,11 @@ def _behavior_warning(score: float, result: Mapping[str, Any]) -> str:
     return f"missed expected behavior (behavior {format_attempt_score(score, 1.0)})"
 
 
+def pass_at_k_score(overall: float | None) -> float | None:
+    """Use the published four-decimal logical attempt score, leaving the cutoff unchanged."""
+    return None if overall is None else round(overall, 4)
+
+
 def attempt_verdict(
     overall_score: float | None,
     pass_threshold: float,

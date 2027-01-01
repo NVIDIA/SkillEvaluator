@@ -324,6 +324,11 @@ All notable changes to SkillEvaluator are documented in this file.
   after the mark.
 - `report-diff` now exits 2 without overwriting either input report when
   `--json` points to the same file as `BASE` or `NEW`.
+- Tier 3 early stopping and coverage now use the same four-decimal attempt
+  score as pass@k. Runs report conflicting collection settings as errors.
+  Reuse and version comparisons reject missing or conflicting attempt policies
+  and published pass decisions that disagree with the retained rewards.
+
 - `--timeout-multiplier` and `harbor.timeout_multiplier` now scale the
   120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.
   A multiplier of 2 gives setup 240 seconds before the agent starts. A value

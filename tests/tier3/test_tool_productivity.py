@@ -448,6 +448,32 @@ def test_install_words_in_file_text_are_not_commands(module, call):
     assert _classify(module, call) == "productive"
 
 
+_REPORT = "cat > report.md <<'EOF'\nRevenue rose 12%, which is above plan.\nSetup: pip install -r requirements.txt\nEOF"
+
+
+@pytest.mark.parametrize("module", _MODULES)
+@pytest.mark.parametrize(
+    ("command", "kind"),
+    [
+        (_REPORT, "productive"),
+        (["bash", "-lc", _REPORT], "productive"),
+        ("python3 - <<'PY'\n# Check which rows have 2025 data\nprint(1)\nPY", "productive"),
+        ('python3 -c "\n# Check which rows have 2025 data\nprint(1)\n"', "productive"),
+        ("python3 totals.py  # adapt this to see which rows fail", "productive"),
+        ('git commit -m "Fix rounding, which broke totals"', "productive"),
+        ("bash run.sh; python3 -c \"print('see which ')\"", "productive"),
+        (f"{_REPORT}\npip install requests", "wasted"),
+        ("cd app && venv/bin/pip install -e .", "wasted"),
+        ("$(which python3) totals.py", "wasted"),
+        ('echo "Python: $(python3 --version)"', "wasted"),
+        ('timeout 60 bash -lc "set -e\n# tools\napt-get install -y jq"', "wasted"),
+    ],
+)
+def test_setup_words_count_only_where_the_shell_runs_them(module, command, kind):
+    # A report, comment or commit message may say "which" or "pip install".
+    assert _classify(module, _call("Bash", command=command)) == kind
+
+
 @pytest.mark.parametrize("module", _MODULES)
 def test_a_command_recorded_under_raw_is_still_checked(module):
     assert _classify(module, _call("exec_command", raw="pip install requests")) == "wasted"

@@ -1343,7 +1343,10 @@ with a namespace, such as `functions.apply_patch`, is classified by the part
 after the last dot. Help, version and install commands are wasted, whether
 written as text or recorded as an argument list, as is any tool outside these
 classes. Only commands are checked for help, version and install words, so a
-file path or patch text that mentions `pip install` is not waste.
+file path or patch text that mentions `pip install` is not waste. Neither is a
+comment, a here-document body or a quoted argument with spaces inside a command,
+such as a report written with `cat > report.md <<'EOF'`; a `sh -c` command and
+a `$(...)` substitution are still checked.
 
 Planning and bookkeeping calls are neutral and left out of the score:
 `TodoWrite`, `update_plan`, task lists (`TaskCreate`, `TaskUpdate`, `TaskList`,

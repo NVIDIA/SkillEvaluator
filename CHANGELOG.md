@@ -156,6 +156,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 tool efficiency no longer counts a command as wasted because its
+  text contains a help, version, lookup or install word. Comments,
+  here-document bodies and quoted arguments with spaces are data, so writing
+  "revenue rose, which is above plan" to a report or commenting inline Python
+  counts as work. Commands that run `which`, `pip install`, `--help` and the
+  like stay wasted, also inside `sh -c` and `$(...)`. Affected
+  `skill_efficiency` scores rise.
+
 - Tier 2 Markdown deduplication recognizes top-level ATX headings with up to
   three leading spaces and keeps heading-like text in HTML blocks and nested
   containers within its surrounding section. Evidence line ranges stay accurate.

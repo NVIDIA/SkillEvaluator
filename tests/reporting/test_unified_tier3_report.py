@@ -3978,7 +3978,9 @@ def test_unavailable_pairing_does_not_render_a_zero_evidence_row() -> None:
                 "pass_with_skill": {"rate": 1.0, "passed_cases": 1, "total_cases": 1},
                 "pass_without_skill": {"rate": 0.0, "passed_cases": 0, "total_cases": 1},
                 "pass_lift": {
-                    "delta": 1.0,
+                    "basis": "shared_metrics",
+                    "delta": None,
+                    "unresolved_cases": {"with_skill": 1, "without_skill": 0},
                     "paired_comparison": {"pairing_status": "unavailable", "paired_cases": 0},
                 },
             }
@@ -3990,5 +3992,6 @@ def test_unavailable_pairing_does_not_render_a_zero_evidence_row() -> None:
 
     html = _render_agent_payload(payload)
 
+    assert "1 case unresolved on shared metrics with skill" in html
     assert "Paired cases: 0" not in html
     assert "Paired comparison unavailable; exact test not computed." in html

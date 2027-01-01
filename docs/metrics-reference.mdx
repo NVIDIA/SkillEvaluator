@@ -411,7 +411,14 @@ compare. With `--stop-on-pass`, the pass that stopped a run may disappear
 after rescoring. For example, if the first attempt passed at 0.80 but scores
 0.67 on shared metrics at a 0.70 threshold, an unrun second attempt leaves
 pass@2 unresolved. A single observed pass settles the case. A failure requires
-all planned attempts to have scored and failed on the shared metrics.
+all k attempts to have scored and failed on the shared metrics. A run budget
+can also leave a failure unresolved, even without early stopping. Each arm's
+own rate reflects its admitted attempts. For example, two failures with the
+third attempt denied cannot settle shared pass@3.
+
+Dataset size counts all identified cases shared by the arms. When some
+pairs remain unresolved, `paired_comparison.identified_cases` records this
+count and `paired_cases` counts only the resolved pairs.
 
 When both arms have resolved outcomes for the same identified cases, `pass_at_k_lift.json` also
 records the paired outcome counts (skill-only passes, baseline-only passes,

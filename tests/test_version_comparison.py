@@ -167,8 +167,10 @@ def test_sparse_custom_lift_survives_collection_report_and_version_readback(eval
     assert "quality (1 shared)" in text
     assert "cost (no shared cases)" in text
     for comparison in (current["prior_version_comparison"], compare_versions(run, Path(prior["run_dir"]))):
+        # No shared case means no delta, but the metric must stay listed.
         assert comparison["agents"]["opencode"]["custom_metrics"] == {
-            "quality": {"current": 0.4, "prior": 0.6, "delta": -0.2}
+            "cost": {"paired_cases": 0},
+            "quality": {"current": 0.4, "prior": 0.6, "delta": -0.2, "paired_cases": 1},
         }
 
 

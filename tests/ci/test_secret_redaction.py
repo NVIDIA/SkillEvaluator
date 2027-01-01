@@ -702,6 +702,10 @@ def test_preflight_rejects_extremely_long_lines_before_scanning(tmp_path, capsys
             "There are too many or too long credentials to redact.",
         ),
         (
+            "\n".join(f'password="{letter * 400}"' for letter in "abcdefghijklmnopqrst"),
+            "There are too many or too long credentials to redact.",
+        ),
+        (
             "jdbc:h2:mem:app;PASSWORD=ab1",
             "A credential has fewer than 4 characters, too short to redact.",
         ),
@@ -709,11 +713,16 @@ def test_preflight_rejects_extremely_long_lines_before_scanning(tmp_path, capsys
             'password="second-skill-folder"',
             "A credential is also a part of a skill path or of other run details.",
         ),
-        ("jdbc:h2:mem:app;PASSWORD=selection", "Its credentials could not be safely redacted."),
+        (
+            "jdbc:h2:mem:app;PASSWORD=selection",
+            "A credential is also a part of a skill path or of other run details.",
+        ),
     ],
-    ids=("line", "size", "key", "many", "short", "path", "report-key"),
+    ids=("line", "size", "key", "many", "long", "short", "path", "report-key"),
 )
 def test_stopped_preflight_names_the_reason_and_the_number_of_the_skill(tmp_path, capsys, content, reason):
+    from ci.comment_summary import _cell_text
+
     workspace, reports = tmp_path / "workspace", tmp_path / "reports"
     for name in ("first", "second-skill-folder", "third"):
         skill = workspace / "skills" / name
@@ -722,10 +731,43 @@ def test_stopped_preflight_names_the_reason_and_the_number_of_the_skill(tmp_path
     (workspace / "skills/second-skill-folder/notes.md").write_text(content + "\n")
     assert runner.run(workspace, reports, {"SKILL_PATHS": "skills"}) == 1
     error = json.loads((reports / "summary.json").read_text())["error"]
-    assert error.endswith(f"no results were published. Skill 2 of 3, sorted by path: {reason}")
+    assert error.startswith(f"Skill 2 of 3, sorted by path: {reason} Credential preflight could not safely prepare")
+    # The pull request comment of all tiers cuts a long text.
+    assert reason in _cell_text("incomplete", "issues unknown", error.replace("2 of 3", "100 of 100"))
     # A path or a value could be a credential.
     for text in (capsys.readouterr().out, *(path.read_text() for path in reports.rglob("*") if path.is_file())):
         assert "second-skill" not in text
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "provider_key", "error"),
+    [
+        # The password of the second skill does not match the path of the first one.
+        ("third", "No credential.", "", ""),
+        ("third-skill", 'api_key = "third-skill-third"', "", "Skill 3 of 3, sorted by path: A credential is also a"),
+        # The provider key belongs to no skill.
+        ("third", "No credential.", "spring-setup", "Credential preflight could not safely prepare the scan;"),
+    ],
+    ids=("pair", "pair-and-clash", "provider-key"),
+)
+def test_all_credentials_together_decide_whether_the_run_stops(tmp_path, name, text, provider_key, error):
+    workspace, reports = tmp_path / "workspace", tmp_path / "reports"
+    password = "postgres-postgres"
+    for skill, line in (
+        ("postgres-tuning", f'password = "{password}"'),
+        ("spring-setup", f"jdbc:postgresql://db.example/app?user=app&password={password}"),
+        (name, text),
+    ):
+        (workspace / "skills" / skill).mkdir(parents=True)
+        (workspace / "skills" / skill / "SKILL.md").write_text(f"---\nname: demo\n---\n{line}\n")
+    environment = {"SKILL_PATHS": "skills"}
+    if provider_key:
+        environment |= {"LLM_ENABLED": "true", "LLM_PROVIDER": "openai", "LLM_API_KEY": provider_key}
+    runner.run(workspace, reports, environment, execute=lambda argv, **_: subprocess.CompletedProcess(argv, 1))
+    summary = json.loads((reports / "summary.json").read_text())
+    assert len(summary["skills"]) == (0 if error else 3)
+    assert bool(summary.get("error")) == bool(error)
+    assert (summary.get("error") or "").startswith(error)
 
 
 def test_preflight_scans_a_signed_skill_with_a_long_signature_line(tmp_path):

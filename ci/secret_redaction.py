@@ -84,7 +84,7 @@ def collect_sensitive_bytes(contents: Iterable[bytes]) -> set[str]:
         total += len(raw)
         if index > MAX_FILES or len(raw) > MAX_FILE_BYTES or total > MAX_TOTAL_BYTES:
             raise PreflightError(
-                f"The files exceed the limit of {MAX_FILES:,} files, {MAX_FILE_BYTES // 1024**2} MiB per file "
+                f"There are more than {MAX_FILES:,} files, {MAX_FILE_BYTES // 1024**2} MiB in a file "
                 f"or {MAX_TOTAL_BYTES // 1024**2} MiB in total."
             )
         text = (

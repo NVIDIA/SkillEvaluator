@@ -549,6 +549,34 @@ def evaluate_skill(
     return fields, data, False
 
 
+def _check_run_details(tokens: set[str], found: list[set[str]], metadata: dict) -> None:
+    """Stop the run if redaction would change details that every report shows.
+
+    Only all credentials together decide that. Then name the first skill whose own credentials change one
+    of the same details. Alone, they can change others too: a JDBC password in another skill relaxes that.
+    """
+    redactor = None
+    try:
+        redactor = Redactor(tokens)
+        if redactor.object(metadata) == metadata:
+            return
+    except ValueError:  # Too many credentials, or one is a report key.
+        pass
+    details = json.dumps(metadata, indent=0, ensure_ascii=False).split("\n")
+    details = [text for text in details if redactor and redactor.text(text) != text]
+    for number, values in enumerate(found, 1):
+        reason = None
+        try:
+            alone = Redactor(values)
+            if any(alone.text(text) != text for text in details):
+                reason = "A credential is also a part of a skill path or of other run details."
+        except ValueError:
+            reason = "There are too many or too long credentials to redact."
+        if reason:
+            raise PreflightError(f"Skill {number} of {len(found)}, sorted by path: {reason}")
+    raise ValueError("A credential is present in report context.")
+
+
 def _set_enforcement(
     summary: dict, *, mode: str, downgraded: bool, incomplete: str = "fail", incomplete_reported: bool = False
 ) -> None:
@@ -653,28 +681,25 @@ def run(
             }
             # A credential found in one selected skill can also be echoed by
             # another. Collect the union before writing or logging any paths.
+            found = []
             for number, target in enumerate(selected, 1):
                 try:
-                    found = collect_sensitive_values(target)
-                    if Redactor(found).object(metadata) != metadata:
-                        raise PreflightError("A credential is also a part of a skill path or of other run details.")
-                except ValueError as exc:
-                    reason = exc if isinstance(exc, PreflightError) else "Its credentials could not be safely redacted."
-                    raise PreflightError(f"Skill {number} of {len(selected)}, sorted by path: {reason}") from exc
-                tokens.update(found)
+                    found.append(collect_sensitive_values(target))
+                except PreflightError as exc:
+                    raise PreflightError(f"Skill {number} of {len(selected)}, sorted by path: {exc}") from exc
                 if clock() >= deadline:
-                    raise PreflightError("It exceeded the scan time limit.")
-            redactor = Redactor(tokens)
-            if redactor.object(metadata) != metadata:
-                raise ValueError("A credential is present in report context.")
+                    raise PreflightError("The scan time limit was reached.")
+            tokens.update(*found)
+            _check_run_details(tokens, found, metadata)
         except (OSError, ValueError, UnicodeError, RecursionError) as exc:
             # Neither a path nor a context field is safe to echo on failure,
             # so a skill is only named by its number.
             selection = None
             context = {"llm_enabled": context.get("llm_enabled", False)}
-            reason = f" {exc}" if isinstance(exc, PreflightError) else ""
+            # The reason comes first, because the pull request comment cuts long texts.
+            reason = f"{exc} " if isinstance(exc, PreflightError) else ""
             raise ConfigurationError(
-                f"Credential preflight could not safely prepare the scan; no results were published.{reason}"
+                f"{reason}Credential preflight could not safely prepare the scan; no results were published."
             ) from exc
         environments = [worker_environment(env, slot) for slot in range(1, min(workers, len(selected)) + 1)]
     except (ConfigurationError, SelectionError, BaselineConfigurationError, OSError) as exc:

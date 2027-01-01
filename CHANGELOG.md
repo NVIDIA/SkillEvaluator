@@ -6,6 +6,13 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Configure the Tier 1 `metadata.author` and `metadata.tags` warnings with
+  `correctness.metadata_author` and `correctness.metadata_tags` in
+  `--quality-config`. The default five-point deduction, messages, suggestions
+  and matching behavior stay the same; set `points: 0` to turn either rule off.
+  The packaged `quality_config` digest changes once; existing custom
+  configurations keep their digest.
+
 - Configure the guide-only minimum number of non-blank manifest lines with
   `correctness.guide_length` in `--quality-config`. The default threshold of
   20 lines, 15-point deduction and finding wording stay the same. Set

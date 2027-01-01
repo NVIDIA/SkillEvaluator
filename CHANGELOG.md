@@ -418,6 +418,8 @@ All notable changes to SkillEvaluator are documented in this file.
   agent in the current run never activated the skill on positive trials.
   The regression gate exits 1 with an unavailable comparison. A prior
   that never activated remains eligible so trigger repairs can be measured.
+  The run reference explains where to find scores and when comparing a
+  first run with itself returns no evidence digests.
 
 - Tier 3 version comparisons and baseline reuse now verify saved reward contents
   against the digest saved in the run. This catches inconsistent restores.

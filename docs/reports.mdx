@@ -1449,15 +1449,15 @@ Available comparisons contain per-agent `current_overall`, `prior_overall`,
 has `paired_cases`, the number of cases scored in both, and current/prior/delta
 over those cases. With no shared case it has only `paired_cases: 0`. A custom
 metric that only one run scored is not listed. The top-level regression flag is true
-when any available agent comparison regresses. Incompatible or missing scored
-evidence for any selected agent makes the whole comparison unavailable, with
-no regression flag. Reports show this
-comparison next to, never folded into, no-skill Skill Lift. The read-only
-`tier3 compare-versions` command recomputes the same comparison from retained
-rows without changing either run. Pass `--fail-on-regression` to exit with
-status 1 after printing output when the top-level `regression` flag is true;
-the gate also fails when the comparison is unavailable or nothing new was
-compared (see [`tier3 compare-versions`](/skills/skillevaluator/cli-reference#tier3-compare-versions)).
+when any agent regresses. The comparison is unavailable if any selected agent
+lacks compatible scored evidence or never activated the skill on positive trials
+in the current run. The output then omits scores and the regression flag.
+For each run’s scores, open its `report.html` or `result.json`.
+
+Reports show this comparison separately from no-skill Skill Lift.
+[`tier3 compare-versions`](/skills/skillevaluator/cli-reference#tier3-compare-versions)
+recomputes it without changing either run. With `--fail-on-regression`, it exits 1
+for a regression, an unavailable comparison or a run compared with itself.
 
 ### Lift history and retention
 

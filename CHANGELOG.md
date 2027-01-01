@@ -175,6 +175,10 @@ All notable changes to SkillEvaluator are documented in this file.
   the comparison if the selected prior evidence changes before scoring.
   Replacing a run under the same ID could reverse a regression verdict.
 
+- Tier 1 schema and harness checks now recognize "This skill should be used
+  when ..." as a description trigger. Previously, descriptions using that
+  phrase needed another recognized trigger, such as "when the user".
+
 - Tier 3 tool efficiency counts web searches, page fetches and Codex
   `view_image` calls as work. `WebSearch`, `WebFetch` and Codex
   `web_search_call` and `web_search` were counted as wasted, so a skill that

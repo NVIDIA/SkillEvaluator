@@ -669,13 +669,18 @@ Each with-skill arm, current and prior, must retain every `reward.json`
 counted in its `summary.json` field `num_reward_rows`. See
 [Reuse a baseline](/skills/skillevaluator/tier3-run-reference#reuse-a-baseline).
 
-If either version records that a selected agent never activated the skill
-on any positive trial, the comparison is unavailable. Individual scores
-remain available for inspection. If the prior failed to activate, an explicit
-`--compare-to` refuses it before launch. Both `--prior latest` and
-`--compare-to latest` skip that prior.
-Missing or unsupported activation evidence stays unknown. This check uses
-the saved with-skill rewards and leaves no-skill baseline reuse unchanged.
+If any selected agent in the **current run** never activated the skill on
+positive trials, the comparison withholds deltas for **all agents**. Each
+run’s scores remain available. Even if the current score fell, the JSON
+reports `status: "unavailable"` with an empty `agents` object and no
+`regression` field. The `--fail-on-regression` gate exits 1 for both an
+unavailable comparison and a measured regression.
+
+A prior that never activated remains eligible by ID or via `latest`, so
+a comparison can measure a repaired trigger. The check reads verified
+with-skill rewards before averaging steps. Activation on a later step
+counts. Missing or unsupported evidence stays unknown. No-skill baseline
+reuse is unchanged.
 
 Both runs must have compatible datasets/cases, agents and resolved models
 (including pinned reasoning efforts), environment, judge/scoring policy,
@@ -704,6 +709,17 @@ a newer run that has no completed result. In CI, pass the id of the run the job
 just produced as `--current` instead of `latest`. See
 [`tier3 compare-versions`](/skills/skillevaluator/cli-reference#tier3-compare-versions).
 The static semver option `--previous-version` is unrelated and unchanged.
+
+Both `--compare-to` and `compare-versions --prior latest` check that the
+prior evidence used for scoring matches the evidence selected earlier.
+Selection requires strict JSON. A non-finite number (`NaN` or either infinity)
+in the prior evidence stops an explicit `--compare-to <id>` before execution.
+With `latest`, selection skips that candidate and records why.
+`compare-versions --prior latest` also rechecks the current result used to choose the prior.
+If the records differ, the comparison becomes unavailable. A live run
+keeps its evaluation results. Neither path retries with an older candidate
+after selection. Restore the selected records and repeat the comparison.
+For changes that predate selection, use an independent record as described below.
 
 ### Check a comparison against an independent record
 

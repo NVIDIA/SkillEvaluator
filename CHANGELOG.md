@@ -171,6 +171,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `skillevaluator[tier2]` the same way you installed SkillEvaluator,
   instead of the unsupported `make install EXTRAS=tier2`.
 
+- Tier 3 `--compare-to` and `compare-versions --prior latest` now withhold
+  the comparison if the selected prior evidence changes before scoring.
+  Replacing a run under the same ID could reverse a regression verdict.
+
 - Tier 3 tool efficiency counts web searches, page fetches and Codex
   `view_image` calls as work. `WebSearch`, `WebFetch` and Codex
   `web_search_call` and `web_search` were counted as wasted, so a skill that
@@ -193,6 +197,9 @@ All notable changes to SkillEvaluator are documented in this file.
   longer leaves every skill of a CI run without a report. Credential redaction
   took the letters for a part of report fields and statuses such as `passed`.
 
+- The PII check no longer stops with `Credential redaction patterns exceed their
+  limit` for a skill with about 100 Oracle or 350 H2 connection strings. Reports
+  for such a skill also keep ordinary words of the connection readable.
 - Tier 3 `evaluate_qualification` rejects reports whose observations disagree
   with the selected reference labels or declared repeats, or whose available
   policy rates disagree with the recorded verdicts. Reusing case IDs after
@@ -388,10 +395,12 @@ All notable changes to SkillEvaluator are documented in this file.
   69.975 would round up to the required 70. If six decimals still hide the
   difference, the message says the score fell short before rounding. Scores,
   grades and pass/fail decisions are unchanged.
-- Tier 3 version comparisons are unavailable when either version confirms
-  that a selected agent never activated the skill on positive trials.
-  This prevents `compare-versions --fail-on-regression` from passing on
-  a higher score earned without using the skill.
+
+- Tier 3 version comparisons withhold all agent deltas when any selected
+  agent in the current run never activated the skill on positive trials.
+  The regression gate exits 1 with an unavailable comparison. A prior
+  that never activated remains eligible so trigger repairs can be measured.
+
 - Tier 3 version comparisons and baseline reuse now verify saved reward contents
   against the digest saved in the run. This catches inconsistent restores.
   Detecting edits to both the rewards and the digest requires an independent

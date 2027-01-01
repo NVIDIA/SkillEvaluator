@@ -55,6 +55,8 @@ DOWNLOAD_TIMEOUT_SECONDS = 120
 _MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 
 
+# The ``ensure_*`` error when a download is needed but not allowed.
+NOT_INSTALLED = "not installed"
 _CHECKSUM_FAILED = "download failed checksum verification"
 _SIZE_LIMIT_EXCEEDED = "download exceeded the size limit"
 
@@ -118,14 +120,19 @@ def managed_skillspector_wheel() -> Path | None:
     return _runtime_path("skillspector", SKILLSPECTOR_VERSION, SKILLSPECTOR_WHEEL)
 
 
-def ensure_skillspector_wheel() -> str | None:
-    """Make sure the verified SkillSpector wheel is present; return an error or None."""
+def ensure_skillspector_wheel(*, download: bool = True) -> str | None:
+    """Make sure the verified SkillSpector wheel is present; return an error or None.
+
+    With ``download=False`` a missing wheel is the error and nothing is written.
+    """
     target = managed_skillspector_wheel()
     if target is None:
         return "SkillEvaluator runtime directory is invalid"
     try:
         if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == SKILLSPECTOR_WHEEL_SHA256:
             return None
+        if not download:
+            return NOT_INSTALLED
         payload = _download_verified(
             SKILLSPECTOR_WHEEL_URL, SKILLSPECTOR_WHEEL_SHA256, f"SkillSpector {SKILLSPECTOR_VERSION}"
         )
@@ -211,12 +218,15 @@ def managed_gitleaks_path() -> Path | None:
     return _runtime_path("gitleaks", GITLEAKS_VERSION, "gitleaks")
 
 
-def ensure_gitleaks() -> str | None:
-    """Make sure the verified Gitleaks binary is installed; return an error or None."""
+def ensure_gitleaks(*, download: bool = True) -> str | None:
+    """Make sure the verified Gitleaks binary is installed; return an error or None.
+
+    With ``download=False`` a missing binary is the error and nothing is written.
+    """
     target = managed_gitleaks_path()
     if target is not None and target.is_file() and os.access(target, os.X_OK):
         return None
-    return install_gitleaks()
+    return install_gitleaks() if download else NOT_INSTALLED
 
 
 def install_gitleaks() -> str | None:

@@ -309,6 +309,8 @@ All notable changes to SkillEvaluator are documented in this file.
   `try`/`except*` blocks as nesting levels, as it does `if` and a plain
   `try`. Code nested inside them was measured one level too shallow per
   block, so a script past the depth limit could pass without a finding.
+- JUnit reports keep distinct case names when multiple check groups share a validator name.
+
 - Script lint no longer counts each `elif` as one more level of nesting. A
   flat `if`/`elif` chain with seven branches used to report `deep_nesting`
   at depth 7; it is now depth 1. An `if` inside an `else:` block still counts

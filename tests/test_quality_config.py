@@ -1091,6 +1091,41 @@ def test_readme_link_quality_rule(
         assert issues[0]["suggestion"] == suggestion
 
 
+@pytest.mark.parametrize("directory", ["scripts", "references", "assets"])
+@pytest.mark.parametrize(
+    ("settings", "deduction", "message", "suggestion"),
+    [
+        (None, 10, "Windows-style paths detected", "Use forward slashes for cross-platform compatibility"),
+        ("points: 3", 3, "Windows-style paths detected", "Use forward slashes for cross-platform compatibility"),
+        ("points: 7, message: Local path, suggestion: Use slashes", 7, "Local path", "Use slashes"),
+        ("points: 0", 0, None, None),
+    ],
+)
+def test_windows_paths_quality_rule(
+    tmp_path: Path, directory: str, settings: str | None, deduction: int, message: str | None, suggestion: str | None
+) -> None:
+    manifest = tmp_path / "SKILL.md"
+    content = (
+        "---\nname: example-skill\ndescription: Use when summarizing meeting notes.\n---\n"
+        "\n## Examples\n\nSee `{path}`.\n"
+    )
+    config_path = (
+        None if settings is None else _write_config(tmp_path, f"correctness: {{windows_paths: {{{settings}}}}}")
+    )
+    validator = QualityScoreValidator(quality_config=config_path)
+    manifest.write_text(content.format(path=f"{directory}/helper"), encoding="utf-8")
+    baseline = validator.validate(tmp_path).metadata["quality_scores"]["dimensions"]["correctness"]
+    manifest.write_text(content.format(path=directory + r"\helper"), encoding="utf-8")
+    scored = validator.validate(tmp_path).metadata["quality_scores"]["dimensions"]["correctness"]
+
+    assert baseline["score"] - scored["score"] == deduction
+    issues = [issue for issue in scored["issues"] if issue not in baseline["issues"]]
+    assert [issue["message"] for issue in issues] == ([] if message is None else [message])
+    assert all(issue["severity"] == "warning" for issue in issues)
+    if suggestion is not None:
+        assert issues[0]["suggestion"] == suggestion
+
+
 _RUN_SCRIPT = ("Instructions don't mention 'run_script'", "Add explicit run_script() call examples")
 _LIB_PYPROJECT = ("Lib-based skill missing pyproject.toml", "Add pyproject.toml with package metadata and dependencies")
 
@@ -1362,6 +1397,14 @@ def test_reserved_terms_are_stored_without_surrounding_whitespace(tmp_path: Path
             r"correctness\.reserved_name\.points must be a non-negative",
         ),
         (
+            "correctness: {windows_paths: {points: -1}}\n",
+            r"correctness\.windows_paths\.points must be a non-negative",
+        ),
+        (
+            "correctness: {windows_paths: {pattern: abc}}\n",
+            r"unknown key\(s\) in correctness\.windows_paths: pattern",
+        ),
+        (
             "correctness: {readme_link: {points: -1}}\n",
             r"correctness\.readme_link\.points must be a non-negative",
         ),
@@ -1514,6 +1557,7 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
     assert set(packaged["correctness"]) == {
         "reserved_name",
         "readme_link",
+        "windows_paths",
         "resource_docs",
         "lib_resource_docs",
         "examples",

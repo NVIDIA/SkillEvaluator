@@ -633,7 +633,9 @@ def resolve_llm_provider(environ: Mapping[str, str] | None = None) -> ProviderCo
 
     if provider == "openai":
         base_url = (env.get("SKILL_EVAL_LLM_BASE_URL") or env.get("OPENAI_BASE_URL") or OPENAI_BASE_URL).rstrip("/")
-        api_key = env.get("OPENAI_API_KEY") or env.get("SKILL_EVAL_LLM_API_KEY")
+        # A blank or padded key would reach the Authorization header, which the client rejects.
+        openai_key = env.get("OPENAI_API_KEY", "").strip()
+        api_key = openai_key or env.get("SKILL_EVAL_LLM_API_KEY", "").strip()
         if _is_vertex_openapi_endpoint(base_url) and not api_key:
             return _build_vertex_openapi_adc_config(
                 provider=provider,
@@ -642,7 +644,7 @@ def resolve_llm_provider(environ: Mapping[str, str] | None = None) -> ProviderCo
                 base_url_env="OPENAI_BASE_URL",
                 environ=env,
             )
-        credential_env = "OPENAI_API_KEY" if env.get("OPENAI_API_KEY") else "SKILL_EVAL_LLM_API_KEY"
+        credential_env = "OPENAI_API_KEY" if openai_key else "SKILL_EVAL_LLM_API_KEY"
         if not api_key:
             raise ProviderConfigurationError("OPENAI_API_KEY or SKILL_EVAL_LLM_API_KEY is required.")
         return ProviderConfig(

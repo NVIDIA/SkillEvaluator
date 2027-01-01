@@ -293,6 +293,12 @@ discoverability:
 
 # Correctness rules. They overlay the same way as the sections above.
 correctness:
+  # SKILL.md text contains scripts, references or assets followed by a backslash
+  # and a name (e.g. scripts\run.py). The pattern is fixed in code.
+  windows_paths:
+    points: 10
+    message: "Windows-style paths detected"
+    suggestion: "Use forward slashes for cross-platform compatibility"
   # A Markdown link in SKILL.md points to the README.md in the skill root.
   readme_link:
     points: 5

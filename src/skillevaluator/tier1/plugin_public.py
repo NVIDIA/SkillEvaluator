@@ -190,8 +190,12 @@ def _plugin_reference_notes(
     names |= {trees[0].name, "CODEX_PLUGIN_ROOT", *(variable.strip("${}") for variable in _ALL_ROOT_VARIABLES)}
     selected = locate_plugin_manifest(trees[-1])
     for manifest in (selected, *selected.additional):
-        # Without a name this adds "", which every line matches, so no file is taken as absent.
-        names.add(str(manifest_identity(manifest.manifest_type, manifest.parse_for_audit()) or "").strip())
+        name = manifest_identity(manifest.manifest_type, manifest.parse_for_audit())
+        if isinstance(name, str) and name.strip():
+            names.add(name.strip())
+        else:
+            # A line could use a name that is not known here, so no file is taken as absent.
+            uninspected.append(None)
     keys, parent = _skillspector_name_keys(names), _skillspector_name_keys([".."])
     budget = _SkillspectorMatchBudget()
     rejected = [dict(reference, status="missing") for reference in references if reference["status"] == "rejected"]
@@ -207,10 +211,11 @@ def _plugin_reference_notes(
             or not _skillspector_reference_line_avoids(source, row, evidence, keys, budget)
         ):
             return True
-        # Look for ".." apart, without any "...", which the matcher reads as "..". A single "." is not
-        # looked for: it is the skill's own folder, and often ends a sentence right after a path.
+        # Look for ".." apart, with "…" for any "...", which the matcher reads as "..". A space would hide
+        # the ".." that a shell makes of ".[...]". A single "." is not looked for: it is the skill's own
+        # folder, and often ends a sentence right after a path.
         text = source.decode("utf-8", errors="replace").split("\n")[line - 1]
-        text = " ".join(text.replace("...", " ").split())
+        text = " ".join(text.replace("...", "…").split())
         row, quoted = {"path": path, "start_line": 1}, {"source_path": path, "line": 1, "status": "missing"}
         return not _skillspector_reference_line_avoids(
             text.encode(), row, [{**quoted, "evidence": text}], parent, budget

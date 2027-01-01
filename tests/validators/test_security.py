@@ -13991,6 +13991,7 @@ _OTHER_SKILL = {"skills/other/SKILL.md": "# Other\n", "skills/other/scripts/go.p
         ("Write it to `output/notes.md`.", {}, "", True),
         ("Follow SKILL.md and write `output/notes.md`.", {}, "", True),
         ("Write `output/part-1.md`, `output/part-2.md`, ...", {}, "", True),
+        ("Write output/part-1.md, output/part-2.md...", {}, "", True),
         (f"{_OUTPUT_LINE}\nRead [the bin docs](https://example.com/bin/).", {}, "", True),
         (f"{_OUTPUT_LINE}\nRead [the bin notes](#bin).", {}, "", True),
         # The plugin has the named file, whichever unit owns it and however the line spells it.
@@ -14009,6 +14010,8 @@ _OTHER_SKILL = {"skills/other/SKILL.md": "# Other\n", "skills/other/scripts/go.p
         # The line names the plugin folder itself.
         ("Run all in `../..` and write `output/notes.md`.", {}, "", False),
         ("Run all in `..\\..` and write `output/notes.md`, ...", {}, "", False),
+        # A POSIX shell expands this to "../../".
+        ("Run all in `.[...]/.[...]/` and write `output/notes.md`.", {}, "", False),
         *(
             (f"Run all in {name} and write `output/notes.md`.", files, "", False)
             for name, files in (
@@ -14023,7 +14026,11 @@ _OTHER_SKILL = {"skills/other/SKILL.md": "# Other\n", "skills/other/scripts/go.p
                 ("PLUGIN_ROOT", {}),
             )
         ),
-        (_OUTPUT_LINE, {".codex-plugin/plugin.json": "{}"}, "", False),
+        # Each manifest must give the plugin a name to look for.
+        *(
+            ("Write the summary to output/notes.md and keep it short.", {".codex-plugin/plugin.json": text}, "", False)
+            for text in ("{}", "null", '{"name":["notes"]}')
+        ),
         # Another line has a path that SkillSpector rejects because it leaves the skill.
         (f"{_OUTPUT_LINE}\nRun [it](../../bin/summarize.py).", {}, "", False),
         (f"{_OUTPUT_LINE}\nRun [it](/bin/summarize.py), see https://example.com/.", {}, "", False),

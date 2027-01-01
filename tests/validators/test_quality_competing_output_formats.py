@@ -71,11 +71,11 @@ def test_issue_cases(tmp_path: Path, step: str, competes: bool) -> None:
     ("markdown", "expected"),
     [
         (CONFLICT, (1, "JSON", "XML")),
-        ("# Output\n\nRead the text. Return **only** valid JSON.\nRespond only in YAML.", (3, "JSON", "YAML")),
+        ("# Output\n\nRead the text. Return **only** valid JSON.\nRespond only in TOML.", (3, "JSON", "TOML")),
         ("Respond with nothing but a JSON object, no prose. Output Markdown only!", (1, "JSON", "Markdown")),
         ("Your response must be JSON only. The output must contain only CSV.", (1, "JSON", "CSV")),
         ("Only return HTML (without code fences). You must reply exclusively in XML.", (1, "HTML", "XML")),
-        ("- Be brief.\n- Return only YML. Return only YAML. Return JSON, nothing else.", (2, "YAML", "JSON")),
+        ("- Be brief.\n- Return only YML. Return only YAML. Return XML, nothing else.", (2, "YAML", "XML")),
     ],
 )
 def test_competing_formats_are_found(markdown: str, expected: tuple[int, str, str]) -> None:
@@ -107,6 +107,11 @@ def test_competing_formats_are_found(markdown: str, expected: tuple[int, str, st
         "1. Return only JSON.\n2. Return only XML.",
         "## API\n\nReturn only JSON.\n\n## Chat\n\nReturn only Markdown.",
         "| API | Chat |\n| --- | --- |\n| Return only JSON. | Return only Markdown. |",
+        f"| Examples |\n| --- |\n| {CONFLICT} |",
+        f"Examples\n\n| Rule |\n|---|\n| {CONFLICT} |",
+        # YAML 1.2 accepts JSON, so one response can satisfy both.
+        "Return only valid JSON. Return only valid YAML.",
+        "Return only valid YAML. Return only valid JSON.",
         # Examples, quoted text and code.
         f"Do not write this: '{CONFLICT}'",
         f"> {CONFLICT}",
@@ -145,3 +150,12 @@ def test_reading_time_grows_in_proportion_to_the_text(unit: str) -> None:
 
     # Four times the text: twice the proportional time, plus a quarter of a second for small timings.
     assert seconds(16_000) < 8 * seconds(4_000) + 0.25
+
+
+@pytest.mark.parametrize("spelling", ["\u017fON", "\u017fon", "JS\u00d6N"])
+def test_unicode_lookalikes_of_a_format_do_not_crash(spelling: str) -> None:
+    assert find_competing_output_formats(f"Return only {spelling}. Return only XML.") is None
+
+
+def test_yaml_still_competes_with_a_disjoint_format() -> None:
+    assert find_competing_output_formats("Return only YAML. Return only XML.") == (1, "YAML", "XML")

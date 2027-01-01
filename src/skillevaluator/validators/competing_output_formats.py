@@ -44,8 +44,12 @@ _INSTRUCTION_RE = re.compile(
     rf"(?:{_GAP}(?:and )?(?:no|not|nothing|without|with no)(?:{_GAP}(?:no|or|and|any|else|other|extra|additional"
     r"|surrounding|prose|text|commentary|comments?|explanations?|preamble|code|fences?|blocks?|markdown))+)?"
     r"[).! ]*",
-    re.IGNORECASE,
+    # ASCII only: Unicode case folding would let a long s or a dotless i pass for a format letter
+    # that the format lookup does not know.
+    re.IGNORECASE | re.ASCII,
 )
+# YAML 1.2 accepts JSON, so one response can satisfy both of these.
+_COMPATIBLE_FORMATS = frozenset({"JSON", "YAML"})
 _EXCLUSIVE_RE = re.compile(rf"\b(?:{_ONLY}|nothing else)\b", re.IGNORECASE)
 # A paragraph, or the line with a colon that introduces it, can rank the formats, offer a choice
 # between them or label them as an example.
@@ -87,15 +91,17 @@ def find_competing_output_formats(content: str) -> CompetingOutputFormats | None
             has_context
             or lead_in_has_context
             # Table cells are separate scopes, and a pipe may be a table read without its structure.
+            # A one-column row has no cell border, but its source line still starts with a pipe.
             or TABLE_CELL_BORDER in text
             or "|" in text
+            or "|" in source[prose.line - 1]
             or _BLOCK_QUOTE_RE.match(source[prose.line - 1])
         ):
             continue
         previous, previous_start = None, 0
         for start, end in _sentence_spans(text):
             current = _exclusive_format(text[start:end])
-            if previous and current and previous != current:
+            if previous and current and previous != current and {previous, current} != _COMPATIBLE_FORMATS:
                 instruction = _NOT_SPACE_RE.search(text, previous_start).start()
                 return CompetingOutputFormats(prose.line + text.count("\n", 0, instruction), previous, current)
             previous, previous_start = current, start

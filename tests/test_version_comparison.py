@@ -666,6 +666,56 @@ def _gate(evaluation, run, current, prior, *extra):
     )
 
 
+@pytest.mark.parametrize("damaged", ["current", "prior"])
+def test_regression_gate_refuses_a_missing_step_even_when_all_attempts_remain(evaluation, damaged):
+    prior = evaluation("a", 0.8 if damaged == "current" else (1.0, 0.0))
+    current = evaluation("b", (0.0, 1.0) if damaged == "current" else 0.2)
+
+    def gate(*extra):
+        return _gate(evaluation, current, current["run_id"], prior["run_id"], "--json", "--fail-on-regression", *extra)
+
+    intact = gate()
+    assert intact.exit_code == 1, intact.output
+    assert json.loads(intact.stdout)["agents"]["opencode"]["delta"] == -0.3
+
+    # Losing the current failure or prior success would turn -0.3 into +0.2.
+    run = current if damaged == "current" else prior
+    arm = Path(run["run_dir"]) / "opencode/with-skill"
+    summary = json.loads((arm / "summary.json").read_text())
+    assert (summary["num_trials"], summary["num_reward_rows"]) == (1, 2)
+    (arm / "trials/case-001__attempt__step-0/reward.json").unlink()
+    # An externally pinned comparison must also reject incomplete evidence before scoring.
+    evidence = json.loads(intact.stdout)["evidence"]
+    pinned = gate("--expect-evidence", evidence["current_sha256"], evidence["prior_sha256"])
+    assert pinned.exit_code == 1, pinned.output
+    rejected = json.loads(pinned.stdout)
+    assert rejected["status"] == "unavailable" and not rejected["agents"]
+    assert "regression" not in rejected and "evidence" not in rejected
+    assert "reward row count" in str(rejected["reasons"])
+    partial = gate()
+    assert partial.exit_code == 1, partial.output
+    payload = json.loads(partial.stdout)
+    assert payload["status"] == "unavailable"
+    assert payload["agents"] == {}
+    assert "regression" not in payload
+    assert any(reason.startswith(damaged) and "reward row count" in reason for reason in payload["reasons"])
+
+
+@pytest.mark.parametrize("count", [True, 1.0, "1", None, 0, 2])
+def test_reuse_refuses_invalid_or_mismatched_reward_row_counts(evaluation, count):
+    run = evaluation()
+    path = Path(run["run_dir"]) / "opencode/without-skill/summary.json"
+    summary = json.loads(path.read_text())
+    if count is None:
+        del summary["num_reward_rows"]
+    else:
+        summary["num_reward_rows"] = count
+    _write(path, summary)
+    refused = evaluation("b", reuse_baseline=run["run_id"])
+    assert "reward row count" in str(refused.get("error", ""))
+    assert len(evaluation.launches) == 1
+
+
 def test_fail_on_regression_rejects_a_run_compared_with_itself(evaluation):
     run = evaluation("a", 0.8)
 

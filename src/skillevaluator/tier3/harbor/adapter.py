@@ -1501,6 +1501,14 @@ def _stage_repo_context(
     return metadata
 
 
+def _pip_requirements(path: Path) -> list[str]:
+    """Join pip continuations before removing comments, preserving URL fragments."""
+    from skillevaluator.validators.dependencies import requirement_lines
+
+    lines = requirement_lines(path.read_text(encoding="utf-8"), pip_install=True)
+    return [line for _, line in lines if line]
+
+
 def _collect_all_skill_deps(
     skill_path: Path | None,
     reference_skills_dir: Path | None,
@@ -1535,10 +1543,7 @@ def _collect_all_skill_deps(
                 or metadata.st_nlink != 1
             ):
                 raise ValueError(f"Runtime dependency manifest must be a regular non-linked file: {req_file}")
-            for line in req_file.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    all_pip.add(line)
+            all_pip.update(_pip_requirements(req_file))
         for apt_file in sd.rglob("apt-packages.txt"):
             if _runtime_projection_path_is_ignored(apt_file, sd, runtime_ignore):
                 continue
@@ -2564,6 +2569,9 @@ def _collect_txt_deps(skills_dir: Path, filename: str) -> list[str]:
     """Collect non-comment lines from all instances of ``filename`` inside skill dirs."""
     deps: list[str] = []
     for dep_file in skills_dir.rglob(filename):
+        if filename == "requirements.txt":
+            deps.extend(_pip_requirements(dep_file))
+            continue
         for line in dep_file.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if line and not line.startswith("#"):

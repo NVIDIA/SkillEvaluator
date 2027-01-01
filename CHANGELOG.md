@@ -6,10 +6,6 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
-- Tier 3 shows per-attempt and per-case lift for standard metrics when
-  uneven attempt counts change the delta. The CLI and `lift.json` flag
-  opposite directions without changing the published scores or verdict.
-
 - Configure the Tier 1 `metadata.author` and `metadata.tags` warnings with
   `correctness.metadata_author` and `correctness.metadata_tags` in
   `--quality-config`. The default five-point deduction, messages, suggestions
@@ -171,6 +167,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 2 skip message in `validate` now says to install
+  `skillevaluator[tier2]` the same way you installed SkillEvaluator,
+  instead of the unsupported `make install EXTRAS=tier2`.
+
 - Tier 3 tool efficiency counts web searches, page fetches and Codex
   `view_image` calls as work. `WebSearch`, `WebFetch` and Codex
   `web_search_call` and `web_search` were counted as wasted, so a skill that
@@ -185,6 +185,10 @@ All notable changes to SkillEvaluator are documented in this file.
   like stay wasted, also in most `sh -c` and `$(...)` commands. Affected
   `skill_efficiency` scores rise.
 
+- Tier 3 flags standard metrics whose per-attempt and per-case lift have
+  opposite signs. Other differences appear in `--verbose` and `lift.json`.
+  Published scores and verdicts stay the same.
+
 - Tier 2 Markdown deduplication recognizes top-level ATX headings with up to
   three leading spaces and keeps heading-like text in HTML blocks and nested
   containers within its surrounding section. Evidence line ranges stay accurate.
@@ -192,6 +196,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - A placeholder password in one skill, such as `postgresql://user:pass@host`, no
   longer leaves every skill of a CI run without a report. Credential redaction
   took the letters for a part of report fields and statuses such as `passed`.
+
+- Tier 3 `evaluate_qualification` rejects reports whose observations disagree
+  with the selected reference labels or declared repeats, or whose available
+  policy rates disagree with the recorded verdicts. Reusing case IDs after
+  swapping labels could previously carry a passing result forward.
 
 - NeMo Gym leaves only the affected attempt unscored when a verifier
   reward contains a non-finite number or an integer outside the JSON
@@ -383,6 +392,11 @@ All notable changes to SkillEvaluator are documented in this file.
   69.975 would round up to the required 70. If six decimals still hide the
   difference, the message says the score fell short before rounding. Scores,
   grades and pass/fail decisions are unchanged.
+- Tier 3 version comparisons and baseline reuse now verify saved reward contents
+  against the digest saved in the run. This catches inconsistent restores.
+  Detecting edits to both the rewards and the digest requires an independent
+  record. Older runs without a digest need a fresh evaluation for comparison or reuse.
+
 - Tier 3 `--compare-to latest` and `compare-versions --prior latest` now
   require a shared kind of revision evidence (skill digest, source commit,
   or source content digest). Comparing a commit to a content digest could

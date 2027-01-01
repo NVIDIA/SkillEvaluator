@@ -213,12 +213,25 @@ def test_stop_on_pass_reverses_accuracy_with_equal_total_attempts(tmp_path: Path
     # A reversal is specific to the metric. Both arms have identical goal pass rates per attempt and per case.
     assert lift["goal_accuracy"]["weighting"]["direction_reversal"] is False
     assert agent["lift_uncertainty"]["effectiveness"] is None
+    # A second agent has an ordinary gap, a tie at zero and identical deltas.
+    result["agents"]["opencode"] = {
+        **agent,
+        "lift": {
+            "overall": lift["overall"],
+            "accuracy": {"delta": -0.0032, "weighting": {"per_case_delta": -0.0142}},
+            "security": {"delta": 0.0, "weighting": {"per_case_delta": 0.25}},
+            "goal_accuracy": {"delta": 0.2, "weighting": {"per_case_delta": 0.2}},
+        },
+    }
     for verbose in (False, True):
         stream = io.StringIO()
         render_evaluation_result(result, console=Console(file=stream, width=180), verbose=verbose)
         text = stream.getvalue()
         assert text.count("lift reverses") == 1
-        assert "Accuracy lift reverses" in text
+        assert f"Accuracy lift reverses ({AGENT})" in text
+        assert ("Accuracy lift (opencode) · -0.0032 per attempt, -0.0142 per case" in text) is verbose
+        assert ("Security lift (opencode) · +0.0000 per attempt, +0.2500 per case" in text) is verbose
+        assert "Goal Accuracy lift (opencode)" not in text
         assert f"{-0.3 * sign:+.4f} per attempt" in text
         assert f"{0.1 * sign:+.4f} per case" in text
 

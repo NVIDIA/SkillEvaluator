@@ -30,7 +30,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from skillevaluator.tier3.attempt_verdict import attempt_verdict, scored_goal_accuracy
-from skillevaluator.tier3.baseline_store import BASELINE_ANNOTATION_KEYS, load_baseline_rows, measured_condition_usage
+from skillevaluator.tier3.baseline_store import BASELINE_ANNOTATION_KEYS, measured_condition_usage, reuse_baseline_rows
 from skillevaluator.tier3.declarative_coverage import agent_declarative_checks
 from skillevaluator.tier3.eval_core.atif_helpers import extract_tool_calls_as_dicts
 from skillevaluator.tier3.eval_core.checks import SECURITY_INSPECTION_INCOMPLETE
@@ -7016,8 +7016,11 @@ def _save_trials(
     arm_suffix: str = "",
     task_entry_id_map: Mapping[str, str] | None = None,
     secret_values: set[str] | None = None,
-) -> None:
-    """Save per-trial reward.json and trajectory.json into the results directory."""
+) -> str:
+    """Save trial artifacts and return the digest of the published rewards."""
+    from skillevaluator.tier3.baseline_store import reward_row_digest, reward_rows_digest
+
+    digests = []
     agent = _bounded_reward_metadata_text(agent) or "unknown"
     agent_model = _bounded_reward_metadata_text(agent_model)
     agent_model_source = _bounded_reward_metadata_text(agent_model_source)
@@ -7110,15 +7113,9 @@ def _save_trials(
                 max_nodes=REWARD_JSON_MAX_NODES,
                 max_bytes=GENERATED_JSON_MAX_BYTES,
             )
-        (trial_out / "reward.json").write_text(
-            json.dumps(
-                safe_reward,
-                separators=(",", ":"),
-                ensure_ascii=True,
-                allow_nan=False,
-            ),
-            encoding="utf-8",
-        )
+        encoded = json.dumps(safe_reward, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+        (trial_out / "reward.json").write_text(encoded, encoding="utf-8")
+        digests.append(reward_row_digest(trial_name, safe_reward))
 
         if trial_src:
             _copy_trial_artifacts(trial_src, trial_out, include_root_trajectory=False, secret_values=secret_values)
@@ -7151,6 +7148,7 @@ def _save_trials(
         task_entry_id_map=task_entry_id_map,
         secret_values=secret_values,
     )
+    return reward_rows_digest(digests)
 
 
 def _summarize_trajectory_file(path: Path) -> dict[str, Any]:
@@ -8187,6 +8185,7 @@ def collect_harbor_results(
     skip_baseline: bool = False,
     skip_with_skill: bool = False,
     reused_baseline_dir: Path | None = None,
+    selected_baseline_digests: dict[str, str] | None = None,
     n_attempts: int = 1,
     pass_threshold: float = 0.50,
     stop_on_pass: bool = False,
@@ -8498,7 +8497,7 @@ def collect_harbor_results(
                 if with_execution["execution_status"] == "succeeded"
                 else None
             )
-            _save_trials(
+            with_execution["reward_rows_digest"] = _save_trials(
                 with_collected_rewards,
                 agent_dir / "with-skill" / "trials",
                 with_job_dir,
@@ -8544,7 +8543,6 @@ def collect_harbor_results(
                     "trial_failure_details", _split_recovered_failures(with_trial_failures, with_recovered)[0]
                 ),
             }
-            _write_generated_root_json(agent_dir / "with-skill" / "summary.json", output_dir, with_summary)
             logger.debug(
                 "Agent %s with-skill: %d trials, scores=%s",
                 agent,
@@ -8643,11 +8641,17 @@ def collect_harbor_results(
 
             if without_job_dir:
                 if reused_baseline_dir is not None:
-                    without_job_ok, without_job_failure = True, ""
-                    without_collected_rewards = load_baseline_rows(reused_baseline_dir, agent)
-                    without_rewards, invalid_score_failures = _partition_scoreable_rewards(
-                        without_collected_rewards, integrity_errors=without_integrity_errors
-                    )
+                    # Standalone collection can supply a directory without a runner selection.
+                    expected = None if selected_baseline_digests is None else selected_baseline_digests.get(agent, "")
+                    try:
+                        without_collected_rewards, without_digest = reuse_baseline_rows(
+                            reused_baseline_dir, agent, agent_dir / "without-skill" / "trials", expected_digest=expected
+                        )
+                    except (OSError, ValueError, RecursionError):
+                        without_job_failure = "Cannot verify reward evidence for the selected baseline"
+                        (agent_dir / "without-skill").mkdir(exist_ok=True)
+                        without_integrity_errors.append(without_job_failure)
+                        without_collected_rewards, without_digest = [], None
                 else:
                     without_job_ok, without_job_failure = validate_harbor_job_result(
                         without_job_dir / "result.json",
@@ -8679,9 +8683,10 @@ def collect_harbor_results(
                         if without_job_ok or preserve_partial
                         else []
                     )
-                    without_rewards, invalid_score_failures = _partition_scoreable_rewards(
-                        without_collected_rewards, integrity_errors=without_integrity_errors
-                    )
+                without_rewards, invalid_score_failures = _partition_scoreable_rewards(
+                    without_collected_rewards, integrity_errors=without_integrity_errors
+                )
+                if reused_baseline_dir is None:
                     _observe_private_trials(
                         agent,
                         "without_skill",
@@ -8778,17 +8783,8 @@ def collect_harbor_results(
                     if without_execution["execution_status"] == "succeeded"
                     else None
                 )
-                if reused_baseline_dir is not None:
-                    for source_reward in (without_job_dir / "trials").glob("*/reward.json"):
-                        target = agent_dir / "without-skill" / "trials" / source_reward.parent.name
-                        target.mkdir(parents=True, exist_ok=True)
-                        shutil.copyfile(source_reward, target / "reward.json")
-                        for artifact in ("trajectory.json", "result.json"):
-                            source = source_reward.with_name(artifact)
-                            if source.is_file() and not source.is_symlink():
-                                shutil.copyfile(source, target / artifact)
-                else:
-                    _save_trials(
+                if reused_baseline_dir is None:
+                    without_digest = _save_trials(
                         without_collected_rewards,
                         agent_dir / "without-skill" / "trials",
                         without_job_dir,
@@ -8803,6 +8799,7 @@ def collect_harbor_results(
                         task_entry_id_map=without_task_entry_ids,
                         secret_values=exact_values,
                     )
+                without_execution["reward_rows_digest"] = without_digest
                 without_summary = {
                     "reused": reused_baseline_dir is not None,
                     "agent": agent,
@@ -8906,7 +8903,6 @@ def collect_harbor_results(
                 with_policy = without_policy
                 if with_summary is not None:
                     with_summary["score_policy"] = with_policy
-                    _write_generated_root_json(agent_dir / "with-skill" / "summary.json", output_dir, with_summary)
             elif without_policy_ambiguous and not with_policy_ambiguous:
                 without_policy = with_policy
                 if without_summary is not None:
@@ -9040,7 +9036,7 @@ def collect_harbor_results(
                 security_attribution,
             )
             if with_job_dir:
-                _save_trials(
+                with_execution["reward_rows_digest"] = _save_trials(
                     with_rewards,
                     agent_dir / "with-skill" / "trials",
                     with_job_dir,
@@ -9056,6 +9052,9 @@ def collect_harbor_results(
                     secret_values=exact_values,
                 )
 
+        if with_summary is not None:
+            with_summary["reward_rows_digest"] = with_execution["reward_rows_digest"]
+            _write_generated_root_json(agent_dir / "with-skill" / "summary.json", output_dir, with_summary)
         agent_execution = _aggregate_execution([with_execution, without_execution])
         with_active_trial_failures, with_recovered_trial_failures = _split_recovered_failures(
             with_trial_failures, with_recovered

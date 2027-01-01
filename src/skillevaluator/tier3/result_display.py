@@ -635,6 +635,7 @@ def _agent_score_headlines(
     overall: Mapping[str, Any],
     safe: Any,
     explain_lift: bool = False,
+    verbose: bool = False,
 ) -> list[Text]:
     """Build the compact verdict, lift, and per-arm check-count summary."""
     pass_at_k = data.get("pass_at_k")
@@ -689,6 +690,8 @@ def _agent_score_headlines(
             if attempt is None or case is None or attempt == case:
                 continue
             reversal = attempt * case < 0
+            if not (verbose or reversal):
+                continue
             title = f"{label} lift" + (" reverses" if reversal else "")
             suffix = f" ({safe(agent)})" if multiple_agents else ""
             message = f"{title}{suffix} · {attempt:+.4f} per attempt, {case:+.4f} per case"
@@ -755,6 +758,7 @@ def _render_agent_scores(
     data: Mapping[str, Any],
     metrics: list[str],
     safe: Any,
+    verbose: bool,
 ) -> None:
     with_usable = _condition_usable(data, "with_skill")
     # A baseline-only run (--skip-with-skill) deliberately leaves the with-skill arm unscored.
@@ -941,6 +945,7 @@ def _render_agent_scores(
             overall=overall,
             safe=safe,
             explain_lift=True,
+            verbose=verbose,
         )
         if headlines:
             content = Group(*headlines, Text(""), table)
@@ -1393,6 +1398,7 @@ def _render_evaluation_result(
                 data=data,
                 metrics=metrics,
                 safe=safe,
+                verbose=verbose,
             )
 
         _render_dimensions(console=console, agents=agents, safe=safe)

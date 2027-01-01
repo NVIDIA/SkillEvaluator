@@ -145,10 +145,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 Harbor compares named custom metrics on equally weighted shared
   cases in live runs and version comparisons. Reports leave lift unavailable
   when the two arms score the metric on disjoint cases.
-- `tier3 compare-versions --json` and `prior_version_comparison` now report
-  how many cases each custom metric delta rests on (`paired_cases`). A metric
-  that the two runs scored on disjoint cases stays listed with
-  `paired_cases: 0` and no delta instead of disappearing.
+- Each custom metric in `tier3 compare-versions --json` and
+  `prior_version_comparison` now has `paired_cases`, the number of cases that
+  both runs scored. A metric that the runs scored on disjoint cases has only
+  `paired_cases: 0`, without `current`, `prior` or `delta`.
 
 - When agent timeouts leave comparable cases, reports show a partial
   verdict, pass rates and lift with paired coverage. The missing attempts

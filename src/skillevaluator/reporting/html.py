@@ -946,7 +946,9 @@ def _sanitize_tier3_pass_at_k(value: object) -> dict[str, Any]:
 
 
 def _sanitize_tier3_comparison_basis(value: object) -> dict[str, Any] | None:
-    """Keep an evaluator card's judge-model lift exclusions only when they name a case count."""
+    """Keep only recorded custom pair counts or judge-model exclusions."""
+    if isinstance(value, dict) and (paired := _strict_nonnegative_count(value.get("paired_cases"))) is not None:
+        return {"paired_cases": paired}
     if not isinstance(value, dict) or not (excluded_cases := _nonnegative_count(value.get("excluded_cases"))):
         return None
     return {

@@ -600,12 +600,12 @@ type. Only one block below can fire on a given skill:
 | script-based, hybrid | No `scripts/` or `tools/` directory (25); the directory exists but holds no `.py` or `.sh` file (10); no documented scripts in table format (10); instructions never mention `run_script` (10) |
 | lib-based | Detected as lib-based but no Python module found (15); module found but no `pyproject.toml` (10); module found but no API or import documentation (10); resource directories present with no resource documentation in `SKILL.md` (5) |
 | resource-based | No documentation of the available resources (10) |
-| guide-only | Fewer than 20 non-blank body lines (15) |
+| guide-only | Fewer than 20 non-blank manifest lines, including frontmatter (15) |
 
 Some rules are configurable with `--quality-config`, so their deductions and
 thresholds are defaults rather than fixed: the Reliability rules and the
-expected-heading list, the README-link rule, reserved-name words and
-resource-documentation terms (Correctness), every Discoverability rule (the description length limits, the folder-name
+expected-heading list, the Windows-path and README-link rules, reserved-name words and
+resource-documentation terms and guide-length threshold (Correctness), every Discoverability rule (the description length limits, the folder-name
 length and naming-convention rules and the description word lists), and every
 Efficiency rule (the token budget, line repetition, the instruction word lists and
 list format, and the reference-file rules). See

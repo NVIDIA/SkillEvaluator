@@ -106,8 +106,11 @@ _ARGUMENT_ARROW_OR_COMPARISON_RE = re.compile(r"(?<!\S)(?:->|=>|>=)(?!\S)|(?<![^
 # A straight quote after a digit is an inch mark, not the start of a quotation. A curly,
 # guillemet or corner quotation may hold others of its own kind that hold none themselves
 # (``«a «b» c»``). An opening mark that is never closed hides nothing, and the scan stays linear.
+# A ``«`` opens a quotation only at the start, after a space or after ``(`` or ``[``. After a
+# word or punctuation it closes a ``»…«`` quotation (Danish, German), as in ``»why?« and I``,
+# and the text up to the next ``»`` is not a quotation.
 _QUOTED_TEXT_RE = re.compile(
-    r'(?<!\d)"[^"]*"|“(?:[^“”]|“[^“”]*”)*”|«(?:[^«»]|«[^«»]*»)*»|「(?:[^「」]|「[^「」]*」)*」'
+    r'(?<!\d)"[^"]*"|“(?:[^“”]|“[^“”]*”)*”|(?<![^\s(\[])«(?:[^«»]|«[^«»]*»)*»|「(?:[^「」]|「[^「」]*」)*」'
 )
 _URL_EDGE_C0_OR_SPACE_RE = re.compile(r"^[\x00-\x20]+|[\x00-\x20]+$")
 
@@ -681,22 +684,9 @@ class QualityScoreValidator(ValidatorBase):
                 "Use forward slashes for cross-platform compatibility",
             )
 
-        # README.md is an allowed, human-facing supporting file per SkillEvaluator
-        # HOW_TO_CONTRIBUTE_SKILLS.md ("Optional Supporting Directories") and is
-        # listed as a valid optional file in docs/TIER1.md. Under progressive
-        # disclosure, agents only load a supporting file when SKILL.md references
-        # it, so an unreferenced README.md costs zero agent context and must not
-        # be penalized. The only genuine risk (Anthropic H2 / Codex skill-creator
-        # guidance) is when SKILL.md links to README.md, which pulls human-facing
-        # docs into the agent context window — flag just that case.
-        if (skill_path / "README.md").exists() and self._references_readme(content):
-            dim.deduct(
-                5,
-                "warning",
-                "SKILL.md references README.md (pulls human-facing docs into agent context)",
-                "Keep README.md human-facing and unreferenced; move any agent-facing "
-                "content into SKILL.md or a references/ file",
-            )
+        readme_link = self.quality_config["correctness"]["readme_link"]
+        if readme_link["points"] and (skill_path / "README.md").exists() and self._references_readme(content):
+            dim.deduct(readme_link["points"], "warning", readme_link["message"], readme_link["suggestion"])
 
     @staticmethod
     def _references_readme(content: str) -> bool:

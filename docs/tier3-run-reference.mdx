@@ -229,14 +229,14 @@ cuts the live trial count roughly in half, but that run cannot produce Skill
 Lift. Re-enable the baseline for any result you intend to compare or publish.
 For multi-attempt runs, `--stop-on-pass` can avoid remaining attempts after a
 pass; it is rejected with `--n-attempts 1`. To try a large dataset before
-paying for every case, `--max-cases N` (or `harbor.max_cases`) runs only the
-first N cases in staged order: eval dataset order, or task-directory name
-order for native Harbor tasks. `--case ID` (repeatable; shell-style globs such
+paying for every case, `--max-cases N` (or `harbor.max_cases`) prepares and runs up to
+N cases. Skills use dataset order, or task-directory name order for native
+Harbor tasks. Bundles [sample across skills and controls](/skills/skillevaluator/bundle-evaluation#sample-a-bundle). `--case ID` (repeatable; shell-style globs such
 as `api-*`, or `harbor.cases` in config) runs only the matching case ids, and
 `--rerun-failed RUN` reruns the with-skill cases that the selected agents failed,
 errored on, or left unscored in a retained run id, path, or `latest`. The three flags are
 mutually exclusive, and any of them overrides both `harbor.cases` and `harbor.max_cases`. For a plugin bundle, case ids are the ids the wrapper stages and the reports show: `{member}-{id}` for a member dataset case and `case-NNN` for a case without an id. The run records the selection in `run_config.json` (`policy`
-`first_n`, `by_id`, or `rerun_failed`, plus `selected_ids` and `source_run`
+`first_n`, `skill_balanced`, `by_id`, or `rerun_failed`, plus `selected_ids` and `source_run`
 when a prior run was used), its dataset snapshot covers only the cases that
 ran, and reports mark it publication-incomplete when cases were skipped. By contrast,
 `--n-concurrent` and `--max-agents` control parallelism and elapsed time; they
@@ -453,7 +453,7 @@ The high-signal flags, with defaults:
 | `--pass-threshold` | `0.5` | Score an attempt needs to count as passed |
 | `--n-concurrent` | `4` | Concurrent trials per agent; see [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency) |
 | `--max-agents` | selected-agent count | Maximum agents run in parallel |
-| `--max-cases` | every case | Run only the first N eval cases; a run that skips cases is not publication evidence |
+| `--max-cases` | every case | Prepare and run up to N cases. Bundles sample across skills and controls. Skills use the first N cases. Skipping cases prevents publication |
 | `--case` | every case | Run only matching case ids (repeatable; globs such as `api-*`). Unknown ids stop the run. Mutually exclusive with `--max-cases` and `--rerun-failed`. A partial run is not publication evidence |
 | `--rerun-failed` | off | Rerun with-skill cases the selected agents failed, errored on, or left unscored in `RUN` (run id, path, or `latest`). Mutually exclusive with `--case` and `--max-cases`. A partial run is not publication evidence |
 | `--skip-baseline` | off | Skip the without-skill arm; faster, but no Skill Lift |
@@ -643,6 +643,9 @@ evidence; it may itself have reused a no-skill baseline. An incompatible
 explicit id is refused before agent execution. `--compare-to latest` searches
 newest first for an eligible different skill revision, records bounded rejected
 candidates, and continues without a version comparison if none is available.
+Both `--compare-to latest` and `--prior latest` require a shared type of
+revision evidence and compare the first field both runs record, checking
+the skill digest, source commit, then source content digest.
 An explicitly selected identical skill identity is allowed but flagged as
 not a version change.
 
@@ -686,14 +689,15 @@ Tier 3 gate.
 ### Timeouts and concurrency
 
 On the default Harbor backend, a task generated from `evals.json` gets the
-following time budgets.
+following time budgets. The 900-second agent limit applies to the GitHub
+version after 1.5.0. Version 1.5.0 uses 300 seconds.
 
 | Phase | Budget | Error when it runs out |
 | --- | --- | --- |
 | Environment build and start | 600 seconds | `EnvironmentStartTimeoutError` |
 | Skill setup, if configured | 120 seconds | `Command timed out after 120 seconds` (the message uses the scaled limit) |
 | Agent setup, such as installing the agent CLI | 360 seconds (`hermes`: 1200) | `AgentSetupTimeoutError` |
-| Agent run, for each attempt | 300 seconds | `AgentTimeoutError` |
+| Agent run, for each attempt | 900 seconds | `AgentTimeoutError` |
 | Verifier, which runs all grading | 600 seconds | `VerifierTimeoutError` |
 
 Skill setup runs the commands in `harbor.pre_agent_setup` (or `setup_commands`)
@@ -703,7 +707,7 @@ The setup limit rounds up to a whole second. A native Harbor task's own
 
 `--timeout-multiplier` scales the budgets in the table and takes precedence over
 `harbor.timeout_multiplier` in `evals/config.yml`. At `2`, a generated task gets
-240 seconds for skill setup, 600 for the agent run and 1200 for grading.
+240 seconds for skill setup, 1800 for the agent run and 1200 for grading.
 The multiplier does not change the judge budget
 (`SKILL_EVAL_LLM_JUDGE_BUDGET_SEC`, 180 seconds per judge), which runs inside the
 verifier clock; see

@@ -636,6 +636,10 @@ LOOSE_PARTS_AGENT_IMPORT_PATHS: dict[tuple[str, str | None], str] = {
     ): f"{_LOOSE_AGENTS}:LoosePartsContainerClaudeCode",
     (
         LOOSE_AGENT,
+        "skillevaluator.tier3.harbor.local_agents:SkillEvaluatorGatewayClaudeCode",
+    ): f"{_LOOSE_AGENTS}:LoosePartsGatewayClaudeCode",
+    (
+        LOOSE_AGENT,
         "skillevaluator.tier3.harbor.local_agents:SkillEvaluatorNvidiaBuildClaudeCode",
     ): f"{_LOOSE_AGENTS}:LoosePartsNvidiaBuildClaudeCode",
 }

@@ -61,7 +61,10 @@ def _finding_occurrences(finding: Finding, validator: str) -> list[dict[str, Any
             "line_number": finding.line_number,
         }
     ]
-    listed = finding.metadata.get("occurrences") if isinstance(finding.metadata, dict) else None
+    metadata = finding.metadata if isinstance(finding.metadata, dict) else {}
+    if metadata.get("location_precision") == "source_span" and "end_line" in metadata:
+        entries[0].update(end_line=metadata["end_line"], location_precision="source_span")
+    listed = metadata.get("occurrences")
     if not isinstance(listed, list):
         return entries
     for item in listed:
@@ -123,6 +126,17 @@ def _finalize_summary(
                 item["validators"] = sorted(_occurrence_validators(item))
         group["occurrences"].sort(key=_occurrence_sort_key)
         group["occurrence_count"] = len(group["occurrences"])
+        # A range describes one location. Never let the first helper's span
+        # describe the other occurrences or mutate the raw finding's metadata.
+        metadata = group.get("metadata")
+        if (
+            group["occurrence_count"] > 1
+            and isinstance(metadata, dict)
+            and metadata.get("location_precision") == "source_span"
+        ):
+            group["metadata"] = {
+                k: v for k, v in metadata.items() if k not in ("end_line", "location_precision")
+            } or None
 
     raw_count = sum(raw_by_severity.values())
     distinct_occurrences = sum(group["occurrence_count"] for group in groups.values())

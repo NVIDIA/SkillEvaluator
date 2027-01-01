@@ -497,6 +497,8 @@ All formats from one run share the same basename. Existing
 
 `-r junit` writes one XML file for CI test-report consumers such as GitLab
 merge-request test reports, Jenkins, Azure Pipelines, CircleCI, and Buildkite.
+Repeated case names within a classname receive numeric suffixes across all
+check groups in the same document. A new report starts a fresh set of names.
 
 | JUnit element | SkillEvaluator source |
 | --- | --- |
@@ -1063,7 +1065,8 @@ A run credential has eight or more characters and is:
   `api_key`, `access_key`, `auth`, `credential`, `password` or `secret` (`-` or
   nothing may replace `_`; any case) or `token` not followed by `s`, or the
   user, the password, the `user:password` pair or all of a URL with credentials
-  that a value holds.
+  that a value holds. `TIKTOKEN_CACHE_DIR` names a cache folder, so its value
+  counts only when it holds such a URL.
 
 A variable is passed to Harbor when it is a `harbor.runtime_env` entry, carries
 the provider's credentials, or is a host variable that Harbor takes in every
@@ -1601,6 +1604,19 @@ type it recorded, in words such as `agent timeout error`. When the agent is
 marked failed, the entry also says that the agent and the Tier 3 run are
 marked failed. The Tier 3 row of the tier status table names the agent and
 arm.
+
+If only agent timeouts prevented a complete comparison, look for
+`agents.<agent>.partial_comparison` in `result.json`. It gives the paired and
+expected case counts, quality verdict, pass rates for each arm and overall
+lift. A case needs all required attempts scored in both arms to contribute.
+If different cases time out in each arm, the comparison excludes both.
+The usual activation and comparable-score checks still apply.
+The run keeps its failed execution status and remains ineligible for
+publication. The partial comparison does not rank the agent.
+When rebuilding a report, SkillEvaluator checks the comparison’s
+`evidence_digest` against its values and both saved arm summaries. If a
+summary is missing or the files no longer match, the report omits the
+partial comparison and keeps the execution failures visible.
 
 The canonical JSON payload lists the same facts in `coverage_notices`, one
 entry per failed arm:

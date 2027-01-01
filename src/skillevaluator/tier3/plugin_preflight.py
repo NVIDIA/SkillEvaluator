@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from skillevaluator.tier3.eval_core.plugin_signals import is_cross_component_case, validate_plugin_case_fields
+from skillevaluator.tier3.evals_spec import should_trigger_type_error
 from skillevaluator.tier3.plugin_prepare import PreparationError
 from skillevaluator.utils.redaction import redact_printable_text
 
@@ -38,7 +39,7 @@ class LiftModeUsageError(ValueError):
 
 
 class DatasetFieldsError(PreparationError):
-    """A case declares behavior-signal fields that cannot be scored."""
+    """A case declares dataset fields that cannot be scored."""
 
 
 class IntegrationUnavailableError(PreparationError):
@@ -72,30 +73,34 @@ class DatasetReadiness:
     n_problems: int
 
     def require_valid_fields(self) -> None:
-        """Stop the run when a case declares behavior-signal fields that cannot be scored."""
+        """Stop the run when a case declares fields that cannot be scored."""
         if not self.n_problems:
             return
         noun = "problem" if self.n_problems == 1 else "problems"
         shown = f" (first {len(self.problems)} shown)" if self.n_problems > len(self.problems) else ""
-        head = (
-            f"The evaluation dataset has {self.n_problems} behavior-signal field {noun}{shown}. No agent was started."
-        )
+        head = f"The evaluation dataset has {self.n_problems} field {noun}{shown}. No agent was started."
         raise DatasetFieldsError("\n  - ".join([head, *self.problems]))
 
 
-def check_dataset(cases: Sequence[DatasetCase], member_skills: Sequence[str]) -> DatasetReadiness:
-    """Count the cross-component cases and collect the problems in the optional behavior-signal fields."""
+def check_dataset(
+    cases: Sequence[DatasetCase], member_skills: Sequence[str], *, signal_fields: bool = True
+) -> DatasetReadiness:
+    """Count the cross-component cases and collect the problems in dataset fields."""
     positions: dict[str, int] = {}
     cross = total = 0
     problems: list[str] = []
     for case in cases:
-        position = positions[case.source] = positions.get(case.source, 0) + 1
+        position = positions[case.source] = case.source_position or positions.get(case.source, 0) + 1
         cross += is_cross_component_case(case.entry, member_skills)
         raw_id = case.entry.get("id")
         name = _printable(
             raw_id if isinstance(raw_id, (str, int)) and str(raw_id).strip() else f"#{position}", limit=80
         )
-        for problem in validate_plugin_case_fields(case.entry):
+        case_problems = list(validate_plugin_case_fields(case.entry)) if signal_fields else []
+        trigger_problem = should_trigger_type_error(case.entry)
+        if trigger_problem is not None:
+            case_problems.append(trigger_problem)
+        for problem in case_problems:
             total += 1
             if len(problems) < MAX_REPORTED_PROBLEMS:
                 problems.append(f"{_printable(case.source, limit=160)}, case '{name}': {_printable(problem)}")

@@ -35,6 +35,43 @@ def test_wrapper_preserves_custom_backend_routes_in_both_arms(tmp_path, monkeypa
     assert calls[0]["with_agent_import_path"] == CUSTOM_AGENT
 
 
+def test_auto_falls_back_only_for_unmapped_backend_and_records_actual_loading(tmp_path):
+    package = _prepared(tmp_path / "plugin")
+    options = EvaluationOptions(skill_path=tmp_path, agents="claude-code,codex")
+
+    def evaluate(current):
+        paths = runner._private_agent_paths(["claude-code", "codex"], {"claude-code": CUSTOM_AGENT}, "docker")
+        assert paths["claude-code"] == (CUSTOM_AGENT, CUSTOM_AGENT)
+        assert paths["codex"][1].endswith(":NativeCodex")
+        tasks = adapter.generate_harbor_tasks(current.skill_path, tmp_path / "tasks", with_skill=True)
+        px.active_runtime().stage_with_arm("claude-code", tasks)
+        assert (tasks[0] / "environment" / "skills" / current.skill_path.name / "SKILL.md").is_file()
+        assert not (tasks[0] / "environment" / "skilleval" / "native").exists()
+        return {"execution_status": "succeeded"}
+
+    outcome = px.evaluate_prepared_plugin(package, options, work_dir=tmp_path, load="auto", evaluate=evaluate)
+    decisions = outcome.provenance["load_decisions"]
+    assert decisions["claude-code"]["mode"] == "wrapper"
+    assert CUSTOM_AGENT in decisions["claude-code"]["reason"]
+    assert decisions["codex"]["mode"] == "native"
+
+
+def test_auto_refuses_unmapped_route_when_only_native_components_exist(tmp_path):
+    from skillevaluator.plugin_inventory import plugin_inventory_for_root
+    from skillevaluator.tier3.plugin_prepare import prepare_runtime_package
+
+    root = tmp_path / "plugin"
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin/plugin.json").write_text('{"name":"demo"}')
+    (root / "settings.json").write_text('{"agent":"reviewer"}')
+    package = prepare_runtime_package(plugin_inventory_for_root(root))
+    hooks = px.NativeRuntimeHooks(
+        package.native_source, native.resolve_plugin_load("auto", ["claude-code"], env_mode="docker"), package=package
+    )
+    with pytest.raises(native.PluginLoadError, match="no runnable component"):
+        hooks.with_agent_import_path("claude-code", CUSTOM_AGENT)
+
+
 @pytest.mark.parametrize("env_mode", ["e2b", "daytona", "modal"])
 @pytest.mark.parametrize(
     ("agent", "baseline", "with_arm"),

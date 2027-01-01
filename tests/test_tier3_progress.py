@@ -6143,3 +6143,18 @@ def test_short_credential_named_flags_do_not_redact_counts() -> None:
     assert "(0/1 scored)" in detail
     assert "service-key-123456" not in detail
     assert "u:p@" not in detail
+
+
+def test_tiktoken_cache_folder_is_not_a_credential() -> None:
+    from skillevaluator.tier3.harbor.progress import secret_values_from_environment
+
+    folder = "/opt/venv/lib/python3.12/site-packages/litellm/litellm_core_utils/tokenizers"
+
+    assert secret_values_from_environment({"TIKTOKEN_CACHE_DIR": folder}) == set()
+    # Only that exact name is exempt, and a URL's credentials still count under it.
+    for name in ("TIKTOKEN_CACHE_DIR_TOKEN", "MY_TIKTOKEN_CACHE_DIR", "TIKTOKEN", "TIKTOK_TOKEN"):
+        assert secret_values_from_environment({name: "cache-secret-123456"}) == {"cache-secret-123456"}
+    extracted = secret_values_from_environment(
+        {"TIKTOKEN_CACHE_DIR": "https://user:cache-secret-123456@cache.example/files"}
+    )
+    assert "cache-secret-123456" in extracted

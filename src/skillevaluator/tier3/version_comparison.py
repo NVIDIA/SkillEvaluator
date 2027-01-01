@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from skillevaluator.source_identity import evaluated_source_revision
-from skillevaluator.tier3.baseline_store import comparison_identity, condition_eligibility, load_condition_rows
+from skillevaluator.tier3.baseline_store import ConditionSnapshot, comparison_identity, condition_eligibility
+from skillevaluator.tier3.evidence_digest import evidence_digest
 from skillevaluator.tier3.results_location import _run_timestamp, ordered_run_directories, run_directory_sort_key
 
 
@@ -70,21 +71,20 @@ def _eligible(
     identity: dict[str, Any],
     *,
     collected_result: dict[str, Any] | None = None,
+    snapshot: ConditionSnapshot | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     try:
         agents = list(identity["config"]["agents"])
+        snapshot = snapshot or ConditionSnapshot()
         reasons, result = condition_eligibility(
-            run_dir, agents, identity, "with_skill", collected_result=collected_result
+            run_dir, agents, identity, "with_skill", collected_result=collected_result, snapshot=snapshot
         )
+        if not snapshot.config and reasons:
+            return reasons, result
         recorded = result.get("comparison_identity", {})
         if set(recorded.get("config", {}).get("agents", {})) != set(agents):
             reasons.append("agent selection changed")
-        config = (
-            collected_result["run_config"]
-            if collected_result is not None
-            else json.loads((run_dir / "run_config.json").read_text(encoding="utf-8"))
-        )
-        if recorded.get("skill") != comparison_identity(config, result)["skill"]:
+        if recorded.get("skill") != comparison_identity(snapshot.config, result)["skill"]:
             reasons.append("recorded skill identity disagrees with source evidence")
         return reasons, result
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -148,8 +148,21 @@ def select_prior_version(
     }
 
 
+def _evidence_sha256(run_id: str, result: dict[str, Any], snapshot: ConditionSnapshot) -> str:
+    """Identify parsed comparison inputs independently of JSON layout or selector role."""
+    return evidence_digest(
+        [run_id, result, snapshot.config, snapshot.summaries, snapshot.rows],
+        prefix=b"skillevaluator-compare-versions-v1\0",
+    ).hex()
+
+
 def compare_versions(
-    current_dir: Path, prior_dir: Path, *, collected_result: dict[str, Any] | None = None
+    current_dir: Path,
+    prior_dir: Path,
+    *,
+    collected_result: dict[str, Any] | None = None,
+    include_evidence: bool = False,
+    expect_evidence: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     """Compute paired version deltas without changing either retained run."""
     from skillevaluator.tier3.harbor.collector import (
@@ -165,8 +178,13 @@ def compare_versions(
     try:
         current = collected_result if collected_result is not None else _read_result(current_dir)
         identity = current["comparison_identity"]
-        current_reasons, _ = _eligible(current_dir, identity, collected_result=collected_result)
-        prior_reasons, source = _eligible(prior_dir, identity)
+        current_snapshot, prior_snapshot = ConditionSnapshot(), ConditionSnapshot()
+        current_reasons, checked = _eligible(
+            current_dir, identity, collected_result=collected_result, snapshot=current_snapshot
+        )
+        prior_reasons, source = _eligible(prior_dir, identity, snapshot=prior_snapshot)
+        if not current_reasons and current != checked:
+            current_reasons.append("run record changed during comparison")
         unavailable.update(_provenance(identity, source, prior_dir))
         reasons = [
             *(f"current: {reason}" for reason in current_reasons),
@@ -174,10 +192,25 @@ def compare_versions(
         ]
         if reasons:
             return {**unavailable, "reasons": reasons}
+        evidence = {}
+        if include_evidence or expect_evidence is not None:
+            observed = (
+                _evidence_sha256(current_dir.name, checked, current_snapshot),
+                _evidence_sha256(prior_dir.name, source, prior_snapshot),
+            )
+            if expect_evidence is not None:
+                for role, expected, actual in zip(("current", "prior"), expect_evidence, observed, strict=True):
+                    if expected != actual:
+                        raise ValueError(f"{role} evidence does not match the supplied SHA-256")
+            evidence = {
+                "status": "observed" if expect_evidence is None else "matched",
+                "current_sha256": observed[0],
+                "prior_sha256": observed[1],
+            }
         agents = {}
         for agent in identity["config"]["agents"]:
-            current_rows = _logical_attempt_rewards(load_condition_rows(current_dir, agent, "with_skill"))
-            prior_rows = _logical_attempt_rewards(load_condition_rows(prior_dir, agent, "with_skill"))
+            current_rows = _logical_attempt_rewards(current_snapshot.rows[agent])
+            prior_rows = _logical_attempt_rewards(prior_snapshot.rows[agent])
             current_scores, _, current_metrics = average_metrics(current_rows)
             prior_scores, _, prior_metrics = average_metrics(prior_rows)
             if current_metrics != prior_metrics:
@@ -199,6 +232,7 @@ def compare_versions(
                 average_custom_metrics(prior_rows),
                 current_rows,
                 prior_rows,
+                expected_case_ids=identity["expected_case_ids"],
                 include_overall=not current_metrics and not prior_metrics,
             )
             overall = lift.get("overall") or custom_lift.get("overall")
@@ -212,13 +246,19 @@ def compare_versions(
                     if key != "overall" and isinstance(value, dict) and "delta" in value
                 }
 
+            custom_deltas = deltas(custom_lift)
             agents[agent] = {
                 "current_overall": overall["with_skill"],
                 "prior_overall": overall["without_skill"],
                 "delta": overall["delta"],
                 "regression": overall["delta"] < 0,
                 "metrics": deltas(lift),
-                "custom_metrics": deltas(custom_lift),
+                # Keep a metric with no shared cases: it has a count but no delta.
+                "custom_metrics": {
+                    name: {**custom_deltas.get(name, {}), "paired_cases": value["paired_cases"]}
+                    for name, value in custom_lift.items()
+                    if name != "overall"
+                },
                 "pairing": lift.get("basis", {}).get("pairing"),
             }
         if not agents:
@@ -226,17 +266,20 @@ def compare_versions(
         return {
             **unavailable,
             "status": "available",
+            **({"evidence": evidence} if evidence else {}),
             "agents": agents,
             "reasons": ["Skill identity is unchanged; comparison is not a version change"]
             if unavailable["identical_skill"]
             else [],
             "regression": any(agent["regression"] for agent in agents.values()),
         }
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
         return {**unavailable, "reasons": [f"Version comparison unavailable: {str(exc)[:1024]}"]}
 
 
-def compare_retained_runs(root: Path, current: str, prior: str) -> dict[str, Any]:
+def compare_retained_runs(
+    root: Path, current: str, prior: str, expect_evidence: tuple[str, str] | None = None
+) -> dict[str, Any]:
     """Resolve read-only command selectors and use the live comparison path.
 
     The result names the resolved current run as ``current_run_id`` when that
@@ -248,16 +291,19 @@ def compare_retained_runs(root: Path, current: str, prior: str) -> dict[str, Any
         current_dir = retained_run(root, current)
         if current_dir.is_dir():
             current_run["current_run_id"] = current_dir.name
-        current_result = _read_result(current_dir)
         if prior == "latest":
+            current_result = _read_result(current_dir)
             selection = select_prior_version(
                 root, prior, current_result["comparison_identity"], current_run_dir=current_dir
             )
             if selection["status"] != "available":
                 return {**selection, **current_run}
-            comparison = compare_versions(current_dir, Path(selection["source_run_dir"]))
-            return {**comparison, "rejected_candidates": selection["rejected_candidates"], **current_run}
-        return {**compare_versions(current_dir, retained_run(root, prior)), **current_run}
+            prior_dir = Path(selection["source_run_dir"])
+            current_run["rejected_candidates"] = selection["rejected_candidates"]
+        else:
+            prior_dir = retained_run(root, prior)
+        comparison = compare_versions(current_dir, prior_dir, include_evidence=True, expect_evidence=expect_evidence)
+        return {**comparison, **current_run}
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return {"status": "unavailable", "reasons": [str(exc)], "agents": {}, **current_run}
 
@@ -324,6 +370,14 @@ def regression_gate_failures(root: Path, comparison: dict[str, Any], *, current:
     if comparison.get("regression") is True:
         failures.append("Regression: " + (", ".join(regressed) or "reported"))
     return failures
+
+
+def retained_comparison_lines(comparison: dict[str, Any]) -> list[str]:
+    """Show pin status only for the current read-only command invocation."""
+    lines = [f"Current run: {comparison['current_run_id']}"] if comparison.get("current_run_id") else []
+    if comparison.get("evidence", {}).get("status") == "matched":
+        lines.append("Both runs match the supplied evidence digests.")
+    return lines + version_comparison_lines(comparison)
 
 
 def version_comparison_lines(comparison: dict[str, Any]) -> list[str]:

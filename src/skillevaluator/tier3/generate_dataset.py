@@ -1076,13 +1076,6 @@ def _uses_skill_files(text: str, skill_name: object, scripts: Sequence[object]) 
     return any(re.search(rf"(?<![\w.-]){name}(?![\w.-])", text) for name in names)
 
 
-def _ensure_project_imports():
-    """Add src/ to sys.path so skillevaluator.tier3.* imports work when run as a standalone script."""
-    src_dir = str(Path(__file__).resolve().parent.parent)
-    if src_dir not in sys.path:
-        sys.path.insert(0, src_dir)
-
-
 def _read_reward_entry_id(trial_dir: Path) -> str:
     for reward_path in (trial_dir / "reward.json", trial_dir / "verifier" / "reward.json"):
         if not reward_path.is_file():
@@ -1174,7 +1167,6 @@ def _discover_trajectories(
     Returns dict mapping case_id to ATIF trajectory data. Automatic grounding
     filters for matching, usable retained evidence before selecting an agent.
     """
-    _ensure_project_imports()
     try:
         from skillevaluator.tier3.eval_core.log_converters import load_trajectory_with_fallback
         from skillevaluator.tier3.results_location import resolve_explicit_or_latest_results
@@ -1344,7 +1336,6 @@ def _run_agent_collect_trajectories(
         json.dump(dataset, f, indent=2, ensure_ascii=False)
     print(f"  Wrote initial {len(cases)} case(s) to {output_path}")
 
-    _ensure_project_imports()
     try:
         from skillevaluator.tier3.harbor.runner import run_harbor_eval
         from skillevaluator.tier3.results_location import resolve_results_root

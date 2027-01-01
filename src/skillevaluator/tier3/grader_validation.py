@@ -29,6 +29,7 @@ from skillevaluator.tier3.eval_core.atif_helpers import (
 )
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text
 from skillevaluator.tier3.eval_core.declarative_checks import validate_declarative_checks
+from skillevaluator.tier3.eval_core.optional_reference import normalize_expected_behaviors
 
 SCHEMA = "skillevaluator.grader-qualification/v1"
 CATEGORIES = {"positive", "negative", "edge", "failure_recovery", "unavailable_evidence", "non_use", "baseline"}
@@ -191,8 +192,16 @@ def _load_suite(directory):
                         "behavior label list cannot be combined with entry.checks; the verifier scores "
                         "checks together with judged behaviors, so use a scalar pass or fail label"
                     )
-                if len(label) != len(entry.get("expected_behavior", [])) or any(type(v) is not bool for v in label):
+                behaviors = entry.get("expected_behavior", [])
+                if len(label) != len(behaviors) or any(type(v) is not bool for v in label):
                     raise ValueError("behavior label length must match expected_behavior and contain booleans")
+                # The verifier numbers steps after dropping empty references.
+                for index, behavior in enumerate(behaviors, 1):
+                    if not normalize_expected_behaviors([behavior]):
+                        raise ValueError(
+                            f"{case_id}: expected_behavior step {index} is skipped by the verifier. "
+                            "Remove it and its matching behavior_check label."
+                        )
             elif not isinstance(label, str) or label not in set(VERDICTS) - {"error"}:
                 raise ValueError(f"invalid expected metric label: {metric}")
         label = case["label"]
@@ -335,6 +344,20 @@ def classify(reward, metric, thresholds):
     return "pass" if score >= thresholds[metric] else "fail"
 
 
+def _failed_accuracy_criteria(reward, observed):
+    """Return the exact deduction set, distinguishing all-pass from unavailable."""
+    from skillevaluator.tier3.eval_core.llm_judge import _accuracy_payload_error
+
+    detail = reward.get("details", {}).get("accuracy", {})
+    if observed not in {"pass", "fail"} or _accuracy_payload_error(detail) or detail.get("excluded_criteria"):
+        return None
+    criteria = detail["criteria"]
+    score = round(sum(criteria.values()) / len(criteria), 4)
+    if reward["accuracy"] != score or isinstance(detail.get("score"), bool) or detail.get("score") != score:
+        return None
+    return sorted(name for name, passed in criteria.items() if not passed)
+
+
 def observations(case, reward, thresholds):
     result = []
     labels = {"overall": case["expected"]["overall"], **case["expected"]["metrics"]}
@@ -395,10 +418,39 @@ def observations(case, reward, thresholds):
                     "score": score,
                 }
             )
+            if metric == "accuracy":
+                result[-1]["failed_criteria"] = _failed_accuracy_criteria(reward, observed)
     return result
 
 
-def summarize(rows):
+def _accuracy_criteria_summary(groups):
+    """Count each judgment once, comparing only repeats with the same score."""
+    profiles = {}
+    changed = comparable = unavailable = 0
+    for judgment, group in groups.items():
+        by_score = defaultdict(Counter)
+        for row in group:
+            if row["observed"] not in ("pass", "fail"):
+                continue
+            if row.get("failed_criteria") is None:
+                unavailable += 1
+            else:
+                by_score[row["score"]][tuple(row["failed_criteria"])] += 1
+        comparable += any(counts.total() >= 2 for counts in by_score.values())
+        changed += any(len(counts) > 1 for counts in by_score.values())
+        profiles[judgment] = [
+            {"failed": list(failed), "count": count}
+            for _, counts in sorted(by_score.items())
+            for failed, count in sorted(counts.items())
+        ]
+    return {
+        "unavailable_attempts": unavailable,
+        "same_score_variability": rate(changed, comparable),
+        "by_judgment": profiles,
+    }
+
+
+def summarize(rows, *, metric=None):
     matrix = {expected: dict.fromkeys(VERDICTS, 0) for expected in VERDICTS if expected != "error"}
     groups = defaultdict(list)
     for row in rows:
@@ -418,7 +470,7 @@ def summarize(rows):
             if isinstance(r["score"], (int, float)) and not isinstance(r["score"], bool) and math.isfinite(r["score"])
         ]
         spreads[judgment] = max(scores) - min(scores) if scores else None
-    return {
+    summary = {
         "attempts": len(rows),
         "judgments": len(groups),
         "cases": len({r["judgment"].split(":")[0] for r in rows}),
@@ -439,6 +491,9 @@ def summarize(rows):
         "variability": rate(sum(len({r["observed"] for r in group}) > 1 for group in repeated), len(repeated)),
         "score_spread_by_judgment": spreads,
     }
+    if (metric or (rows and rows[0].get("metric"))) == "accuracy":
+        summary["criteria"] = _accuracy_criteria_summary(groups)
+    return summary
 
 
 def _write(path, value):
@@ -605,7 +660,7 @@ def qualify(
     for metric in (*METRICS, "behavior_steps", "overall"):
         subset = [row for row in rows if row["metric"] == metric]
         if subset:
-            summaries[metric] = summarize(subset) | {
+            summaries[metric] = summarize(subset, metric=metric) | {
                 "kind": "deterministic"
                 if metric in METRICS[:3]
                 else "model_judgment"
@@ -698,7 +753,8 @@ def qualify(
                         if attempt["case"] in {c["id"] for c in cases if c["split"] == name}
                         for row in attempt["observations"]
                         if row["metric"] == metric
-                    ]
+                    ],
+                    metric=metric,
                 )
                 | {"kind": summaries[metric]["kind"]}
                 for metric in summaries
@@ -866,6 +922,15 @@ def validate_grader(
                 cells = [f"{summary[key]['numerator']}/{summary[key]['denominator']}" for key in gates]
                 table.add_row(metric, *cells, f"{summary['judgments']} / {summary['cases']}")
             Console().print(table)
+            if criteria := summaries.get("accuracy", {}).get("criteria"):
+                variability = criteria["same_score_variability"]
+                if variability["denominator"]:
+                    click.echo(
+                        f"Accuracy criteria changed at the same score in "
+                        f"{variability['numerator']}/{variability['denominator']} comparable judgments."
+                    )
+                if criteria["unavailable_attempts"]:
+                    click.echo(f"Accuracy criteria unavailable for {criteria['unavailable_attempts']} attempts.")
         click.echo(f"Split: {split}; report: {output / 'grader-validation.json'}")
         _print_overlap(result["coverage"]["evidence_overlap"])
         click.echo(LIMITATIONS)

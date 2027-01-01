@@ -2419,6 +2419,7 @@ def _build_agent(
     *,
     baseline_only: bool = False,
 ) -> dict[str, Any]:
+    from skillevaluator.reporting.tier3_coverage import partial_comparison_message
     from skillevaluator.tier3.harbor.metrics import (
         CUSTOM_SCORE_POLICY,
         DEFAULT_METRICS,
@@ -2683,9 +2684,11 @@ def _build_agent(
         "cases": _cases(info),
         **{
             field: info[field]
-            for field in (*RUN_STATISTICS_FIELDS, "partial_comparison")
+            for field in RUN_STATISTICS_FIELDS
             if isinstance(info.get(field), dict) or (field in info and info[field] is None)
         },
+        # As in the HTML report: only a failed agent's consistent comparison is reported.
+        **({"partial_comparison": info["partial_comparison"]} if partial_comparison_message(info) else {}),
     }
 
 
@@ -3474,18 +3477,20 @@ def _evaluator_cards(
             continue
         with_skill = score
         baseline = _custom_metric_score(metric, custom_without_skill, [])
+        # Separate arm averages cannot establish that any case was scored by both arms.
         lift = _lift_value(metric, custom_lift)
-        if lift is None and baseline is not None:
-            lift = round(with_skill - baseline, 4)
-        cards.append(
-            _evaluator_card(
-                metric,
-                {"with_skill": with_skill, "baseline": baseline, "lift": lift},
-                label=f"Custom: {metric}",
-                rewards=rewards,
-                report_budget=report_budget,
-            )
+        card = _evaluator_card(
+            metric,
+            {"with_skill": with_skill, "baseline": baseline, "lift": lift},
+            label=f"Custom: {metric}",
+            rewards=rewards,
+            report_budget=report_budget,
         )
+        entry = custom_lift.get(metric)
+        paired = entry.get("paired_cases") if isinstance(entry, dict) else None
+        if type(paired) is int and paired >= 0:
+            card["comparison_basis"] = {"paired_cases": paired}
+        cards.append(card)
     return cards
 
 

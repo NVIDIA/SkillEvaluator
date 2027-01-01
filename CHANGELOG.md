@@ -56,9 +56,6 @@ All notable changes to SkillEvaluator are documented in this file.
   deduction, message, suggestion and matching behavior remain unchanged;
   set `points: 0` to turn the rule off. The packaged `quality_config`
   digest changes once; existing custom configurations keep their digest.
-- `doctor --tier 1` and `health-check --tier 1` accept `--no-download`, which
-  reports a missing SkillSpector or Gitleaks as not installed instead of
-  downloading it. Without the flag they set it up as before.
 - Configure the Tier 1 README-link warning with `correctness.readme_link` in
   `--quality-config`. It defaults to a five-point deduction when `SKILL.md`
   links to the skill's `README.md`. Set `points: 0` to turn it off.
@@ -155,6 +152,9 @@ All notable changes to SkillEvaluator are documented in this file.
   member skills and negative controls, using the same cases in every arm.
 
 ### Fixed
+
+- The bundled `task-list` helper rejects starting a second task while one is
+  already in progress, keeping the one-active-task workflow its skill describes.
 
 - Tier 2 Markdown deduplication recognizes top-level ATX headings with up to
   three leading spaces and keeps heading-like text in HTML blocks and nested
@@ -440,10 +440,6 @@ All notable changes to SkillEvaluator are documented in this file.
   `detector_message`. Regenerate exact `--skillspector-baseline` fingerprints
   after upgrading. Older fingerprints are ignored and reported as
   `fingerprint_version_mismatch`.
-- `doctor --tier 1` and `health-check --tier 1` mark a scanner that lies next to
-  SkillEvaluator's Python, also when it is too old, reports no version or exits
-  with an error. For a too-old Bandit from `SKILLEVALUATOR_BANDIT_PATH`, the row
-  now says to update it or unset the variable.
 - `tier3 validate` warns when nested routing metadata disagrees with the
   skill or trigger setting used to score a case.
 - Interrupted Docker and Kata Codex trials retain a bounded timeline of

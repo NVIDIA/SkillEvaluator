@@ -207,6 +207,10 @@ class TaskManager:
             return {"error": "task_id is required"}
         if task_id not in self.tasks:
             return {"error": f"Task '{task_id}' not found", "available": list(self.tasks.keys())}
+        if any(
+            other_id != task_id and task.get("status") == "in_progress" for other_id, task in self.tasks.items()
+        ):
+            return {"error": "Another task is already in progress"}
 
         self.tasks[task_id]["status"] = "in_progress"
         return {

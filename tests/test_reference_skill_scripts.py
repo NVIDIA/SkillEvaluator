@@ -197,6 +197,23 @@ def test_task_line_breaks_survive_persistence(
     assert state["tasks"]["task_1"]["status"] == "in_progress"
 
 
+def test_task_start_keeps_exactly_one_task_in_progress(tmp_path: Path) -> None:
+    env = {"TASK_LIST_STATE_PATH": str(tmp_path / "todo.md")}
+
+    added = _run_script("tasks", "add_multiple", "--content", "Draft; Review", env=env)
+    first = _run_script("tasks", "start", "--task_id", "task_1", env=env)
+    second = _run_script("tasks", "start", "--task_id", "task_2", env=env)
+    listed = _run_script("tasks", "list", env=env)
+
+    assert added.returncode == first.returncode == listed.returncode == 0
+    assert second.returncode == 1
+    assert second.stderr == "Error: Another task is already in progress\n"
+    assert second.stdout == ""
+    assert listed.stdout == (
+        "Task List (0/2 completed)\n\nIn Progress:\n  - [task_1] Draft\n\nPending:\n  - [task_2] Review\n"
+    )
+
+
 @pytest.mark.parametrize(
     ("name", "args", "expected_error"),
     [

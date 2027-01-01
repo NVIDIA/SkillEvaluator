@@ -692,8 +692,19 @@ def test_database_password_is_collected_in_decoded_form():
     matched = "postgres://user:encoded%2Fpassword@host.local/db"
     assert "encoded/password" in sensitive_values("database_credentials", matched)
     call = 'getConnection("jdbc:h2:mem:orders", "sa", "'
-    for word in ("sa1", "postgres"):
+    for word in ("sa1", "postgres", "1234"):
         assert sensitive_values("database_credentials", call + word) == {call + word}
+    for password in ("HxHxHxHx", "HUNTER", "Hunter"):
+        assert sensitive_values("database_credentials", call + password) == {call + password, password}
+    assert Redactor({call + "HunterBunny"}).text("nterBunny app") == "[REDACTED] app"
+    assert Redactor({call + "YourPassword"}).text("Password") == "Password"
+    url = "jdbc:h2:mem:orders;PASSWORD=postgres"
+    other = "${KEYSTORE_PASSWORD:-3k4k5k}"
+    line = f"{url} -Djavax.net.ssl.keyStorePassword={other}"
+    assert sensitive_values("database_credentials", url, line) == {url, "postgres", other}
+    redactor = Redactor({call + password for password in ("3k4k", "3k4k5k6k7k", "2k3k", "4k5k", "9k8k")})
+    assert redactor.text(call + "3k4k5k6...") == call + "[REDACTED]..."
+    assert redactor.text(call + '3k4k")') == '[REDACTED]")'
     values = sensitive_values("database_credentials", call + "my-password")
     assert values == {call + "my-password", "my-password"}
     assert Redactor(values).text("my-password is a password") == "[REDACTED] is a password"
@@ -829,6 +840,12 @@ JDBC_LINES = (
     'getConnection("jdbc:postgresql://db{n}.internal/orders", "svc", "{password}")',
     '{{"url": "jdbc:oracle:thin:@db{n}.internal:1521:ORCL", "password": "{password}"}}',
     "sqoop import --connect jdbc:mysql://db{n}.internal/orders --password {password} --table t",
+    'sqoop import --connect jdbc:oracle:thin:@db{n}.internal:1521:ORCL --password "{password}" --table t',
+    "jdbc:sqlserver://db{n}.internal:1433;user=sa;pwd={password};encrypt=true",
+    "jdbc:mysql://db{n}.internal/orders?user=svc&passwd={password}",
+    "jdbc:oracle:thin:@db{n}.internal:1521:ORCL?clientId=svc&clientSecret={password}",
+    "sqoop import --connect jdbc:oracle:thin:@db{n}.internal:1521:ORCL --password ${{DB_PASSWORD:-{password}}}",
+    "url: ${{DB_URL:jdbc:h2:mem:orders{n};USER=sa;PASSWORD=${{DB_CREDENTIAL:{password}}}}}",
 )
 
 
@@ -857,11 +874,37 @@ def test_redactor_masks_a_short_jdbc_password_in_cut_text(line):
     tokens = collect_sensitive_bytes([line.encode()])
     before, after = line.split(password)
     for cut in range(1, len(password) - 7):
-        safe = Redactor(tokens).text("Not jdbc:h2:mem:x, but\n" + before + password[:-cut])
-        assert safe == "Not jdbc:h2:mem:x, but\n" + before + "[REDACTED]"
+        for start, end in (("Not jdbc:h2:mem:x, but\n", ""), ("", "..."), ("Found '", "\u2026' in SKILL.md")):
+            safe = Redactor(tokens).text(start + before + password[:-cut] + end)
+            assert safe == start + before + "[REDACTED]" + end
+        assert Redactor(tokens).text(before[-10:] + password[:cut]) == before[-10:] + "[REDACTED]"
+        assert Redactor(tokens).text(html.escape(before) + password[:-cut]) == html.escape(before) + "[REDACTED]"
         assert Redactor(tokens).text(password[cut:] + after + "\nnext") == "[REDACTED]" + after + "\nnext"
+        assert Redactor(tokens).text(password[cut : cut + 8]) == "[REDACTED]"
+    assert Redactor(tokens).text("DB_PWD=" + password) == "DB_PWD=[REDACTED]"
     for ordinary in (before + "${DB_PASSWORD}", "Hardcoded password: move the internal orders password to a vault."):
         assert Redactor(tokens).text(ordinary) == ordinary
+
+
+@pytest.mark.parametrize(
+    ("password", "path"),
+    [
+        ("postgres_password", "skills/postgres-helper"),
+        ("change-me-in-production", "skills/changelog-writer"),
+        ("your_password_here", "skills/password-reset"),
+        ("my-secret-password-123", "skills/password-reset"),
+    ],
+)
+def test_placeholder_jdbc_password_does_not_match_a_skill_path(tmp_path, password, path):
+    from ci.secret_redaction import collect_sensitive_values
+
+    from skillevaluator.utils.secret_redaction import Redactor
+
+    skill = _skill(tmp_path)
+    (skill / "source.py").write_text(f'getConnection("jdbc:postgresql://localhost/app", "postgres", "{password}")\n')
+    redactor = Redactor(collect_sensitive_values(skill))
+    assert redactor.text(path) == path
+    assert redactor.text(f"PGPASSWORD={password}") == "PGPASSWORD=[REDACTED]"
 
 
 def test_retained_markdown_and_sarif_are_rendered_from_redacted_json(tmp_path):

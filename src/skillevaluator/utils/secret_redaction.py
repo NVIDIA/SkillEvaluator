@@ -8,7 +8,9 @@ from __future__ import annotations
 import html
 import json
 import re
+from bisect import bisect_left
 from itertools import groupby
+from os.path import commonprefix
 from urllib.parse import quote, unquote, urlsplit
 
 SENSITIVE_PII_CATEGORIES = frozenset(
@@ -31,14 +33,30 @@ DATABASE_USERINFO = re.compile(
     r"(?i)\b((?:postgres(?:ql)?|mysql|mariadb|mongodb|rediss?)(?:\+\w+)?://)"
     r"[^\s/?#@:\"'`<>]*:(?:[^\s/?#@\"'`<>]+(?=@)|(?!\d*$)[^\s/?#@\"'`<>]+$)"
 )
-# Text that ends with the password of a JDBC connection, or inside it. The password
-# follows its name, a command-line option or a comma, as in
-# getConnection("jdbc:...", "user", "password").
-JDBC_PASSWORD = re.compile(
-    r"""(?xi)(?>(?s:.*)(?=jdbc:)) (?P<url>.*
-    (?:(?:passw(?:or)?d|pwd|token|secret)["']?\s{0,9}[=:]\s{0,9}["']?|\s--?[\w-]{0,40}password\s{1,9}["']?|,\s{0,9}["']))
+# A match of the JDBC rule. Its password follows its name, a command-line option or
+# a comma, as in getConnection("jdbc:...", "user", "password").
+JDBC_MATCH = re.compile(
+    r"""(?xi)(?>.*?jdbc:) .*
+    (?:(?:passw(?:or)?d|pwd|token|secret)["']?\s{0,9}[=:]\s{0,9}["']?|\s--?[\w-]{0,40}password\s{1,9}["']?|,\s{0,9}["'])
     (?P<password>[^\s&;,"'`]{1,2000})"""
 )
+# The value in ${DB_PASSWORD:-value}, or ${DB_PASSWORD:value} in Spring. JDBC_MATCH can end before "-".
+DEFAULT_VALUE = re.compile(r"(?:\$\{[\w.]+(?::[-=]?|[-=])|[-=])?(.+?)\}+")
+# A part of a password that is an ordinary word in other text and in a skill's path,
+# such as "password" in "your-password-1" or "YourPassword".
+ORDINARY_PART = re.compile("(?!.*[a-z][A-Z])[A-Za-z_-]+")
+# So many characters before a JDBC password show where it starts in cut text.
+JDBC_CONTEXT = 10
+
+
+def _split_jdbc(token: str) -> tuple[str, str] | None:
+    """Split a match of the JDBC rule into the text before its password and the password."""
+    jdbc = JDBC_MATCH.fullmatch(token)
+    if not jdbc:
+        return None
+    default = DEFAULT_VALUE.fullmatch(jdbc["password"])
+    start = jdbc.start("password") + (default.start(1) if default else 0)
+    return token[:start], default[1] if default else jdbc["password"]
 
 
 def sensitive_values(category: str, matched: str, line: str = "") -> set[str]:
@@ -56,12 +74,14 @@ def sensitive_values(category: str, matched: str, line: str = "") -> set[str]:
                 values.add(unquote(parsed.password))
         except ValueError:
             pass
-        values.update(re.findall(r"(?i)password\s*=\s*[\"']?([^\s\"';&]+)", line))
-        jdbc = JDBC_PASSWORD.fullmatch(matched)
-        # Mask "sa" or "postgres" only in its match. Elsewhere it is ordinary
-        # text, also in a skill's path, and CI refuses a value that short.
-        if jdbc and not re.fullmatch("[A-Za-z]{1,8}|.{1,3}", jdbc["password"]):
-            values.add(jdbc["password"])
+        named = re.findall(r"(?i)password\s*=\s*[\"']?([^\s\"';&]+)", line)
+        jdbc = _split_jdbc(matched)
+        # Of "password=${DB_PASSWORD:-value}", only the value is secret.
+        values.update(value for value in named if not (jdbc and value.startswith("${") and matched.endswith(value)))
+        # Mask "sa", "postgres" or "1234" only in its match. Elsewhere it is ordinary text,
+        # also in a skill's path or a line number, and CI refuses a value below 4.
+        if jdbc and not re.fullmatch(r"[a-z]{1,8}|\d{1,7}|.{1,3}", jdbc[1]):
+            values.add(jdbc[1])
     if category == "webhook_urls":
         values.add(matched.rsplit("/", 1)[-1])
     return {value for value in values if value}
@@ -85,14 +105,14 @@ def _visible_forms(token: str) -> set[str]:
     return forms
 
 
-def _password_tails(token: str) -> set[str]:
-    """Return the ends of a short URL password, each with the "@" after it."""
-    if jdbc := JDBC_PASSWORD.fullmatch(token):
-        # Nothing fixed follows a JDBC password, and the end of a placeholder
-        # such as "your-password" is an ordinary word.
-        password = jdbc["password"]
-        tails = {password[start:] for start in range(1, len(password) - 7)} if len(password) < 16 else set()
-        return {tail for tail in tails if re.search("[^A-Za-z_-]", tail)}
+def _password_parts(token: str) -> set[str]:
+    """Return the parts of a URL password that text can hold when it starts inside the password."""
+    if jdbc := _split_jdbc(token):
+        password = jdbc[1]
+        # Nothing fixed follows a JDBC password. Match its ends and every window of 8 characters.
+        parts = {password[-length:] for length in range(8, min(16, len(password)))}
+        parts.update(password[start : start + 8] for start in range(len(password) - 7))
+        return {part for part in parts if not ORDINARY_PART.fullmatch(part)}
     try:
         password = urlsplit(token).password if "://" in token else None
     except ValueError:
@@ -105,31 +125,38 @@ def _password_tails(token: str) -> set[str]:
     return {password[start:] + "@" for start in range(1, len(password) - 7)}
 
 
+def _encoded(value: str) -> tuple[str, ...]:
+    """Return the value as the different report formats write it."""
+    return (
+        value,
+        html.escape(value),
+        html.escape(value, quote=False),
+        json.dumps(value)[1:-1],
+        quote(value, safe=""),
+        html.escape(value, quote=False).replace("|", "&#124;").replace("`", "&#96;"),
+    )
+
+
 def variants(tokens: set[str]) -> tuple[str, ...]:
     """Include encoded values and truncated parts of credential literals."""
     encoded: set[str] = set()
     pattern_size = 0
-    tails = {tail for value in tokens for tail in _password_tails(value)}
-    for token in {form for value in tokens for form in _visible_forms(value)} | tails:
-        forms = {
-            token,
-            html.escape(token),
-            html.escape(token, quote=False),
-            json.dumps(token)[1:-1],
-            quote(token, safe=""),
-            html.escape(token, quote=False).replace("|", "&#124;").replace("`", "&#96;"),
-        }
+    parts = {part for value in tokens for part in _password_parts(value)}
+    visible = {form for value in tokens for form in _visible_forms(value)}
+    passwords = {jdbc[1] for token in visible if (jdbc := _split_jdbc(token))}
+    for token in visible | parts:
         context = (
-            # A password tail is matched only as a whole value.
-            token in tails
+            # A password part is matched only as a whole value, like a password that has parts.
+            token in parts
+            or token in passwords
             or "://" in token
             or token.startswith("-----BEGIN ")
             or re.match(r"(?i)^(?:secret|password|passwd|pwd|api[-_]?key|apikey|auth[-_]?token|bearer)\s*[=:]", token)
             # A connection string match holds ordinary words; its password is collected separately.
             or token.lower().endswith("password=")
-            or JDBC_PASSWORD.fullmatch(token)
+            or _split_jdbc(token)
         )
-        for value in forms:
+        for value in set(_encoded(token)):
             candidates = [value]
             if not context and len(value) >= 16:
                 longest_prefix = len(value) if len(value) <= 512 else 64
@@ -155,7 +182,14 @@ class Redactor:
         if len(tokens) > 4096 or sum(len(token) for token in tokens) > 256 * 1024:
             raise ValueError("Credential redaction values exceed their limit.")
         self.tokens = frozenset(tokens)
-        self.jdbc = [token[jdbc.start("url") :] for token in tokens if (jdbc := JDBC_PASSWORD.fullmatch(token))]
+        # The passwords that can follow the last characters before a JDBC password, sorted.
+        self.jdbc: dict[str, list[str]] = {}
+        for token in {form for value in tokens for form in _visible_forms(value)}:
+            if jdbc := _split_jdbc(token):
+                for before, password in set(zip(_encoded(jdbc[0][-JDBC_CONTEXT:]), _encoded(jdbc[1]), strict=True)):
+                    self.jdbc.setdefault(before, []).append(password)
+        for passwords in self.jdbc.values():
+            passwords.sort()
         # A placeholder password such as "pass" is also a part of longer words,
         # and "passed" is a status in every report. Match it only on its own.
         words = {token for token in tokens if re.fullmatch("[a-z]{1,7}", token)}
@@ -173,10 +207,31 @@ class Redactor:
         alternatives = (re.escape(first) + "(?:" + "|".join(rest) + ")" for first, rest in groups.items())
         self.pattern = re.compile("|".join(alternatives)) if values else None
 
+    def _mask_cut_jdbc(self, text: str) -> str:
+        """Mask the start of a JDBC password where a report cuts the connection string inside it."""
+        cuts = []
+        for size in {len(before) for before in self.jdbc}:
+            for start in range(size, len(text)):
+                if passwords := self.jdbc.get(text[start - size : start]):
+                    rest = text[start : start + 2000]
+                    # The password that shares the most with the text is next to it in sorted order.
+                    index = bisect_left(passwords, rest)
+                    shared = [
+                        (len(commonprefix([p, rest])), rest.startswith(p))
+                        for p in passwords[max(0, index - 1) : index + 1]
+                    ]
+                    length, complete = max(shared)
+                    # A complete password is a value of its own, or an ordinary word.
+                    if length and not complete:
+                        cuts.append((start, start + length))
+        masked, position = [], 0
+        for start, end in sorted(cuts):
+            masked += text[position:start], REDACTED
+            position = max(position, end)
+        return "".join(masked) + text[position:]
+
     def text(self, text: str) -> str:
-        jdbc = JDBC_PASSWORD.fullmatch(text) if self.jdbc else None
-        if jdbc and any(match.startswith(text[jdbc.start("url") :]) for match in self.jdbc):
-            text = text[: jdbc.start("password")] + REDACTED
+        text = self._mask_cut_jdbc(text)
         if self.pattern:
             # Windows of one value are replaced one at a time; show one marker.
             text = REPEATED_REDACTED.sub(REDACTED, self.pattern.sub(REDACTED, text))

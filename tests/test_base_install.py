@@ -34,7 +34,7 @@ BLOCKED = {
 class _Blocker:
     def find_spec(self, name, path=None, target=None):
         if name.split(".")[0] in BLOCKED:
-            raise ModuleNotFoundError(f"blocked extras-only module: {name}")
+            raise ModuleNotFoundError(f"blocked extras-only module: {name}", name=name)
         return None
 
 
@@ -101,6 +101,33 @@ for tier in ("tier1", "tier2", "tier3"):
     help_result = CliRunner().invoke(cli, [tier, "--help"])
     assert help_result.exit_code == 0, help_result.output
 
+with tempfile.TemporaryDirectory() as temporary_directory:
+    temporary_root = Path(temporary_directory)
+    skill = temporary_root / "simple"
+    shutil.copytree(FIXTURE, skill)
+    previous_directory = Path.cwd()
+    os.chdir(skill)
+    try:
+        commands = (
+            ["create-eval-dataset", ".", "--full", "--no-llm", "--grounding", "skill"],
+            ["init-custom-grader", "."],
+            ["init-harbor-task", ".", "--with-config"],
+            ["compare", "."],
+            ["view", "."],
+            ["tier3", "validate", ".", "--strict"],
+            ["validate", ".", "--tiers", "1,3", "--env-mode", "local", "--no-llm"],
+            ["tier3", "validate", ".", "--json"],
+            ["tier3", "feedback", "."],
+            ["harbor-view", "."],
+        )
+        for argv in commands:
+            result = CliRunner().invoke(cli, argv)
+            assert result.exit_code == 1, (argv, result.output)
+            assert "Tier 3 dependencies are not installed" in result.output, (argv, result.output)
+            assert "Traceback" not in result.output, (argv, result.output)
+    finally:
+        os.chdir(previous_directory)
+
 direct_result = CliRunner().invoke(
     cli, ["tier1", FIXTURE, "--no-llm", "--checks", "schema,quality,lint", "--report", "cli"]
 )
@@ -120,7 +147,7 @@ print("BASE_OK")
 
 def test_base_install_runs_tier1_without_extras() -> None:
     code = _SUBPROCESS.replace("FIXTURE", repr(str(FIXTURE)))
-    env = dict(os.environ, PYTHONPATH=str(REPO / "src"))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(REPO / "src"), os.environ.get("PYTHONPATH", "")]))
     proc = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,
@@ -129,3 +156,28 @@ def test_base_install_runs_tier1_without_extras() -> None:
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
     assert "BASE_OK" in proc.stdout
+
+
+def test_broken_tier3_submodule_is_not_reported_as_missing_extra() -> None:
+    """An incompatible installed Harbor must not be disguised as a missing extra."""
+    from skillevaluator.cli import _import_tier3_commands
+    from skillevaluator.tier3.extras import is_missing_tier3_extra
+
+    broken = ModuleNotFoundError(
+        "No module named 'harbor.environments.gke'", name="harbor.environments.gke"
+    )
+    assert not is_missing_tier3_extra(broken)
+
+    original_import = __import__
+
+    import builtins
+
+    import pytest
+
+    builtins.__import__ = lambda name, *args, **kwargs: (_ for _ in ()).throw(broken) if name == "skillevaluator.tier3.commands" else original_import(name, *args, **kwargs)
+    try:
+        with pytest.raises(ModuleNotFoundError) as caught:
+            _import_tier3_commands("validate")
+        assert caught.value is broken
+    finally:
+        builtins.__import__ = original_import

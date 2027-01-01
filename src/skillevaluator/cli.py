@@ -1290,7 +1290,7 @@ def _offer_local_runtime_install(raw_agents: str | None) -> None:
     import sys
 
     from skillevaluator.provider_config import ProviderConfigurationError, resolve_llm_provider
-    from skillevaluator.tier3.commands import resolve_agents
+    resolve_agents = _import_tier3_commands("resolve_agents")
     from skillevaluator.tier3.harbor.local_runtime import (
         install_local_runtime,
         managed_install_argv,
@@ -1435,7 +1435,7 @@ def _ensure_autopilot_dataset(
 
         if is_missing_tier3_extra(exc):
             raise click.ClickException(
-                "Tier 3 dependencies are not installed. Install skillevaluator[tier3] and try again."
+                TIER3_EXTRA_MISSING
             ) from exc
         raise click.ClickException(str(exc)) from exc
     except Exception as exc:
@@ -4838,10 +4838,24 @@ def evaluate(
         if not is_missing_tier3_extra(exc):
             raise click.ClickException(str(exc)) from exc
         raise click.ClickException(
-            "Tier 3 dependencies are not installed. Install skillevaluator[tier3] and try again."
+            TIER3_EXTRA_MISSING
         ) from exc
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
+
+
+def _import_tier3_commands(name: str):
+    from skillevaluator.tier3.extras import is_missing_tier3_extra
+
+    try:
+        module = __import__("skillevaluator.tier3.commands", fromlist=[name])
+        return getattr(module, name)
+    except ModuleNotFoundError as exc:
+        if not is_missing_tier3_extra(exc):
+            raise
+        raise click.ClickException(
+            TIER3_EXTRA_MISSING
+        ) from exc
 
 
 @cli.command("create-eval-dataset")
@@ -4917,6 +4931,14 @@ def create_dataset(
         )
     except DatasetGenerationError as exc:
         raise click.ClickException(str(exc)) from exc
+    except ModuleNotFoundError as exc:
+        from skillevaluator.tier3.extras import is_missing_tier3_extra
+
+        if not is_missing_tier3_extra(exc):
+            raise
+        raise click.ClickException(
+            TIER3_EXTRA_MISSING
+        ) from exc
 
 
 @cli.command("init-custom-grader")
@@ -4929,7 +4951,7 @@ def create_dataset(
 )
 def init_custom_grader(skill_path: Path, mode: str, language: str, force: bool, no_config: bool) -> None:
     """Create a BYOG custom grader starter under evals/."""
-    from skillevaluator.tier3.commands import init_custom_grader as tier3_init_custom_grader
+    tier3_init_custom_grader = _import_tier3_commands("init_custom_grader")
 
     try:
         exit_code = tier3_init_custom_grader(skill_path, mode=mode, language=language, force=force, no_config=no_config)
@@ -4959,7 +4981,7 @@ def init_harbor_task(
     with_config: bool,
 ) -> None:
     """Create a BYOT Harbor starter template under evals/harbor/."""
-    from skillevaluator.tier3.commands import init_harbor_task as tier3_init_harbor_task
+    tier3_init_harbor_task = _import_tier3_commands("init_harbor_task")
 
     try:
         exit_code = tier3_init_harbor_task(
@@ -4975,7 +4997,7 @@ def init_harbor_task(
 @click.option("--results-dir", type=click.Path(file_okay=False, dir_okay=True, path_type=Path), default=None)
 def compare(skill_path: Path, results_dir: Path | None) -> None:
     """Compare live evaluation results across agents."""
-    from skillevaluator.tier3.commands import compare_results
+    compare_results = _import_tier3_commands("compare_results")
 
     raise SystemExit(compare_results(skill_path, results_dir=results_dir))
 
@@ -4985,7 +5007,7 @@ def compare(skill_path: Path, results_dir: Path | None) -> None:
 @click.option("--results-dir", type=click.Path(file_okay=False, dir_okay=True, path_type=Path), default=None)
 def view(skill_path: Path, results_dir: Path | None) -> None:
     """Open the latest HTML live-evaluation report."""
-    from skillevaluator.tier3.commands import view_results
+    view_results = _import_tier3_commands("view_results")
 
     try:
         view_results(skill_path, results_dir=results_dir)
@@ -5357,7 +5379,7 @@ def tier3_migrate_dataset(source: Path, skill_name: str | None, destination: Pat
 @click.option("--harbor-contract", is_flag=True, help="Validate Harbor task and reward contract.")
 def tier3_validate(skill_path: Path, as_json: bool, strict: bool, harbor_contract: bool) -> None:
     """Validate Tier 3 evals/ and optional Harbor BYOT contract."""
-    from skillevaluator.tier3.commands import validate_evals as tier3_validate_evals
+    tier3_validate_evals = _import_tier3_commands("validate_evals")
 
     raise SystemExit(tier3_validate_evals(skill_path, as_json=as_json, strict=strict, harbor_contract=harbor_contract))
 
@@ -5478,7 +5500,7 @@ def tier3_history(
 )
 def tier3_feedback(run_dir: Path, skill_path: Path | None) -> None:
     """Chat about one completed run's results and possible skill improvements."""
-    from skillevaluator.tier3.commands import run_feedback_chat
+    run_feedback_chat = _import_tier3_commands("run_feedback_chat")
 
     raise SystemExit(run_feedback_chat(run_dir, skill_path=skill_path))
 
@@ -5487,7 +5509,7 @@ def tier3_feedback(run_dir: Path, skill_path: Path | None) -> None:
 @click.argument("jobs_dir", type=click.Path(exists=True, file_okay=False, dir_okay=True, path_type=Path))
 def harbor_view(jobs_dir: Path) -> None:
     """Open retained Harbor job artifacts with Harbor's trajectory browser."""
-    from skillevaluator.tier3.commands import harbor_view as tier3_harbor_view
+    tier3_harbor_view = _import_tier3_commands("harbor_view")
 
     raise SystemExit(tier3_harbor_view(jobs_dir))
 

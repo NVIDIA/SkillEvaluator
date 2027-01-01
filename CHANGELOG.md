@@ -211,6 +211,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 shared and per-task builds now join continued Python requirements and ignore inline comments while preserving URL fragments.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
+- Tier 3 withholds shared-metric pass@k differences and the exact McNemar
+  test when rescoring removes an early pass or a run budget cuts retries
+  short and the missing attempts could still change the outcome.
+  Each arm keeps its original pass rate.
 - Tier 3 Harbor compares named custom metrics on equally weighted shared
   cases in live runs and version comparisons. Reports leave lift unavailable
   when the two arms score the metric on disjoint cases.
@@ -324,6 +328,11 @@ All notable changes to SkillEvaluator are documented in this file.
   after the mark.
 - `report-diff` now exits 2 without overwriting either input report when
   `--json` points to the same file as `BASE` or `NEW`.
+- Tier 3 early stopping and coverage now use the same four-decimal attempt
+  score as pass@k. Runs report conflicting collection settings as errors.
+  Reuse and version comparisons reject missing or conflicting attempt policies
+  and published pass decisions that disagree with the retained rewards.
+
 - `--timeout-multiplier` and `harbor.timeout_multiplier` now scale the
   120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.
   A multiplier of 2 gives setup 240 seconds before the agent starts. A value

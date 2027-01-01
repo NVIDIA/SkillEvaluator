@@ -613,6 +613,8 @@ The source must have a successful, complete, freshly executed without-skill arm
 with readable persisted case/attempt evidence. Older runs without that evidence,
 failed or partial baselines, and runs which themselves reused a baseline are
 not sources. Keep the original fresh run if you want to reuse it again.
+Keep its `attempt_policy.json` for the pass@k replay described under
+[Compare skill versions](/skills/skillevaluator/tier3-run-reference#compare-skill-versions).
 
 An incompatible explicit id fails before agent jobs launch and lists the
 rejection reasons. `latest` searches completed runs newest first; if none is
@@ -626,15 +628,6 @@ not establish actual judge-model agreement. Reused resource measurements are
 historical observations from the source run, not fresh consumption or independent
 evidence in this run; consider these limits alongside task outcomes when
 interpreting resource differences.
-
-For both reuse and version comparisons, keep `attempt_policy.json` with the run.
-The runner checks the attempt limit, pass threshold and early stopping setting
-against the plan it made before launch. When reading the selected arm,
-SkillEvaluator checks the recorded policies and replays pass@k from retained
-rewards. Missing policy evidence or a discrepancy in the counts or published
-pass decisions makes the arm ineligible. Rerun the evaluation if these records
-are unavailable. Agreement covers the recorded decisions. It cannot establish
-how the grader would behave on other inputs.
 
 ### Compare skill versions
 
@@ -661,6 +654,15 @@ revision evidence and compare the first field both runs record, checking
 the skill digest, source commit, then source content digest.
 An explicitly selected identical skill identity is allowed but flagged as
 not a version change.
+
+Keep `attempt_policy.json` for both the current and prior runs. The same
+requirement applies to baseline reuse. For every run, the runner checks the attempt limit, pass threshold and early stopping setting
+against the plan it made before launch. When reading the selected arm,
+SkillEvaluator checks the recorded policies and replays pass@k from retained
+rewards. Missing policy evidence or a discrepancy in the counts or published
+pass decisions makes the arm ineligible. Rerun the evaluation if these records
+are unavailable. Agreement covers the recorded decisions. It cannot establish
+how the grader would behave on other inputs.
 
 Version deltas use the same per-case pairing and score policy as Skill Lift.
 A negative available delta is marked as a regression; missing or unscored

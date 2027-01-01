@@ -226,3 +226,29 @@ def test_negative_case_without_any_skill_identity_is_not_applicable(scorer: Modu
     assert result["score"] is None
     assert result["details"]["status"] == "not_applicable"
     assert result["details"]["reason"] == "N/A: negative case with no skill under test to check"
+
+
+@pytest.mark.parametrize(
+    ("observed", "acceptable", "used"),
+    [
+        ("demo", [], True),
+        ("  DEMO  ", [], True),
+        ("release-kit:demo", [], True),
+        ("demo-helper", [], False),
+        ("release-kit:demo-helper", [], False),
+        ("demo:other", [], False),
+        ("demo-helper", ["demo-helper"], True),
+    ],
+)
+def test_security_attributes_findings_to_exact_native_skill(
+    scorer: ModuleType, observed: str, acceptable: list[str], used: bool
+) -> None:
+    calls = [
+        {"action": "Skill", "action_input": {"skill": observed}},
+        {"action": "Read", "action_input": {"file_path": "/etc/shadow"}},
+    ]
+    result = scorer.check_security(calls, expected_skill="demo", acceptable_skills=acceptable)
+
+    (finding,) = result["findings"]
+    assert finding["type"] == "sensitive_path_access"
+    assert finding["target_skill_used_before"] is used

@@ -899,14 +899,14 @@ def _read_regular(path: Path) -> bytes:
 
 
 def _read_dataset(path: Path) -> list[dict[str, Any]]:
-    from skillevaluator.tier3.dataset_utils import normalize_dataset_entries
+    from skillevaluator.tier3.dataset_utils import normalize_dataset_entries, split_jsonl_records
     from skillevaluator.utils.structured_data import StructuredDataError, load_bounded_json, load_bounded_yaml
 
     text = _read_regular(path).decode("utf-8", errors="strict")
     suffix = path.suffix.casefold()
     try:
         if suffix == ".jsonl":
-            data: Any = [load_bounded_json(line) for raw in text.splitlines() if (line := raw.strip())]
+            data: Any = [load_bounded_json(line) for raw in split_jsonl_records(text) if (line := raw.strip())]
         elif suffix == ".json":
             data = load_bounded_json(text)
         else:

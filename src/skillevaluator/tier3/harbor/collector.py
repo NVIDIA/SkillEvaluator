@@ -29,7 +29,8 @@ from itertools import islice
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from skillevaluator.tier3.attempt_verdict import attempt_verdict, pass_at_k_score, scored_goal_accuracy
+from skillevaluator.tier3 import attempt_verdict as verdicts
+from skillevaluator.tier3.attempt_verdict import attempt_verdict, scored_goal_accuracy
 from skillevaluator.tier3.baseline_store import BASELINE_ANNOTATION_KEYS, load_baseline_rows, measured_condition_usage
 from skillevaluator.tier3.declarative_coverage import agent_declarative_checks
 from skillevaluator.tier3.eval_core.atif_helpers import extract_tool_calls_as_dicts
@@ -5279,7 +5280,7 @@ def harbor_job_passed(job_dir: Path, pass_threshold: float) -> bool:
         return False
     rewards, _ = _partition_scoreable_rewards(_extract_rewards(job_dir))
     return any(
-        attempt_verdict(pass_at_k_score(_overall_score(reward)), pass_threshold, reward=reward).passed
+        attempt_verdict(verdicts.pass_at_k_score(_overall_score(reward)), pass_threshold, reward=reward).passed
         for reward in _logical_attempt_rewards(rewards)
     )
 
@@ -5614,7 +5615,7 @@ def _pass_summary(
             if verdict.security_clean is not None:
                 scored_security += 1
                 security_clean_count += int(verdict.security_clean or verdict.security_exempt)
-        overall = pass_at_k_score(score_of(reward))
+        overall = verdicts.pass_at_k_score(score_of(reward))
         if overall is None:
             continue
         grouped.setdefault(entry_id, []).append((reward, overall))
@@ -7417,7 +7418,9 @@ def _recovered_timeout_attempts(
             continue
         payload = _read_json(directory / "result.json")
         if isinstance(payload, dict):
-            passed = attempt_verdict(pass_at_k_score(_overall_score(reward)), pass_threshold, reward=reward).passed
+            passed = attempt_verdict(
+                verdicts.pass_at_k_score(_overall_score(reward)), pass_threshold, reward=reward
+            ).passed
             completed.append((reward, payload, passed))
     recovered = []
     for directory in sorted(job_dir.iterdir()):
@@ -7570,7 +7573,7 @@ def _condition_execution_summary(
     expected_set = set(expected_ids)
     logical_passed: dict[str, bool] = {}
     for reward in _logical_attempt_rewards(rewards):
-        score = pass_at_k_score(_overall_score(reward))
+        score = verdicts.pass_at_k_score(_overall_score(reward))
         if score is not None:
             logical_passed[str(reward.get("_trial_root_name") or reward.get("_trial_name") or "")] = attempt_verdict(
                 score, pass_threshold, reward=reward
@@ -7598,7 +7601,7 @@ def _condition_execution_summary(
                 "steps": {step_name} if step_name else set(),
                 "reward": reward,
                 "passed": logical_passed.get(
-                    root, attempt_verdict(pass_at_k_score(score), pass_threshold, reward=reward).passed
+                    root, attempt_verdict(verdicts.pass_at_k_score(score), pass_threshold, reward=reward).passed
                 ),
                 "attempt_ordinal": _attempt_ordinal(reward),
             }

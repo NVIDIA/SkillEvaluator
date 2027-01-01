@@ -695,6 +695,33 @@ def test_compare_versions_help_documents_fail_on_regression():
     assert "overall score only, any drop" in option.help
 
 
+@pytest.mark.parametrize("score,threshold,passed", [(0.49996, 0.5, True), (0.50001, 0.50001, False)])
+def test_published_boundary_in_statistics_plugin_and_live_results(tmp_path, score, threshold, passed):
+    from types import SimpleNamespace
+
+    from skillevaluator.tier3 import case_summary, plugin_comparisons
+    from skillevaluator.tier3.harbor import stats
+    from skillevaluator.tier3.harbor.metrics import CUSTOM_ONLY_METRIC_SET, CUSTOM_SCORE_POLICY
+    from skillevaluator.tier3.nemo_gym.results import rollout_verdict
+
+    reward = {"metric_set": CUSTOM_ONLY_METRIC_SET, "score_policy": CUSTOM_SCORE_POLICY, "overall": score}
+    trial = stats.TrialObservation("a", reward)
+    assert stats._scored_pass_flags([trial], threshold) == {"a": [passed]}
+    record = SimpleNamespace(case_id="a", reward=reward, usage={}, first_turn_usage={})
+    arm = plugin_comparisons.arm_observations(
+        [record], expected_case_ids=["a"], n_attempts=2, stop_on_pass=True, pass_threshold=threshold
+    )
+    assert arm.observations_complete is passed
+    directory = tmp_path / "trial"
+    _write(directory / "result.json", {"finished_at": "done", "verifier_result": {"rewards": reward}})
+    assert case_summary._live_mark(directory, tmp_path, threshold) == (
+        case_summary.PASS if passed else case_summary.FAIL
+    )
+    _write(directory / "verifier/reward.json", reward)
+    row = {"task_id": "a", "verifier_return_code": 0, "verifier_logs_dir": str(directory / "verifier")}
+    assert rollout_verdict(row, "a", "a", threshold) is passed
+
+
 @pytest.mark.parametrize("score,threshold,passed", [(0.49996, 0.5, True), (0.50001, 0.50001, False), (0.5, 0.5, True)])
 def test_attempt_policy_matches_early_stop_coverage_and_pass_at_k(tmp_path, score, threshold, passed):
     job = tmp_path / "jobs/demo-opencode-with"

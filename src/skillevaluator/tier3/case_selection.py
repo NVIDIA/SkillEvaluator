@@ -490,9 +490,7 @@ def read_rerun_source(
     recorded_skill, is_canonical = _recorded_skill_name(result)
     accepted_names = (expected_skill_name,) if is_canonical else (expected_skill_name, expected_skill_alias)
     if expected_skill_name and recorded_skill and recorded_skill not in accepted_names:
-        raise ValueError(
-            f"Retained run {run_dir.name} is for skill {recorded_skill!r}, not {expected_skill_name!r}"
-        )
+        raise ValueError(f"Retained run {run_dir.name} is for skill {recorded_skill!r}, not {expected_skill_name!r}")
 
     agents_payload = result.get("agents")
     if not isinstance(agents_payload, dict):

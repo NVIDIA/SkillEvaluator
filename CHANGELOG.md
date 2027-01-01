@@ -189,6 +189,11 @@ All notable changes to SkillEvaluator are documented in this file.
   longer leaves every skill of a CI run without a report. Credential redaction
   took the letters for a part of report fields and statuses such as `passed`.
 
+- Tier 3 `evaluate_qualification` rejects reports whose observations disagree
+  with the selected reference labels or declared repeats, or whose available
+  policy rates disagree with the recorded verdicts. Reusing case IDs after
+  swapping labels could previously carry a passing result forward.
+
 - NeMo Gym leaves only the affected attempt unscored when a verifier
   reward contains a non-finite number or an integer outside the JSON
   safe range, even in nested data. Later attempts still count.

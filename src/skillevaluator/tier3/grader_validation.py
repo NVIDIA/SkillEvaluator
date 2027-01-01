@@ -450,17 +450,32 @@ def _accuracy_criteria_summary(groups):
     }
 
 
-def summarize(rows, *, metric=None):
+def verdict_summary(rows):
+    """Compute the confusion matrix and qualification rates from verdicts alone."""
     matrix = {expected: dict.fromkeys(VERDICTS, 0) for expected in VERDICTS if expected != "error"}
-    groups = defaultdict(list)
     for row in rows:
         matrix[row["expected"]][row["observed"]] += 1
-        groups[row["judgment"]].append(row)
     known = [row for row in rows if row["expected"] in {"pass", "fail"}]
     scored_fail = sum(matrix["fail"][v] for v in ("pass", "fail"))
     scored_pass = sum(matrix["pass"][v] for v in ("pass", "fail"))
     errors = sum(row["observed"] == "error" for row in known)
     insufficient = sum(row["observed"] == "insufficient_evidence" for row in known)
+    return {
+        "confusion_matrix": matrix,
+        "false_pass_rate": rate(matrix["fail"]["pass"], scored_fail),
+        "false_fail_rate": rate(matrix["pass"]["fail"], scored_pass),
+        "unjudgeable_rate": rate(errors + insufficient, len(known)),
+        "errors": errors,
+        "insufficient_evidence": insufficient,
+    }
+
+
+def summarize(rows, *, metric=None):
+    outcomes = verdict_summary(rows)
+    matrix = outcomes["confusion_matrix"]
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row["judgment"]].append(row)
     repeated = [group for group in groups.values() if len(group) > 1]
     spreads = {}
     for judgment, group in groups.items():
@@ -475,12 +490,7 @@ def summarize(rows, *, metric=None):
         "judgments": len(groups),
         "cases": len({r["judgment"].split(":")[0] for r in rows}),
         "expected_class_counts": dict(Counter(r["expected"] for r in rows)),
-        "confusion_matrix": matrix,
-        "false_pass_rate": rate(matrix["fail"]["pass"], scored_fail),
-        "false_fail_rate": rate(matrix["pass"]["fail"], scored_pass),
-        "unjudgeable_rate": rate(errors + insufficient, len(known)),
-        "errors": errors,
-        "insufficient_evidence": insufficient,
+        **outcomes,
         "disagreement": sum(r["expected"] != r["observed"] for r in rows),
         "expected_insufficient": {
             "attempts": sum(matrix["insufficient_evidence"].values()),

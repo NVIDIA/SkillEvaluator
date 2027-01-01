@@ -402,10 +402,11 @@ All notable changes to SkillEvaluator are documented in this file.
   bundled skill names a file it writes at run time, such as `output/notes.md`.
   It shows the same warning as for the skill on its own. The scan stays
   `INCOMPLETE` when that line, or a line with a path that SkillSpector rejects
-  because it leaves the skill, names the plugin folder or any file or folder of
-  the plugin that the skill's own scan did not inspect. It also stays
+  because it leaves the skill, names the plugin, its folder, or any file or
+  folder of the plugin that the skill's own scan did not inspect. It also stays
   `INCOMPLETE` when the plugin holds a binary file, such as an image, outside
-  its skills.
+  its skills, or when a `SKILL.md` in the plugin root names a run-time output
+  file too.
 - After a call to the `bedrock` provider, the prompt that asks the model for
   Tier 3 fix suggestions no longer has ordinary words masked, such as
   `apt[REDACTED]s.txt` for `apt-packages.txt`. LiteLLM sets `TIKTOKEN_CACHE_DIR`

@@ -13803,6 +13803,7 @@ class TestSkillspectorCompleteWithCaveats:
         ("mismatched-target-size", True),
         ("mismatched-source-size", True),
         ("mixed-runtime-output", False),
+        ("beside-rejected", False),
         ("tree-limit", False),
         ("mismatched-column", True),
         ("dynamic-destination", True),
@@ -13834,6 +13835,8 @@ def test_plugin_cross_unit_only_accepts_verified_root_references(
     markdown = header + (f"```md\n{link}\n```\n" if case == "fenced-destination" else link + "\n")
     if case == "mixed-runtime-output":
         markdown += f"\n{output}\n"
+    if case == "beside-rejected":
+        markdown += "\nSee [it](../../bin/summarize.py).\n"
     root = _write_skill(
         tmp_path / "plugin",
         {
@@ -13903,6 +13906,10 @@ def test_plugin_cross_unit_only_accepts_verified_root_references(
                 line = markdown.splitlines().index(text) + 1
                 ledger["references"].append(dict(reference, line=line, reference_kind=kind, column=column, evidence=text))
                 ledger["ledger_exceptions"].append(dict(caveat, start_line=line, end_line=line))
+            if case == "beside-rejected":
+                text = "See [it](../../bin/summarize.py)."
+                rejected = dict(reference, status="rejected", disposition="out_of_scope", line=10, column=10, evidence=text)
+                ledger["references"].append(rejected)
             if case == "invalid-component-row":
                 payload["components"].insert(0, None)
             if case == "invalid-reference-status":
@@ -13983,6 +13990,7 @@ _OTHER_SKILL = {"skills/other/SKILL.md": "# Other\n", "skills/other/scripts/go.p
         (_OUTPUT_LINE, _OTHER_SKILL, "", True),
         ("Write it to `output/notes.md`.", {}, "", True),
         ("Follow SKILL.md and write `output/notes.md`.", {}, "", True),
+        ("Write `output/part-1.md`, `output/part-2.md`, ...", {}, "", True),
         (f"{_OUTPUT_LINE}\nRead [the bin docs](https://example.com/bin/).", {}, "", True),
         (f"{_OUTPUT_LINE}\nRead [the bin notes](#bin).", {}, "", True),
         # The plugin has the named file, whichever unit owns it and however the line spells it.
@@ -14000,12 +14008,25 @@ _OTHER_SKILL = {"skills/other/SKILL.md": "# Other\n", "skills/other/scripts/go.p
         ("Run `bin/summarize.py`.", {}, "removed-during-run", False),
         # The line names the plugin folder itself.
         ("Run all in `../..` and write `output/notes.md`.", {}, "", False),
-        ("Run all in `%2e%2e/%2E%2E` and write `output/notes.md`.", {}, "", False),
-        ("Run all in the plugin folder and write `output/notes.md`.", {}, "", False),
-        ("Run all in CLAUDE_PLUGIN_ROOT and write `output/notes.md`.", {}, "", False),
+        ("Run all in `..\\..` and write `output/notes.md`, ...", {}, "", False),
+        *(
+            (f"Run all in {name} and write `output/notes.md`.", files, "", False)
+            for name, files in (
+                ("`%2e%2e/%2E%2E`", {}),
+                ("(&#46;&#46;/..)", {}),
+                ("the plugin folder", {}),
+                ("the notes-plugin folder", {}),
+                ("the claw-notes folder", {"openclaw.plugin.json": '{"id":"claw-notes ","name":"Claw"}'}),
+                ("CLAUDE_PLUGIN_ROOT", {}),
+                ("CODEX_PLUGIN_ROOT", {}),
+                ("CURSOR_PLUGIN_ROOT", {}),
+                ("PLUGIN_ROOT", {}),
+            )
+        ),
+        (_OUTPUT_LINE, {".codex-plugin/plugin.json": "{}"}, "", False),
         # Another line has a path that SkillSpector rejects because it leaves the skill.
         (f"{_OUTPUT_LINE}\nRun [it](../../bin/summarize.py).", {}, "", False),
-        (f"{_OUTPUT_LINE}\nRun [it](/bin/summarize.py).", {}, "", False),
+        (f"{_OUTPUT_LINE}\nRun [it](/bin/summarize.py), see https://example.com/.", {}, "", False),
         # The evidence about the plugin or the skill is not complete.
         (_OUTPUT_LINE, {}, "root-partial", False),
         (_OUTPUT_LINE, {}, "root-error", False),
@@ -14015,6 +14036,7 @@ _OTHER_SKILL = {"skills/other/SKILL.md": "# Other\n", "skills/other/scripts/go.p
         (f"{_OUTPUT_LINE}\nRead [the bin notes](#bin).", {}, "unlisted-rejected-source", False),
         (_OUTPUT_LINE, {}, "in-folder", False),
         (_OUTPUT_LINE, {}, "tree-limit", False),
+        ("Run `node_modules/m0/x.js`.", {"node_modules/m0/x.js": "1\n"}, "source-tree-limit", False),
     ],
 )
 @patch("skillevaluator.validators.security.Tools")
@@ -14032,8 +14054,10 @@ def test_plugin_member_reference_is_accepted_only_when_the_plugin_has_no_such_fi
             **files,
         },
     )
-    if case == "tree-limit":
-        monkeypatch.setattr("skillevaluator.validators.security._SKILLSPECTOR_REFERENCE_TREE_MAX_ENTRIES", 4)
+    if case.endswith("tree-limit"):
+        # The source holds ten entries and its staged copy seven.
+        limit = 8 if case == "source-tree-limit" else 4
+        monkeypatch.setattr("skillevaluator.validators.security._SKILLSPECTOR_REFERENCE_TREE_MAX_ENTRIES", limit)
 
     def scanner(args, **_kwargs):
         view = Path(args[1])

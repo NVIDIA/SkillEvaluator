@@ -171,6 +171,11 @@ All notable changes to SkillEvaluator are documented in this file.
   `skillevaluator[tier2]` the same way you installed SkillEvaluator,
   instead of the unsupported `make install EXTRAS=tier2`.
 
+- Tier 1 schema and harness checks recognize "This skill should be used
+  when ..." as a description trigger. Descriptions written that way, as the
+  Claude Code plugin guide recommends, are no longer reported as having no
+  trigger unless the words that follow happen to be "the user".
+
 - Tier 3 tool efficiency counts web searches, page fetches and Codex
   `view_image` calls as work. `WebSearch`, `WebFetch` and Codex
   `web_search_call` and `web_search` were counted as wasted, so a skill that

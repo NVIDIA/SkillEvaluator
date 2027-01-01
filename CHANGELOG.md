@@ -175,6 +175,10 @@ All notable changes to SkillEvaluator are documented in this file.
   the comparison if the selected prior evidence changes before scoring.
   Replacing a run under the same ID could reverse a regression verdict.
 
+- Tier 1 schema and harness checks now recognize "This skill should be used
+  when ..." as a description trigger. Previously, descriptions using that
+  phrase needed another recognized trigger, such as "when the user".
+
 - The bundled `task-list` helper rejects starting a second task while one is
   already in progress, keeping the one-active-task workflow its skill describes.
 
@@ -211,6 +215,11 @@ All notable changes to SkillEvaluator are documented in this file.
   with the selected reference labels or declared repeats, or whose available
   policy rates disagree with the recorded verdicts. Reusing case IDs after
   swapping labels could previously carry a passing result forward.
+- CI scans skills with a large `skill.oms.sig` signature again. The credential
+  preflight read its one long line and stopped the whole run, so no skill got a
+  report. No report quotes that generated file.
+- A skill with a private key example whose body is `REDACTED` no longer keeps the
+  reports of a CI run from being published.
 
 - NeMo Gym leaves only the affected attempt unscored when a verifier
   reward contains a non-finite number or an integer outside the JSON

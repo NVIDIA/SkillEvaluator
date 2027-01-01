@@ -87,8 +87,7 @@ def sensitive_values(category: str, matched: str, line: str = "") -> set[str]:
             values.add(jdbc[1])
     if category == "webhook_urls":
         values.add(matched.rsplit("/", 1)[-1])
-    # "REDACTED" as a placeholder would match again inside each marker.
-    return {value for value in values if value and value not in REDACTED}
+    return {value for value in values if value}
 
 
 def _invisible(character: str) -> bool:
@@ -198,6 +197,8 @@ class Redactor:
     def __init__(self, tokens: set[str]) -> None:
         if len(tokens) > 4096 or sum(len(token) for token in tokens) > 256 * 1024:
             raise ValueError("Credential redaction values exceed their limit.")
+        # "REDACTED" as a placeholder would match again inside each marker.
+        tokens = {token for token in tokens if token not in REDACTED}
         self.tokens = frozenset(tokens)
         # A placeholder password such as "pass" is also a part of longer words,
         # and "passed" is a status in every report. Match it only on its own.

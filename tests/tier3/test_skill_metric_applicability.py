@@ -168,8 +168,55 @@ RUNS = [
     ([UNSUPPORTED], 0.5),
     ([READ_SKILL, UNSUPPORTED], 0.5),
     ([_open("Read", "other"), UNSUPPORTED], 0.0),
+    # The folder is read as the wrapper's here, so the name in the output decides.
+    ([_open("Bash", "cd /skills/plugin-demo && (cd skills/demo && cat SKILL.md)", "---\nname: demo\n---\n")], 1.0),
+    ([_open("Bash", "cd /skills/demo; cd /x/plugin-demo; cat SKILL.md", "---\nname: demo\n---\n")], 1.0),
+    ([READ_SKILL, _open("Bash", "cd x; cd /x/plugin-demo; cat SKILL.md", "---\nname: other\n---\n")], 0.0),
+    (
+        [READ_SKILL, _open("Bash", "cd /skills/plugin-demo && (cd x && cat SKILL.md)", "---\nname: other\n---\n")],
+        0.0,
+    ),
     ([_open("Bash", "cat /skills/plugin-demo/SKILL.md /skills/demo/SKILL.md")], 1.0),
     ([_open("Bash", "cat /skills/plugin-demo/SKILL.md /skills/other/SKILL.md")], 0.0),
+    ([READ_SKILL, _open("Bash", "(cd /skills/plugin-demo && cat SKILL.md)", "---\nname: plugin-demo\n---\n")], 1.0),
+    ([READ_SKILL, _open("Bash", 'bash -lc "cd /skills/plugin-demo && tail SKILL.md"')], 1.0),
+    (
+        [
+            READ_SKILL,
+            _open(
+                "Bash",
+                "bash -lc 'cd /skills; cat plugin-demo/SKILL.md | head\ncat plugin-demo/SKILL.md; /bin/cat plugin-demo/SKILL.md'",
+            ),
+        ],
+        1.0,
+    ),
+    ([_open("Bash", "cd /skills/ci-cd; cat /skills/plugin-demo/SKILL.md cat-a/demo/SKILL.md head/demo/SKILL.md")], 1.0),
+    # These may read a skill that the grader cannot name, so they are not ignored.
+    ([_open("Bash", "cd /skills/plugin-demo && (cd skills/demo && sed -n '5,40p' SKILL.md)", "Demo steps")], 1.0),
+    ([READ_SKILL, _open("Bash", "cd /skills/plugin-demo && (cd x && sed -n '5,40p' SKILL.md)")], 0.0),
+    ([READ_SKILL, _open("Bash", "cd /skills/plugin-demo; pushd x; tail SKILL.md")], 0.0),
+    (
+        [
+            READ_SKILL,
+            _open(
+                "Bash", "cd /skills/plugin-demo; cat SKILL.md; (cd x; cat SKILL.md)", "---\nname: plugin-demo\n---\n"
+            ),
+        ],
+        0.0,
+    ),
+    (
+        [
+            READ_SKILL,
+            _open(
+                "Bash",
+                "cat /skills/plugin-demo/SKILL.md; for d in x; do cat $d/SKILL.md; done",
+                "---\nname: plugin-demo\n---\n",
+            ),
+        ],
+        0.0,
+    ),
+    ([READ_SKILL, _open("Bash", "cat /skills/plugin-demo/SKILL.md ../SKILL.md", "demo")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat /skills/plugin-demo/SKILL.md /skills/*/SKILL.md", "demo")], 0.0),
 ]
 
 
@@ -178,7 +225,7 @@ RUNS = [
     [
         *(([wrapper_call, *calls], {}, score, "Agent ") for wrapper_call in WRAPPER_CALLS for calls, score in RUNS),
         ([READ_WRAPPER], {}, 0.0, r"Agent did not read any SKILL.md \(plugin-demo's is ignored\)"),
-        ([READ_OTHER], {"plugin_eval_target": None}, 0.0, "Agent did not read any SKILL.md$"),
+        ([READ_OTHER], {}, 0.0, "Agent did not read any SKILL.md$"),
         # A case can expect the wrapper itself, and outside a bundle run the name is just another skill.
         *(
             ([call], {"expected_skill": name}, 1.0, f"Agent correctly routed to {name} only")
@@ -193,13 +240,14 @@ RUNS = [
             0.0,
             "Agent read wrong",
         ),
-        ([READ_WRAPPER, READ_SKILL], {"plugin_eval_target": None}, 0.0, "Agent read wrong"),
-        ([READ_WRAPPER, READ_SKILL], {"plugin_eval_target": "Demo!"}, 1.0, "Agent correctly"),
+        ([READ_WRAPPER, READ_SKILL], {"bundle_wrapper": None}, 0.0, "Agent read wrong"),
+        # A dataset can set this field, so it does not make a run a bundle run.
+        ([READ_WRAPPER, READ_SKILL], {"bundle_wrapper": None, "plugin_eval_target": "demo"}, 0.0, "Agent read wrong"),
     ],
 )
 def test_opening_the_bundle_wrapper_does_not_change_routing(tmp_path, monkeypatch, calls, fields, score, reason):
     entry = _case(expected_skill="demo", acceptable_skills=["alternate"], evaluated_skill="plugin-demo")
-    verifier = _verifier(tmp_path, monkeypatch, {**entry, "plugin_eval_target": "demo", **fields}, tool_calls=calls)
+    verifier = _verifier(tmp_path, monkeypatch, {**entry, "bundle_wrapper": "plugin-demo", **fields}, tool_calls=calls)
     native_names = [call["action_input"]["skill"] for call in calls if call["action"] == "Skill"]
     monkeypatch.setattr(verifier, "get_skill_tool_calls", lambda _traj: native_names)
 
@@ -210,6 +258,33 @@ def test_opening_the_bundle_wrapper_does_not_change_routing(tmp_path, monkeypatc
     assert details["routing"]["score"] == score
     assert re.match(reason if score != 0.5 else "Skill routing could not be evaluated", details["routing"]["reason"])
     assert rich["skill_efficiency"] == round((score + details["tool_efficiency"]["score"]) / 2, 4)
+
+
+@pytest.mark.parametrize(
+    ("calls", "fields", "score"),
+    [
+        ([], {}, 0.0),
+        ([READ_SKILL], {}, 1.0),
+        ([READ_SKILL], {"workspace_mode": "group"}, 1.0),
+        ([READ_ALT], {"acceptable_skills": ["alt"]}, 0.75),
+        ([READ_ALT], {}, 0.0),
+        ([UNSUPPORTED], {}, 0.5),
+    ],
+    ids=["none-read", "expected", "group", "alternate", "wrong", "unsupported"],
+)
+def test_routing_lists_the_bundle_wrapper_calls_it_ignored(calls, fields, score):
+    both = "cat /skills/plugin-demo/SKILL.md /skills/demo/SKILL.md"
+    opens = [READ_WRAPPER, _open("Bash", "cat /skills/plugin-demo/SKILL.md"), *([_open("Bash", both)] * (score == 1.0))]
+    fields = {"bundle_wrapper": "plugin-demo", **fields}
+
+    plain = checks.check_routing(calls, "demo", **fields)
+    result = checks.check_routing([*opens, *calls], "demo", skill_tool_names=["plugin-demo"], **fields)
+
+    commands = [call["action_input"]["command"] for call in opens[1:]]
+    ignored = ["/skills/plugin-demo/SKILL.md", *commands, "Skill(plugin-demo)"]
+    assert result["details"]["ignored_bundle_wrapper_reads"] == ignored
+    assert "ignored_bundle_wrapper_reads" not in plain.get("details", {})
+    assert plain["score"] == result["score"] == score
 
 
 def test_positive_case_without_tool_calls_keeps_the_zero_efficiency_penalty(tmp_path, monkeypatch):

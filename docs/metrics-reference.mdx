@@ -167,7 +167,9 @@ tool_efficiency  = productive / (productive + wasted)     when that denominator 
 and 0.0 when no `SKILL.md` was read at all or a disallowed skill document was.
 In a bundle run, calls that open the generated `plugin-<bundle>` skill by name are
 ignored unless the case expects it: the other calls score as if they were the
-whole run.
+whole run. A shell command is not ignored when the grader can see that it may
+also read a skill it cannot name. The routing details list the ignored calls as
+`ignored_bundle_wrapper_reads`.
 
 `tool_efficiency` classifies each tool call as productive, wasted or neutral.
 Neutral planning and bookkeeping calls (`TodoWrite`, `update_plan`, task lists,

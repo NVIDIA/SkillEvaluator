@@ -4755,7 +4755,7 @@ def main():
             workspace_skill_names=workspace_skill_names,
             workspace_mode=workspace_mode,
             acceptable_skills=acceptable_skills,
-            bundle_wrapper=evaluated_skill if entry.get("plugin_eval_target") else None,
+            bundle_wrapper=entry.get("bundle_wrapper"),
         )
         tool_efficiency = check_tool_efficiency(tool_calls, expected_skill, expected_script)
         sef_score = round((routing["score"] + tool_efficiency["score"]) / 2, 4)

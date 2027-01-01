@@ -780,7 +780,12 @@ All notable changes to SkillEvaluator are documented in this file.
   `plugin-<bundle>` skill by name, unless the case expects it: the other calls
   score as if they were the whole run. Opening that skill used to score 0 even
   when the agent went on to the right one. A shell read that named its folder but
-  showed only its list of skills used to score 1.0, and now scores 0.
+  showed only its list of skills used to score 1.0, and now scores 0. When the
+  grader can see that a command may also read a skill it cannot name, as in
+  `(cd x && cat SKILL.md)`, the command scores as before. The routing details
+  list the ignored calls. A bundle run, in any loading mode, now stops before any
+  trial when a skill in the bundle has that name as its folder or frontmatter
+  `name`: rename that skill.
 
 ### Documentation
 

@@ -168,10 +168,13 @@ class NativeRuntimeHooks:
         return self.source.plugin_root if self.package is not None else default
 
     def stage_with_arm(self, agent: str, task_dirs: Sequence[Path]) -> None:
+        from skillevaluator.tier3.plugin_prepare import verify_source_identity, wrapper_skill_name
+
         decision = self.decisions.get(agent)
         if decision is None or not decision.native:
             for task_dir in task_dirs:
                 _stage_task_mcp(task_dir, self.source)
+                _name_bundle_wrapper(task_dir, wrapper_skill_name(self.source.plugin_name))
             return
         import tomllib
 
@@ -182,8 +185,6 @@ class NativeRuntimeHooks:
         )
 
         if self.package is not None:
-            from skillevaluator.tier3.plugin_prepare import verify_source_identity
-
             verify_source_identity(self.package)
         for task_dir in task_dirs:
             task_config = task_dir / "task.toml"
@@ -204,6 +205,8 @@ class NativeRuntimeHooks:
             if dockerfile.is_symlink() or not dockerfile.is_file():
                 raise PluginLoadError(f"native plugin loading needs a task Dockerfile: {dockerfile}")
             _stage_native_skills(task_dir, staging)
+            if staging.stage_wrapper_skill:
+                _name_bundle_wrapper(task_dir, wrapper_skill_name(self.source.plugin_name))
             if staging.plugin_mcp_via_task:
                 _stage_task_mcp(task_dir, self.source)
             lines = stage_native_bundle(env_dir, staging, excluded_roots=self.source.excluded_paths)
@@ -273,6 +276,16 @@ def _stage_native_skills(task_dir: Path, staging: Any) -> None:
             | set(staging.workspace_skill_aliases())
         )
         entry_path.write_text(json.dumps(entry, indent=2), encoding="utf-8")
+
+
+def _name_bundle_wrapper(task_dir: Path, name: str) -> None:
+    """Tell the verifier which staged skill was generated to load the bundle."""
+    import json
+
+    entry_path = task_dir / "tests" / "entry.json"
+    if entry_path.is_file():
+        entry = json.loads(entry_path.read_text(encoding="utf-8"))
+        entry_path.write_text(json.dumps({**entry, "bundle_wrapper": name}, indent=2), encoding="utf-8")
 
 
 def _stage_task_mcp(task_dir: Path, source: NativePluginSource) -> None:

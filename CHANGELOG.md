@@ -150,6 +150,9 @@ All notable changes to SkillEvaluator are documented in this file.
   three leading spaces and keeps heading-like text in HTML blocks and nested
   containers within its surrounding section. Evidence line ranges stay accurate.
 
+- NeMo Gym leaves only the affected attempt unscored when a verifier
+  reward contains a non-finite number or an integer outside the JSON
+  safe range, even in nested data. Later attempts still count.
 - Tier 1 code-risk parsing no longer slices string Semgrep `cwe`/`owasp`
   metadata character by character or crashes when Bandit or Semgrep JSON
   reports contain `null` or non-dict finding fields (such as `issue_cwe`,
@@ -159,6 +162,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 Harbor compares named custom metrics on equally weighted shared
   cases in live runs and version comparisons. Reports leave lift unavailable
   when the two arms score the metric on disjoint cases.
+- Each custom metric in `tier3 compare-versions --json` and
+  `prior_version_comparison` now has `paired_cases`, the number of cases that
+  both runs scored. A metric that the runs scored on disjoint cases has only
+  `paired_cases: 0`, without `current`, `prior` or `delta`.
 
 - When agent timeouts leave comparable cases, reports show a partial
   verdict, pass rates and lift with paired coverage. The missing attempts
@@ -617,6 +624,17 @@ All notable changes to SkillEvaluator are documented in this file.
   keeps no-reply addresses too, instead of writing `[redacted-pii]`. A
   `--pii-waivers` entry for one now matches no finding, so it is reported as a LOW
   `stale-pii-waiver` and can be removed.
+
+- The PII check no longer reports a macOS or Windows home folder whose user name is
+  a placeholder. `/Users/<user>/`, `/Users/$USER/`, `/Users/*/`, `/Users/.../`,
+  `C:\Users\<username>` or `C:\Users\%USERNAME%` in a skill was a HIGH
+  `personal_paths` finding and failed the check. A name next to a placeholder, such
+  as `/Users/**alice**/`, a fallback value, such as `/Users/${USER:-alice}/`, a path
+  with a `..` segment later on its line, such as `/Users/$USER/../alice/`, and a word
+  such as `/Users/yourname/` are still reported. Only the first path on a line is reported, so a personal path after a
+  placeholder that used to be hidden is reported now. A `--pii-waivers` entry for a
+  placeholder now matches no finding, so it is reported as a LOW `stale-pii-waiver`
+  and can be removed.
 
 - The PII check now reports a password in a `mongodb+srv://` or `rediss://`
   URL, in a URL that names a driver, such as `postgresql+psycopg2://`, in a

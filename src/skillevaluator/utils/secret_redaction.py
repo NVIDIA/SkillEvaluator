@@ -10,7 +10,6 @@ import json
 import re
 from bisect import bisect_left
 from itertools import groupby
-from os.path import commonprefix
 from urllib.parse import quote, unquote, urlsplit
 
 SENSITIVE_PII_CATEGORIES = frozenset(
@@ -50,7 +49,7 @@ JDBC_CONTEXT = 10
 # Elsewhere, a password is cut where a marker follows its first characters, or where the
 # line or a quoted text ends after an assignment. A skill's path has neither.
 CUT_MARKER = re.compile(r"\s?(?:\.{3}|\u2026|<truncated>)")
-ASSIGNED = re.compile(r"""(?i)(?:[=:"'`>]|passw(?:or)?d|pwd|token|secret|\s-p)\s{0,9}\Z""")
+ASSIGNED = re.compile(r"""(?i)(?:[=:"'`>]|passw(?:or)?d|pwd|token|secret|bearer|\s-p)\s{0,9}\Z""")
 
 
 def _split_jdbc(token: str) -> tuple[str, str] | None:
@@ -88,7 +87,8 @@ def sensitive_values(category: str, matched: str, line: str = "") -> set[str]:
             values.add(jdbc[1])
     if category == "webhook_urls":
         values.add(matched.rsplit("/", 1)[-1])
-    return {value for value in values if value}
+    # "REDACTED" as a placeholder would match again inside each marker.
+    return {value for value in values if value and value not in REDACTED}
 
 
 def _invisible(character: str) -> bool:
@@ -127,6 +127,18 @@ def _password_parts(token: str) -> set[str]:
     if not password or len(password) >= 16:
         return set()
     return {password[start:] + "@" for start in range(1, len(password) - 7)}
+
+
+def _shared_length(first: str, second: str) -> int:
+    """Count the characters that both texts start with, in few steps also when they are long."""
+    low, high = 0, min(len(first), len(second))
+    while low < high:
+        middle = (low + high + 1) // 2
+        if first[:middle] == second[:middle]:
+            low = middle
+        else:
+            high = middle - 1
+    return low
 
 
 def _encoded(value: str) -> tuple[str, ...]:
@@ -171,7 +183,8 @@ def variants(tokens: set[str]) -> tuple[str, ...]:
                 candidates.extend(value[-length:] for length in range(8, 16))
                 candidates.extend(value[start : start + 8] for start in range(len(value) - 7))
             for candidate in candidates:
-                if candidate not in encoded:
+                # A part of "REDACTED_PASSWORD" would match inside each marker too.
+                if candidate not in encoded and candidate not in REDACTED:
                     pattern_size += len(candidate)
                     if pattern_size > 1024 * 1024:
                         raise ValueError("Credential redaction patterns exceed their limit.")
@@ -224,10 +237,12 @@ class Redactor:
                     if passwords := known.get(text[index : index + size]):
                         start = index + size if known is self.jdbc else index
                         rest = text[start : start + 2000]
+                        if rest.startswith(REDACTED):
+                            continue
                         # The password that shares the most with the text is next to it in sorted order.
                         place = bisect_left(passwords, rest)
                         near = passwords[max(0, place - 1) : place + 1]
-                        length, complete = max((len(commonprefix([p, rest])), rest.startswith(p)) for p in near)
+                        length, complete = max((_shared_length(p, rest), rest.startswith(p)) for p in near)
                         end = start + length
                         if complete or (length and (known is self.jdbc or self._is_cut(text, start, end))):
                             spans.append((start, end))

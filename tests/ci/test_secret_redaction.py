@@ -712,6 +712,7 @@ def test_database_password_is_collected_in_decoded_form():
     assert redactor.text(call + "post-it-9-note)") == "[REDACTED])"
     assert redactor.text(call + 'pages"') == call + '[REDACTED]"'
     assert redactor.text("x;PASSWORD=pony-two") == "[REDACTED]"
+    assert Redactor({"MY_REDACTED_VALUE"}).text("a [REDACTED] note") == "a [REDACTED] note"
     redactor = Redactor({call + "postgres"})
     assert redactor.text('", "sa", "postgres") in postgr...') == '", "sa", "[REDACTED]") in postgr...'
     redactor = Redactor({"jdbc:h2:mem:orders;PASSWORD=scratch", "scratch"})
@@ -883,6 +884,12 @@ def test_redactor_masks_a_short_jdbc_password_in_cut_text(line):
 
     from skillevaluator.utils.secret_redaction import Redactor
 
+    # A report is masked more than once, so no value may match inside a marker.
+    for placeholder in ("REDACTED", "ACTED", "REDACTED_PASSWORD", "[RED9x8y7z"):
+        example = line.format(n=1, password=placeholder)
+        redactor = Redactor(collect_sensitive_bytes([example.encode()]))
+        safe = redactor.text(f"{example} and {example[:-5]}...")
+        assert redactor.text(safe) == safe
     password = "".join(f"{digit}k" for digit in range(3, 10))
     line = line.format(n=1, password=password)
     other = "DATABASE_URL=postgres://svc:3-Hunt-3@prod.internal/orders"
@@ -921,7 +928,8 @@ def test_placeholder_jdbc_password_does_not_match_a_skill_path(tmp_path, passwor
     redactor = Redactor(collect_sensitive_values(skill))
     assert redactor.text(path) == path
     assert redactor.text(f"PGPASSWORD={password}") == "PGPASSWORD=[REDACTED]"
-    options = ("--password ", "--db-passwd ", "--pwd ", "--token ", "--client-secret ", "mysql -p")
+    options = ("--password ", "--db-passwd ", "--pwd ", "--token ", "--client-secret ", "mysql -p", "PASSWORD ")
+    options += ("Authorization: Bearer ", "DB='", "DB=`", "<password>")
     for cut in (password[:5], password[:-3]):
         texts = [
             f'DB = "{cut}...',

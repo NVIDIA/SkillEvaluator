@@ -73,6 +73,8 @@ def _eligible(
     collected_result: dict[str, Any] | None = None,
     snapshot: ConditionSnapshot | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
+    from skillevaluator.tier3.harbor.activation import summarize_skill_activation
+
     try:
         agents = list(identity["config"]["agents"])
         snapshot = snapshot or ConditionSnapshot()
@@ -86,6 +88,11 @@ def _eligible(
             reasons.append("agent selection changed")
         if recorded.get("skill") != comparison_identity(snapshot.config, result)["skill"]:
             reasons.append("recorded skill identity disagrees with source evidence")
+        # Use the checked step rows before logical averaging discards activation evidence.
+        if not reasons:
+            for agent in agents:
+                if summarize_skill_activation(snapshot.rows[agent])["status"] == "never_activated":
+                    reasons.append(f"{agent}: skill never activated in with-skill trials")
         return reasons, result
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         return [f"Missing or corrupt with-skill comparison evidence: {str(exc)[:512]}"], {}

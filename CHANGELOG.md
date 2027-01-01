@@ -388,6 +388,10 @@ All notable changes to SkillEvaluator are documented in this file.
   69.975 would round up to the required 70. If six decimals still hide the
   difference, the message says the score fell short before rounding. Scores,
   grades and pass/fail decisions are unchanged.
+- Tier 3 version comparisons are unavailable when either version confirms
+  that a selected agent never activated the skill on positive trials.
+  This prevents `compare-versions --fail-on-regression` from passing on
+  a higher score earned without using the skill.
 - Tier 3 version comparisons and baseline reuse now verify saved reward contents
   against the digest saved in the run. This catches inconsistent restores.
   Detecting edits to both the rewards and the digest requires an independent

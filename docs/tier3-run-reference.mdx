@@ -669,6 +669,14 @@ Each with-skill arm, current and prior, must retain every `reward.json`
 counted in its `summary.json` field `num_reward_rows`. See
 [Reuse a baseline](/skills/skillevaluator/tier3-run-reference#reuse-a-baseline).
 
+If either version records that a selected agent never activated the skill
+on any positive trial, the comparison is unavailable. Individual scores
+remain available for inspection. If the prior failed to activate, an explicit
+`--compare-to` refuses it before launch. Both `--prior latest` and
+`--compare-to latest` skip that prior.
+Missing or unsupported activation evidence stays unknown. This check uses
+the saved with-skill rewards and leaves no-skill baseline reuse unchanged.
+
 Both runs must have compatible datasets/cases, agents and resolved models
 (including pinned reasoning efforts), environment, judge/scoring policy,
 attempts, evaluator version, and workspace configuration. The prior with-skill arm must have complete successful scored

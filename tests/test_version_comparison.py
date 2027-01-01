@@ -84,13 +84,20 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
                 _write(
                     job / trial / "result.json", {"trial_name": trial, "task_id": {"path": str(job / "tasks" / case)}}
                 )
-                _write_reward(job, trial, {**_default_reward(case, score), "custom_metrics": metrics})
+                reward = _default_reward(case, score)
+                if condition == "with_skill" and case in active["activation"]:
+                    used = active["activation"][case]
+                    reward.pop("overall")
+                    reward["skill_execution"] = float(used)
+                    reward["details"]["skill_execution"] = {"activation": {"passed": used, "score": float(used)}}
+                _write_reward(job, trial, {**reward, "custom_metrics": metrics})
             _write_complete_job_result(job, [f"{case}__attempt" for case in active["cases"]])
         return []
 
     monkeypatch.setattr(runner, "_run_agent_pair", launch)
 
     def evaluate(version="a", score=0.8, *, custom=None, baseline_score=0.5, **options):
+        active["activation"] = options.pop("activation", {})
         active["baseline_score"] = baseline_score
         active.update(custom=custom, cases=list(custom["with"]) if custom else ["case-001"])
         active.update(score=score, grading=options.get("grading_mode", "default"))
@@ -176,6 +183,60 @@ def test_sparse_custom_lift_survives_collection_report_and_version_readback(eval
             "cost": {"paired_cases": 0},
             "quality": {"current": 0.4, "prior": 0.6, "delta": -0.2, "paired_cases": 1},
         }
+
+
+def test_never_activated_current_cannot_pass_version_gate(evaluation):
+    custom = {"with": {"case": {}}, "without": {"case": {}}}
+    prior = evaluation("a", 0.5, custom=custom, activation={"case": True})
+    current = evaluation("b", 1.0, custom=custom, activation={"case": False}, compare_to=prior["run_id"])
+    agent = current["agents"]["opencode"]
+    assert agent["skill_activation"]["status"] == "never_activated"
+    assert agent["with_skill"]["accuracy"] == 1.0 and agent["lift"] == {}
+
+    # Retained summaries can be stale. The checked reward rows still record non-activation.
+    root = Path(current["run_dir"])
+    for path in (root / "result.json", root / "opencode/with-skill/summary.json"):
+        record = json.loads(path.read_text())
+        target = record["agents"]["opencode"] if path.name == "result.json" else record
+        target["skill_activation"]["status"] = "activated"
+        _write(path, record)
+    gated = _gate(evaluation, current, current["run_id"], prior["run_id"], "--json", "--fail-on-regression")
+    assert gated.exit_code == 1, gated.output
+    for comparison in (current["prior_version_comparison"], json.loads(gated.stdout)):
+        assert comparison["status"] == "unavailable"
+        assert comparison["agents"] == {} and "regression" not in comparison
+        assert "current: opencode: skill never activated" in str(comparison["reasons"])
+
+
+def test_never_activated_prior_is_skipped_without_losing_its_baseline(evaluation):
+    custom = {"with": {"case": {}}, "without": {"case": {}}}
+    first = evaluation("a", 0.5, custom=custom, activation={"case": True})
+    skipped = evaluation("b", 1.0, custom=custom, activation={"case": False})
+    refused = evaluation("c", custom=custom, compare_to=skipped["run_id"])
+    assert "opencode: skill never activated" in str(refused["error"])
+    assert len(evaluation.launches) == 2
+
+    current = evaluation("d", custom=custom, compare_to="latest", reuse_baseline=skipped["run_id"])
+    assert current["baseline"]["mode"] == "reused"
+    latest = _gate(evaluation, current, current["run_id"], "latest", "--json")
+    assert latest.exit_code == 0, latest.output
+    for comparison in (current["prior_version_comparison"], json.loads(latest.stdout)):
+        assert comparison["source_run_id"] == first["run_id"]
+        assert "opencode: skill never activated" in str(comparison["rejected_candidates"])
+    explicit = _gate(evaluation, current, current["run_id"], skipped["run_id"], "--json")
+    assert explicit.exit_code == 1
+    assert "prior: opencode: skill never activated" in str(json.loads(explicit.stdout)["reasons"])
+
+
+@pytest.mark.parametrize("other,status", [(True, "activated"), (None, "unknown")])
+def test_one_missed_activation_does_not_disqualify_a_version(evaluation, other, status):
+    cases = {"a": {}, "b": {}}
+    custom = {"with": cases, "without": cases}
+    prior = evaluation(custom=custom)
+    activation = {"a": False} if other is None else {"a": False, "b": other}
+    current = evaluation("b", custom=custom, activation=activation, compare_to=prior["run_id"])
+    assert current["agents"]["opencode"]["skill_activation"]["status"] == status
+    assert current["prior_version_comparison"]["status"] == "available"
 
 
 def test_explicit_incompatible_refuses_before_execution(evaluation):

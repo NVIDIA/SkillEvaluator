@@ -1427,6 +1427,10 @@ def test_reserved_terms_are_stored_without_surrounding_whitespace(tmp_path: Path
             r"correctness\.windows_paths\.points must be a non-negative",
         ),
         (
+            "correctness: {competing_output_formats: {formats: [JSON]}}\n",
+            r"unknown key\(s\) in correctness\.competing_output_formats: formats",
+        ),
+        (
             "correctness: {windows_paths: {pattern: abc}}\n",
             r"unknown key\(s\) in correctness\.windows_paths: pattern",
         ),
@@ -1600,6 +1604,7 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
         "reserved_name",
         "readme_link",
         "windows_paths",
+        "competing_output_formats",
         "resource_docs",
         "lib_resource_docs",
         "examples",

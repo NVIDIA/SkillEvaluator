@@ -1109,6 +1109,27 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | `message` | `SKILL.md references README.md (pulls human-facing docs into agent context)` | Finding message |
     | `suggestion` | `Keep README.md human-facing and unreferenced; move any agent-facing content into SKILL.md or a references/ file` | Fix suggestion attached to the finding |
 
+    **Competing output formats (opt-in).** The `correctness` section has a rule, `competing_output_formats`, which is off in the packaged file (`points: 0`), so it changes no score until you turn it on. Give it points and Correctness reports a `SKILL.md` that tells the agent to answer only in one format and, in the next sentence, only in another, such as `Return only JSON. Return only XML.` No single response can follow both. The rule compares wording only and makes no model call. This file turns it on and changes nothing else:
+
+    ```yaml title="quality.yaml"
+    correctness:
+      competing_output_formats:
+        points: 5
+    ```
+
+    The other settings are `message` (`Competing output formats`) and `suggestion` (`Keep one output format, or state when each one applies`). The wording the rule looks for is fixed in code. The finding is LOW, so it does not fail the quality check by itself, but its deduction counts toward `--min-score`. It appends the two formats to `message`, as in `Competing output formats: JSON and XML`, and its `line_number` is the line of the first instruction. Only the first pair in the file is reported.
+
+    Two instructions are reported when all of these hold:
+
+    - **Each allows one format only.** It says `only`, `solely`, `exclusively`, `nothing but` or `nothing else`, as in `Respond only with valid JSON`, `Output nothing but YAML` or `Your response must be CSV only`. `Respond in JSON. Respond in Markdown.` and `Respond in JSON and Markdown.` are not reported. JSON with YAML is not reported either, because YAML 1.2 accepts JSON and one response can satisfy both. The formats are JSON, XML, YAML, Markdown, CSV, HTML and TOML.
+    - **Each is a whole sentence about the response.** The sentence holds the instruction and nothing else, apart from what to leave out, as in `Return only JSON, no prose`. A condition, a file, a step or an audience makes it a different sentence: `If a script calls you, return only JSON`, `Return only JSON files` and `Return only JSON to the API` are not reported. Neither is a prohibition such as `Do not return only XML`.
+    - **They are next to each other** in the same paragraph or list item. Instructions in different list items, numbered steps, sections or table cells are not compared.
+    - **Nothing ranks them or labels them as an example.** A word such as `if`, `otherwise`, `priority`, `prefer`, `choose`, `example` or `wrong` in the same paragraph, or in the last line before it that ends in a colon in the same section, keeps the pair from being reported.
+
+    Frontmatter, headings, code, HTML comments, block quotes and text in quotation marks are not read. The rule prefers missing a conflict to reporting sound instructions, so most wordings of a conflict are not found: two instructions with a sentence between them, a format name in backticks, a label in front (`Output: return only JSON.`) and instructions in other languages are all missed. An example under a heading such as `## Anti-patterns`, with no such word in the text itself, is reported. Put it in quotation marks or code. Use `rubric-eval` for a judgment about the meaning.
+
+    The packaged file now contains this rule, so the `quality_config` digest reported for the packaged configuration differs from the one earlier versions reported, although scores and findings are the same. The digest of a custom file changes only if the file sets the rule.
+
     **Metadata fields.** Correctness deducts points when `SKILL.md` frontmatter omits `metadata.author` or `metadata.tags`, sets either field to `null`, or sets `metadata` to a non-mapping value. Configure them in the `correctness` section under `metadata_author` and `metadata_tags`. Each rule takes only `points` (packaged `5`), `message` (`SKILL_SPEC recommended field missing: 'metadata.author'` or `'metadata.tags'`) and `suggestion`. An omitted key keeps its packaged value and `points: 0` turns the rule off, so it adds no finding. The schema check has its own `metadata.author` check that this file does not change, so with the default checks a skill without an author still receives the "Author not specified in metadata" finding (LOW in the default profile, HIGH in the `registry` profile) even when `metadata_author` sets `points: 0`.
 
     **Word lists.** The keyword rules below use the same three settings and their listed fields. An omitted key keeps its packaged value, and a list you set replaces the packaged list. Terms match as whole words or phrases in any case, with the same rules as `error_handling.mentioned.terms`. Many phrases match across a line break. Person phrases and broad-description exclusions use literal internal spacing. Han ideographs and Japanese kana match inside running text. Those characters also delimit English or Russian terms in mixed-script text.

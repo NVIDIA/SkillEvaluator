@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import shutil
 import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import Any
 
+from skillevaluator.tier3.evidence_digest import evidence_digest
 from skillevaluator.tier3.results_location import ordered_run_directories, run_directory_sort_key
 
 _NON_COMPARISON_FIELDS = frozenset(
@@ -290,18 +292,60 @@ def comparison_mismatches(current: dict[str, Any], source: dict[str, Any]) -> li
     return reasons
 
 
+def reward_row_digest(name: str, row: Any) -> bytes:
+    """Bind a persisted trial directory to its final, redacted JSON value."""
+    return evidence_digest([name, row])
+
+
+def reward_rows_digest(digests: list[bytes]) -> str:
+    """Keep multiplicity, independent of collection and directory traversal order."""
+    return "sha256-v1:" + hashlib.sha256(b"".join(sorted(digests))).hexdigest()
+
+
+def reuse_baseline_rows(
+    run_dir: Path, agent: str, trials_dir: Path, *, expected_digest: str | None = None
+) -> tuple[list[dict[str, Any]], str]:
+    """Copy the same verified reward snapshot used for scoring."""
+    summary = json.loads((run_dir / agent / "without-skill/summary.json").read_text(encoding="utf-8"))
+    if not isinstance(summary, dict) or (
+        expected_digest is not None and summary.get("reward_rows_digest") != expected_digest
+    ):
+        raise ValueError("Reward digest differs from the selected baseline")
+    rows = load_condition_rows(run_dir, agent, "without_skill", summary=summary, copy_to=trials_dir)
+    return rows, summary["reward_rows_digest"]
+
+
 def load_baseline_rows(run_dir: Path, agent: str) -> list[dict[str, Any]]:
     """Load the retained without-skill arm."""
     return load_condition_rows(run_dir, agent, "without_skill")
 
 
-def load_condition_rows(run_dir: Path, agent: str, arm: str) -> list[dict[str, Any]]:
+def load_condition_rows(
+    run_dir: Path,
+    agent: str,
+    arm: str,
+    *,
+    summary: dict[str, Any] | None = None,
+    copy_to: Path | None = None,
+) -> list[dict[str, Any]]:
     """Restore collector-owned annotations from their public persistence envelope."""
     if arm not in {"with_skill", "without_skill"}:
         raise ValueError("Unknown retained condition")
-    paths = sorted((run_dir / agent / arm.replace("_", "-") / "trials").glob("*/reward.json"))
+    label = arm.replace("_", "-")
+    directory = run_dir / agent / label
+    paths = sorted((directory / "trials").glob("*/reward.json"))
     if not paths:
-        raise ValueError(f"{agent}: missing {arm.replace('_', '-')} reward rows")
+        raise ValueError(f"{agent}: missing {label} reward rows")
+    # A single surviving step can still satisfy logical attempt coverage.
+    if summary is None:
+        summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
+    expected = summary.get("num_reward_rows") if isinstance(summary, dict) else None
+    if not isinstance(expected, int) or isinstance(expected, bool) or expected < 1:
+        raise ValueError(f"{agent}: invalid or missing {label} reward row count")
+    if len(paths) != expected:
+        raise ValueError(f"{agent}: {label} reward row count mismatch (expected {expected}, found {len(paths)})")
+    digests = []
+    snapshot = {}
     rows = []
     for path in paths:
         try:
@@ -309,8 +353,12 @@ def load_condition_rows(run_dir: Path, agent: str, arm: str) -> list[dict[str, A
                 raise ValueError("linked baseline evidence")
             if path.stat().st_size > 2 * 1024 * 1024:
                 raise ValueError("oversized baseline evidence")
-            row = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
+            content = path.read_bytes()
+            row = json.loads(content.decode("utf-8"))
+            digests.append(reward_row_digest(path.parent.name, row))
+            if copy_to is not None:
+                snapshot[path] = content
+        except (OSError, ValueError, RecursionError) as exc:
             raise ValueError(f"{agent}: corrupt reward.json ({path.parent.name})") from exc
         if not isinstance(row, dict) or not isinstance(row.get("baseline_evidence"), dict):
             raise ValueError(f"{agent}: reward.json lacks reusable case/attempt evidence")
@@ -323,6 +371,17 @@ def load_condition_rows(run_dir: Path, agent: str, arm: str) -> list[dict[str, A
         row.update(annotations)
         row["_authoritative_entry_id"] = True
         rows.append(row)
+    if not isinstance(summary, dict) or summary.get("reward_rows_digest") != reward_rows_digest(digests):
+        raise ValueError(f"{agent}: {label} reward coverage cannot be verified (missing or mismatched digest)")
+    if copy_to is not None:
+        for path, content in snapshot.items():
+            target = copy_to / path.parent.name
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "reward.json").write_bytes(content)
+            for artifact in ("trajectory.json", "result.json"):
+                source = path.with_name(artifact)
+                if source.is_file() and not source.is_symlink():
+                    shutil.copyfile(source, target / artifact)
     return rows
 
 
@@ -442,7 +501,9 @@ def condition_eligibility(
                 or summary.get("trial_failures")
             ):
                 reasons.append(f"{agent}: {arm_label} summary is incomplete or failed")
-            rows = load_condition_rows(run_dir, agent, arm)
+            if summary.get("reward_rows_digest") != condition.get("reward_rows_digest"):
+                raise ValueError(f"{arm_label} reward digest differs between summary and result")
+            rows = load_condition_rows(run_dir, agent, arm, summary=summary)
             scored, failures = _partition_scoreable_rewards(rows)
             # Comparisons only consume the snapshot after all eligibility checks succeed.
             if snapshot is not None:
@@ -485,6 +546,9 @@ def select_baseline(root: Path, requested: str, agents: list[str], identity: dic
             "source_run_id": candidate.name,
             "source_evaluated_at": result.get("evaluated_at"),
             "source_run_dir": str(candidate),
+            "source_reward_digests": {
+                agent: result["agents"][agent]["conditions"]["without_skill"]["reward_rows_digest"] for agent in agents
+            },
             "source_identity": copy.deepcopy(result["comparison_identity"]),
         }
     return {"mode": "fresh", "rejected_candidates": rejected, "reuse_reason": "no compatible completed fresh baseline"}

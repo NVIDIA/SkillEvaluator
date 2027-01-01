@@ -69,7 +69,10 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
     def launch(**kwargs):
         launches.append(kwargs)
-        for condition, suffix, score in (("with_skill", "with", active["score"]), ("baseline", "without", 0.5)):
+        for condition, suffix, score in (
+            ("with_skill", "with", active["score"]),
+            ("baseline", "without", active["baseline_score"]),
+        ):
             if kwargs[condition] is None:
                 continue
             job = kwargs["jobs_dir"] / f"demo-opencode-{suffix}"
@@ -87,7 +90,8 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
     monkeypatch.setattr(runner, "_run_agent_pair", launch)
 
-    def evaluate(version="a", score=0.8, *, custom=None, **options):
+    def evaluate(version="a", score=0.8, *, custom=None, baseline_score=0.5, **options):
+        active["baseline_score"] = baseline_score
         active.update(custom=custom, cases=list(custom["with"]) if custom else ["case-001"])
         active.update(score=score, grading=options.get("grading_mode", "default"))
         (skill / "SKILL.md").write_text(f"---\nname: demo\ndescription: Arithmetic note\n---\nVersion {version}\n")
@@ -361,6 +365,88 @@ def test_posthoc_is_read_only_and_prints_table_or_json(evaluation):
     assert invalid.exit_code != 0
     assert snapshot() == before
     assert len(evaluation.launches) == 2
+
+
+@pytest.mark.parametrize("arm", ["current", "prior"])
+@pytest.mark.parametrize("grading_mode", ["default", "custom_only"])
+def test_gate_rejects_changed_rewards_at_same_count(evaluation, arm, grading_mode):
+    prior = evaluation("a", 0.8, grading_mode=grading_mode)
+    current = evaluation("b", 0.2, grading_mode=grading_mode)
+    damaged = current if arm == "current" else prior
+    folder = Path(damaged["run_dir"]) / "opencode/with-skill"
+    reward = next((folder / "trials").glob("*/reward.json"))
+    row = json.loads(reward.read_text())
+
+    def gate():
+        return _gate(evaluation, current, current["run_id"], prior["run_id"], "--json", "--fail-on-regression")
+
+    reward.write_text(json.dumps(row, sort_keys=True, indent=4))
+    intact = gate()
+    assert intact.exit_code == 1 and json.loads(intact.stdout)["regression"] is True
+    # Each replacement remains scoreable and reverses the decision on its own.
+    metrics = ["overall"] if grading_mode == "custom_only" else damaged["agents"]["opencode"]["metrics_with_skill"]
+    for key in metrics:
+        row[key] = 1.0 if arm == "current" else 0.0
+    _write(reward, row)
+    changed = gate()
+    assert changed.exit_code == 1, changed.output
+    payload = json.loads(changed.stdout)
+    assert payload["status"] == "unavailable" and payload["agents"] == {}
+    assert "regression" not in payload
+    assert any(reason.startswith(arm) and "digest" in reason for reason in payload["reasons"])
+
+
+@pytest.mark.parametrize("selection", ["explicit", "latest"])
+def test_reuse_rejects_valid_arm_restored_after_selection(evaluation, monkeypatch, selection):
+    import shutil
+
+    other = evaluation("a", baseline_score=0.95)
+    selected = evaluation("b")
+    arm = Path("opencode/without-skill")
+    source = Path(selected["run_dir"]) / arm
+    replacement = Path(other["run_dir"]) / arm
+    launch = runner._run_agent_pair
+
+    def restore_during_launch(**kwargs):
+        assert kwargs["baseline"] is None
+        shutil.rmtree(source)
+        shutil.copytree(replacement, source)
+        return launch(**kwargs)
+
+    monkeypatch.setattr(runner, "_run_agent_pair", restore_during_launch)
+    requested = selected["run_id"] if selection == "explicit" else "latest"
+    result = evaluation("c", 0.72, reuse_baseline=requested)
+    assert result["execution_status"] == "failed"
+    assert "selected baseline" in str(result["execution_errors"])
+    assert not result["agents"]["opencode"].get("lift")
+    assert not list((Path(result["run_dir"]) / arm / "trials").glob("*/reward.json"))
+
+
+@pytest.mark.parametrize("damage", ["annotation", "missing_digest", "invalid_digest", "other_arm", "legacy"])
+def test_reuse_requires_matching_reward_evidence_before_launch(evaluation, damage):
+    source = evaluation()
+    agent = Path(source["run_dir"]) / "opencode"
+    arm = agent / "without-skill"
+    reward = next((arm / "trials").glob("*/reward.json"))
+    summary = json.loads((arm / "summary.json").read_text())
+    if damage == "annotation":
+        row = json.loads(reward.read_text())
+        row["baseline_evidence"]["annotations"]["_trial_root_name"] = "different-trial"
+        _write(reward, row)
+    elif damage == "other_arm":
+        reward.write_bytes(next((agent / "with-skill/trials").glob("*/reward.json")).read_bytes())
+        summary = json.loads((agent / "with-skill/summary.json").read_text())
+    elif damage in {"missing_digest", "legacy"}:
+        summary.pop("reward_rows_digest", None)
+        if damage == "legacy":
+            source["agents"]["opencode"]["conditions"]["without_skill"].pop("reward_rows_digest", None)
+            _write(Path(source["run_dir"]) / "result.json", source)
+    else:
+        summary["reward_rows_digest"] = "bad"
+    _write(arm / "summary.json", summary)
+    refused = evaluation("b", reuse_baseline=source["run_id"])
+    assert "digest" in str(refused.get("error", ""))
+    assert len(evaluation.launches) == 1
 
 
 def test_all_report_formats_keep_version_delta_separate(evaluation):
@@ -664,6 +750,56 @@ def _gate(evaluation, run, current, prior, *extra):
             *extra,
         ],
     )
+
+
+@pytest.mark.parametrize("damaged", ["current", "prior"])
+def test_regression_gate_refuses_a_missing_step_even_when_all_attempts_remain(evaluation, damaged):
+    prior = evaluation("a", 0.8 if damaged == "current" else (1.0, 0.0))
+    current = evaluation("b", (0.0, 1.0) if damaged == "current" else 0.2)
+
+    def gate(*extra):
+        return _gate(evaluation, current, current["run_id"], prior["run_id"], "--json", "--fail-on-regression", *extra)
+
+    intact = gate()
+    assert intact.exit_code == 1, intact.output
+    assert json.loads(intact.stdout)["agents"]["opencode"]["delta"] == -0.3
+
+    # Losing the current failure or prior success would turn -0.3 into +0.2.
+    run = current if damaged == "current" else prior
+    arm = Path(run["run_dir"]) / "opencode/with-skill"
+    summary = json.loads((arm / "summary.json").read_text())
+    assert (summary["num_trials"], summary["num_reward_rows"]) == (1, 2)
+    (arm / "trials/case-001__attempt__step-0/reward.json").unlink()
+    # An externally pinned comparison must also reject incomplete evidence before scoring.
+    evidence = json.loads(intact.stdout)["evidence"]
+    pinned = gate("--expect-evidence", evidence["current_sha256"], evidence["prior_sha256"])
+    assert pinned.exit_code == 1, pinned.output
+    rejected = json.loads(pinned.stdout)
+    assert rejected["status"] == "unavailable" and not rejected["agents"]
+    assert "regression" not in rejected and "evidence" not in rejected
+    assert "reward row count" in str(rejected["reasons"])
+    partial = gate()
+    assert partial.exit_code == 1, partial.output
+    payload = json.loads(partial.stdout)
+    assert payload["status"] == "unavailable"
+    assert payload["agents"] == {}
+    assert "regression" not in payload
+    assert any(reason.startswith(damaged) and "reward row count" in reason for reason in payload["reasons"])
+
+
+@pytest.mark.parametrize("count", [True, 1.0, "1", None, 0, 2])
+def test_reuse_refuses_invalid_or_mismatched_reward_row_counts(evaluation, count):
+    run = evaluation()
+    path = Path(run["run_dir"]) / "opencode/without-skill/summary.json"
+    summary = json.loads(path.read_text())
+    if count is None:
+        del summary["num_reward_rows"]
+    else:
+        summary["num_reward_rows"] = count
+    _write(path, summary)
+    refused = evaluation("b", reuse_baseline=run["run_id"])
+    assert "reward row count" in str(refused.get("error", ""))
+    assert len(evaluation.launches) == 1
 
 
 def test_fail_on_regression_rejects_a_run_compared_with_itself(evaluation):

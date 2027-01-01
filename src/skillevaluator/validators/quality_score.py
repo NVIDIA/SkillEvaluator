@@ -51,6 +51,7 @@ from skillevaluator.utils.structured_data import (
     load_bounded_yaml,
 )
 from skillevaluator.validators.base import ValidatorBase
+from skillevaluator.validators.competing_output_formats import find_competing_output_formats
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN
 from skillevaluator.validators.markdown import markdown_atx_sections, markdown_has_list, markdown_link_targets
 from skillevaluator.validators.unbounded_retry import (
@@ -682,6 +683,17 @@ class QualityScoreValidator(ValidatorBase):
         readme_link = self.quality_config["correctness"]["readme_link"]
         if readme_link["points"] and (skill_path / "README.md").exists() and self._references_readme(content):
             dim.deduct(readme_link["points"], "warning", readme_link["message"], readme_link["suggestion"])
+
+        # Opt-in, like error_handling.unbounded_retry: the packaged points are 0.
+        competing = self.quality_config["correctness"]["competing_output_formats"]
+        if competing["points"] and (found := find_competing_output_formats(content)):
+            dim.deduct(
+                competing["points"],
+                "info",
+                f"{competing['message']}: {found.first} and {found.second}",
+                competing["suggestion"],
+                line_number=found.line,
+            )
 
     @staticmethod
     def _references_readme(content: str) -> bool:

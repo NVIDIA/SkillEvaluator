@@ -159,3 +159,11 @@ def test_unicode_lookalikes_of_a_format_do_not_crash(spelling: str) -> None:
 
 def test_yaml_still_competes_with_a_disjoint_format() -> None:
     assert find_competing_output_formats("Return only YAML. Return only XML.") == (1, "YAML", "XML")
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\x0b", "\x0c", "\x85"])
+def test_a_trailing_line_break_the_markdown_parser_counts_does_not_crash(separator: str) -> None:
+    # markdown-it splits lines on more characters than the rule's source lines, so a last
+    # blank line can be numbered past the end of the source.
+    assert find_competing_output_formats(f"{separator} ") is None
+    assert find_competing_output_formats(f"\n {separator}") is None

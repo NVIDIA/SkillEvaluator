@@ -84,6 +84,8 @@ def find_competing_output_formats(content: str) -> CompetingOutputFormats | None
         if prose.section != section:
             section, lead_in_has_context = prose.section, False
         text = _QUOTED_RE.sub(_blank, prose.text)
+        if not text.strip():
+            continue
         has_context = _CONTEXT_RE.search(text) is not None
         if text.rstrip().endswith(":"):
             lead_in_has_context = has_context

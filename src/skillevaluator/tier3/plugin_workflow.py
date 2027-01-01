@@ -97,8 +97,8 @@ def _cases_the_run_will_use(
     ``case-NNN`` for an id-less row), the ids the runner and the reports use,
     as shell globs in dataset order. ``--rerun-failed`` keeps the cases
     ``agents`` failed, errored, or left unscored in the prior run's with-skill
-    arm. Otherwise the first ``--max-cases`` (else ``harbor.max_cases``) rows
-    are kept.
+    arm. Otherwise ``--max-cases`` (else ``harbor.max_cases``) samples the same
+    skills and controls as the wrapper.
     """
     from skillevaluator.tier3.case_selection import (
         active_case_selection,
@@ -117,7 +117,9 @@ def _cases_the_run_will_use(
     if conflict:
         raise ValueError(conflict)
     if rerun is None and patterns is None:
-        return entries[:limit]
+        from skillevaluator.tier3.plugin_prepare import sample_plugin_cases
+
+        return sample_plugin_cases(entries, limit)
     known = [case.case_id for case in entries if case.case_id is not None]
     if rerun is not None:
         source = resolve_retained_run(results_dir, rerun)
@@ -197,6 +199,10 @@ def evaluate_plugin(
         raise ValueError("No supported plugin manifest was found")
     expected = SourceIdentity.of(inventory)
     config, controls = _load_config(inventory.root)
+    if plugin_options.skip_skill_deps is not None:
+        # Only the temporary wrapper sees command-line overrides.
+        config.setdefault("schema_version", 1)
+        config.setdefault("plugin", {})["skip_skill_deps"] = plugin_options.skip_skill_deps
     authored = config.get("plugin", {})
     load = plugin_options.plugin_load or authored.get("load", "wrapper")
     requested_mode = plugin_options.lift_mode or authored.get("lift_mode", "effectiveness")
@@ -238,13 +244,17 @@ def evaluate_plugin(
     )
     # Check the cases the run will use before any arm is planned, so a run that cannot show what was asked
     # for, or whose signal fields cannot be scored, stops here instead of after the agents have run. The
-    # runner keeps the same subset: --case / harbor.cases, --rerun-failed, or the first --max-cases
-    # (else harbor.max_cases).
+    # wrapper needs the configured limit before task setup. Any CLI selector overrides that limit. Non-boolean
+    # ``should_trigger`` is refused in every row, as staging keeps all of them.
     from skillevaluator.publication_identity import publication_target_name
 
     member_names = [Path(str(member.path)).name for member in package.skills]
+    if not options.case_ids and not options.rerun_failed and options.max_cases is None:
+        options = replace(options, max_cases=config.get("harbor", {}).get("max_cases"))
+    all_entries = read_dataset_entries(package, dataset)
+    check_dataset(all_entries, member_names, signal_fields=False).require_valid_fields()
     entries = _cases_the_run_will_use(
-        read_dataset_entries(package, dataset),
+        all_entries,
         options=options,
         harbor=config.get("harbor", {}),
         results_dir=results_dir,
@@ -287,6 +297,8 @@ def evaluate_plugin(
                 retries_given=plugin_options.trial_retries is not None,
             ),
         ]
+        if authored.get("skip_skill_deps"):
+            plan_lines.append("Skipping automatic pip and apt installs from staged skills in every arm.")
     evidence = EvidenceOptions(
         probe_mcp=bool(plugin_options.probe_mcp),
         env_grants=plugin_options.probe_mcp_env,
@@ -363,6 +375,7 @@ def evaluate_plugin(
         "retry_reasons": outcome.retry_reasons,
         "load": load,
         "lift_mode": mode,
+        "skip_skill_deps": authored.get("skip_skill_deps", False),
     }
     if runtime_payload := outcome.provenance.get("runtime_report"):
         result["plugin_runtime_report"] = runtime_payload

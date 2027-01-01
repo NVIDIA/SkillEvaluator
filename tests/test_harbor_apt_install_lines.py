@@ -83,10 +83,12 @@ def test_generated_task_dockerfile_installs_declared_apt_packages(
 
 
 @pytest.mark.parametrize(("apt_packages", "expected"), _CASES)
+@pytest.mark.parametrize("skip", [False, True])
 def test_shared_eval_base_image_installs_declared_apt_packages(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, apt_packages: str | None, expected: list[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, apt_packages: str | None, expected: list[str], skip: bool
 ) -> None:
     skill = _write_skill(tmp_path, apt_packages)
+    (skill / "scripts/requirements.txt").write_text("extra-wheel==1\n", encoding="utf-8")
     built: list[str] = []
 
     def fake_run(cmd: list[str], *args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -98,9 +100,11 @@ def test_shared_eval_base_image_installs_declared_apt_packages(
 
     monkeypatch.setattr(adapter_module.subprocess, "run", fake_run)
 
-    assert build_eval_base_image(skill)
+    assert build_eval_base_image(skill, skip_skill_deps=skip)
     assert len(built) == 1
-    assert _apt_install_packages(built[0]) == expected
+    assert _apt_install_packages(built[0]) == (_BASE_PACKAGES if skip else expected)
+    assert ("extra-wheel==1" in built[0]) is not skip
+    assert "ragas~=" in built[0]
 
 
 @pytest.mark.parametrize(("apt_packages", "expected"), _CASES)

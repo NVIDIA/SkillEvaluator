@@ -44,7 +44,7 @@ from skillevaluator.utils.redaction import redact_sensitive_text
 from skillevaluator.utils.rich_markup import strip_terminal_controls
 from skillevaluator.utils.secure_fs import SecureRoot
 from skillevaluator.validators.base import ValidatorBase
-from skillevaluator.validators.markdown import markdown_link_targets, normalized_local_path
+from skillevaluator.validators.markdown import markdown_link_targets, normalized_local_destination
 
 logger = get_logger(__name__)
 
@@ -593,10 +593,13 @@ def _collect_supplementary_content(
                             continue
                         if posixpath.splitext(destination)[1].lower() not in {".md", ".markdown"}:
                             continue
-                        local = normalized_local_path(href, reject_anchors=True)
+                        local, rooted = normalized_local_destination(
+                            href, reject_anchors=True, root_prefix="${CLAUDE_SKILL_DIR}"
+                        )
                         if local is None:
                             continue
-                        relative = posixpath.normpath(posixpath.join(posixpath.dirname(source), local))
+                        base = "" if rooted else posixpath.dirname(source)
+                        relative = posixpath.normpath(posixpath.join(base, local))
                         if relative == ".." or relative.startswith("../"):
                             raise _UnsafeRubricInputError(f"linked Markdown escapes the skill root: {relative}")
                         if relative in seen:

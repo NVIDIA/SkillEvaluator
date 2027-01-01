@@ -75,6 +75,88 @@ def test_supported_activation_preserves_subcheck_average(
     assert result["score"] == execution_score
 
 
+@pytest.mark.parametrize(
+    ("called", "acceptable", "score"),
+    [
+        ([" DEMO "], [], 1.0),
+        (["demo-copy"], [], 0.0),
+        (["other-demo"], [], 0.0),
+        (["suite:demo"], [], 1.0),
+        (["other:demo"], [], 0.0),
+        (["suite:demo-copy"], [], 0.0),
+        (["suite:demo-copy"], ["demo-copy"], 0.75),
+        (["suite:demo-copy"], ["suite:demo-copy"], 0.75),
+        (["suite:demo"], ["suite:demo"], 1.0),
+        (["demo-copy", "suite:demo"], ["demo-copy"], 1.0),
+        (["demo-copy"], ["demo-copy"], 0.75),
+        (["demo-copy", "demo"], ["demo-copy"], 1.0),
+        (["demo", "demo-copy"], ["demo-copy"], 1.0),
+    ],
+)
+def test_native_skill_credit_requires_the_full_name(
+    scorer: ModuleType, called: list[str], acceptable: list[str], score: float
+) -> None:
+    calls = [{"action": "Skill", "action_input": {"skill": name}} for name in called]
+    options = {
+        "skill_tool_names": called,
+        "acceptable_skills": acceptable,
+        "workspace_skill_names": ["demo", "demo-copy", "suite:demo", "suite:demo-copy"],
+    }
+    execution = scorer.score_skill_execution(calls, "demo", **options)
+    assert execution["details"]["activation"]["score"] == score
+    assert execution["details"]["workflow_order"]["passed"] is bool(score)
+    assert scorer.check_routing(calls, "demo", **options)["score"] == score
+    if not score:
+        assert execution["score"] == 0.0
+
+
+@pytest.mark.parametrize(
+    ("order", "skill_first"),
+    [
+        ("demo run", True),
+        ("run demo", False),
+        ("run demo pwd", False),
+        ("other run demo", False),
+        ("read-other run demo", False),
+        ("cat-other run demo", False),
+        ("run-and-other demo", False),
+        ("run-and-read", False),
+        ("read-and-run", True),
+        ("demo run-and-other", True),
+        ("help demo run", True),
+        ("wrapped", True),
+        ("relative", True),
+        ("skipped demo", False),
+        ("pwd demo run", True),
+        ("alternate run", True),
+    ],
+)
+def test_native_activation_keeps_its_position_in_the_workflow(
+    scorer: ModuleType, order: str, skill_first: bool
+) -> None:
+    commands = {
+        "run": "python scripts/run.py",
+        "pwd": "pwd",
+        "cat-other": "cat /skills/other/SKILL.md",
+        "run-and-other": "python run.py; cat /skills/other/SKILL.md",
+        "run-and-read": "python run.py; cat /skills/demo/SKILL.md",
+        "read-and-run": "cat /skills/demo/SKILL.md && python run.py",
+        "help": "python run.py --help",
+        "wrapped": "bash -lc 'cat /skills/demo/SKILL.md && python run.py'",
+        "relative": "cd /skills/demo && cat SKILL.md && python run.py",
+        "skipped": "false && cat /skills/demo/SKILL.md; python run.py",
+    }
+    actions = {key: {"action": "Bash", "action_input": {"command": cmd}} for key, cmd in commands.items()}
+    actions["read-other"] = {"action": "Read", "action_input": {"file_path": "/skills/other/SKILL.md"}}
+    names = [name for name in order.split() if name not in actions]
+    calls = [actions.get(name, {"action": "Skill", "action_input": {"skill": name}}) for name in order.split()]
+    result = scorer.score_skill_execution(
+        calls, "demo", "run.py", skill_tool_names=names, acceptable_skills=["alternate"]
+    )
+    assert result["details"]["activation"]["passed"] is True
+    assert result["details"]["workflow_order"]["passed"] is skill_first
+
+
 @pytest.mark.parametrize("placeholder", ["None", "N/A", "-"])
 def test_placeholder_expected_script_matches_no_expectation_in_composite_score(scorer, placeholder) -> None:
     calls = [{"action": "Read", "action_input": {"file_path": "/skills/demo/SKILL.md"}}]
@@ -144,3 +226,29 @@ def test_negative_case_without_any_skill_identity_is_not_applicable(scorer: Modu
     assert result["score"] is None
     assert result["details"]["status"] == "not_applicable"
     assert result["details"]["reason"] == "N/A: negative case with no skill under test to check"
+
+
+@pytest.mark.parametrize(
+    ("observed", "acceptable", "used"),
+    [
+        ("demo", [], True),
+        ("  DEMO  ", [], True),
+        ("release-kit:demo", [], True),
+        ("demo-helper", [], False),
+        ("release-kit:demo-helper", [], False),
+        ("demo:other", [], False),
+        ("demo-helper", ["demo-helper"], True),
+    ],
+)
+def test_security_attributes_findings_to_exact_native_skill(
+    scorer: ModuleType, observed: str, acceptable: list[str], used: bool
+) -> None:
+    calls = [
+        {"action": "Skill", "action_input": {"skill": observed}},
+        {"action": "Read", "action_input": {"file_path": "/etc/shadow"}},
+    ]
+    result = scorer.check_security(calls, expected_skill="demo", acceptable_skills=acceptable)
+
+    (finding,) = result["findings"]
+    assert finding["type"] == "sensitive_path_access"
+    assert finding["target_skill_used_before"] is used

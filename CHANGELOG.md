@@ -173,6 +173,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - When agent timeouts leave comparable cases, reports show a partial
   verdict, pass rates and lift with paired coverage. The missing attempts
   remain visible and the run stays ineligible for publication.
+- An agent kept by `--tolerate-baseline-timeouts` no longer has a partial
+  comparison in `result.json`, `statistics.json` or the canonical JSON
+  payload. As the tolerance warning says, its baseline and uplift are not
+  reported.
 
 - Embedding requests now use a 30-second read timeout per attempt and retry
   at most once by default. A scan can send several batches. Set a separate

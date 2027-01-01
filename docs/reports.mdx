@@ -1616,6 +1616,8 @@ If different cases time out in each arm, the comparison excludes both.
 The usual activation and comparable-score checks still apply.
 The run keeps its failed execution status and remains ineligible for
 publication. The partial comparison does not rank the agent.
+An agent kept by `--tolerate-baseline-timeouts` has no partial comparison,
+since its baseline and uplift are not reported.
 When rebuilding a report, SkillEvaluator checks the comparison’s
 `evidence_digest` against its values and both saved arm summaries. If a
 summary is missing or the files no longer match, the report omits the

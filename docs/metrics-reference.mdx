@@ -489,9 +489,24 @@ case.
 
 The bootstrap resamples whole cases with replacement from a seeded stream
 (seed `0`, at least 2,000 resamples, 95% confidence). It uses Hesterberg's
-expanded percentile tails to address overconfidence with 5–10 cases. The same
-results produce the same interval. A single paired case yields a point
-estimate only.
+expanded percentile tails to address overconfidence with 5–10 cases. The
+evaluator pairs scores by case ID first, then orders the paired differences
+by value for resampling. Renaming cases consistently in both arms leaves the
+interval and its zero-crossing warning unchanged. A different seed can still
+move the bounds. A single paired case yields a point estimate only.
+
+The lift ladder draws the same cases for every step. It orders them by the
+`plugin` difference first, breaking ties with the other step differences.
+When the cases and scoring basis match, the `plugin` interval therefore
+matches Effectiveness lift.
+
+The ladder’s `bundle` step uses only dimensions scored by all four arms.
+The baseline omits discoverability and efficiency. Standalone Bundle lift
+compares the full bundle with its member skills and can include both
+dimensions, so improvements confined to those dimensions can leave the
+ladder step at zero while Bundle lift is positive. Even on the same basis,
+the intervals can differ slightly because standalone Bundle lift orders
+cases by its own differences.
 [`stats.py`, `paired_case_bootstrap`](https://github.com/NVIDIA/SkillEvaluator/blob/main/src/skillevaluator/tier3/harbor/stats.py)
 
 The interval is **report-only**. It is written to `<run>/<agent>/statistics.json`

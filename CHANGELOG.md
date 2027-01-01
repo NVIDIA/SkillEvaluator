@@ -254,6 +254,11 @@ All notable changes to SkillEvaluator are documented in this file.
   count before scoring a retained run. A missing step could previously turn a
   regression into an apparent improvement even when every attempt was present.
 
+- Tier 3 bootstrap intervals and their zero-crossing warnings stay the same
+  when paired cases are renamed. New calculations can change bounds, precision
+  labels, zero-crossing warnings and the ladder’s integration verdict.
+  Saved reports retain their stored bounds. Scores and point estimates stay the same.
+
 - `tier3 <skill>` now rejects `--compare-to` with `--skip-with-skill` before
   generating a starter dataset. In local mode, both the shortcut and
   `tier3 evaluate --autopilot` check the installed agent CLI version against

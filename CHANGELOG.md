@@ -249,6 +249,9 @@ All notable changes to SkillEvaluator are documented in this file.
   Commons license. With a project title, another condition or another license
   text in it, it is read as before. Other words on a copyright line, such as
   `SSPL-1.0`, and the names in the text are not checked.
+- Tier 1 no longer warns that a package in `requirements.txt` is unpinned
+  when its version constraint is on a continuation line, and it now warns when
+  the only `=` after the package name is in a pip option such as `--hash`.
 - Script lint and the Reliability error-handling check no longer treat a
   package's `__init__.py` in `scripts/` or `tools/` as a command-line script. An
   empty one used to get three script lint findings (`flat_script`,

@@ -21,7 +21,7 @@ from skillevaluator.reporting.github_reporter import GitHubReporter
 from skillevaluator.reporting.sarif_reporter import SARIFReporter
 from skillevaluator.utils.tool_runner import Severity, ToolResult, Tools
 from skillevaluator.validators.base import ValidationResult
-from skillevaluator.validators.dependencies import DependencySecurityValidator
+from skillevaluator.validators.dependencies import DependencySecurityValidator, requirement_lines
 from skillevaluator.validators.policy import ValidationPolicy, apply_policy
 
 PYYAML_ADVISORY = {"id": "PYSEC-2020-176", "fix_versions": ["5.4"], "aliases": ["CVE-2020-14343"]}
@@ -764,7 +764,7 @@ def test_warnings_name_the_physical_line_after_hash_continuations(tmp_path, pip_
 )
 def test_continuation_join_matches_the_previous_text(text, numbers):
     """Without a comment line, the joined text is unchanged; only CR, LF and CRLF end a numbered line."""
-    lines = DependencySecurityValidator._requirement_lines(text)
+    lines = requirement_lines(text)
 
     assert [line for _number, line in lines] == re.sub(r"\\\r?\n", " ", text).splitlines()
     assert [number for number, _line in lines] == numbers
@@ -787,7 +787,7 @@ def test_continuation_join_matches_the_previous_text(text, numbers):
 )
 def test_a_comment_line_ending_in_a_backslash_ends_the_declaration(text, expected):
     """As in pip's ``join_lines``, a backslash at the end of a comment line does not continue it."""
-    assert DependencySecurityValidator._requirement_lines(text) == expected
+    assert requirement_lines(text) == expected
 
 
 def test_pin_after_a_commented_backslash_is_audited(tmp_path, pip_audit):

@@ -233,7 +233,7 @@ def _parse_skill(skill_path: Path, prompt_file: str | None = None) -> dict[str, 
         directory = skill_path / dirname
         if not directory.is_dir():
             continue
-        for script_file in directory.glob("*.py"):
+        for script_file in sorted(directory.glob("*.py"), key=lambda path: path.name):
             if script_file.name not in script_paths:
                 script_paths[script_file.name] = script_file
                 scripts.append(script_file.name)

@@ -9283,7 +9283,7 @@ def collect_harbor_results(
             baseline_timeouts.settle(all_results["agents"][agent], tolerance_records[agent])
             # The agent reports no baseline or lift, so it keeps no paired comparison either.
             run_statistics.withdraw_partial_comparison(
-                all_results["agents"][agent], agent_dir=output_dir / agent, output_dir=output_dir
+                all_results, agent, agent_dir=output_dir / agent, output_dir=output_dir
             )
             # Reports reload agents from disk, so the decision travels with the arms.
             _write_generated_root_json(

@@ -7047,9 +7047,8 @@ def _run_harbor_eval_impl(
         if baseline["mode"] == "reused":
             reused_baseline_dir = Path(baseline["source_run_dir"])
             skip_baseline = True
-    run_config["baseline"] = baseline
-    if reuse_baseline:
         reporter.emit(ProgressEvent(stage="baseline", state="complete", detail=baseline_description(baseline)))
+    run_config["baseline"] = baseline
     from skillevaluator.tier3.harbor.run_budget import (
         BudgetConfigurationError,
         BudgetController,
@@ -7371,6 +7370,7 @@ def _run_harbor_eval_impl(
             skip_baseline=skip_baseline and reused_baseline_dir is None,
             skip_with_skill=skip_with_skill,
             reused_baseline_dir=reused_baseline_dir,
+            selected_baseline_digests=baseline["source_reward_digests"] if reused_baseline_dir is not None else None,
             n_attempts=n_attempts,
             pass_threshold=float(pass_threshold),
             stop_on_pass=bool(stop_on_pass),

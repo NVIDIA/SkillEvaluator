@@ -379,6 +379,11 @@ All notable changes to SkillEvaluator are documented in this file.
   69.975 would round up to the required 70. If six decimals still hide the
   difference, the message says the score fell short before rounding. Scores,
   grades and pass/fail decisions are unchanged.
+- Tier 3 version comparisons and baseline reuse now verify saved reward contents
+  against the digest saved in the run. This catches inconsistent restores.
+  Detecting edits to both the rewards and the digest requires an independent
+  record. Older runs without a digest need a fresh evaluation for comparison or reuse.
+
 - Tier 3 `--compare-to latest` and `compare-versions --prior latest` now
   require a shared kind of revision evidence (skill digest, source commit,
   or source content digest). Comparing a commit to a content digest could

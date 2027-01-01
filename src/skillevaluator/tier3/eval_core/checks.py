@@ -26,6 +26,7 @@ import warnings
 from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from fnmatch import fnmatchcase
+from functools import cache
 from typing import Any, NamedTuple
 
 if __package__:
@@ -15428,6 +15429,58 @@ def _command_executes_skill(command: str, expected_script: str | None, paths: li
     )
 
 
+_PYTHON_RE = re.compile(r"python(?:3(?:\.\d+)?)?")
+
+
+def _python_jobs(command: str, program: re.Pattern[str], proven: bool = False) -> list[str]:
+    """Return what each call of ``program`` runs: a script's file name, a module, or "-" for inline code.
+
+    A job that the text does not settle is "". With ``proven``, return only the jobs that a zero exit of
+    the whole command proves to have succeeded, which are those in its closing ``&&`` list.
+    """
+    text, heredocs, _ = _split_heredocs(command)
+    tokens = [";"]
+    for token in _split_punctuation_runs(_shell_tokens(text.rstrip(), strip_comment_text=True), arithmetic=False):
+        # A list goes on after a line break or a comment that follows its operator, and `|&` is a pipe.
+        if tokens[-1] not in {"&&", "||", "|"} or token not in {";", "#", "&"}:
+            tokens.append(token)
+    if proven:
+        last = max(i for i, token in enumerate(tokens) if token in {";", "&", "||"})
+        closing = tokens[last + 1 :]
+        # `exit 0`, `exec` and an EXIT trap can end the command with zero before its closing list runs.
+        skipped = tokens[last] == "||" or not {"exit", "exec", "trap"}.isdisjoint(tokens)
+        if skipped or any(token in {"!", ")"} or "`" in token for token in closing):
+            return []
+        # An earlier `||` or `!` may cover the whole pipe that a block starts.
+        if "|" in closing and closing[0] in _COMPOUND_CLOSERS:
+            return []
+        tokens = closing
+    jobs: list[str] = []
+    start = 0
+    for end, token in enumerate([*tokens, ";"]):
+        if token not in _SHELL_SEPARATORS:
+            continue
+        segment = tokens[start:end]
+        start = end + 1
+        words = _without_redirections(segment[_unwrap_shell_command(segment, _command_start(segment, {}), {}) :])
+        # A pipe hides the exit status of the command before it.
+        if (proven and token == "|") or not words or not program.fullmatch(_shell_executable(words[0])):
+            continue
+        runs = words[1] if words[1:] else "-"
+        if runs == "-c" or (runs == "-" and heredocs):
+            job = "-"
+        elif runs == "-m":
+            # pip does many jobs, so its arguments count too.
+            job = " ".join(words[1:] if words[2:3] == ["pip"] else words[1:3])
+        else:
+            script = re.fullmatch(r"(?!-)(?:.*/)?([\w.-]+)", runs)
+            job = script[1] if script else ""
+        # Asking for help or for the version is a job of its own.
+        asked = [word for word in words[2:] if word in {"--help", "-h", "--version", "-V"}]
+        jobs.append(job and " ".join([job, *asked]))
+    return jobs
+
+
 def check_error_recovery(
     tool_calls: list[dict[str, Any]],
     expected_script: str | None = None,
@@ -15673,6 +15726,14 @@ def check_error_recovery(
         for i, (_, call) in enumerate(exec_calls)
     ]
 
+    @cache
+    def _proven_python_jobs(index: int) -> list[str]:
+        call = exec_calls[index][1]
+        # A command that still runs may already have printed an exit code line.
+        if _exit_status(call) != 0 or skill_access_unresolved(call):
+            return []
+        return _python_jobs(_cmd_text(call), _PYTHON_RE, proven=True)
+
     corrections: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     seen_fail_indices: set[int] = set()
@@ -15697,6 +15758,18 @@ def check_error_recovery(
         }
         failures.append(failure)
 
+        # What a missing python or python3 was to run, when nothing else was missing or failed last.
+        python_jobs: set[str] = set()
+        name = attribution.get("missing")
+        if attribution["fault"] == "environment" and name in {"python", "python3"} and _exit_status(call) == 127:
+            jobs = _python_jobs(cmd, re.compile(name))
+            named = [job for job in jobs if job != "-"]
+            lines = [line for line in obs.splitlines() if re.search("not found|No such file", line)]
+            # A line without a job in the text, or two scripts with one name, is work that could get lost.
+            if all(jobs) and len(lines) <= len(jobs) and len(named) == len(set(named)):
+                lost = rf"(?<![\w./-]){name}['\u2019]?: (?:command not|not|No such file)|not found: {name}(?![\w.-])"
+                python_jobs = set(jobs) if all(re.search(lost, line) for line in lines) else set()
+
         for j in range(i + 1, len(exec_calls)):
             retry_idx, retry_call = exec_calls[j]
             retry_cmd = _cmd_text(retry_call)
@@ -15707,6 +15780,9 @@ def check_error_recovery(
                 if j - i <= 5
                 else bool(cmd.split()) and cmd.split() == retry_cmd.split()
             )
+            if python_jobs and not matches and succeeded[j]:
+                python_jobs.difference_update(_proven_python_jobs(j))
+                matches = not python_jobs
             if matches and succeeded[j]:
                 corrections.append(
                     {

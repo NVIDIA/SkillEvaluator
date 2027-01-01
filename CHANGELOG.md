@@ -181,6 +181,10 @@ All notable changes to SkillEvaluator are documented in this file.
   like stay wasted, also in most `sh -c` and `$(...)` commands. Affected
   `skill_efficiency` scores rise.
 
+- Tier 3 bootstrap intervals and their zero-crossing warnings stay the same
+  when paired cases are renamed. Recomputing a report can change the interval
+  bounds and precision label. Scores and point estimates are unchanged.
+
 - Tier 2 Markdown deduplication recognizes top-level ATX headings with up to
   three leading spaces and keeps heading-like text in HTML blocks and nested
   containers within its surrounding section. Evidence line ranges stay accurate.

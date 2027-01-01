@@ -590,9 +590,8 @@ def paired_case_bootstrap(
     (:func:`expanded_tail`), because a plain percentile bootstrap over 5-10
     cases is overconfident. ``resamples`` is a minimum: with at least
     ``LIFT_CI_MIN_PAIRED_CASES`` cases, enough are drawn that each bound rests on
-    ``LIFT_BOOTSTRAP_TAIL_RESAMPLES`` resampled means, so the bounds do not move
-    with the seed. With fewer cases the bounds are the extreme resampled means,
-    which the minimum already reaches.
+    ``LIFT_BOOTSTRAP_TAIL_RESAMPLES`` resampled means. A different seed can
+    still move the bounds.
     """
     result = case_mean_bootstrap(
         _paired_case_deltas(treatment, control), resamples=resamples, seed=seed, confidence=confidence, _means=_means
@@ -644,7 +643,14 @@ def case_mean_bootstrap(
 
     tail = expanded_tail(n_cases, confidence)
     resamples = _effective_resamples(n_cases, resamples, confidence)
-    means = sorted(_resample_means(deltas, resamples=resamples, seed=seed) if _means is None else _means)
+    if _means is None:
+        # Draw by contrast rank, never by case name. Start at the more extreme
+        # tail so swapping arms negates the same draws for asymmetric data.
+        deltas.sort()
+        if deltas > [-value for value in reversed(deltas)]:
+            deltas.reverse()
+        _means = _resample_means(deltas, resamples=resamples, seed=seed)
+    means = sorted(_means)
     ci_low = _percentile(means, tail)
     ci_high = _percentile(means, 1.0 - tail)
     rounded_low = round(ci_low, 4)
@@ -1191,17 +1197,6 @@ def common_case_scores(
 _STEP_FIELDS = ("estimate", "ci_low", "ci_high", "n_cases", "precision")
 
 
-def _ladder_step(
-    scores: Mapping[str, Mapping[str, float]], arms: tuple[str, str], case_ids: Sequence[str]
-) -> dict[str, Any]:
-    """One step's paired bootstrap over *case_ids* (default seed and resamples, like every lift)."""
-    treatment, control = arms
-    return paired_case_bootstrap(
-        {case_id: scores[treatment][case_id] for case_id in case_ids},
-        {case_id: scores[control][case_id] for case_id in case_ids},
-    )
-
-
 def _step_fields(result: Mapping[str, Any], *, split: bool) -> dict[str, Any]:
     """A step's reported fields. A case-type group below the pair minimum keeps its estimate but no interval."""
     step = {field: result[field] for field in _STEP_FIELDS}
@@ -1219,15 +1214,16 @@ def _ladder_rungs(
     than ``LIFT_CI_MIN_PAIRED_CASES`` pairs give a point estimate only.
     """
     definitions = {**LADDER_STEPS, "bundle": LADDER_BUNDLE}
-    deltas = {
-        name: [scores[treatment][case] - scores[control][case] for case in case_ids]
-        for name, (treatment, control) in definitions.items()
-    }
+    # Sort whole contrast vectors once so every rung draws the same cases, even on ties.
+    rows = sorted(
+        (tuple(scores[t][case] - scores[c][case] for t, c in definitions.values()) for case in case_ids),
+        reverse=True,
+    )
     resamples = _effective_resamples(len(case_ids))
     means: dict[str, list[float]] = {name: [] for name in definitions}
     if len(case_ids) >= 2:
         varying = {}
-        for name, values in deltas.items():
+        for name, values in zip(definitions, zip(*rows, strict=True), strict=True):
             constant = _constant_resample_mean(values)
             if constant is None:
                 varying[name] = values

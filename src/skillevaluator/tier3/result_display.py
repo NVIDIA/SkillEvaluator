@@ -758,7 +758,7 @@ def _render_agent_scores(
     data: Mapping[str, Any],
     metrics: list[str],
     safe: Any,
-    verbose: bool,
+    verbose: bool = False,
 ) -> None:
     with_usable = _condition_usable(data, "with_skill")
     # A baseline-only run (--skip-with-skill) deliberately leaves the with-skill arm unscored.

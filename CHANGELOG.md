@@ -171,6 +171,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `skillevaluator[tier2]` the same way you installed SkillEvaluator,
   instead of the unsupported `make install EXTRAS=tier2`.
 
+- Tier 3 `--compare-to` and `compare-versions --prior latest` now withhold
+  the comparison if the selected prior evidence changes before scoring.
+  Replacing a run under the same ID could reverse a regression verdict.
+
 - Tier 3 tool efficiency counts web searches, page fetches and Codex
   `view_image` calls as work. `WebSearch`, `WebFetch` and Codex
   `web_search_call` and `web_search` were counted as wasted, so a skill that
@@ -197,6 +201,9 @@ All notable changes to SkillEvaluator are documented in this file.
   longer leaves every skill of a CI run without a report. Credential redaction
   took the letters for a part of report fields and statuses such as `passed`.
 
+- The PII check no longer stops with `Credential redaction patterns exceed their
+  limit` for a skill with about 100 Oracle or 350 H2 connection strings. Reports
+  for such a skill also keep ordinary words of the connection readable.
 - Tier 3 `evaluate_qualification` rejects reports whose observations disagree
   with the selected reference labels or declared repeats, or whose available
   policy rates disagree with the recorded verdicts. Reusing case IDs after

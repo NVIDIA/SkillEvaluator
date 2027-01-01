@@ -697,6 +697,17 @@ just produced as `--current` instead of `latest`. See
 [`tier3 compare-versions`](/skills/skillevaluator/cli-reference#tier3-compare-versions).
 The static semver option `--previous-version` is unrelated and unchanged.
 
+Both `--compare-to` and `compare-versions --prior latest` check that the
+prior evidence used for scoring matches the evidence selected earlier.
+Selection requires strict JSON. A non-finite number (`NaN` or either infinity)
+in the prior evidence stops an explicit `--compare-to <id>` before execution.
+With `latest`, selection skips that candidate and records why.
+`compare-versions --prior latest` also rechecks the current result used to choose the prior.
+If the records differ, the comparison becomes unavailable. A live run
+keeps its evaluation results. Neither path retries with an older candidate
+after selection. Restore the selected records and repeat the comparison.
+For changes that predate selection, use an independent record as described below.
+
 ### Check a comparison against an independent record
 
 An available `--json` comparison includes `evidence.current_sha256` and

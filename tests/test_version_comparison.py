@@ -904,6 +904,112 @@ def test_prior_latest_lists_the_candidates_it_skipped(evaluation):
     assert [candidate["run_id"] for candidate in payload["rejected_candidates"]] == [damaged["run_id"]]
 
 
+def _replace_recording(evaluation, monkeypatch, run, version, score):
+    """Produce a second complete run at the same path and keep the original for replay."""
+    slot = Path(run["run_dir"])
+    original = slot.rename(slot.parent / "_original")
+
+    def reserve(root, timestamp):
+        assert root == slot.parent
+        slot.mkdir()
+        runner.mark_generated_output_root(slot)
+        return slot
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "_reserve_run_dir", reserve)
+        replacement = evaluation(version, score)
+    assert replacement["run_id"] == slot.name
+    return original
+
+
+@pytest.mark.parametrize("mode", ["live-id", "live-latest", "cli-latest", "cli-current"])
+def test_selection_rejects_a_different_recording_at_the_same_path(evaluation, monkeypatch, mode):
+    from skillevaluator.tier3 import version_comparison
+
+    prior = evaluation("a", 0.8)
+    current = evaluation("b", 0.5) if mode.startswith("cli") else None
+    run, version, score = (current, "b", 1.0) if mode == "cli-current" else (prior, "a", 0.2)
+    slot = Path(run["run_dir"])
+    original = _replace_recording(evaluation, monkeypatch, run, version, score)
+    replacement = slot.rename(slot.parent / "_replay")
+    original.rename(slot)
+
+    def restore():
+        slot.rename(original)
+        replacement.rename(slot)
+
+    if current is not None:
+        args = evaluation, current, current["run_id"], "latest", "--json", "--fail-on-regression"
+        before = _gate(*args)
+        assert before.exit_code == 1
+        assert json.loads(before.stdout)["agents"]["opencode"]["delta"] == -0.3
+        select = version_comparison.select_prior_version
+
+        def restore_after_selection(*args, **kwargs):
+            selection = select(*args, **kwargs)
+            restore()
+            return selection
+
+        monkeypatch.setattr(version_comparison, "select_prior_version", restore_after_selection)
+        result = _gate(*args)
+        comparison = json.loads(result.stdout)
+        assert result.exit_code == 1, comparison.get("agents")
+    else:
+        launch = runner._run_agent_pair
+
+        def restore_during_launch(**kwargs):
+            restore()
+            return launch(**kwargs)
+
+        monkeypatch.setattr(runner, "_run_agent_pair", restore_during_launch)
+        current = evaluation("b", 0.5, compare_to="latest" if mode == "live-latest" else prior["run_id"])
+        assert current["execution_status"] == "succeeded"
+        comparison = current["prior_version_comparison"]
+    assert comparison["status"] == "unavailable", comparison.get("agents")
+    assert "changed" in str(comparison["reasons"])
+    assert comparison["source_run_id"] == prior["run_id"]
+    assert comparison["source_run_dir"] == str(prior["run_dir"])
+    assert comparison["source_skill_identity"] == prior["comparison_identity"]["skill"]
+    assert "selected_prior_sha256" not in comparison
+    assert not comparison["agents"] and "regression" not in comparison and "evidence" not in comparison
+
+
+@pytest.mark.parametrize("change", ["format", "summary", "reward"])
+def test_live_selection_checks_parsed_evidence_even_with_unchanged_result(evaluation, monkeypatch, change):
+    prior = evaluation()
+    arm = Path(prior["run_dir"]) / "opencode/with-skill"
+    target = arm / "summary.json" if change == "summary" else next((arm / "trials").glob("*/reward.json"))
+    launch = runner._run_agent_pair
+
+    def rewrite(**kwargs):
+        data = json.loads(target.read_text())
+        if change != "format":
+            data["note"] = "changed"
+        target.write_text(json.dumps(data, sort_keys=True, indent=4))
+        return launch(**kwargs)
+
+    monkeypatch.setattr(runner, "_run_agent_pair", rewrite)
+    comparison = evaluation("b", 0.5, compare_to=prior["run_id"])["prior_version_comparison"]
+    assert "evidence" not in comparison and "selected_prior_sha256" not in comparison
+    if change == "format":
+        assert comparison["agents"]["opencode"]["delta"] == -0.3
+    else:
+        assert comparison["status"] == "unavailable" and "regression" not in comparison
+
+
+def test_unrecordable_prior_is_rejected_before_selection(evaluation):
+    older, prior = evaluation("a"), evaluation("b")
+    path = Path(prior["run_dir"]) / "opencode/with-skill/summary.json"
+    _write(path, {**json.loads(path.read_text()), "extra": float("nan")})
+    refused = evaluation("c", compare_to=prior["run_id"])
+    assert any("cannot record the selected prior evidence: Out of range float" in reason for reason in refused["error"])
+    assert len(evaluation.launches) == 2
+    comparison = evaluation("c", compare_to="latest")["prior_version_comparison"]
+    assert comparison["source_run_id"] == older["run_id"]
+    assert prior["run_id"] in str(comparison["rejected_candidates"])
+    assert "Out of range float" in str(comparison["rejected_candidates"])
+
+
 @pytest.mark.parametrize("role", ["current", "prior"])
 def test_external_evidence_rejects_a_complete_replacement_under_the_same_run_id(evaluation, monkeypatch, role):
     prior, current = evaluation("a", 0.8), evaluation("b", 0.2)
@@ -920,19 +1026,10 @@ def test_external_evidence_rejects_a_complete_replacement_under_the_same_run_id(
     assert matched.exit_code == 1 and json.loads(matched.stdout)["evidence"]["status"] == "matched"
     assert "Regression: opencode" in matched.stderr
 
-    # Generate a second valid recording in the same slot, including its own summaries.
-    slot = Path((current if role == "current" else prior)["run_dir"])
-    slot.rename(slot.parent / "_original")
-
-    def reserve(root, timestamp):
-        assert root == slot.parent
-        slot.mkdir()
-        runner.mark_generated_output_root(slot)
-        return slot
-
-    monkeypatch.setattr(runner, "_reserve_run_dir", reserve)
-    replacement = evaluation("b", 1.0) if role == "current" else evaluation("a", 0.0)
-    assert replacement["run_id"] == slot.name
+    run = current if role == "current" else prior
+    _replace_recording(
+        evaluation, monkeypatch, run, "b" if role == "current" else "a", 1.0 if role == "current" else 0.0
+    )
     observed = gate()
     assert observed.exit_code == 0
     # Recomputing both reference values from the replacement itself cannot expose it.

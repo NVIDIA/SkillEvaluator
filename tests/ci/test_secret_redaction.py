@@ -638,6 +638,11 @@ def test_credential_preflight_scans_dot_env_and_credential_inside_comments(tmp_p
     (skill / ".env").write_text('# API_KEY = "' + token + '"\n')
     if token not in collect_sensitive_values(skill):
         pytest.fail("Credential preflight did not scan a dotenv comment.")
+    # An embedded image or a minified file is one long line.
+    other = "J7m" * 16
+    (skill / "logo.svg").write_text('<image href="data:image/png;base64,' + "iVBO" * 15000 + f'" api_key="{other}"/>')
+    if other not in collect_sensitive_values(skill):
+        pytest.fail("Credential preflight did not scan the end of a long line.")
 
 
 def test_optional_provider_key_is_redacted_from_scanner_output(tmp_path, capsys):
@@ -673,7 +678,7 @@ def test_optional_provider_key_is_redacted_from_scanner_output(tmp_path, capsys)
 def test_preflight_rejects_extremely_long_lines_before_scanning(tmp_path, capsys):
     workspace, reports = tmp_path / "workspace", tmp_path / "reports"
     skill = _skill(workspace)
-    (skill / "source.py").write_text("connection" * 2000 + _fixture_value() + "\n")
+    (skill / "source.py").write_text("connection" * 7000 + _fixture_value() + "\n")
     called = []
 
     def execute(*_args, **_kwargs):
@@ -690,7 +695,7 @@ def test_preflight_scans_a_signed_skill_with_a_long_signature_line(tmp_path):
     from ci.secret_redaction import collect_sensitive_values
 
     skill = _skill(tmp_path)
-    signature = '{"dsseEnvelope": {"payload": "' + "abcd" * 3000 + '"}}'
+    signature = '{"dsseEnvelope": {"payload": "' + "abcd" * 17000 + '"}}'
     (skill / "skill.oms.sig").write_text(signature)
     assert _fixture_value() in collect_sensitive_values(skill)
     # Tier 3 leaves out only the signature at the root.

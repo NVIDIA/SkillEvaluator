@@ -691,6 +691,43 @@ def test_preflight_rejects_extremely_long_lines_before_scanning(tmp_path, capsys
     _assert_no_secret((reports / "summary.json").read_bytes())
 
 
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        ("x" * 70000, "A line exceeds the limit of 65,536 characters."),
+        ("\n" * (32 * 1024**2 + 1), "A file exceeds the limit of 32 MiB or could not be read safely."),
+        ("| -----BEGIN RSA PRIVATE KEY----- |", "A private key header has no matching end line."),
+        (
+            "\n".join(f'password="sample-{number:014}"' for number in range(2100)),
+            "There are too many or too long credentials to redact.",
+        ),
+        (
+            "jdbc:h2:mem:app;PASSWORD=ab1",
+            "A credential has fewer than 4 characters, too short to redact.",
+        ),
+        (
+            'password="second-skill-folder"',
+            "A credential is also a part of a skill path or of other run details.",
+        ),
+        ("jdbc:h2:mem:app;PASSWORD=selection", "Its credentials could not be safely redacted."),
+    ],
+    ids=("line", "size", "key", "many", "short", "path", "report-key"),
+)
+def test_stopped_preflight_names_the_reason_and_the_number_of_the_skill(tmp_path, capsys, content, reason):
+    workspace, reports = tmp_path / "workspace", tmp_path / "reports"
+    for name in ("first", "second-skill-folder", "third"):
+        skill = workspace / "skills" / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Formats text.\n---\n# Demo\n")
+    (workspace / "skills/second-skill-folder/notes.md").write_text(content + "\n")
+    assert runner.run(workspace, reports, {"SKILL_PATHS": "skills"}) == 1
+    error = json.loads((reports / "summary.json").read_text())["error"]
+    assert error.endswith(f"no results were published. Skill 2 of 3, sorted by path: {reason}")
+    # A path or a value could be a credential.
+    for text in (capsys.readouterr().out, *(path.read_text() for path in reports.rglob("*") if path.is_file())):
+        assert "second-skill" not in text
+
+
 def test_preflight_scans_a_signed_skill_with_a_long_signature_line(tmp_path):
     from ci.secret_redaction import collect_sensitive_values
 
@@ -701,7 +738,7 @@ def test_preflight_scans_a_signed_skill_with_a_long_signature_line(tmp_path):
     # Tier 3 leaves out only the signature at the root.
     (skill / "nested").mkdir()
     (skill / "nested" / "skill.oms.sig").write_text(signature)
-    with pytest.raises(ValueError, match="line length limit"):
+    with pytest.raises(ValueError, match="A line exceeds the limit"):
         collect_sensitive_values(skill)
 
 

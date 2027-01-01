@@ -146,10 +146,12 @@ preflight is bounded to 10,000 files, 32 MiB per file, 128 MiB per skill and
 generated `skill.oms.sig` at the root of a skill, which no report quotes. A copy
 in a folder below, such as a signed skill inside another one, is still read and
 must meet these limits. If the preflight cannot safely inspect or redact the
-input, the run reports an error without publishing detailed scan output. This is
-not a guarantee that every credential or transformed value is detected. Remove
-and rotate exposed credentials; reports and Git history from previous runs are
-not rewritten automatically.
+input, the run reports an error without publishing detailed scan output. If one
+skill is the cause, the error gives the reason and the number of that skill in
+path order, but not its path, which could contain a credential. This is not a
+guarantee that every credential or transformed value is detected. Remove and
+rotate exposed credentials; reports and Git history from previous runs are not
+rewritten automatically.
 
 ## All-tier Stable CI
 

@@ -35,9 +35,9 @@ except ModuleNotFoundError:
     from ci.security_baselines import BaselineConfigurationError, load_security_baselines
 
 try:
-    from secret_redaction import collect_sensitive_values, sanitized_outputs
+    from secret_redaction import PreflightError, collect_sensitive_values, sanitized_outputs
 except ModuleNotFoundError:
-    from ci.secret_redaction import collect_sensitive_values, sanitized_outputs
+    from ci.secret_redaction import PreflightError, collect_sensitive_values, sanitized_outputs
 
 try:
     from native_reports import render_native_reports
@@ -646,26 +646,35 @@ def run(
                 if len(provider_key) < 4:
                     raise ValueError("The provider key is too short for safe redaction.")
                 tokens.add(provider_key)
-            # A credential found in one selected skill can also be echoed by
-            # another. Collect the union before writing or logging any paths.
-            for target in selected:
-                tokens.update(collect_sensitive_values(target))
-                if clock() >= deadline:
-                    raise ValueError("Credential preflight exceeded the scan time limit.")
-            redactor = Redactor(tokens)
             metadata = {
                 "selection": selection,
                 "execution": context,
                 "baseline_files": [baseline["file"] for baseline in baselines.values()],
             }
+            # A credential found in one selected skill can also be echoed by
+            # another. Collect the union before writing or logging any paths.
+            for number, target in enumerate(selected, 1):
+                try:
+                    found = collect_sensitive_values(target)
+                    if Redactor(found).object(metadata) != metadata:
+                        raise PreflightError("A credential is also a part of a skill path or of other run details.")
+                except ValueError as exc:
+                    reason = exc if isinstance(exc, PreflightError) else "Its credentials could not be safely redacted."
+                    raise PreflightError(f"Skill {number} of {len(selected)}, sorted by path: {reason}") from exc
+                tokens.update(found)
+                if clock() >= deadline:
+                    raise PreflightError("It exceeded the scan time limit.")
+            redactor = Redactor(tokens)
             if redactor.object(metadata) != metadata:
                 raise ValueError("A credential is present in report context.")
         except (OSError, ValueError, UnicodeError, RecursionError) as exc:
-            # Neither a path nor a context field is safe to echo on failure.
+            # Neither a path nor a context field is safe to echo on failure,
+            # so a skill is only named by its number.
             selection = None
             context = {"llm_enabled": context.get("llm_enabled", False)}
+            reason = f" {exc}" if isinstance(exc, PreflightError) else ""
             raise ConfigurationError(
-                "Credential preflight could not safely prepare the scan; no results were published."
+                f"Credential preflight could not safely prepare the scan; no results were published.{reason}"
             ) from exc
         environments = [worker_environment(env, slot) for slot in range(1, min(workers, len(selected)) + 1)]
     except (ConfigurationError, SelectionError, BaselineConfigurationError, OSError) as exc:

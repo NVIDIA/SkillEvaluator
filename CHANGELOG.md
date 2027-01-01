@@ -219,6 +219,9 @@ All notable changes to SkillEvaluator are documented in this file.
   reports of a CI run from being published.
 - A file with a line over 8,192 characters, such as an SVG with an embedded image,
   no longer stops a CI run without reports. The limit is now 65,536 characters.
+- When a skill makes the credential preflight stop a CI run, the error gives the
+  reason and the number of the skill, such as `Skill 12 of 44, sorted by path`.
+  Tier 2 and Tier 3 give the reason for the skill too.
 
 - NeMo Gym leaves only the affected attempt unscored when a verifier
   reward contains a non-finite number or an integer outside the JSON

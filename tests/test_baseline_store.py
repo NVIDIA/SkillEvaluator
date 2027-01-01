@@ -27,7 +27,11 @@ def _write(path: Path, value: object) -> None:
     path.write_text(json.dumps(value), encoding="utf-8")
 
 
-def _job(path: Path, score: float, *, grading_mode: str = "default") -> None:
+def _job(path: Path, score: float | tuple[float, ...], *, grading_mode: str = "default") -> None:
+    steps = ()
+    if isinstance(score, tuple):
+        steps = score
+        score = sum(steps) / len(steps)
     trial = "case-001__attempt"
     _write(
         path / "result.json",
@@ -44,7 +48,17 @@ def _job(path: Path, score: float, *, grading_mode: str = "default") -> None:
             },
         },
     )
-    _write(path / trial / "result.json", {"trial_name": trial, "task_id": {"path": str(path / "tasks/case-001")}})
+    result = {"trial_name": trial, "task_id": {"path": str(path / "tasks/case-001")}}
+    if steps:
+        step_results = []
+        for index, value in enumerate(steps):
+            name = f"step-{index}"
+            reward = {"entry_id": "case-001", **dict.fromkeys(DEFAULT_METRICS, value)}
+            _write(path / trial / "steps" / name / "verifier/reward.json", reward)
+            step_results.append({"step_name": name, "verifier_result": {"rewards": reward}})
+        _write(path / trial / "result.json", {**result, "task_name": "case-001", "step_results": step_results})
+        return
+    _write(path / trial / "result.json", result)
     reward = {"entry_id": "case-001", **dict.fromkeys(DEFAULT_METRICS, score)}
     if grading_mode == "custom_only":
         reward = {
@@ -394,6 +408,18 @@ def test_collector_reuses_same_rows_and_lift(monkeypatch: pytest.MonkeyPatch, tm
     summary = json.loads((tmp_path / "reuse/codex/without-skill/summary.json").read_text())
     assert summary["reused"] is True
     assert baseline_store.load_baseline_rows(tmp_path / "reuse", "codex")
+
+
+def test_baseline_reload_requires_the_recorded_reward_rows(tmp_path: Path) -> None:
+    jobs = tmp_path / "jobs"
+    _job(jobs / "demo-codex-with", 0.75)
+    _job(jobs / "demo-codex-without", (0.0, 1.0))
+    run = tmp_path / "fresh"
+    collector.collect_harbor_results("demo", ["codex"], run, jobs, expected_case_ids=["case-001"])
+    assert len(baseline_store.load_baseline_rows(run, "codex")) == 2
+    next((run / "codex/without-skill/trials").glob("*/reward.json")).unlink()
+    with pytest.raises(ValueError, match="without-skill reward row count"):
+        baseline_store.load_baseline_rows(run, "codex")
 
 
 @pytest.mark.parametrize(

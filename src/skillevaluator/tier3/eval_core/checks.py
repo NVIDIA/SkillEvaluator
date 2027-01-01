@@ -16416,8 +16416,8 @@ def _tool_searches_root(action: str, args: dict, text: str, depth: int = 0, *, a
 
 # Tool productivity classes for check_tool_efficiency. Neutral calls (planning,
 # background-shell control, tool discovery and sub-agents) are left out of the
-# score. Reading, searching, writing, patching, running commands and MCP tools
-# count as productive work.
+# score. Reading, searching (files or the web), writing, patching, running
+# commands and MCP tools count as productive work.
 _NEUTRAL_TOOL_NAMES = frozenset(
     {
         "todowrite",
@@ -16466,6 +16466,14 @@ _PRODUCTIVE_TOOL_NAMES = frozenset(
         "edit_file",
         "apply_patch",
         "applypatch",
+        # Web search and page reads. Codex uses one name for both: web_search_call
+        # in Harbor's trajectory, web_search in one rebuilt from codex.txt.
+        "webfetch",
+        "websearch",
+        "web_search_call",
+        "web_search",
+        # Codex's image reader.
+        "view_image",
     }
 )
 # Tools that send text to a running shell session (Codex write_stdin) or start

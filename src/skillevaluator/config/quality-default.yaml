@@ -293,7 +293,8 @@ discoverability:
 
 # Correctness rules. They overlay the same way as the sections above.
 correctness:
-  # Windows-style paths under scripts/, references/ or assets/.
+  # SKILL.md text contains scripts, references or assets followed by a backslash
+  # and a name (e.g. scripts\run.py). The pattern is fixed in code.
   windows_paths:
     points: 10
     message: "Windows-style paths detected"

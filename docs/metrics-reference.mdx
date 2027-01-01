@@ -619,6 +619,10 @@ One Reliability rule is opt-in: `error_handling.unbounded_retry` is packaged wit
 `points: 0`, so it deducts nothing until a custom file gives it points. It then
 reports an instruction that repeats an action without a bound, such as
 `Retry until success.`, once per skill.
+One Correctness rule is opt-in too: `correctness.competing_output_formats` is
+packaged with `points: 0`. With points, it reports two neighbouring instructions
+that each allow only one output format and name different ones, such as
+`Return only JSON. Return only XML.`, once per skill.
 The token budget in force is reported as `metrics.recommended_max_tokens`; see
 [Tier 1 reference](/skills/skillevaluator/tier1-reference#the-checks).
 

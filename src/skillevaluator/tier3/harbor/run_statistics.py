@@ -239,3 +239,17 @@ def attach(
         all_results.setdefault("warnings", []).append(
             f"Report-only run statistics were not computed for {agent} ({type(exc).__name__})."
         )
+
+
+def withdraw_partial_comparison(agent_data: dict[str, Any], *, agent_dir: Path, output_dir: Path) -> None:
+    """Remove the timeout comparison of an agent that no longer failed.
+
+    :func:`attach` compares the complete case pairs of an agent that failed.
+    Baseline-timeout tolerance later keeps such an agent with no baseline or
+    lift, so the comparison leaves its results and ``statistics.json``; the
+    other statistics blocks are rewritten unchanged.
+    """
+    if agent_data.pop("partial_comparison", None) is None:
+        return
+    statistics = {field: agent_data[field] for field in stats.RUN_STATISTICS_FIELDS if field in agent_data}
+    collector._write_generated_root_json(agent_dir / "statistics.json", output_dir, statistics)

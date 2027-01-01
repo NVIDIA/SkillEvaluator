@@ -7,13 +7,16 @@ import json
 from pathlib import Path
 
 import pytest
-from tests.tier3.test_baseline_timeouts import SCORES, SKILL, _activation, _arm, _scored_trial
+from tests.tier3.test_baseline_timeouts import CASES as TOLERANCE_CASES
+from tests.tier3.test_baseline_timeouts import LAUNCH_ERROR, SCORES, SKILL, _activation, _arm, _scored_trial
+from tests.tier3.test_baseline_timeouts import _collect as _collect_with_peer
 
 from skillevaluator.evaluation.tier3_report import build_agent_eval_payload, render_agent_eval_html_report
 from skillevaluator.reporting.plugin_runtime import project_plugin_runtime
 from skillevaluator.reporting.tier3_coverage import partial_comparison_message
 from skillevaluator.tier3.harbor.collector import collect_harbor_results
 from skillevaluator.tier3.harbor.report_data import load_agent_data
+from skillevaluator.tier3.harbor.stats import RUN_STATISTICS_FIELDS
 from skillevaluator.tier3.result_display import render_result
 
 CASES = [f"case-{i:03d}" for i in range(1, 6)]
@@ -173,6 +176,42 @@ def test_one_missing_attempt_excludes_the_entire_pair_from_pass_at_two(tmp_path:
     assert partial["paired_cases"] == 4
     assert partial["pass_at_k"]["with_skill"] == {"k": 2, "total_cases": 4, "passed_cases": 4, "rate": 1.0}
     assert partial["pass_at_k"]["without_skill"] == {"k": 2, "total_cases": 4, "passed_cases": 0, "rate": 0.0}
+
+
+def test_tolerated_baseline_timeout_keeps_no_comparison(tmp_path: Path) -> None:
+    # opencode's baseline times out on case-002; codex completes both arms, so tolerance can keep opencode.
+    def collect(root: Path, *, tolerate: bool) -> dict:
+        first, second = TOLERANCE_CASES
+        _arm(root / "jobs", "opencode", "with", [(first, "scored"), (second, "scored")], scores=PERFECT)
+        _arm(root / "jobs", "opencode", "without", [(first, "scored"), (second, "timeout")], scores=ZERO)
+        for variant in ("with", "without"):
+            _arm(root / "jobs", "codex", variant, [(case, "scored") for case in TOLERANCE_CASES])
+        launch_errors = [LAUNCH_ERROR.format(agent="opencode", count=1)]
+        return _collect_with_peer(root, launch_errors, tolerate_baseline_timeouts=tolerate)["agents"]["opencode"]
+
+    failed = collect(tmp_path / "failed", tolerate=False)
+    assert failed["execution_status"] == "failed"
+    assert failed["partial_comparison"]["verdict"] == "pass"
+    stale = (tmp_path / "failed/results/opencode/statistics.json").read_text(encoding="utf-8")
+
+    agent = collect(tmp_path / "tolerated", tolerate=True)
+    assert agent["execution_status"] == "succeeded"
+    assert agent["lift"] == {}
+    assert "partial_comparison" not in agent
+    run = tmp_path / "tolerated/results"
+    statistics = json.loads((run / "opencode/statistics.json").read_text(encoding="utf-8"))
+    assert statistics == {field: agent[field] for field in RUN_STATISTICS_FIELDS}
+    payload = build_agent_eval_payload(SKILL, load_agent_data(run), use_llm_judge=False)["agents"]["opencode"]
+    assert payload["baseline"] is None
+    assert "partial_comparison" not in payload
+
+    # statistics.json from an earlier version still holds a comparison whose evidence matches.
+    (run / "opencode/statistics.json").write_text(stale, encoding="utf-8")
+    reloaded = load_agent_data(run)
+    assert reloaded["opencode"]["execution_status"] == "succeeded"
+    assert "partial_comparison" in reloaded["opencode"]
+    payload = build_agent_eval_payload(SKILL, reloaded, use_llm_judge=False)["agents"]["opencode"]
+    assert "partial_comparison" not in payload
 
 
 def test_saved_comparison_cannot_claim_more_pairs_than_scored_cases(tmp_path: Path) -> None:

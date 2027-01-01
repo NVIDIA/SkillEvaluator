@@ -1097,6 +1097,12 @@ def test_pip_lines_in_base_image_and_task(tmp_path: Path) -> None:
         assert json.dumps(requirement) in install
 
 
+def test_hash_option_stays_in_one_unsupported_pip_argument(tmp_path: Path) -> None:
+    manifest = tmp_path / "requirements.txt"
+    manifest.write_text("six==1.17.0 \\\n    --hash=sha256:abcd\n", encoding="utf-8")
+    assert adapter_module._pip_requirements(manifest) == ["six==1.17.0     --hash=sha256:abcd"]
+
+
 def test_base_image_dependency_collection_ignores_only_root_evals(tmp_path: Path) -> None:
     _, target, references_dir, workspace = _write_projection_fixture(tmp_path)
 

@@ -1503,21 +1503,10 @@ def _stage_repo_context(
 
 def _pip_requirements(path: Path) -> list[str]:
     """Join pip continuations before removing comments, preserving URL fragments."""
-    requirements: list[str] = []
-    parts: list[str] = []
-    # A final blank line flushes a trailing continuation.
-    for line in [*path.read_text(encoding="utf-8").splitlines(), ""]:
-        if line.lstrip().startswith("#"):
-            line = ""
-        if line.endswith("\\"):
-            parts.append(line[:-1])
-            continue
-        parts.append(line)
-        requirement = re.split(r"(?:^|\s)#", "".join(parts), maxsplit=1)[0].strip()
-        if requirement:
-            requirements.append(requirement)
-        parts.clear()
-    return requirements
+    from skillevaluator.validators.dependencies import requirement_lines
+
+    lines = requirement_lines(path.read_text(encoding="utf-8"), pip_install=True)
+    return [line for _, line in lines if line]
 
 
 def _collect_all_skill_deps(

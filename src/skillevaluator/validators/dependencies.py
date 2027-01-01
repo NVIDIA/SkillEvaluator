@@ -93,10 +93,12 @@ _DeclaredPins = Mapping[tuple[str, Version], DependencyDeclaration]
 _AdvisoryKey = tuple[str, Version | str, str]
 
 
-def requirement_lines(text: str) -> list[tuple[int, str]]:
+def requirement_lines(text: str, *, pip_install: bool = False) -> list[tuple[int, str]]:
     """Join backslash continuations into ``(first physical line, text)`` pairs.
 
-    Each backslash before a newline becomes a space, and the text is split
+    For pip installs, join without inserting a space and strip comments
+    after joining. For audit output, preserve comments and the historical
+    space between continued lines. In both modes the text is split
     where ``str.splitlines`` splits it, as before. A comment line never
     continues, as in pip's ``join_lines``: ``# note \\`` ends the
     declaration, so the pin on the next line, which ``pip install -r``
@@ -114,15 +116,20 @@ def requirement_lines(text: str) -> list[tuple[int, str]]:
             start = line
         if physical.endswith(("\n", "\r")):
             line += 1
-        for continuation in ("\\\n", "\\\r\n"):
-            if physical.endswith(continuation) and not _COMMENT_LINE.match(physical):
-                pending += physical[: -len(continuation)] + " "
-                break
-        else:
-            lines.append((start, pending + physical.splitlines()[0]))
-            pending = ""
+        content = physical.splitlines()[0]
+        if _COMMENT_LINE.match(content):
+            # Keep a full-line comment separate even after a split token.
+            if pip_install:
+                content = ""
+        elif content.endswith("\\") and (pip_install or physical.endswith("\n")):
+            pending += content[:-1] + ("" if pip_install else " ")
+            continue
+        lines.append((start, pending + content))
+        pending = ""
     if pending:
         lines.append((start, pending))
+    if pip_install:
+        return [(number, re.split(r"(?:^|\s)#", value, maxsplit=1)[0].strip()) for number, value in lines]
     return lines
 
 

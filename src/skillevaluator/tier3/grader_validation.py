@@ -86,10 +86,32 @@ def _relative(root, value):
     return path
 
 
+def _check_suite_bytes(name, data, hashes):
+    """Compare the actual bytes used, including changes reverted before reporting."""
+    if hashes.get(name) != hashlib.sha256(data).digest():
+        raise ValueError(
+            f"Suite file changed during qualification: {name}. Retry with a stable suite and empty output."
+        )
+
+
 def load_suite(directory):
     """Strictly validate a suite and re-verify its executable labels."""
+    return _load_suite(directory)[0]
+
+
+def _load_suite(directory):
     root = Path(directory).resolve()
-    suite = json.loads((root / "suite.json").read_text())
+    hashes = {}
+
+    def read_json(name, path):
+        data = path.read_bytes()
+        if name in hashes:
+            _check_suite_bytes(name, data, hashes)
+        else:
+            hashes[name] = hashlib.sha256(data).digest()
+        return json.loads(data.decode("utf-8"))
+
+    suite = read_json("suite.json", root / "suite.json")
     _object(suite, {"schema", "suite", "thresholds", "cases"}, {"schema", "suite", "cases"}, "suite")
     if suite["schema"] != SCHEMA:
         raise ValueError(f"schema must be {SCHEMA}")
@@ -195,7 +217,7 @@ def load_suite(directory):
             raise ValueError("reviewed_on must be YYYY-MM-DD") from exc
         trajectory = None
         if case["trajectory"] is not None:
-            trajectory = json.loads(_relative(root, case["trajectory"]).read_text())
+            trajectory = read_json(case["trajectory"], _relative(root, case["trajectory"]))
             if (
                 not isinstance(trajectory, dict)
                 or not isinstance(trajectory.get("steps"), list)
@@ -209,7 +231,7 @@ def load_suite(directory):
             verify_checks(label, trajectory, case_id)
         except (AttributeError, TypeError) as exc:
             raise ValueError(f"{case_id}: malformed trajectory evidence") from exc
-    return suite
+    return suite, hashes
 
 
 def verify_checks(label, trajectory, case_id):
@@ -478,7 +500,7 @@ def _write(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
 
 
-def _attempt(root, case, repeat, output, thresholds, timeout, provider_env=None):
+def _attempt(root, case, repeat, output, thresholds, timeout, provider_env=None, file_hashes=None):
     directory = output / case["id"] / f"attempt-{repeat}"
     directory.mkdir(parents=True, exist_ok=True)
     _write(directory / "entry.json", case["entry"])
@@ -494,7 +516,10 @@ def _attempt(root, case, repeat, output, thresholds, timeout, provider_env=None)
         "SKILL_EVALUATOR_REWARD_JSON": directory / "skill_evaluator_reward.json",
     }
     if case["trajectory"] is not None:
-        (directory / "trajectory.json").write_bytes(_relative(root, case["trajectory"]).read_bytes())
+        data = _relative(root, case["trajectory"]).read_bytes()
+        if file_hashes is not None:
+            _check_suite_bytes(case["trajectory"], data, file_hashes)
+        (directory / "trajectory.json").write_bytes(data)
     env.update({f"HARBOR_{key}": str(value) for key, value in paths.items()})
     try:
         process = subprocess.run(
@@ -606,9 +631,16 @@ def qualify(
     provider_env,
     judge_config,
     qualification_policy=None,
+    *,
+    file_hashes=None,
 ):
     from skillevaluator.tier3.grader_policy import evaluate_qualification, preflight_qualification
 
+    if file_hashes is None:
+        validated, file_hashes = _load_suite(root)
+        by_id = {case["id"]: case for case in validated["cases"]}
+        if validated != suite or any(by_id.get(case["id"]) != case for case in cases):
+            raise ValueError("Selected suite differs from the suite on disk")
     thresholds = DEFAULT_THRESHOLDS | suite.get("thresholds", {})
     if qualification_policy is not None and split != "assessment":
         raise ValueError("qualification policies require --split assessment")
@@ -619,7 +651,9 @@ def qualify(
     tasks = [] if not_run else [(case, repeat) for case in cases for repeat in range(1, repeats + 1)]
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
         attempts = list(
-            executor.map(lambda task: _attempt(root, *task, output, thresholds, timeout, provider_env), tasks)
+            executor.map(
+                lambda task: _attempt(root, *task, output, thresholds, timeout, provider_env, file_hashes), tasks
+            )
         )
     rows = [row for attempt in attempts for row in attempt["observations"]]
     summaries = {}
@@ -635,12 +669,10 @@ def qualify(
             }
     digest = hashlib.sha256()
     files = ["suite.json", *sorted({c["trajectory"] for c in suite["cases"] if c["trajectory"]})]
-    trajectory_hashes = {}
     for filename in files:
         data = (root / filename).read_bytes()
-        if filename != "suite.json":
-            trajectory_hashes[filename] = hashlib.sha256(data).digest()
         digest.update(filename.encode() + b"\0" + len(data).to_bytes(8, "big") + data)
+        _check_suite_bytes(filename, data, file_hashes)
     rewards = [attempt["reward"] for attempt in attempts]
     details = [
         detail for reward in rewards for detail in reward.get("details", {}).values() if isinstance(detail, dict)
@@ -676,7 +708,7 @@ def qualify(
             "categories": dict(Counter(c["category"] for c in cases)),
             "splits": dict(Counter(c["split"] for c in cases)),
             "missing_categories": sorted(CATEGORIES - {c["category"] for c in cases}),
-            "evidence_overlap": _evidence_overlap(suite, cases, trajectory_hashes),
+            "evidence_overlap": _evidence_overlap(suite, cases, file_hashes),
             "cases_with_trajectory": sum(c["trajectory"] is not None for c in cases),
             "truncated_judgments": sum(d.get("omitted", {}).get("truncated") is True for d in details),
             "evidence_judgments": sum("omitted" in d for d in details),
@@ -806,7 +838,7 @@ def validate_grader(
         policy = load_qualification_policy(qualification_policy) if qualification_policy is not None else None
         if policy is not None and split != "assessment":
             raise ValueError("qualification policies require --split assessment")
-        suite = load_suite(suite_dir)
+        suite, file_hashes = _load_suite(suite_dir)
         unknown = set(case_ids) - {case["id"] for case in suite["cases"]}
         if unknown:
             raise ValueError(f"unknown case IDs: {sorted(unknown)}")
@@ -823,11 +855,7 @@ def validate_grader(
             else None
         )
         if check_suite:
-            hashes = {}
-            for name in {case["trajectory"] for case in suite["cases"] if case["trajectory"]}:
-                with _relative(suite_dir.resolve(), name).open("rb") as stream:
-                    hashes[name] = hashlib.file_digest(stream, "sha256").digest()
-            overlap = _evidence_overlap(suite, cases, hashes)
+            overlap = _evidence_overlap(suite, cases, file_hashes)
             payload = {"status": "valid", "cases": len(cases), "split": split, "evidence_overlap": overlap}
             if preflight is not None:
                 payload["qualification"] = preflight
@@ -868,6 +896,7 @@ def validate_grader(
             provider_env,
             judge_config,
             qualification_policy=policy,
+            file_hashes=file_hashes,
         )
     except (ValueError, OSError) as exc:
         raise click.UsageError(str(exc)) from exc

@@ -883,12 +883,12 @@ def _run_dedup_or_skip(target_path: Path, **options) -> list[ValidationResult]:
             return False
 
     if not _available("openai"):
-        return _skip('Skipped: install the Tier 2 extra (pip install "skillevaluator[tier2]"), or pass --no-dedup.')
+        return _skip("Skipped: install skillevaluator[tier2] the same way you installed SkillEvaluator, or pass --no-dedup.")
     try:
         from skillevaluator.provider_config import ProviderConfigurationError, resolve_embedding_provider
         from skillevaluator.tier2.commands import run_dedup_scan
     except ImportError:
-        return _skip('Skipped: install the Tier 2 extra (pip install "skillevaluator[tier2]"), or pass --no-dedup.')
+        return _skip("Skipped: install skillevaluator[tier2] the same way you installed SkillEvaluator, or pass --no-dedup.")
     try:
         resolve_embedding_provider()
     except ProviderConfigurationError as exc:

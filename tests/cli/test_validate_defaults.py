@@ -536,6 +536,7 @@ def test_missing_tier2_extra_skip_names_valid_install_extra(monkeypatch, tmp_pat
     [result] = cli_module._run_dedup_or_skip(_target("skill", tmp_path))
     assert result.metadata["skipped"] is True
     assert len(result.warnings) == 1
-    assert 'pip install "skillevaluator[tier2]"' in result.warnings[0]
+    assert "install skillevaluator[tier2] the same way you installed SkillEvaluator" in result.warnings[0]
+    assert "pip install" not in result.warnings[0]
     assert "EXTRAS=tier2" not in result.warnings[0]
     assert "--no-dedup" in result.warnings[0]

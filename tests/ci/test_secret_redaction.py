@@ -686,6 +686,20 @@ def test_preflight_rejects_extremely_long_lines_before_scanning(tmp_path, capsys
     _assert_no_secret((reports / "summary.json").read_bytes())
 
 
+def test_preflight_scans_a_signed_skill_with_a_long_signature_line(tmp_path):
+    from ci.secret_redaction import collect_sensitive_values
+
+    skill = _skill(tmp_path)
+    signature = '{"dsseEnvelope": {"payload": "' + "abcd" * 3000 + '"}}'
+    (skill / "skill.oms.sig").write_text(signature)
+    assert _fixture_value() in collect_sensitive_values(skill)
+    # Tier 3 leaves out only the signature at the root.
+    (skill / "nested").mkdir()
+    (skill / "nested" / "skill.oms.sig").write_text(signature)
+    with pytest.raises(ValueError, match="line length limit"):
+        collect_sensitive_values(skill)
+
+
 def test_database_password_is_collected_in_decoded_form():
     from skillevaluator.utils.secret_redaction import Redactor, sensitive_values
 

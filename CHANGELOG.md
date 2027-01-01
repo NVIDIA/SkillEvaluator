@@ -73,6 +73,17 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- Add an opt-in `correctness.competing_output_formats` rule to the
+  `--quality-config` file. With points, the quality check reports two
+  neighbouring instructions in `SKILL.md` that each allow only one output
+  format and name different ones, such as `Return only JSON. Return only XML.`
+  The rule compares English wording only and makes no model call. It skips
+  conditions, priorities, code and quoted text, and gives at most one LOW
+  finding per skill. The packaged rule has `points: 0`, so scores, findings
+  and `finding_id`s do not change until a custom file turns it on. The
+  packaged `quality_config` digest changes once. A custom file keeps its
+  digest.
+
 - `tier3 validate-grader` now reports when repeated Accuracy judgments
   fail different criteria at the same score. The JSON report counts each
   combination of failed criteria by case. Qualification gates are unchanged.

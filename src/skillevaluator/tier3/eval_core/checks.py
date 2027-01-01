@@ -27,6 +27,7 @@ from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from fnmatch import fnmatchcase
 from functools import cache
+from itertools import groupby
 from typing import Any, NamedTuple
 
 if __package__:
@@ -267,6 +268,17 @@ WASTE_INDICATORS = [
     "brew ",
     "npm install",
 ]
+# A waste indicator as whole words: the "pip install" of "venv/bin/pip install", not the "apt " of "adapt ".
+# One listed with a space after it needs a word there, so the path "/etc/apt" is not one.
+_WASTE_RE = re.compile(
+    r"(?<![\w-])(?:"
+    + "|".join(
+        re.escape(words.strip()) + (r"(?=[ \t]+[^\s;&|])" if words.endswith(" ") else r"(?![^\s;&|()<>`\\])")
+        for words in WASTE_INDICATORS
+    )
+    + ")",
+    re.IGNORECASE,
+)
 
 # Prefix-style key detectors come in two flavours:
 #   1. Token-boundary patterns (negative lookbehind): match a key only when the
@@ -16536,6 +16548,33 @@ def _mcp_call_targets_root(name: str, args: dict[str, Any], identity: tuple[str,
     )
 
 
+def _is_setup_noise(cmd: str, depth: int = 0) -> bool:
+    """Whether shell text runs a help, version, lookup or install command.
+
+    Comments, here-document bodies and quoted strings are data, such as the
+    prose of a report the command writes. A ``sh -c`` payload and a command
+    substitution are read as commands.
+    """
+    bounds = [0, *_shell_text_regions(cmd)[1], len(cmd)]
+    code = "".join(cmd[bounds[index] : bounds[index + 1]] for index in range(0, len(bounds), 2))
+    marks = [0, *_shell_text_regions(code)[0], len(code)]
+    # Every other piece is a quoted string, which is data.
+    if _WASTE_RE.search("x".join(code[marks[index] : marks[index + 1]] for index in range(0, len(marks), 2))):
+        return True
+    nested = _shell_substitution_payloads(code)[0]
+    tokens = _shell_tokens(_script_invocation._mark_quoted_newlines(code))
+    # The tokenizer keeps neighbouring punctuation together, such as the ");" of "$(...);".
+    for separator, words in groupby(tokens, lambda word: bool(word) and not word.strip(";&|()")):
+        command = [] if separator else list(words)
+        # One payload for each command, however many of its words name a shell.
+        shell = next(
+            (i for i, word in enumerate(command) if _shell_executable(word) in _SHELL_COMMAND_INTERPRETERS), None
+        )
+        if shell is not None:
+            nested.append(_shell_c_payload(command, shell, {}) or "")
+    return depth < _MAX_SHELL_REFERENCE_DEPTH and any(_is_setup_noise(text, depth + 1) for text in nested)
+
+
 def _tool_call_productivity(tc: dict[str, Any], expected_skill: Any, expected_script: Any) -> str:
     """Classify one tool call as ``productive``, ``wasted`` or ``neutral`` (not scored)."""
     name = _tool_efficiency_name(tc["action"])
@@ -16566,7 +16605,7 @@ def _tool_call_productivity(tc: dict[str, Any], expected_skill: Any, expected_sc
         return "productive"
     # Help, version and install commands are waste. Only a command is checked:
     # the path, content or patch text of any other tool is data, not a command.
-    if runs_command and any(waste in f"{name} {cmd}".lower() for waste in WASTE_INDICATORS):
+    if runs_command and _is_setup_noise(cmd):
         return "wasted"
     if "read" in name or name in _PRODUCTIVE_TOOL_NAMES or name.startswith("mcp__") or runs_command:
         return "productive"

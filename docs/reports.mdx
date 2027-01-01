@@ -1435,8 +1435,11 @@ target digest when recorded. `latest` also records bounded rejected candidates.
 The report configuration retains this block for later rendering.
 
 Available comparisons contain per-agent `current_overall`, `prior_overall`,
-`delta`, `metrics` (current/prior/delta), optional custom metric deltas, and
-`regression` when delta is negative. The top-level regression flag is true
+`delta`, `metrics` (current/prior/delta), `custom_metrics`, and
+`regression` when delta is negative. Each custom metric that both runs scored
+has `paired_cases`, the number of cases scored in both, and current/prior/delta
+over those cases. With no shared case it has `paired_cases: 0` and no
+delta. The top-level regression flag is true
 when any available agent comparison regresses. Incompatible or missing scored
 evidence for any selected agent makes the whole comparison unavailable, with
 no regression flag. Reports show this

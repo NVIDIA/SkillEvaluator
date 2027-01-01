@@ -3123,13 +3123,18 @@ def test_skipped_with_skill_agents_rank_root_dataset_sufficiency_by_baseline(
     assert "Dataset size:" in render_result(result)
 
 
+@pytest.mark.parametrize("resolved", [0, 8, 13])
 def test_runner_keeps_recorded_negative_count_when_unclassified_cases_remain(
+    resolved,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     entries = [{"id": f"positive-{index}", "prompt": "Question", "expected_skill": "demo"} for index in range(10)]
     entries.extend({"id": f"negative-{index}", "prompt": "Question", "expected_skill": None} for index in range(2))
     entries.append({"id": "unclassified", "prompt": "Question"})
+    agent = _dataset_sufficiency_agent_result(paired_cases=resolved)
+    if resolved < 13:
+        agent["pass_at_k"]["lift"]["paired_comparison"]["identified_cases"] = 13
     runner, skill = _stub_runner(
         monkeypatch,
         tmp_path,
@@ -3137,7 +3142,7 @@ def test_runner_keeps_recorded_negative_count_when_unclassified_cases_remain(
             "execution_status": "succeeded",
             "execution_errors": [],
             "metrics": [],
-            "agents": {"codex": _dataset_sufficiency_agent_result()},
+            "agents": {"codex": agent},
         },
     )
     from skillevaluator.tier3.harbor.report_data import build_dataset_snapshot

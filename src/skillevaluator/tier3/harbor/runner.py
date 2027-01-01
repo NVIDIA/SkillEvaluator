@@ -7461,7 +7461,7 @@ def _run_harbor_eval_impl(
                 distinct_cases=int(summary.get("total_tasks") or 0),
                 negative_cases=negative_cases,
                 pass_rate_interval=with_pass.get("rate_interval"),
-                paired_cases=paired.get("paired_cases"),
+                paired_cases=paired.get("identified_cases", paired.get("paired_cases")),
                 baseline_skipped=skip_baseline,
             )
         if agent_results:

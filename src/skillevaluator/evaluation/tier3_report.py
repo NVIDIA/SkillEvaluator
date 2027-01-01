@@ -1066,7 +1066,7 @@ def build_agent_eval_payload(
         without_pass = pass_summary.get("without_skill")
         lift = pass_summary.get("lift") if isinstance(pass_summary.get("lift"), dict) else {}
         paired = lift.get("paired_comparison") if isinstance(lift.get("paired_comparison"), dict) else {}
-        raw_paired_cases = paired.get("paired_cases")
+        raw_paired_cases = paired.get("identified_cases", paired.get("paired_cases"))
         paired_cases = (
             _as_nonnegative_int(raw_paired_cases)
             if isinstance(raw_paired_cases, int) and not isinstance(raw_paired_cases, bool) and raw_paired_cases >= 0

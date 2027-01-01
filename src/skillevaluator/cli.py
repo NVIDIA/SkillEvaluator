@@ -5028,6 +5028,7 @@ _DOCTOR_TIERS = ("1", "2", "3", "all")
 # not selected is rejected instead of being silently ignored.
 _DOCTOR_OPTION_TIERS = {
     "checks": frozenset({"1"}),
+    "no_download": frozenset({"1"}),
     "timeout": frozenset({"1", "2"}),
     "verify_models": frozenset({"2", "3"}),
     "agents": frozenset({"3"}),
@@ -5048,6 +5049,11 @@ def _doctor_tier_options(*, timeout_help: str):
             show_default=True,
             type=_FiniteFloatRange(min=0, min_open=True, max=MAX_PROBE_TIMEOUT_SEC),
             help=timeout_help,
+        )(func)
+        func = click.option(
+            "--no-download",
+            is_flag=True,
+            help="Report a missing Tier 1 scanner as not installed instead of downloading it.",
         )(func)
         func = click.option(
             "--checks",
@@ -5117,6 +5123,7 @@ def _run_doctor(
     env_mode: str,
     environment_kwarg: tuple[str, ...],
     checks: str | None = None,
+    no_download: bool = False,
     timeout: float = DEFAULT_PROBE_TIMEOUT_SEC,
     agent_model: tuple[str, ...] = (),
     verify_models: bool = False,
@@ -5220,6 +5227,7 @@ def _run_doctor(
                     "checks": checks,
                     "verify_models": verify_models,
                     "timeout": timeout,
+                    "no_download": no_download,
                 }
                 if as_json:
                     rows = collect_lower(**lower_options)

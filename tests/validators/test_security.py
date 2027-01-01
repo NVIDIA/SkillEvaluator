@@ -13802,7 +13802,9 @@ class TestSkillspectorCompleteWithCaveats:
         ("contradictory-owner-reference", True),
         ("mismatched-target-size", True),
         ("mismatched-source-size", True),
-        ("mixed-runtime-output", True),
+        ("mixed-runtime-output", False),
+        ("beside-rejected", False),
+        ("tree-limit", False),
         ("mismatched-column", True),
         ("dynamic-destination", True),
         ("destination-traversal", True),
@@ -13814,10 +13816,12 @@ class TestSkillspectorCompleteWithCaveats:
 )
 @patch("skillevaluator.validators.security.Tools")
 def test_plugin_cross_unit_only_accepts_verified_root_references(
-    mock_tools, tmp_path: Path, case: str, child_incomplete: bool
+    mock_tools, tmp_path: Path, monkeypatch, case: str, child_incomplete: bool
 ) -> None:
     from skillevaluator.tier1.plugin_public import run_public_plugin_validation
 
+    if case == "tree-limit":
+        monkeypatch.setattr("skillevaluator.validators.security._SKILLSPECTOR_REFERENCE_TREE_MAX_ENTRIES", 4)
     target = "bin/$helper" if case == "dynamic-destination" else "bin/summarize.py"
     href = f"${{CLAUDE_PLUGIN_ROOT}}/{target}"
     if case == "destination-traversal":
@@ -13831,6 +13835,8 @@ def test_plugin_cross_unit_only_accepts_verified_root_references(
     markdown = header + (f"```md\n{link}\n```\n" if case == "fenced-destination" else link + "\n")
     if case == "mixed-runtime-output":
         markdown += f"\n{output}\n"
+    if case == "beside-rejected":
+        markdown += "\nSee [it](../../bin/summarize.py).\n"
     root = _write_skill(
         tmp_path / "plugin",
         {
@@ -13900,6 +13906,10 @@ def test_plugin_cross_unit_only_accepts_verified_root_references(
                 line = markdown.splitlines().index(text) + 1
                 ledger["references"].append(dict(reference, line=line, reference_kind=kind, column=column, evidence=text))
                 ledger["ledger_exceptions"].append(dict(caveat, start_line=line, end_line=line))
+            if case == "beside-rejected":
+                text = "See [it](../../bin/summarize.py)."
+                rejected = dict(reference, status="rejected", disposition="out_of_scope", line=10, column=10, evidence=text)
+                ledger["references"].append(rejected)
             if case == "invalid-component-row":
                 payload["components"].insert(0, None)
             if case == "invalid-reference-status":
@@ -13960,8 +13970,164 @@ def test_plugin_cross_unit_only_accepts_verified_root_references(
     if not child_incomplete:
         assert child.passed
         assert any(f"inspected plugin-root file {target}" in warning for warning in child.warnings)
+    if case == "mixed-runtime-output":
+        assert _missing_reference_warning("SKILL.md:10 [reference_resolution; reference_missing]") in child.warnings
     if case == "unsafe-root-finding":
         assert not owner.passed
         assert owner.metadata["skillspector_score"] == 80
         assert owner.metadata["skillspector_applicability"]["applicable_risk_score"] == 80
         assert any(finding.file_path == target and finding.severity == Severity.HIGH for finding in owner.findings)
+
+
+_OUTPUT_LINE = "Write the summary to `output/notes.md` and keep it short."
+_OPENCLAW = {"openclaw.plugin.json": '{"id":"notes-plugin"}'}
+_OTHER_SKILL = {"skills/other/SKILL.md": "# Other\n", "skills/other/scripts/go.py": "print('go')\n"}
+
+
+@pytest.mark.parametrize(
+    ("line", "files", "case", "accepted"),
+    [
+        (_OUTPUT_LINE, {}, "", True),
+        (_OUTPUT_LINE, _OTHER_SKILL, "", True),
+        ("Write it to `output/notes.md`.", {}, "", True),
+        ("Follow SKILL.md and write `output/notes.md`.", {}, "", True),
+        ("Write `output/part-1.md`, `output/part-2.md`, ...", {}, "", True),
+        ("Write output/part-1.md, output/part-2.md...", {}, "", True),
+        ("Write output/part-1.md, output/part-2.md...", _OPENCLAW, "openclaw-only", True),
+        (f"{_OUTPUT_LINE}\nRead [the bin docs](https://example.com/bin/).", {}, "", True),
+        (f"{_OUTPUT_LINE}\nRead [the bin notes](#bin).", {}, "", True),
+        (f"{_OUTPUT_LINE}\nAsk [us](mailto:bin@example.com).", {}, "", True),
+        # The plugin has the named file, whichever unit owns it and however the line spells it.
+        (_OUTPUT_LINE, {"output/notes.md": "# Notes\n"}, "", False),
+        ("Run `summarize.py`.", {}, "", False),
+        ("Run `./bin/summarize.py`.", {}, "", False),
+        ("Run `../../bin/summarize.py`.", {}, "", False),
+        ("Run `${CLAUDE_PLUGIN_ROOT}/bin/summarize.py`.", {}, "", False),
+        ("Run `BIN/Summarize.PY`.", {}, "", False),
+        ("Run `bin\\summarize.py`.", {}, "", False),
+        ("Run [it](%62in/s%75mmarize.py).", {}, "", False),
+        ("Run `scripts/go.py`.", _OTHER_SKILL, "", False),
+        ("Run `node_modules/x/run.js`.", {"node_modules/x/run.js": "1\n"}, "", False),
+        ("Run `node_modules/x/run.js`.", {"skills/notes/node_modules/x/run.js": "1\n"}, "", False),
+        ("Run `bin/summarize.py`.", {}, "removed-during-run", False),
+        # The line names the plugin folder itself.
+        ("Run all in `../..` and write `output/notes.md`.", {}, "", False),
+        ("Run all in `..\\..` and write `output/notes.md`, ...", {}, "", False),
+        # Shells can expand these to the parent folder. No other name of this plugin matches them.
+        *(
+            (f"Run all in `{word}/{word}` and write `output/notes.md`.", _OPENCLAW, "openclaw-only", False)
+            for word in (".[...]", ".{....}", ".{-...}", ".{\\ ...}", ".%7B....%7D", ".&#123;....&#125;")
+        ),
+        *(
+            (f"Run all in {name} and write `output/notes.md`.", files, "", False)
+            for name, files in (
+                ("`%2e%2e/%2E%2E`", {}),
+                ("(&#46;&#46;/..)", {}),
+                ("the plugin folder", {}),
+                ("the notes-plugin folder", {}),
+                ("the claw-notes folder", {"openclaw.plugin.json": '{"id":"claw-notes ","name":"Claw"}'}),
+                ("CLAUDE_PLUGIN_ROOT", {}),
+                ("CODEX_PLUGIN_ROOT", {}),
+                ("CURSOR_PLUGIN_ROOT", {}),
+                ("PLUGIN_ROOT", {}),
+            )
+        ),
+        # Each manifest must give the plugin a name to look for.
+        *(
+            ("Write the summary to output/notes.md and keep it short.", {".codex-plugin/plugin.json": text}, "", False)
+            for text in ("{}", "null", '{"name":["notes"]}', '{"name":" "}')
+        ),
+        # Another line has a path that SkillSpector rejects because it leaves the skill.
+        (f"{_OUTPUT_LINE}\nRun [it](../../bin/summarize.py).", {}, "", False),
+        (f"{_OUTPUT_LINE}\nRun [it](/bin/summarize.py), see https://example.com/.", {}, "", False),
+        # The evidence about the plugin or the skill is not complete.
+        (_OUTPUT_LINE, {}, "root-partial", False),
+        (_OUTPUT_LINE, {}, "root-error", False),
+        (_OUTPUT_LINE, {}, "truncated", False),
+        (_OUTPUT_LINE, {}, "uninspected-reference", False),
+        (_OUTPUT_LINE, {}, "other-source", False),
+        (f"{_OUTPUT_LINE}\nRead [the bin notes](#bin).", {}, "unlisted-rejected-source", False),
+        (_OUTPUT_LINE, {}, "in-folder", False),
+        (_OUTPUT_LINE, {}, "tree-limit", False),
+        ("Run `node_modules/m0/x.js`.", {"node_modules/m0/x.js": "1\n"}, "source-tree-limit", False),
+    ],
+)
+@patch("skillevaluator.validators.security.Tools")
+def test_plugin_member_reference_is_accepted_only_when_the_plugin_has_no_such_file(
+    mock_tools, tmp_path: Path, monkeypatch, line: str, files: dict[str, str], case: str, accepted: bool
+) -> None:
+    from skillevaluator.tier1.plugin_public import run_public_plugin_validation
+
+    root = _write_skill(
+        tmp_path / "plugin",
+        {
+            ".claude-plugin/plugin.json": '{"name":"notes-plugin"}',
+            "bin/summarize.py": "print('sample')\n",
+            "skills/notes/SKILL.md": f"---\nname: notes\ndescription: Summarize text.\n---\n\n{line}\n",
+            **files,
+        },
+    )
+    if case == "openclaw-only":
+        (root / ".claude-plugin/plugin.json").unlink()
+        (root / ".claude-plugin").rmdir()
+    if case.endswith("tree-limit"):
+        # The source holds ten entries and its staged copy seven.
+        limit = 8 if case == "source-tree-limit" else 4
+        monkeypatch.setattr("skillevaluator.validators.security._SKILLSPECTOR_REFERENCE_TREE_MAX_ENTRIES", limit)
+
+    def scanner(args, **_kwargs):
+        view = Path(args[1])
+        payload = _reference_report("2.13.6")
+        payload["skill"]["source"] = str(tmp_path if case == "other-source" and view.name == "notes" else view)
+        payload["components"] = [
+            {
+                "path": path.relative_to(view).as_posix(),
+                "type": "other",
+                "executable": False,
+                "size_bytes": path.stat().st_size,
+                "lines": len(path.read_text().splitlines()),
+            }
+            for path in sorted(view.rglob("*"))
+            if path.is_file()
+        ]
+        payload["metadata"]["has_executable_scripts"] = False
+        ledger = payload["analysis_completeness"]
+        for field in ("total_components", "scanned_components", "fully_inspected_files"):
+            ledger[field] = len(payload["components"])
+        _set_universal_analyzer_work(payload)
+        if view.name == "notes":
+            first, _, second = line.partition("\n")
+            missing = dict(ledger["references"][1], line=6, evidence=first)
+            rejected = dict(missing, line=7, evidence=second, status="rejected", disposition="out_of_scope")
+            ledger["references"] = [missing, dict(rejected, column=second.index("](") + 3)] if second else [missing]
+            ledger["ledger_exceptions"][0].update(start_line=6, end_line=6)
+            if case == "truncated":
+                ledger["references_truncated"] = True
+            if case == "unlisted-rejected-source":
+                ledger["references"][1]["source_path"] = "absent.md"
+            if case == "uninspected-reference":
+                ledger["references"].append(dict(ledger["references"][0], status="uninspected", target_path="a.md"))
+        else:
+            ledger.update(status="complete", references=[], ledger_exceptions=[])
+            if case == "removed-during-run":
+                (root / "bin/summarize.py").unlink()
+                (root / "bin").rmdir()
+            if case == "root-partial" and view.name == "plugin":
+                ledger.update(status="partial", is_complete=False, limitations=["Runtime limit reached."])
+            if case == "root-error" and view.name == "plugin":
+                return ToolResult(success=False, stdout="", stderr="crashed", exit_code=2)
+        return ToolResult(success=True, stdout=json.dumps(payload), stderr="", exit_code=0)
+
+    mock_tools.skillspector.is_available = True
+    mock_tools.skillspector.version = "2.13.6"
+    mock_tools.skillspector.run.side_effect = scanner
+
+    results = run_public_plugin_validation(
+        root, checks="security", target_root=tmp_path if case == "in-folder" else None
+    )
+    child = next(result for result in results if result.metadata.get("plugin_member") == "skills/notes")
+
+    label = "SKILL.md:6 [reference_resolution; reference_missing]"
+    assert child.is_incomplete is not accepted
+    assert child.warnings == ([_missing_reference_warning(label)] if accepted else [])
+    assert accepted or any(label in error for error in child.errors)

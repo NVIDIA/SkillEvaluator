@@ -1343,7 +1343,12 @@ with a namespace, such as `functions.apply_patch`, is classified by the part
 after the last dot. Help, version and install commands are wasted, whether
 written as text or recorded as an argument list, as is any tool outside these
 classes. Only commands are checked for help, version and install words, so a
-file path or patch text that mentions `pip install` is not waste.
+file path or patch text that mentions `pip install` is not waste. Neither is a
+comment, a here-document body or quoted text inside a command, such as a
+report written with `cat > report.md <<'EOF'`; a `sh -c` command and
+a `$(...)` substitution are still checked. Setup commands passed in another way,
+such as in a here-document body, through `su -c`, piped to `sh`, or after a long
+shell option (`bash --norc -c`), are not checked.
 
 Planning and bookkeeping calls are neutral and left out of the score:
 `TodoWrite`, `update_plan`, task lists (`TaskCreate`, `TaskUpdate`, `TaskList`,
@@ -1616,6 +1621,8 @@ If different cases time out in each arm, the comparison excludes both.
 The usual activation and comparable-score checks still apply.
 The run keeps its failed execution status and remains ineligible for
 publication. The partial comparison does not rank the agent.
+An agent kept by `--tolerate-baseline-timeouts` has no partial comparison,
+since its baseline and uplift are not reported.
 When rebuilding a report, SkillEvaluator checks the comparison’s
 `evidence_digest` against its values and both saved arm summaries. If a
 summary is missing or the files no longer match, the report omits the

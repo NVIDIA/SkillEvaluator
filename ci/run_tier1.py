@@ -653,15 +653,12 @@ def run(
                 if clock() >= deadline:
                     raise ValueError("Credential preflight exceeded the scan time limit.")
             redactor = Redactor(tokens)
-            metadata = json.dumps(
-                {
-                    "selection": selection,
-                    "execution": context,
-                    "baseline_files": [baseline["file"] for baseline in baselines.values()],
-                },
-                ensure_ascii=True,
-            )
-            if redactor.text(metadata) != metadata:
+            metadata = {
+                "selection": selection,
+                "execution": context,
+                "baseline_files": [baseline["file"] for baseline in baselines.values()],
+            }
+            if redactor.object(metadata) != metadata:
                 raise ValueError("A credential is present in report context.")
         except (OSError, ValueError, UnicodeError, RecursionError) as exc:
             # Neither a path nor a context field is safe to echo on failure.

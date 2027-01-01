@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 import yaml
+from tests.tier3.test_security_finding_evidence import _grows_linearly, _masking_seconds
 
 from skillevaluator.tier3.eval_core.atif_helpers import extract_tool_calls_as_dicts
 from skillevaluator.tier3.eval_core.checks import check_error_recovery, score_skill_execution
@@ -427,6 +428,162 @@ def test_skill_fault_overrides_environment_in_score(checker):
     assert recovery["skill_faults"] == 1
     assert recovery.get("status") != "environment_invalid"
     assert scored["score"] is not None
+
+
+# Codex and Claude Code return early from a command that still runs; its output so far may hold any text.
+_CODEX_STILL_RUNS = {
+    "action": "exec_command",
+    "action_input": {"cmd": "python3 run.py"},
+    "observation": "Process running with session ID 7\nOutput:\nexit code 0",
+}
+_CLAUDE_STILL_RUNS = {
+    "action": "Bash",
+    "action_input": {"command": "python3 run.py"},
+    "observation": "Command running in background with ID: b1. Output is being written to: /tmp/b1.output\n\n"
+    '[metadata] {"noOutputExpected": false, "backgroundTaskId": "b1", "assistantAutoBackgrounded": false}',
+    "is_error": False,
+}
+
+
+@pytest.mark.parametrize(
+    "missing,failed,later,recovered",
+    [
+        ("python", "python3 --version; python scripts/run.py", "python3 scripts/run.py", True),
+        ("python", "python run.py", "cd /app && PYTHONPATH=. timeout 60 /usr/bin/python3.11 ./run.py 2>&1", True),
+        ("python3", "python3 run.py", "python run.py", True),
+        ("python", "python run.py", "ln -s /usr/bin/python3 ~/bin/python && python run.py", True),
+        ("python", "python -m pytest -q", "set -e\npython3 --version && python3 -m pytest tests && ls | sort", True),
+        ("python", "python -c 'print(1)'", "python3 - <<'PY'\nprint(1)\nPY", True),
+        ("python", "python <<'PY'\nprint(1)\nPY", "python3 -c 'print(1)'", True),
+        ("python", "python -m pip install demo", "python3 -m pip install demo 2>&1", True),
+        ("python", "python a.py; python b.py", ["python3 a.py", "python3 b.py"], True),
+        ("python", "python run.py", [_call("python3 run.py", "exit code 1"), "python3 run.py"], True),
+        ("python", "python run.py --help", "python3 run.py --help", True),
+        ("python", "python run.py", "python3 run.py &&\n  # done\n  ls", True),
+        ("python python", "python -c 'print(1)'; python -c 'print(2)'", "python3 -c 'print(1, 2)'", True),
+        # Other work, or a job that is not clear.
+        ("python", "python run.py", ["python3 run.py --help", "python3 run.py -h"], False),
+        ("python", "python -m pytest -q", ["python3 -m pytest --version", "python3 -m pytest -V"], False),
+        ("python", "python a.py; python b.py | head", "python3 a.py", False),
+        ("python", "python run.py", "python3 other.py", False),
+        ("python", "python run.py", "python3 -c 'print(1)'", False),
+        ("python", "python -m pytest -q", "python3 -m json.tool a.json", False),
+        ("python", "python -m pip install demo", "python3 -m pip list", False),
+        ("python", "python --version", "python3 --version", False),
+        ("python", "python $SCRIPT --help", "python3 $SCRIPT --help", False),
+        ("python", "bash run.sh", "python3 run.py", False),
+        ("python", "python < run.py", "python3 -c 'print(1)'", False),
+        ("python", "cat run.py | python -", "python3 -c 'print(1)'", False),
+        ("python", "python run.py", "python2 run.py", False),
+        ("python3.13", "python3.13 run.py", "python3 run.py", False),
+        # Something else was missing or failed too, or the text does not show every job.
+        ("python python", "bash all.sh; python a.py", "python3 a.py", False),
+        (
+            "python",
+            _call(
+                "find . -exec python {} +; python a.py",
+                "find: 'python': No such file or directory\nbash: python: command not found\nexit code 127",
+            ),
+            "python3 a.py",
+            False,
+        ),
+        ("python", "python a/main.py && python b/main.py", "python3 a/main.py", False),
+        ("python docker", "python a.py && python b.py; docker info", "python3 a.py && python3 b.py", False),
+        (
+            "python python-config",
+            "python a.py && python b.py; python-config --libs",
+            "python3 a.py && python3 b.py",
+            False,
+        ),
+        (
+            "python",
+            _call(
+                "python a.py && python b.py; bash python/setup.sh",
+                "bash: python: command not found\npython/setup.sh: line 1: docker: command not found\nexit code 127",
+            ),
+            "python3 a.py && python3 b.py",
+            False,
+        ),
+        ("python ipython", "python a.py && python b.py; ipython c.py", "python3 a.py && python3 b.py", False),
+        ("python python3", "python a.py && python b.py; python3 c.py", "python3.11 a.py && python3.11 b.py", False),
+        (
+            "python",
+            _call("python run.py; make", "bash: python: command not found\nexit code 2"),
+            "python3 run.py",
+            False,
+        ),
+        # The same job, without proof that it ran and succeeded.
+        ("python", "python run.py", [_call("python3 run.py", "done")], False),
+        (
+            "python",
+            "python a.py; python b.py",
+            [{**_call("python3 a.py", "done\nexit code 0"), "process_state": "completed"}, "python3 b.py"],
+            False,
+        ),
+        ("python", "python run.py", [_CODEX_STILL_RUNS], False),
+        ("python", "python run.py", [_CLAUDE_STILL_RUNS], False),
+        ("python", "python run.py", "python3 run.py | tail -1", False),
+        ("python", "python run.py", "python3 run.py |& tail -1", False),
+        ("python", "python run.py", "python3 run.py; echo EXIT=$?", False),
+        ("python", "python run.py", "python3 run.py & sleep 1", False),
+        ("python", "python run.py", "python3 run.py &", False),
+        ("python", "python run.py", "python3 run.py 2>/dev/null || true", False),
+        ("python", "python run.py", "ls || python3 run.py", False),
+        ("python", "python run.py", "[ -f out.json ] ||\n  # make it\n  python3 run.py", False),
+        ("python", "python run.py", "ls || cat a |&\n  python3 run.py", False),
+        ("python", "python run.py", "! python3 run.py", False),
+        ("python", "python run.py", "ls || { cat a; cat b; } | python3 run.py", False),
+        ("python", "python run.py", "[ -d .venv ] || exit 0; python3 run.py", False),
+        ("python", "python run.py", "exec ls; python3 run.py", False),
+        ("python", "python run.py", "trap 'exit 0' EXIT; python3 run.py", False),
+        ("python", "python run.py", "echo $(cd /app; python3 run.py)", False),
+        ("python", "python run.py", "echo `cd /app; python3 run.py && ls`", False),
+        ("python", "python run.py", "ls # ; python3 run.py", False),
+        ("python", "python run.py", "cat > n.md <<'EOF'\npython3 run.py\nEOF", False),
+    ],
+)
+def test_python_and_python3_stand_in_for_each_other(checker, missing, failed, later, recovered):
+    if isinstance(failed, str):
+        diagnostic = "\n".join(f"bash: line 1: {name}: command not found" for name in missing.split())
+        failed = _call(failed, f"{diagnostic}\nexit code 127")
+    later = later if isinstance(later, list) else [later]
+    # Five unrelated commands first, so the looser rule for nearby commands cannot match.
+    calls = [failed, *[_call("ls /tmp", "exit code 0")] * 5]
+    calls += [_call(call, "done\nexit code 0") if isinstance(call, str) else call for call in later]
+    result = checker(calls, dependency_context={"skill_text": "Needs docker and python, python3 or python3.13."})
+    assert result["failures"][0]["recovered"] is recovered
+    assert (result.get("status") == "environment_invalid") is not recovered
+    # Without a mention in the skill, a missing python is still the agent's own unrecovered failure.
+    assert checker(calls, dependency_context={})["score"] == 0.0
+
+
+def test_nearby_python3_call_needs_no_proof(checker):
+    calls = [_call("python run.py", "bash: python: command not found\nexit code 127")]
+    calls.append(_call("python3 run.py | tail -1", "done"))
+    result = checker(calls, dependency_context={"skill_text": "python run.py"})
+    assert result["failures"][0]["recovered"] is True
+
+
+_LONG_COMMANDS = {
+    "commands": lambda length: "ls a; " * (length // 6),
+    "parentheses": lambda length: "(( " * (length // 3),
+    "heredocs": lambda length: "cat <<E\nit's\nE\n" * (length // 15),
+    "missing-names": lambda length: "\n".join(f"word{index}" for index in range(length // 10)),
+}
+
+
+@pytest.mark.parametrize("make_command", _LONG_COMMANDS.values(), ids=_LONG_COMMANDS.keys())
+def test_stand_in_search_reads_a_long_command_in_linear_time(make_command):
+    def score(command: str) -> None:
+        missing = ["python", *(word for word in command.split() if word.startswith("word"))]
+        output = "\n".join(f"bash: {name}: command not found" for name in missing)
+        calls = [_call(f"{command}\npython run.py", f"{output}\nexit code 127")]
+        calls += [*[_call("true", "exit code 0")] * 5, _call(f"{command}\npython3 other.py", "exit code 0")]
+        result = check_error_recovery(calls, "scripts/run.py", dependency_context={"skill_text": "python run.py"})
+        assert result["status"] == "environment_invalid"
+
+    in_pieces, whole = _masking_seconds(score, make_command, 2_000, 20_000)
+    assert _grows_linearly(in_pieces, whole), (in_pieces, whole)
 
 
 def test_failure_with_no_retry_is_not_first_attempt_clean(checker):

@@ -358,11 +358,14 @@ def _pass_decisions(summary: dict[str, Any]) -> str:
             case["first_pass_attempt"],
             case["attempts_missing"],
             case["attempts_skipped"],
-            [(attempt["attempt"], attempt["passed"]) for attempt in case["attempts"]],
+            [
+                (a["attempt"], a["passed"], a["required_failure"], a["security_clean"], a["security_exempt"])
+                for a in case["attempts"]
+            ],
         )
         for case_id, case in summary["cases"].items()
     }
-    return json.dumps([counts, cases], sort_keys=True)
+    return json.dumps([counts, summary["required_checks"], cases], sort_keys=True)
 
 
 def baseline_eligibility(

@@ -2998,29 +2998,29 @@ def test_runner_rejects_custom_in_skill_results_root_before_creating_output(
 
 
 def test_root_dataset_sufficiency_uses_best_agent_selected_by_report(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    def collect(**_kwargs):
+    def collect(*, n_attempts, pass_threshold, stop_on_pass, **_kwargs):
+        policy = {"pass_threshold": pass_threshold, "stop_on_pass": stop_on_pass}
+        agents = {
+            "codex": _dataset_sufficiency_agent_result(score=0.7, paired_cases=1),
+            "opencode": _dataset_sufficiency_agent_result(score=0.9, paired_cases=7),
+        }
+        for agent in agents.values():
+            for arm in ("with_skill", "without_skill"):
+                agent["pass_at_k"][arm].update(policy, k=n_attempts)
         return {
             "execution_status": "succeeded",
             "execution_errors": [],
             "metrics": [],
-            "agents": {
-                "codex": _dataset_sufficiency_agent_result(score=0.7, paired_cases=1),
-                "opencode": _dataset_sufficiency_agent_result(score=0.9, paired_cases=7),
-            },
+            "attempt_policy": {**policy, "max_attempts": n_attempts},
+            "agents": agents,
         }
 
     runner, skill = _stub_runner(monkeypatch, tmp_path, collect=collect)
-
     result = runner.run_harbor_eval(
-        skill,
-        ["codex", "opencode"],
-        output_dir=tmp_path / "results",
-        agent_runtime_preflight=False,
+        skill, ["codex", "opencode"], output_dir=tmp_path / "results", agent_runtime_preflight=False
     )
-
     assert "error" not in result
     assert result["dataset_sufficiency"] == result["agents"]["opencode"]["dataset_sufficiency"]
     assert result["dataset_sufficiency"]["checks"][2]["observed"]["paired_cases"] == 7

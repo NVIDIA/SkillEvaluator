@@ -742,7 +742,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     - **Code risk (Bandit and Semgrep)** — Bandit analyzes Python files and Semgrep applies six packaged rules to Python, JavaScript, TypeScript and shell files, as the table below shows. Bandit scans `.py` and `.pyw` files and uses the same shebang detection as the PII check for extensionless Python scripts. It recognizes a `python` interpreter name with an optional numeric version, such as `python3` or `python3.12`, including via `/usr/bin/env`. An extensionless file that cannot be opened is not scanned, and the report does not name it. A `.py` or `.pyw` symlink whose target is outside the skill is not scanned either. Folders named `tests` or `test` are skipped at any depth, and so are `evals`, `results`, `versions`, `node_modules` and the other artifact folders. Bandit also skips files named `test_*.py` or `*_test.py` and does not open them. Bandit runs with SkillEvaluator's own configuration: a `.bandit` file inside the skill (at the root or nested) and `# nosec` comments are not honoured, so they cannot hide a finding; a `.bandit` file is reported as a warning.
     - **Secrets (Gitleaks)** — API keys, tokens, passwords, private keys, database credentials, and other high-confidence secret patterns. Authored eval files, including `evals/evals.json`, graders such as `evals/grader.py`, and `evals/files` inputs, are scanned too. Generated Tier 3 output in `evals/results` is skipped. Files under a folder named `tests`, `examples`, `fixtures`, or `mocks`, or the singular form, are skipped at any depth, including the Harbor task graders in `evals/harbor/<case>/tests/`, so a secret there is not reported. To keep an intentional test token, add a `gitleaks:allow` comment on its line or list the finding in a `.gitleaksignore` file at the skill root.
-    - **Hygiene** — dead relative Markdown links, banned or unpinned dependency declarations, and static discovery of conventional Python test filenames.
+    - **Hygiene** — dead relative Markdown links (a `${CLAUDE_SKILL_DIR}/` link resolves in the skill's folder and cannot leave it), banned or unpinned dependency declarations, and static discovery of conventional Python test filenames.
 
     The code-risk scan applies to a skill with `.py`, `.pyw`, `.sh`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts` or `.cts` files, or with an extensionless Python script as described above. For other skills it reports `No code files found - code risk analysis is not applicable`.
 
@@ -1236,7 +1236,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
   </Accordion>
 
   <Accordion title="lint — script linting (advisory)">
-    `lint-scripts`, and the `lint` check inside `validate`, parse Python scripts under `scripts/` and report advisory findings. Node scripts count as scripts for skill-type detection and the script-based checks but are not linted; the result says how many Node scripts were not linted. These findings do not make the Tier 1 gate fail.
+    `lint-scripts`, and the `lint` check inside `validate`, parse Python scripts under `scripts/` and report advisory findings. Node scripts count as scripts for skill-type detection and the script-based checks but are not linted; the result says how many Node scripts were not linted. These findings do not make the Tier 1 gate fail. Python scripts with syntax errors are skipped. If there are other findings, an informational finding lists the skipped paths. Otherwise, JSON, HTML, and Markdown reports give the number checked and skipped, with the skipped paths.
 
     | Check | Severity | Detects |
     | --- | --- | --- |
@@ -1263,7 +1263,10 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
   </Accordion>
 
   <Accordion title="dependency — CVE audit (opt-in)">
-    Scans `requirements*.txt` for known Python package vulnerabilities. For
+    Scans `requirements*.txt` in the skill folder, `scripts/` and `tools/` for known Python package vulnerabilities.
+    Other subfolders, such as `scripts/lib/` or `assets/`, are not audited, although Tier 3 installs from every
+    `requirements.txt` below the skill folder. A `scripts/` or `tools/` folder that is a symlink is not searched
+    and leaves the audit `INCOMPLETE`. For
     `pyproject.toml`, reads static PEP 621 dependencies and every optional group,
     then audits their exact version pins without installing the target or
     executing its build scripts. This covers direct declarations only;

@@ -79,6 +79,7 @@ from skillevaluator.source_identity import normalized_evaluated_source
 from skillevaluator.tier3.baseline_store import (
     baseline_description,
     baseline_task_tree_digest,
+    collection_matches_plan,
     comparison_identity,
     identity_dataset_digest,
     select_baseline,
@@ -200,7 +201,7 @@ from skillevaluator.tier3.output_provenance import (
     write_output_file_atomically,
 )
 from skillevaluator.tier3.results_location import publish_latest_results
-from skillevaluator.tier3.version_comparison import compare_versions, select_prior_version
+from skillevaluator.tier3.version_comparison import compare_after_execution, select_prior_version
 from skillevaluator.tier3.workflow import checked_run_snapshot
 from skillevaluator.tier3_environments import (
     DEFAULT_ENV_MODE,
@@ -7460,7 +7461,7 @@ def _run_harbor_eval_impl(
                 distinct_cases=int(summary.get("total_tasks") or 0),
                 negative_cases=negative_cases,
                 pass_rate_interval=with_pass.get("rate_interval"),
-                paired_cases=paired.get("paired_cases"),
+                paired_cases=paired.get("identified_cases", paired.get("paired_cases")),
                 baseline_skipped=skip_baseline,
             )
         if agent_results:
@@ -7498,17 +7499,16 @@ def _run_harbor_eval_impl(
     selected_policy = results.get("score_policy") or attempt_policy.get("score_policy")
     if not isinstance(selected_policy, str) or not selected_policy.strip():
         selected_policy = score_policy_for_metrics(selected_metrics)
-    attempt_policy.update(
-        {
-            "max_attempts": n_attempts,
-            "pass_threshold": float(pass_threshold),
-            "stop_on_pass": bool(stop_on_pass),
-            "score_policy": selected_policy,
-            "score_definition": attempt_policy.get("score_definition")
-            or _score_definition_for_policy(selected_metrics, selected_policy),
-        }
-    )
-    results["attempt_policy"] = attempt_policy
+    planned = identity["attempt_policy"]
+    if agent_results and not collection_matches_plan(results, planned):
+        errors.append("Collector attempt policy disagrees with the pre-execution plan")
+    results["attempt_policy"] = {
+        **planned,
+        **attempt_policy,
+        "score_policy": selected_policy,
+        "score_definition": attempt_policy.get("score_definition")
+        or _score_definition_for_policy(selected_metrics, selected_policy),
+    }
     _finalize_harbor_artifacts(
         run_dir_value=run_dir,
         keep_requested=keep_harbor_jobs,
@@ -7520,12 +7520,7 @@ def _run_harbor_eval_impl(
     if errors:
         _merge_launch_execution_errors(results, errors)
     if prior_version is not None:
-        comparison = (
-            compare_versions(run_dir, Path(prior_version["source_run_dir"]), collected_result=results)
-            if prior_version["status"] == "available"
-            else prior_version
-        )
-        comparison["rejected_candidates"] = prior_version.get("rejected_candidates", [])
+        comparison = compare_after_execution(run_dir, prior_version, results)
         results["prior_version_comparison"] = comparison
         run_config["prior_version_comparison"] = comparison
     reporter.emit(ProgressEvent(stage="report", state="running"))

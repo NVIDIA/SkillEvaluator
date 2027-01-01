@@ -1440,6 +1440,24 @@ from -1.0 to +1.0. Its independent band is **PASS** at +0.05 or above,
 **NEUTRAL** between -0.10 and +0.05, and **FAIL** at -0.10 or below. Lift is
 diagnostic evidence alongside the required checks and dimension scores.
 
+For standard metrics such as Accuracy, each scored attempt contributes equally
+to the reported lift. When the number of scored attempts varies across shared
+cases in either arm, look under that metric’s `weighting` in `lift.json`.
+`per_attempt_delta` repeats the published delta. `per_case_delta` averages each
+case’s scores within each arm, then gives each shared case equal weight.
+Both use the same eligible cases and the same four-decimal precision.
+
+For example, Accuracy rises from 0.10 to 0.20 on one case and from 0.90 to
+1.00 on another. Suppose the skill takes three attempts on the first case
+and one on the second, and the baseline takes one and three. Per-case lift
+is +0.10, while per-attempt lift is -0.30. The compact summary shows both
+deltas only for opposite signs (`direction_reversal` in JSON). A zero on
+either side is a tie. Use `--verbose` to see all unequal deltas.
+
+Overall also weights attempts equally and can reverse without a flag.
+The diagnostic covers individual standard metrics only. It leaves the
+published scores, verdict and named custom metrics unchanged.
+
 **pass@k** is the share of cases with at least one passing attempt. An attempt
 must meet the Overall `--pass-threshold` and clear any applicable required
 checks. The default threshold for scored `goal_accuracy` is 1.0. A scored

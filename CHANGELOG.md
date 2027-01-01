@@ -171,10 +171,13 @@ All notable changes to SkillEvaluator are documented in this file.
   `skillevaluator[tier2]` the same way you installed SkillEvaluator,
   instead of the unsupported `make install EXTRAS=tier2`.
 
-- Tier 1 schema and harness checks recognize "This skill should be used
-  when ..." as a description trigger. Descriptions written that way, as the
-  Claude Code plugin guide recommends, are no longer reported as having no
-  trigger unless the words that follow happen to be "the user".
+- Tier 3 `--compare-to` and `compare-versions --prior latest` now withhold
+  the comparison if the selected prior evidence changes before scoring.
+  Replacing a run under the same ID could reverse a regression verdict.
+
+- Tier 1 schema and harness checks now recognize "This skill should be used
+  when ..." as a description trigger. Previously, descriptions using that
+  phrase needed another recognized trigger, such as "when the user".
 
 - Tier 3 tool efficiency counts web searches, page fetches and Codex
   `view_image` calls as work. `WebSearch`, `WebFetch` and Codex
@@ -190,6 +193,10 @@ All notable changes to SkillEvaluator are documented in this file.
   like stay wasted, also in most `sh -c` and `$(...)` commands. Affected
   `skill_efficiency` scores rise.
 
+- Tier 3 flags standard metrics whose per-attempt and per-case lift have
+  opposite signs. Other differences appear in `--verbose` and `lift.json`.
+  Published scores and verdicts stay the same.
+
 - Tier 2 Markdown deduplication recognizes top-level ATX headings with up to
   three leading spaces and keeps heading-like text in HTML blocks and nested
   containers within its surrounding section. Evidence line ranges stay accurate.
@@ -198,6 +205,9 @@ All notable changes to SkillEvaluator are documented in this file.
   longer leaves every skill of a CI run without a report. Credential redaction
   took the letters for a part of report fields and statuses such as `passed`.
 
+- The PII check no longer stops with `Credential redaction patterns exceed their
+  limit` for a skill with about 100 Oracle or 350 H2 connection strings. Reports
+  for such a skill also keep ordinary words of the connection readable.
 - Tier 3 `evaluate_qualification` rejects reports whose observations disagree
   with the selected reference labels or declared repeats, or whose available
   policy rates disagree with the recorded verdicts. Reusing case IDs after
@@ -209,6 +219,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 shared and per-task builds now join continued Python requirements and ignore inline comments while preserving URL fragments.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
+- Tier 3 withholds shared-metric pass@k differences and the exact McNemar
+  test when rescoring removes an early pass or a run budget cuts retries
+  short and the missing attempts could still change the outcome.
+  Each arm keeps its original pass rate.
 - Tier 3 Harbor compares named custom metrics on equally weighted shared
   cases in live runs and version comparisons. Reports leave lift unavailable
   when the two arms score the metric on disjoint cases.
@@ -243,6 +257,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 version comparisons and baseline reuse now check the saved reward row
   count before scoring a retained run. A missing step could previously turn a
   regression into an apparent improvement even when every attempt was present.
+
+- Tier 3 bootstrap intervals and their zero-crossing warnings stay the same
+  when paired cases are renamed. New calculations can change bounds, precision
+  labels, zero-crossing warnings and the ladder’s integration verdict.
+  Saved reports retain their stored bounds. Scores and point estimates stay the same.
 
 - `tier3 <skill>` now rejects `--compare-to` with `--skip-with-skill` before
   generating a starter dataset. In local mode, both the shortcut and
@@ -322,6 +341,11 @@ All notable changes to SkillEvaluator are documented in this file.
   after the mark.
 - `report-diff` now exits 2 without overwriting either input report when
   `--json` points to the same file as `BASE` or `NEW`.
+- Tier 3 early stopping and coverage now use the same four-decimal attempt
+  score as pass@k. Runs report conflicting collection settings as errors.
+  Reuse and version comparisons reject missing or conflicting attempt policies
+  and published pass decisions that disagree with the retained rewards.
+
 - `--timeout-multiplier` and `harbor.timeout_multiplier` now scale the
   120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.
   A multiplier of 2 gives setup 240 seconds before the agent starts. A value
@@ -393,6 +417,12 @@ All notable changes to SkillEvaluator are documented in this file.
   69.975 would round up to the required 70. If six decimals still hide the
   difference, the message says the score fell short before rounding. Scores,
   grades and pass/fail decisions are unchanged.
+
+- Tier 3 version comparisons withhold all agent deltas when any selected
+  agent in the current run never activated the skill on positive trials.
+  The regression gate exits 1 with an unavailable comparison. A prior
+  that never activated remains eligible so trigger repairs can be measured.
+
 - Tier 3 version comparisons and baseline reuse now verify saved reward contents
   against the digest saved in the run. This catches inconsistent restores.
   Detecting edits to both the rewards and the digest requires an independent

@@ -3965,30 +3965,33 @@ def test_shared_metric_pass_lift_is_labelled_separately_from_arm_rates() -> None
 
 
 def test_unavailable_pairing_does_not_render_a_zero_evidence_row() -> None:
+    passed = {"rate": 1.0, "passed_cases": 12, "total_cases": 12}
+    agent = {
+        "execution_status": "succeeded",
+        "execution_errors": [],
+        "expected_attempts": 24,
+        "scored_attempts": 24,
+        "overall_with_skill": 0.8,
+        "overall_without_skill": 1.0,
+        "pass_with_skill": {**passed, "rate_interval": {"lower": 0.76, "upper": 1.0}},
+        "pass_without_skill": passed,
+        "pass_lift": {
+            "basis": "shared_metrics",
+            "delta": None,
+            "unresolved_cases": {"with_skill": 12, "without_skill": 0},
+            "paired_comparison": {"pairing_status": "unavailable", "identified_cases": 12, "paired_cases": 0},
+        },
+    }
     payload = build_agent_eval_payload(
         "unpaired-evidence-demo",
-        {
-            "codex": {
-                "execution_status": "succeeded",
-                "execution_errors": [],
-                "expected_attempts": 2,
-                "scored_attempts": 2,
-                "overall_with_skill": 1.0,
-                "overall_without_skill": 0.0,
-                "pass_with_skill": {"rate": 1.0, "passed_cases": 1, "total_cases": 1},
-                "pass_without_skill": {"rate": 0.0, "passed_cases": 0, "total_cases": 1},
-                "pass_lift": {
-                    "delta": 1.0,
-                    "paired_comparison": {"pairing_status": "unavailable", "paired_cases": 0},
-                },
-            }
-        },
-        attempt_policy={"max_attempts": 1, "pass_threshold": 0.5},
+        {"codex": agent},
+        persisted_dataset_summary={"total_tasks": 12, "positive_tasks": 11, "negative_tasks": 1},
+        attempt_policy={"max_attempts": 2, "pass_threshold": 0.5, "stop_on_pass": True},
         use_llm_judge=False,
     )
     assert payload is not None
-
     html = _render_agent_payload(payload)
-
+    assert "Dataset size: sufficient" in html
+    assert "12 cases unresolved on shared metrics with skill" in html
     assert "Paired cases: 0" not in html
     assert "Paired comparison unavailable; exact test not computed." in html

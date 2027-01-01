@@ -133,6 +133,66 @@ def _verified_root_reference_notes(data: dict, view: Path, root_components: set[
     ]
 
 
+def _plugin_reference_notes(
+    data: dict, view: Path, unit: str, plugin_root: Path, root_components: set[str]
+) -> list[str] | None:
+    """Account for every missing reference of a nested skill whose own files pass the standalone rules.
+
+    A reference is to a file the plugin does not have, such as one the skill
+    writes at run time, only when its line names no entry of the plugin's
+    source tree that this skill's scan did not inspect. That includes files
+    another unit inspected and files left out of staging. Every other
+    reference needs the proof of :func:`_verified_root_reference_notes`.
+    """
+    from skillevaluator.validators.security import (
+        _skillspector_bundled_file_bytes,
+        _skillspector_missing_reference_warning,
+        _skillspector_name_keys,
+        _skillspector_reference_line_avoids,
+        _skillspector_unscanned_paths,
+        _SkillspectorMatchBudget,
+    )
+
+    completeness, components = data["analysis_completeness"], data["components"]
+    references = completeness["references"]
+    if not _report_is_from_unit(data, view) or any(
+        reference.get("status") != "missing" and not _report_reference_has_no_gap(reference) for reference in references
+    ):
+        return None
+    inspected = [
+        {"path": f"{unit}/{row['path']}"}
+        for row in components
+        if isinstance(row, dict) and isinstance(row.get("path"), str)
+    ]
+    # A tree too large to list proves no file absent, but links can still be verified.
+    uninspected = _skillspector_unscanned_paths(plugin_root, inspected)
+    keys = _skillspector_name_keys(part for path in uninspected or () for part in path.split("/"))
+    budget = _SkillspectorMatchBudget()
+    absent, named = [], []
+    for row in completeness["ledger_exceptions"]:
+        source = _skillspector_bundled_file_bytes(row["path"], components, view)
+        avoids = (
+            uninspected is not None
+            and source is not None
+            and _skillspector_reference_line_avoids(source, row, references, keys, budget)
+        )
+        (absent if avoids else named).append(row)
+    notes = [_skillspector_missing_reference_warning(absent)] if absent else []
+    if named:
+        lines = {(row["path"], row["start_line"]) for row in named}
+        rest = [
+            reference
+            for reference in references
+            if reference.get("status") != "missing" or (reference["source_path"], reference["line"]) in lines
+        ]
+        named_data = {**data, "analysis_completeness": {**completeness, "ledger_exceptions": named, "references": rest}}
+        verified = _verified_root_reference_notes(named_data, view, root_components)
+        if verified is None:
+            return None
+        notes += verified
+    return notes
+
+
 def _baseline_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
     return (metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns)
 
@@ -196,8 +256,10 @@ def run_public_plugin_validation(
     skill owns, accepts SkillSpector missing references as a skill scan does:
     it is judged against the plugin's source tree, whose listing marks a file
     left out of the staged copy, or a file of a nested skill, as not inspected,
-    so a line that names one stays incomplete. A nested skill can prove an
-    explicit plugin-root link against its source and the root scan inventory.
+    so a line that names one stays incomplete. Once the root unit's own scan is
+    complete, a nested skill's missing references are accepted the same way,
+    and it can prove an explicit plugin-root link against its source and the
+    root scan inventory.
 
     An explicit *hook_waivers* file binds the entire packaged plugin to a
     single security scan of the reviewed snapshot. The other tree checks
@@ -328,7 +390,11 @@ def run_public_plugin_validation(
                     scanned_root, reference_root = plugin_root, self.target_root or plugin_root
                 elif view in snapshot_by_view and self.target_root in (None, plugin_root) and inspected_root_components:
                     reconciler = partial(
-                        _verified_root_reference_notes, view=view, root_components=inspected_root_components
+                        _plugin_reference_notes,
+                        view=view,
+                        unit=snapshot_by_view[view].relative_to(snapshot.resolve()).as_posix(),
+                        plugin_root=plugin_root,
+                        root_components=inspected_root_components,
                     )
 
                 accepted = super()._validate_skillspector_report(

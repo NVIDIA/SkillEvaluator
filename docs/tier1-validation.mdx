@@ -125,9 +125,13 @@ report section shows.
 
 Tier 1 can verify a member skill's literal, single-line `${CLAUDE_PLUGIN_ROOT}`
 Markdown links when a complete static scan or confirmed LLM scan of the plugin
-root lists the exact staged destination. Every caveat must have matching source
+root lists the exact staged destination. Each such link must have matching source
 and destination evidence for the scan to pass. Findings at the destination
 still count toward the security result.
+
+A member skill can also name a file it writes at run time, such as
+`output/notes.md`. The scan passes with a warning when the line names no file
+or folder of the plugin outside that skill's own scanned files.
 
 To run Tier 3 on the bundle in the same command, use `--tiers 1,3` instead of
 `--tiers 1`. That starts a paid live run; see

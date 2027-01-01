@@ -220,10 +220,10 @@ class TestPiiGroupingByValue:
             "jdbc:mysql://db.internal/app?user=svc&passwd=hunter2",
             "jdbc:mysql://db.internal/app?user=svc&pwd=hunter2",
             # Some drivers take a token.
-            "jdbc:sqlserver://db.internal:1433/app;accessToken=abcd1234efgh",
-            "jdbc:databricks://dbc.internal:443/default;AuthMech=11;Auth_AccessToken=abcd1234efgh",
-            "jdbc:databricks://dbc.internal:443/default;AuthMech=11;OAuth2ClientId=svc;OAuth2Secret=abcd1234efgh",
-            "jdbc:snowflake://acct.internal:443/db?token=abcd1234efgh",
+            "jdbc:sqlserver://db.internal:1433/app;accessToken=hunter2",
+            "jdbc:databricks://dbc.internal:443/default;AuthMech=11;Auth_AccessToken=hunter2",
+            "jdbc:databricks://dbc.internal:443/default;AuthMech=11;OAuth2ClientId=svc;OAuth2Secret=hunter2",
+            "jdbc:snowflake://acct.internal:443/db?token=hunter2",
             "jdbc:postgresql://a/app?password=${DB_PASSWORD} or jdbc:postgresql://b/app?password=hunter2",
             # Or next to it, as another argument or key.
             'DriverManager.getConnection("jdbc:postgresql://db.internal/app", "svc", "hunter2")',

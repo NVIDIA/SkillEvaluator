@@ -32,6 +32,7 @@ def _skill(tmp_path: Path, files: dict[str, str], name: str = "demo-skill") -> P
     skill.mkdir()
     (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Demo\n---\n", encoding="utf-8")
     for filename, text in files.items():
+        (skill / filename).parent.mkdir(exist_ok=True)
         (skill / filename).write_text(text, encoding="utf-8")
     return skill
 
@@ -162,6 +163,8 @@ def test_package_names_use_pep_503_normalization(tmp_path, pip_audit):
         ("requirements-lint.txt", "dev"),
         ("requirements-latest.txt", "runtime"),
         ("requirements-docker.txt", "runtime"),
+        ("scripts/requirements.txt", "runtime"),
+        ("tools/requirements-dev.txt", "dev"),
     ],
 )
 def test_requirement_filename_sets_dependency_role(tmp_path, pip_audit, filename, role):
@@ -388,6 +391,53 @@ def test_policy_overlay_keeps_warnings_without_loading_the_reporting_package():
             "requirements.txt: line 2 requires an exact package version",
         ],
     }
+
+
+def test_link_to_a_listed_requirements_file_is_audited_once(tmp_path, pip_audit):
+    _, calls = pip_audit
+    skill = _skill(tmp_path, {"requirements.txt": "idna==3.10\n"})
+    (skill / "scripts").mkdir()
+    (skill / "scripts" / "requirements.txt").symlink_to("../requirements.txt")
+
+    result = DependencySecurityValidator(use_safety=False).validate(skill)
+
+    assert calls == [["idna==3.10"]]
+    assert result.passed and not result.is_incomplete
+
+
+def test_link_to_an_unlisted_requirements_file_stays_incomplete(tmp_path, pip_audit):
+    _, calls = pip_audit
+    skill = _skill(tmp_path, {"assets/requirements.txt": "idna==3.10\n"})
+    (skill / "scripts").mkdir()
+    (skill / "scripts" / "requirements.txt").symlink_to("../assets/requirements.txt")
+
+    result = DependencySecurityValidator(use_safety=False).validate(skill)
+
+    assert calls == [] and result.is_incomplete
+
+
+def test_folder_link_inside_the_skill_is_reported_and_the_rest_is_audited(tmp_path, pip_audit):
+    _, calls = pip_audit
+    skill = _skill(tmp_path, {"scripts/requirements.txt": "idna==3.10\n"})
+    (skill / "tools").symlink_to("scripts", target_is_directory=True)
+
+    result = DependencySecurityValidator(use_safety=False).validate(skill)
+
+    assert calls == [["idna==3.10"]]
+    assert result.is_incomplete
+    assert [warning for warning in result.warnings if "tools/ is a symlink" in warning]
+
+
+def test_safety_finding_names_the_requirements_file_by_its_path_in_the_skill(tmp_path, pip_audit, safety):
+    skill = _skill(tmp_path, {"scripts/requirements.txt": "pillow==9.0\n"})
+    safety["report"] = {
+        "vulnerabilities": [{"package_name": "pillow", "analyzed_version": "9.0", "vulnerability_id": "51457"}]
+    }
+
+    result = DependencySecurityValidator().validate(skill)
+
+    (finding,) = result.findings
+    assert (finding.check_name, finding.file_path) == ("SAFETY-51457", "scripts/requirements.txt")
 
 
 def test_safety_findings_use_the_common_applicability_metadata(tmp_path, pip_audit, safety):

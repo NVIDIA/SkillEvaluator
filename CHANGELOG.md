@@ -6,6 +6,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Configure the guide-only minimum number of non-blank manifest lines with
+  `correctness.guide_length` in `--quality-config`. The default threshold of
+  20 lines, 15-point deduction and finding wording stay the same. Set
+  `points: 0` to turn the warning off. The packaged quality-config digest
+  changes once; existing custom configuration digests remain unchanged.
+
 - GitLab projects with instance or shell runners can extend the shared
   template to run isolated, locked CLI environments and collect reports
   from independent tier jobs. Projects supply their own evaluation adapter.
@@ -147,6 +153,10 @@ All notable changes to SkillEvaluator are documented in this file.
   member skills and negative controls, using the same cases in every arm.
 
 ### Fixed
+
+- Tier 2 Markdown deduplication recognizes top-level ATX headings with up to
+  three leading spaces and keeps heading-like text in HTML blocks and nested
+  containers within its surrounding section. Evidence line ranges stay accurate.
 
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.

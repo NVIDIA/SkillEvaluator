@@ -221,6 +221,12 @@ class FixedCheckRule(TypedDict):
     suggestion: str
 
 
+class GuideLengthRule(FixedCheckRule):
+    """Deduction for a guide-only skill with fewer than min_lines non-blank manifest lines."""
+
+    min_lines: int
+
+
 class DiscoverabilityConfig(TypedDict):
     """Discoverability rules; a rule with points 0 is skipped."""
 
@@ -257,6 +263,7 @@ class CorrectnessConfig(TypedDict):
     run_script: MarkersRule
     lib_pyproject: FixedCheckRule
     api_docs: TermsRule
+    guide_length: GuideLengthRule
 
 
 class QualityConfig(TypedDict):
@@ -474,6 +481,7 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
         "run_script": _MARKERS,
         "lib_pyproject": {},
         "api_docs": _TERMS,
+        "guide_length": {"min_lines": _validate_positive_int},
     },
 }
 _TOP_LEVEL_KEYS = frozenset({"expected_headers", *_RULE_SECTIONS})

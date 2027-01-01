@@ -1126,6 +1126,43 @@ def test_windows_paths_quality_rule(
         assert issues[0]["suggestion"] == suggestion
 
 
+@pytest.mark.parametrize(
+    ("settings", "line_count", "deduction", "message", "suggestion"),
+    [
+        (None, 19, 15, "Guide-only skill has very little content (19 lines)", None),
+        (None, 20, 0, None, None),
+        ("min_lines: 19", 19, 0, None, None),
+        ("min_lines: 21", 20, 15, "Guide-only skill has very little content (20 lines)", None),
+        ("points: 0", 19, 0, None, None),
+        ("points: 7, message: Short guide, suggestion: Add steps", 19, 7, "Short guide (19 lines)", "Add steps"),
+    ],
+)
+def test_guide_length_quality_rule(
+    tmp_path: Path, settings: str | None, line_count: int, deduction: int, message: str | None, suggestion: str | None
+) -> None:
+    content = "---\nname: example-skill\ndescription: Use when summarizing meeting notes.\n---\n"
+    content += "\n".join(f"Step {i}: summarize the notes." for i in range(line_count - 4))
+    (tmp_path / "SKILL.md").write_text(content + "\n\n", encoding="utf-8")
+    config_path = (
+        None if settings is None else _write_config(tmp_path, f"correctness: {{guide_length: {{{settings}}}}}")
+    )
+    result = QualityScoreValidator(quality_config=config_path).validate(tmp_path)
+    quality = result.metadata["quality_scores"]
+    assert quality["skill_type"] == "guide-only"
+    issues = [
+        issue
+        for issue in quality["dimensions"]["correctness"]["issues"]
+        if issue["message"].startswith(("Guide-only skill has very little content", "Short guide"))
+    ]
+    assert [issue["message"] for issue in issues] == ([] if message is None else [message])
+    if issues:
+        assert issues[0]["deduction"] == deduction
+        assert issues[0]["severity"] == "warning"
+        assert issues[0]["suggestion"] == (
+            suggestion or "Guide skills should have detailed instructions since they have no code"
+        )
+
+
 _RUN_SCRIPT = ("Instructions don't mention 'run_script'", "Add explicit run_script() call examples")
 _LIB_PYPROJECT = ("Lib-based skill missing pyproject.toml", "Add pyproject.toml with package metadata and dependencies")
 
@@ -1405,6 +1442,18 @@ def test_reserved_terms_are_stored_without_surrounding_whitespace(tmp_path: Path
             r"unknown key\(s\) in correctness\.windows_paths: pattern",
         ),
         (
+            "correctness: {guide_length: {min_lines: 0}}\n",
+            r"correctness\.guide_length\.min_lines must be a positive integer",
+        ),
+        (
+            "correctness: {guide_length: {min_lines: 2.5}}\n",
+            r"correctness\.guide_length\.min_lines must be a positive integer",
+        ),
+        (
+            "correctness: {guide_length: {min_lines: true}}\n",
+            r"correctness\.guide_length\.min_lines must be a positive integer",
+        ),
+        (
             "correctness: {readme_link: {points: -1}}\n",
             r"correctness\.readme_link\.points must be a non-negative",
         ),
@@ -1565,6 +1614,7 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
         "run_script",
         "lib_pyproject",
         "api_docs",
+        "guide_length",
     }
 
 

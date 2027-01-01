@@ -368,3 +368,9 @@ correctness:
     terms: [template, asset, design, style, css, html, resource,
             шаблон, шаблоны, ресурс, ресурсы, стиль, стили, дизайн,
             模板, 资源, 样式, 设计, 範本, 資源, 樣式, 設計]
+  # Non-blank lines in the whole guide-only SKILL.md, including frontmatter.
+  guide_length:
+    points: 15
+    min_lines: 20
+    message: "Guide-only skill has very little content"
+    suggestion: "Guide skills should have detailed instructions since they have no code"

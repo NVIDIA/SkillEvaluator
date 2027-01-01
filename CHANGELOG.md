@@ -331,7 +331,8 @@ All notable changes to SkillEvaluator are documented in this file.
   all five dimensions skip the model. NaN, infinity and booleans no longer
   count as scores, with or without the LLM. `compute_dimensions_deterministic`
   used to report NaN as FAIL, and infinity and `True` as PASS, and an integer
-  too large for a float raised `OverflowError`.
+  too large for a float raised `OverflowError`. `compute_dimensions` no longer
+  calls the model when no dimension has a with-skill score.
 - The dependency audit now also reads `requirements*.txt` in a skill's `scripts/`
   and `tools/` folders. A vulnerable pin in `scripts/requirements.txt`, one of the
   files that Tier 3 installs from, was reported as "No dependency files found".

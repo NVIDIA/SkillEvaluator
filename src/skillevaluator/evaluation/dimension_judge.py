@@ -499,7 +499,8 @@ def compute_dimensions(
         evaluators: Raw evaluator scores from SkillEvaluator.
         cases: Per-case findings/traces from SkillEvaluator.
         composite_lift: Overall skill lift score.
-        use_llm: If False, skip LLM and use deterministic fallback.
+        use_llm: If False, skip LLM and use deterministic fallback. The LLM is
+            also skipped when no dimension has a with-skill score to judge.
 
     Returns:
         List of 5 dimension dicts with id, score, verdict, explanation. A
@@ -508,8 +509,9 @@ def compute_dimensions(
         no with-skill score is always deterministic, with ``score`` and
         ``verdict`` None.
     """
-    if not use_llm:
-        return compute_dimensions_deterministic(evaluators)
+    deterministic = compute_dimensions_deterministic(evaluators)
+    if not use_llm or all(dim["score"] is None for dim in deterministic):
+        return deterministic
 
     judge = DimensionJudge()
     return judge.process(

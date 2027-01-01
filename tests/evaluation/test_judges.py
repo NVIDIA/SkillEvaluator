@@ -179,8 +179,10 @@ class TestDimensionJudgeDeterministic:
         assert correctness["lift"] == pytest.approx(-0.5)
 
     def test_compute_dimensions_no_llm_uses_deterministic(self, evaluators: dict) -> None:
-        dims = compute_dimensions(evaluators, [], 0.1, use_llm=False)
-        assert {d["id"] for d in dims} == set(DIMENSION_MAPPING)
+        with patch.object(DimensionJudge, "completions") as completions:
+            dims = compute_dimensions(evaluators, [], 0.1, use_llm=False)
+        completions.assert_not_called()
+        assert dims == compute_dimensions_deterministic(evaluators)
 
 
 _ALL_UNSCORED = "with_skill=N/A, baseline=N/A, lift=N/A"
@@ -243,18 +245,32 @@ def test_llm_judge_does_not_score_an_unscored_dimension(
 
 
 @pytest.mark.parametrize(
-    ("evaluators", "ids"),
+    ("evaluators", "ids", "model_calls"),
     [
-        pytest.param({}, list(DIMENSION_MAPPING), id="nothing-scored"),
-        # Only security is scored below. An entry that cannot be matched might be about another dimension.
-        pytest.param({"security": {"with_skill": 0.6}}, [f"dimension {n}" for n in range(1, 6)], id="unknown-ids"),
-        pytest.param({"security": {"with_skill": 0.6}}, [*DIMENSION_MAPPING, "2. CORRECTNESS"], id="extra-entry"),
-        pytest.param({"security": {"with_skill": 0.6}}, ["security", *list(DIMENSION_MAPPING)[:4]], id="one-missing"),
+        # compute_dimensions skips the model when no dimension is scored. token_efficiency is in no dimension.
+        pytest.param({}, list(DIMENSION_MAPPING), 0, id="no-evaluators"),
+        pytest.param(
+            {"accuracy": {"with_skill": None, "baseline": 0.6}, "token_efficiency": {"with_skill": 0.5}},
+            list(DIMENSION_MAPPING),
+            0,
+            id="no-dimension-scored",
+        ),
+        # Only security is scored below, once with a real 0.0, which still goes to the model.
+        # An entry that cannot be matched might be about another dimension.
+        pytest.param({"security": {"with_skill": 0.0}}, [f"dimension {n}" for n in range(1, 6)], 1, id="unknown-ids"),
+        pytest.param({"security": {"with_skill": 0.6}}, [*DIMENSION_MAPPING, "2. CORRECTNESS"], 1, id="extra-entry"),
+        pytest.param(
+            {"security": {"with_skill": 0.6}}, ["security", *list(DIMENSION_MAPPING)[:4]], 1, id="one-missing"
+        ),
     ],
 )
-def test_llm_judge_reply_falls_back_only_when_a_dimension_is_unscored(evaluators: dict, ids: list) -> None:
-    with patch.object(DimensionJudge, "completions", return_value=_dimension_reply(ids)):
+def test_llm_judge_reply_falls_back_only_when_a_dimension_is_unscored(
+    evaluators: dict, ids: list, model_calls: int
+) -> None:
+    with patch.object(DimensionJudge, "completions", return_value=_dimension_reply(ids)) as completions:
         dims = compute_dimensions(evaluators, [], 0.1)
+        assert completions.call_count == model_calls
+        assert DimensionJudge().process(evaluators=evaluators) == dims
         # With every dimension scored, the reply is kept whatever ids it uses.
         every_score = {name: {"with_skill": 0.5} for cfg in DIMENSION_MAPPING.values() for name in cfg["evaluators"]}
         kept = compute_dimensions(every_score, [], 0.1)

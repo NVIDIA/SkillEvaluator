@@ -125,9 +125,18 @@ report section shows.
 
 Tier 1 can verify a member skill's literal, single-line `${CLAUDE_PLUGIN_ROOT}`
 Markdown links when a complete static scan or confirmed LLM scan of the plugin
-root lists the exact staged destination. Every caveat must have matching source
+root lists the exact staged destination. Each such link must have matching source
 and destination evidence for the scan to pass. Findings at the destination
 still count toward the security result.
+
+A member skill can also name a file it writes at run time, such as
+`output/notes.md`. The scan passes with a warning when the line names neither
+the plugin, its folder, nor a file or folder of the plugin outside that skill's
+own scanned files. Lines with a path that SkillSpector rejects because it leaves
+the skill must pass the same check. Neither this nor the link check applies when
+the plugin holds a binary file, such as an image, outside its skills, or when a
+`SKILL.md` in the plugin root names a run-time output file too.
+[Exact conditions](/skills/skillevaluator/tier1-reference#the-checks)
 
 To run Tier 3 on the bundle in the same command, use `--tiers 1,3` instead of
 `--tiers 1`. That starts a paid live run; see

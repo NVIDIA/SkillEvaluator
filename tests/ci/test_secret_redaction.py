@@ -463,6 +463,31 @@ def test_credential_detected_in_one_skill_is_redacted_from_another_skill(tmp_pat
             _assert_no_secret(path.read_bytes())
 
 
+@pytest.mark.parametrize("password", ["pass", "line", "generate-a-random-secret", "discover-discover"])
+def test_placeholder_password_in_one_skill_leaves_every_report_readable(tmp_path, password):
+    workspace, reports = tmp_path / "workspace", tmp_path / "reports"
+    url = f"postgresql://user:{password}@db.local/app"
+    for name, text in (("clean", "Formats text."), ("db", f"Set `DATABASE_URL={url}`.")):
+        skill = workspace / "skills" / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Formats text.\n---\n{text}\n")
+
+    def fake_cli(argv, **kwargs):
+        result = SecurityValidator(use_llm=False).validate_pii_only(Path(argv[2]))
+        result.validator_name = "PII Scan"
+        result.validator_description = "Detect sensitive identifiers"
+        result.add_warning(f"Another scanner echoed {url}")
+        target = Path(argv[argv.index("-o") + 1])
+        (target / "skillevaluator-tier1.json").write_text(JSONReporter().render_all([result]))
+        return subprocess.CompletedProcess(argv, int(not result.passed))
+
+    runner.run(workspace, reports, {"SKILL_PATHS": "skills"}, execute=fake_cli)
+    documents = [json.loads(path.read_text()) for path in sorted(reports.glob("*/skillevaluator-tier1.json"))]
+    assert [document["overall_status"] for document in documents] == ["passed", "failed"]
+    assert documents[1]["results"][0]["findings"][0]["check_name"] == "database_credentials"
+    assert f":{password}@" not in json.dumps(documents)
+
+
 def test_detected_credential_in_skill_path_never_reaches_summary_or_log(tmp_path, capsys):
     workspace, reports = tmp_path / "workspace", tmp_path / "reports"
     skill = workspace / "skills" / _fixture_value()
@@ -488,8 +513,20 @@ def test_redactor_removes_numeric_secret_from_json_number():
 def test_redactor_refuses_to_change_schema_keys():
     from skillevaluator.utils.secret_redaction import Redactor
 
-    with pytest.raises(ValueError, match="report keys"):
-        Redactor({"occurrence-secret-value"}).object({"occurrence_count": 1})
+    tokens = {_fixture_value(), "ab9" * 8, "correcthorsebattery", "occurrence-secret-value", "skill_name_goes_here"}
+    redactor = Redactor(tokens | {"pass", "line", "default", "password", "Hunter"})
+    for key in (_fixture_value()[:20], "ab9" * 4, "correcthorsebattery", "mysql://svc:pw1@db", "root:pass"):
+        with pytest.raises(ValueError, match="report keys"):
+            redactor.object({key: 1})
+    # A field name that shares letters with a credential does not hold it.
+    report = {"occurrence_count": 1, "RULE.skill_name": "low", "passed": True, "line": 7, "1": "passed"}
+    assert redactor.object(report) == report
+    # Only a lower-case word of up to seven letters can be a part of another word.
+    text = "bypassed defaults: pass, user%3Apass%40db, svcHunter, mypassword"
+    assert redactor.text(text) == "bypassed defaults: [REDACTED], user%3A[REDACTED]%40db, svc[REDACTED], my[REDACTED]"
+    # The letter of a flag or an escape is not a part of the password's word.
+    for before in ("mysql -uroot -p", "mysql%3a%2f%2froot%3a", r'"a\n', r"root\u003a", r"root\x3a", "\x1b[1m"):
+        assert redactor.text(f"{before}pass app") == f"{before}[REDACTED] app"
 
 
 def test_pii_source_masks_multiple_credentials_in_one_line(tmp_path):

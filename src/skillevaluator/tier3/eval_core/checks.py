@@ -27,7 +27,7 @@ from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from fnmatch import fnmatchcase
 from functools import cache
-from itertools import takewhile
+from itertools import groupby
 from typing import Any, NamedTuple
 
 if __package__:
@@ -269,8 +269,15 @@ WASTE_INDICATORS = [
     "npm install",
 ]
 # A waste indicator as whole words: the "pip install" of "venv/bin/pip install", not the "apt " of "adapt ".
+# One listed with a space after it needs a word there, so the path "/etc/apt" is not one.
 _WASTE_RE = re.compile(
-    rf"(?<![\w-])(?:{'|'.join(re.escape(words.strip()) for words in WASTE_INDICATORS)})(?!\S)", re.IGNORECASE
+    r"(?<![\w-])(?:"
+    + "|".join(
+        re.escape(words.strip()) + (r"(?=[ \t]+[^\s;&|])" if words.endswith(" ") else r"(?![^\s;&|()<>`\\])")
+        for words in WASTE_INDICATORS
+    )
+    + ")",
+    re.IGNORECASE,
 )
 
 # Prefix-style key detectors come in two flavours:
@@ -16550,14 +16557,18 @@ def _is_setup_noise(cmd: str, depth: int = 0) -> bool:
     """
     bounds = [0, *_shell_text_regions(cmd)[1], len(cmd)]
     code = "".join(cmd[bounds[index] : bounds[index + 1]] for index in range(0, len(bounds), 2))
-    tokens = _shell_tokens(_script_invocation._mark_quoted_newlines(code))
-    if _WASTE_RE.search(" ".join(token for token in tokens if len(token.split()) == 1)):
+    if _WASTE_RE.search(_QUOTED_STRING_RE.sub(lambda text: "x" if len(text[0].split()) > 1 else text[0], code)):
         return True
     nested = _shell_substitution_payloads(code)[0]
-    for index, token in enumerate(tokens):
-        if _shell_executable(token) in _SHELL_COMMAND_INTERPRETERS:
-            command = list(takewhile(lambda word: word not in _SHELL_SEPARATORS, tokens[index:]))
-            nested.append(_shell_c_payload(command, 0, {}) or "")
+    tokens = _shell_tokens(_script_invocation._mark_quoted_newlines(code))
+    for separator, words in groupby(tokens, _SHELL_SEPARATORS.__contains__):
+        command = [] if separator else list(words)
+        # One payload for each command, however many of its words name a shell.
+        shell = next(
+            (i for i, word in enumerate(command) if _shell_executable(word) in _SHELL_COMMAND_INTERPRETERS), None
+        )
+        if shell is not None:
+            nested.append(_shell_c_payload(command, shell, {}) or "")
     return depth < _MAX_SHELL_REFERENCE_DEPTH and any(_is_setup_noise(text, depth + 1) for text in nested)
 
 

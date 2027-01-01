@@ -161,7 +161,7 @@ All notable changes to SkillEvaluator are documented in this file.
   here-document bodies and quoted arguments with spaces are data, so writing
   "revenue rose, which is above plan" to a report or commenting inline Python
   counts as work. Commands that run `which`, `pip install`, `--help` and the
-  like stay wasted, also inside `sh -c` and `$(...)`. Affected
+  like stay wasted, also in most `sh -c` and `$(...)` commands. Affected
   `skill_efficiency` scores rise.
 
 - Tier 2 Markdown deduplication recognizes top-level ATX headings with up to

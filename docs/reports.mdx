@@ -1346,7 +1346,9 @@ classes. Only commands are checked for help, version and install words, so a
 file path or patch text that mentions `pip install` is not waste. Neither is a
 comment, a here-document body or a quoted argument with spaces inside a command,
 such as a report written with `cat > report.md <<'EOF'`; a `sh -c` command and
-a `$(...)` substitution are still checked.
+a `$(...)` substitution are still checked. Setup commands passed in another way,
+such as in a here-document body, through `su -c`, piped to `sh`, or after a long
+shell option (`bash --norc -c`), are not checked.
 
 Planning and bookkeeping calls are neutral and left out of the score:
 `TodoWrite`, `update_plan`, task lists (`TaskCreate`, `TaskUpdate`, `TaskList`,

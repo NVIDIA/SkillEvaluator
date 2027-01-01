@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -462,6 +463,15 @@ _REPORT = "cat > report.md <<'EOF'\nRevenue rose 12%, which is above plan.\nSetu
         ("python3 totals.py  # adapt this to see which rows fail", "productive"),
         ('git commit -m "Fix rounding, which broke totals"', "productive"),
         ("bash run.sh; python3 -c \"print('see which ')\"", "productive"),
+        ("grep -rn 'which' docs/", "productive"),
+        ("grep -rn 'which ' docs/", "productive"),
+        ("jq '.apt' prices.json", "productive"),
+        ("ls /etc/apt", "productive"),
+        ("cd skills/brew; ls", "productive"),
+        ("python x.py --unit=apt", "productive"),
+        ("python adapt.py adapt this", "productive"),
+        ("helm install app --version=1.2.3", "productive"),
+        ("echo $'it\\'s done'; npm install", "wasted"),
         (f"{_REPORT}\npip install requests", "wasted"),
         ("cd app && venv/bin/pip install -e .", "wasted"),
         ("$(which python3) totals.py", "wasted"),
@@ -472,6 +482,16 @@ _REPORT = "cat > report.md <<'EOF'\nRevenue rose 12%, which is above plan.\nSetu
 def test_setup_words_count_only_where_the_shell_runs_them(module, command, kind):
     # A report, comment or commit message may say "which" or "pip install".
     assert _classify(module, _call("Bash", command=command)) == kind
+
+
+def test_a_shell_payload_is_read_once_for_each_command(monkeypatch):
+    command = "echo hi"
+    for _ in range(3):
+        command = f"{'sh ' * 5}-c {shlex.quote(command)}"
+    read, reads = checks._is_setup_noise, []
+    monkeypatch.setattr(checks, "_is_setup_noise", lambda *args: reads.append(args) or read(*args))
+    assert not checks._is_setup_noise(command)
+    assert len(reads) == 4
 
 
 @pytest.mark.parametrize("module", _MODULES)

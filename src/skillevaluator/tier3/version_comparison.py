@@ -137,8 +137,8 @@ def select_prior_version(
         if not reasons:
             try:
                 selected_digest = _evidence_sha256(candidate.name, result, snapshot)
-            except (ValueError, TypeError, RecursionError):
-                reasons.append("cannot record the selected prior evidence")
+            except (ValueError, TypeError, RecursionError) as exc:
+                reasons.append(f"cannot record the selected prior evidence: {str(exc)[:512]}")
             else:
                 return {
                     **provenance,
@@ -172,7 +172,7 @@ def compare_versions(
     prior_dir: Path,
     *,
     collected_result: dict[str, Any] | None = None,
-    selected_prior_sha256: str | None = None,
+    selection: dict[str, Any] | None = None,
     selected_current: dict[str, Any] | None = None,
     include_evidence: bool = False,
     expect_evidence: tuple[str, str] | None = None,
@@ -201,7 +201,9 @@ def compare_versions(
         prior_reasons, source = _eligible(prior_dir, identity, snapshot=prior_snapshot)
         if not current_reasons and current != checked:
             current_reasons.append("run record changed during comparison")
-        unavailable.update(_provenance(identity, source, prior_dir))
+        provenance = _provenance(identity, source, prior_dir)
+        # Never attribute a replacement record's revision to the selected run.
+        unavailable.update({key: selection[key] for key in provenance} if selection is not None else provenance)
         reasons = [
             *(f"current: {reason}" for reason in current_reasons),
             *(f"prior: {reason}" for reason in prior_reasons),
@@ -212,11 +214,11 @@ def compare_versions(
         publish_evidence = include_evidence or expect_evidence is not None
         prior_digest = (
             _evidence_sha256(prior_dir.name, source, prior_snapshot)
-            if selected_prior_sha256 is not None or publish_evidence
+            if selection is not None or publish_evidence
             else None
         )
-        if selected_prior_sha256 is not None and prior_digest != selected_prior_sha256:
-            return {"status": "unavailable", "reasons": ["prior: evidence changed after selection"], "agents": {}}
+        if selection is not None and prior_digest != selection["selected_prior_sha256"]:
+            return {**unavailable, "reasons": ["prior: evidence changed after selection"]}
         if publish_evidence:
             observed = (_evidence_sha256(current_dir.name, checked, current_snapshot), prior_digest)
             if expect_evidence is not None:
@@ -306,7 +308,7 @@ def compare_after_execution(current_dir: Path, selection: dict[str, Any], result
         current_dir,
         Path(selection["source_run_dir"]),
         collected_result=result,
-        selected_prior_sha256=selection["selected_prior_sha256"],
+        selection=selection,
     )
     return {**comparison, "rejected_candidates": selection["rejected_candidates"]}
 
@@ -326,7 +328,7 @@ def compare_retained_runs(
         if current_dir.is_dir():
             current_run["current_run_id"] = current_dir.name
         current_result = None
-        selected_prior_sha256 = None
+        selection = None
         if prior == "latest":
             current_result = _read_result(current_dir)
             selection = select_prior_version(
@@ -335,7 +337,6 @@ def compare_retained_runs(
             if selection["status"] != "available":
                 return {**selection, **current_run}
             prior_dir = Path(selection["source_run_dir"])
-            selected_prior_sha256 = selection["selected_prior_sha256"]
             current_run["rejected_candidates"] = selection["rejected_candidates"]
         else:
             prior_dir = retained_run(root, prior)
@@ -343,7 +344,7 @@ def compare_retained_runs(
             current_dir,
             prior_dir,
             selected_current=current_result,
-            selected_prior_sha256=selected_prior_sha256,
+            selection=selection,
             include_evidence=True,
             expect_evidence=expect_evidence,
         )

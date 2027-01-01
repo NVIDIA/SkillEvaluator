@@ -167,9 +167,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 2 skip message in `validate` now says to install
+  `skillevaluator[tier2]` the same way you installed SkillEvaluator,
+  instead of the unsupported `make install EXTRAS=tier2`.
+
 - Tier 3 `--compare-to` and `compare-versions --prior latest` now withhold
   the comparison if the selected prior evidence changes before scoring.
   Replacing a run under the same ID could reverse a regression verdict.
+
 - Tier 3 tool efficiency counts web searches, page fetches and Codex
   `view_image` calls as work. `WebSearch`, `WebFetch` and Codex
   `web_search_call` and `web_search` were counted as wasted, so a skill that
@@ -192,9 +197,15 @@ All notable changes to SkillEvaluator are documented in this file.
   longer leaves every skill of a CI run without a report. Credential redaction
   took the letters for a part of report fields and statuses such as `passed`.
 
+- Tier 3 `evaluate_qualification` rejects reports whose observations disagree
+  with the selected reference labels or declared repeats, or whose available
+  policy rates disagree with the recorded verdicts. Reusing case IDs after
+  swapping labels could previously carry a passing result forward.
+
 - NeMo Gym leaves only the affected attempt unscored when a verifier
   reward contains a non-finite number or an integer outside the JSON
   safe range, even in nested data. Later attempts still count.
+- Tier 3 shared and per-task builds now join continued Python requirements and ignore inline comments while preserving URL fragments.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
 - Tier 3 Harbor compares named custom metrics on equally weighted shared
@@ -381,6 +392,11 @@ All notable changes to SkillEvaluator are documented in this file.
   69.975 would round up to the required 70. If six decimals still hide the
   difference, the message says the score fell short before rounding. Scores,
   grades and pass/fail decisions are unchanged.
+- Tier 3 version comparisons and baseline reuse now verify saved reward contents
+  against the digest saved in the run. This catches inconsistent restores.
+  Detecting edits to both the rewards and the digest requires an independent
+  record. Older runs without a digest need a fresh evaluation for comparison or reuse.
+
 - Tier 3 `--compare-to latest` and `compare-versions --prior latest` now
   require a shared kind of revision evidence (skill digest, source commit,
   or source content digest). Comparing a commit to a content digest could

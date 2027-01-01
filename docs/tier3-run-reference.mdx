@@ -629,6 +629,29 @@ historical observations from the source run, not fresh consumption or independen
 evidence in this run; consider these limits alongside task outcomes when
 interpreting resource differences.
 
+### Verify saved rewards
+
+Version comparison and baseline reuse check the selected arm's saved
+`reward.json` files against `reward_rows_digest` in its `summary.json` and the
+corresponding condition in `result.json`. The digest covers each trial directory
+name and the full redacted reward, including step annotations. JSON whitespace
+and object key order can change without invalidating the evidence.
+
+The runner keeps each selected baseline digest through collection. If a
+different summary and matching rewards replace that arm during execution,
+collection fails before scoring or copying the replacement.
+
+A missing or inconsistent digest makes that arm ineligible. Restore the
+complete original run or repeat the evaluation. Runs saved before this field
+was introduced can still be viewed. They need a fresh evaluation for reuse
+or comparison.
+
+The unkeyed digest is stored in the run. It catches partial restores and
+changes to reward files alone. An edit that also updates the digest in
+both `summary.json` and `result.json` can pass this check. To detect deliberate
+changes, compare against an independently stored record from a trusted run.
+Separate trajectory files are outside this check.
+
 ### Compare skill versions
 
 Add `--compare-to RUN` to compare the current with-skill arm with a retained
@@ -676,7 +699,10 @@ The static semver option `--previous-version` is unrelated and unchanged.
 
 Both `--compare-to` and `compare-versions --prior latest` check that the
 prior evidence used for scoring matches the evidence selected earlier.
-The latter also rechecks the current result used to choose the prior.
+Selection requires strict JSON. A non-finite number (`NaN` or either infinity)
+in the prior evidence stops an explicit `--compare-to <id>` before execution.
+With `latest`, selection skips that candidate and records why.
+`compare-versions --prior latest` also rechecks the current result used to choose the prior.
 If the records differ, the comparison becomes unavailable. A live run
 keeps its evaluation results. Neither path retries with an older candidate
 after selection. Restore the selected records and repeat the comparison.

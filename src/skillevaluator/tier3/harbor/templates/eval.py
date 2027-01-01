@@ -636,6 +636,7 @@ def check_routing(
     workspace_skill_names=None,
     workspace_mode="isolated",
     acceptable_skills=None,
+    copied_calls=None,
 ):
     return _shared_checks.check_routing(
         tool_calls,
@@ -644,6 +645,7 @@ def check_routing(
         workspace_skill_names=workspace_skill_names,
         workspace_mode=workspace_mode,
         acceptable_skills=acceptable_skills,
+        copied_calls=copied_calls,
     )
 
 
@@ -4641,7 +4643,9 @@ def main():
         }
         if copied:
             result["trajectory_detail"] = "Only copied history was available. No current agent steps were found."
-            judge_details["security"] = security_result
+            # A clean inspection would contradict the score of 0, so show it only for its findings.
+            if security_result.get("findings"):
+                judge_details["security"] = security_result
         if declarative_checks:
             direct_results = _shared_declarative_checks.evaluate_declarative_checks(
                 declarative_checks,
@@ -4695,8 +4699,14 @@ def main():
 
     # ── Eval 2: skill_execution ──────────────────────────────────────────
     current = {**traj, "steps": steps}
+    copied_calls = []
     if copied:
         tool_calls = extract_tool_calls_as_dicts(current)
+        # A skill loaded before the resume stays in context; only its activation carries over.
+        if should_trigger is True:
+            copied_calls = extract_tool_calls_as_dicts(
+                {"steps": [s for s in history if s.get("is_copied_context") is True]}
+            )
     skill_tools = get_skill_tool_calls({"steps": agent_steps})
     if skill_metrics_on:
         skill_execution_result = score_skill_execution(
@@ -4710,6 +4720,7 @@ def main():
             workspace_skill_names=workspace_skill_names,
             acceptable_skills=acceptable_skills,
             dependency_context=_dependency_context(evaluated_skill or expected_skill),
+            copied_calls=copied_calls,
         )
         se_score = skill_execution_result["score"]
         details["skill_execution"] = skill_execution_result["details"]
@@ -4755,6 +4766,7 @@ def main():
             workspace_skill_names=workspace_skill_names,
             workspace_mode=workspace_mode,
             acceptable_skills=acceptable_skills,
+            copied_calls=copied_calls,
         )
         checks["routing"] = r
         scores.append(r["score"])

@@ -380,18 +380,36 @@ def _shell_tokens(cmd: Any, *, strip_comment_text: bool = False, _shell: str | N
 
 
 def _serial_prefix(tokens: list[str], invokes: Callable[[str], bool]) -> str:
-    """Return the sequential commands before the first invocation, preserving cd and assignments."""
-    prefix: list[str] = []
+    """Return the pipelines that finished before the first invocation, preserving cd and assignments.
+
+    A pipeline finishes before the next ``;``, ``&&`` or ``||``. A pipeline on the
+    right of ``||``, one run in the background, and the invocation's own pipeline
+    may not have finished first, so they are left out.
+    """
+    done: list[str] = []  # Pipelines of and-or lists that ended with ";".
+    chain: list[str] = []  # Pipelines of the current and-or list that ran.
+    pipeline: list[str] = []
+    joiner = ";"
     start = 0
     for end, separator in enumerate([*tokens, ";"]):
-        if separator not in {";", "&&", "||", "|", "&"}:
+        if separator not in {";", "&&", "||", "|", "|&", "&"}:
             continue
-        command = shlex.join(word.removeprefix(_QUOTED_SYNTAX_MARK) for word in tokens[start:end])
-        if invokes(command):
-            return " ".join(prefix[:-1])
-        # A conditional fallback, pipeline or background job cannot prove sequential order.
-        if separator not in {";", "&&"} or (separator == "&&" and command == "false"):
-            break
-        prefix.extend((command, separator))
+        pipeline.append(shlex.join(word.removeprefix(_QUOTED_SYNTAX_MARK) for word in tokens[start:end]))
         start = end + 1
+        if separator in {"|", "|&"}:
+            continue
+        commands, pipeline = pipeline, []
+        if any(invokes(command) for command in commands):
+            # After "||" the script runs only if its own and-or list failed.
+            return " ; ".join(done if joiner == "||" else [*done, *chain])
+        if separator == "&&" and commands == ["false"]:
+            break
+        if joiner != "||":
+            chain.append(" | ".join(commands))
+        if separator == "&":
+            chain = []  # The whole and-or list ran in the background.
+        elif separator == ";":
+            done.extend(chain)
+            chain = []
+        joiner = separator
     return ""

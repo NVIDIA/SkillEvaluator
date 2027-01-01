@@ -611,7 +611,7 @@ def test_template_main_scores_standard_negative_fail_closed(
         assert result["skill_execution"] == (0.0 if has_skill else None)
         assert "No trajectory" in result["error"]
         assert "copied" in result["trajectory_detail"]
-        assert "security" in result["details"]
+        assert "security" not in result.get("details", {})  # A clean inspection would contradict the 0.
         assert harbor_reward["overall"] == 0.0
         assert not goal_args
         return

@@ -921,6 +921,9 @@ All notable changes to SkillEvaluator are documented in this file.
   `openai-compatible` provider: chat, Codex and the Anthropic Messages
   endpoint for Claude Code on one key, with a separate embedding provider
   required for Tier 2.
+- The provider recipes in Configuration add a GMI Cloud tab for the
+  `openai-compatible` provider: chat and OpenCode on the GMI Cloud base URL,
+  with a note that Tier 2 needs a separate embedding provider.
 - The GitHub Actions and GitLab CI guides explain how to update pinned CI
   workflows between releases: copy every pin from one release bundle, or
   follow the stable channel. Other commits, including the commit a release

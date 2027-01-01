@@ -6,6 +6,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Configure the guide-only minimum number of non-blank manifest lines with
+  `correctness.guide_length` in `--quality-config`. The default threshold of
+  20 lines, 15-point deduction and finding wording stay the same. Set
+  `points: 0` to turn the warning off. The packaged quality-config digest
+  changes once; existing custom configuration digests remain unchanged.
+
 - GitLab projects with instance or shell runners can extend the shared
   template to run isolated, locked CLI environments and collect reports
   from independent tier jobs. Projects supply their own evaluation adapter.
@@ -38,6 +44,11 @@ All notable changes to SkillEvaluator are documented in this file.
   files and 2,048 chunks in one standalone Tier 2 scan. The default limits
   remain 256 files and 1,024 chunks. Wider embeddings can lower both chunk
   ceilings.
+- Configure the Tier 1 Windows-style path warning with
+  `correctness.windows_paths` in `--quality-config`. The default ten-point
+  deduction, message, suggestion and matching behavior remain unchanged;
+  set `points: 0` to turn the rule off. The packaged `quality_config`
+  digest changes once; existing custom configurations keep their digest.
 - Configure the Tier 1 README-link warning with `correctness.readme_link` in
   `--quality-config`. It defaults to a five-point deduction when `SKILL.md`
   links to the skill's `README.md`. Set `points: 0` to turn it off.
@@ -61,6 +72,10 @@ All notable changes to SkillEvaluator are documented in this file.
   Scores, deductions, severities and `finding_id`s do not change, because the
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
+
+- `tier3 validate-grader` now reports when repeated Accuracy judgments
+  fail different criteria at the same score. The JSON report counts each
+  combination of failed criteria by case. Qualification gates are unchanged.
 
 - `tier3 validate-grader` reports repeated sources and trajectory files
   among selected cases and overlap with tuning data, including during
@@ -87,6 +102,11 @@ All notable changes to SkillEvaluator are documented in this file.
   dismissing it. The fields are annotations only: severity and the scan result
   do not change, they are separate from `--llm-verify`, and a `disagreed`
   verdict is not a waiver.
+
+- `tier3 compare-versions --json` now reports the evidence digest of each
+  resolved run. Pass both independently saved values with `--expect-evidence`
+  to withhold the verdict if a retained comparison input changed. The command
+  scores the same reward rows it checked.
 
 - `tier3 compare-versions --fail-on-regression` gates CI on a skill-version
   regression. After printing the usual table or `--json` output, it exits `1`
@@ -126,8 +146,23 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 2 Markdown deduplication recognizes top-level ATX headings with up to
+  three leading spaces and keeps heading-like text in HTML blocks and nested
+  containers within its surrounding section. Evidence line ranges stay accurate.
+
+- NeMo Gym leaves only the affected attempt unscored when a verifier
+  reward contains a non-finite number or an integer outside the JSON
+  safe range, even in nested data. Later attempts still count.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
+- Tier 3 Harbor compares named custom metrics on equally weighted shared
+  cases in live runs and version comparisons. Reports leave lift unavailable
+  when the two arms score the metric on disjoint cases.
+- Each custom metric in `tier3 compare-versions --json` and
+  `prior_version_comparison` now has `paired_cases`, the number of cases that
+  both runs scored. A metric that the runs scored on disjoint cases has only
+  `paired_cases: 0`, without `current`, `prior` or `delta`.
+
 - When agent timeouts leave comparable cases, reports show a partial
   verdict, pass rates and lift with paired coverage. The missing attempts
   remain visible and the run stays ineligible for publication.
@@ -173,9 +208,17 @@ All notable changes to SkillEvaluator are documented in this file.
   values do: `openai-compatible` falls back to `SKILL_EVAL_LLM_API_KEY` and
   `SKILL_EVAL_LLM_BASE_URL`, `openai` falls back to `OPENAI_BASE_URL` or the
   default OpenAI endpoint, and surrounding spaces on real values are stripped.
+- `tier3 validate-grader` now checks category minima against cases with a
+  label for at least one required metric. If too few cases qualify, the
+  preflight stops before provider access or verifier attempts.
+
 - `tier3 validate` now explains that negative cases count toward dataset size
   even when `custom_only` skips the standard check for unwanted skill activation.
   This coverage note leaves `--strict` exit codes unchanged.
+- `tier3 validate-grader` rejects per-step Behavior labels for blank or
+  placeholder requirements that the verifier skips. This prevents later
+  judgments from being compared with the wrong labels.
+
 - Tier 3 activation reports now leave failed target lookups and reads unknown
   unless another call establishes invocation. A failed attempt can still fail a
   negative control. Native `Skill` calls must match the full skill name to earn
@@ -215,6 +258,10 @@ All notable changes to SkillEvaluator are documented in this file.
   120-second limit for `harbor.pre_agent_setup` and its alias `setup_commands`.
   A multiplier of 2 gives setup 240 seconds before the agent starts. A value
   below 1 can shorten setup too. For example, 0.5 gives setup 60 seconds.
+
+- Tier 3 dataset generation no longer adds SkillEvaluator's package folder to
+  `sys.path`. After a call from Python, a program's own top-level modules such
+  as `utils` or `models` could resolve to SkillEvaluator's.
 
 - `tier3 migrate-dataset` now reports the entry and field when invalid routing
   labels, assertions or script references would fail strict validation. Both
@@ -325,6 +372,19 @@ All notable changes to SkillEvaluator are documented in this file.
   scored none of its evaluators. Such a dimension now has no score, lift or
   verdict (`None`), and keeps its baseline when the baseline arm scored, as
   in the Tier 3 report. A real 0.0 still fails.
+- `compute_dimensions` and `DimensionJudge` no longer tell the model
+  `with_skill=0.00` for an evaluator that was not scored. The prompt now says
+  `N/A`, and a real 0.0 still reads `0.00`. A dimension with no with-skill
+  score now has no score or verdict (`None`) whatever the model replies, as in
+  `compute_dimensions_deterministic`. If a payload has such a dimension and the
+  reply does not name exactly the five dimensions, all five fall back to
+  deterministic scores. A value that is not a number, such as `"error"`, or an
+  evaluator entry that is not a mapping also reads `N/A`; either used to make
+  all five dimensions skip the model. NaN, infinity and booleans no longer
+  count as scores, with or without the LLM. `compute_dimensions_deterministic`
+  used to report NaN as FAIL, and infinity and `True` as PASS, and an integer
+  too large for a float raised `OverflowError`. `compute_dimensions` no longer
+  calls the model when no dimension has a with-skill score.
 - The dependency audit now also reads `requirements*.txt` in a skill's `scripts/`
   and `tools/` folders. A vulnerable pin in `scripts/requirements.txt`, one of the
   files that Tier 3 installs from, was reported as "No dependency files found".
@@ -350,6 +410,11 @@ All notable changes to SkillEvaluator are documented in this file.
   limit it hit (1 MiB per file or 8 MiB in total), and its fix hint says to
   make the file smaller, remove it, or validate a copy without it. The check
   still fails.
+- After a call to the `bedrock` provider, the prompt that asks the model for
+  Tier 3 fix suggestions no longer has ordinary words masked, such as
+  `apt[REDACTED]s.txt` for `apt-packages.txt`. LiteLLM sets `TIKTOKEN_CACHE_DIR`
+  to a folder in its own package, and that path was treated as a credential.
+  Credentials in a URL that the variable holds are still masked.
 - The Tier 3 dimension and insights judges now reject the entire reply if
   a JSON key repeats, a value is `NaN` or `Infinity`, a number overflows,
   or nesting exceeds 128 levels. The same rules now apply to bare JSON,
@@ -560,6 +625,17 @@ All notable changes to SkillEvaluator are documented in this file.
   keeps no-reply addresses too, instead of writing `[redacted-pii]`. A
   `--pii-waivers` entry for one now matches no finding, so it is reported as a LOW
   `stale-pii-waiver` and can be removed.
+
+- The PII check no longer reports a macOS or Windows home folder whose user name is
+  a placeholder. `/Users/<user>/`, `/Users/$USER/`, `/Users/*/`, `/Users/.../`,
+  `C:\Users\<username>` or `C:\Users\%USERNAME%` in a skill was a HIGH
+  `personal_paths` finding and failed the check. A name next to a placeholder, such
+  as `/Users/**alice**/`, a fallback value, such as `/Users/${USER:-alice}/`, a path
+  with a `..` segment later on its line, such as `/Users/$USER/../alice/`, and a word
+  such as `/Users/yourname/` are still reported. Only the first path on a line is reported, so a personal path after a
+  placeholder that used to be hidden is reported now. A `--pii-waivers` entry for a
+  placeholder now matches no finding, so it is reported as a LOW `stale-pii-waiver`
+  and can be removed.
 
 - The PII check now reports a password in a `mongodb+srv://` or `rediss://`
   URL, in a URL that names a driver, such as `postgresql+psycopg2://`, in a
@@ -809,6 +885,12 @@ All notable changes to SkillEvaluator are documented in this file.
   trajectory segments, are now added exactly. A run whose costs add up to
   exactly the limit, such as $0.10 and $0.20 under $0.30, is no longer reported
   as "Budget overrun observed".
+- With the `openai` LLM provider, `OPENAI_API_KEY` and `SKILL_EVAL_LLM_API_KEY`
+  are stripped of surrounding whitespace, as every other provider key already
+  is, and a blank `OPENAI_API_KEY` no longer hides a set
+  `SKILL_EVAL_LLM_API_KEY`. A key with a trailing space or newline used to fail
+  every LLM call with `LLM connection failed` while embeddings with the same
+  key worked.
 
 ### Documentation
 

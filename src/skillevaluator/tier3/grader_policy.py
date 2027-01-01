@@ -112,6 +112,7 @@ def _decision(cases, thresholds, policy, report=None):
     evaluated = report is not None
     reasons = []
     metrics = {}
+    eligible_cases = set()
     observed_categories = set()
     observed = defaultdict(set)
     for attempt in (report or {}).get("attempts", []):
@@ -126,6 +127,7 @@ def _decision(cases, thresholds, policy, report=None):
                 if row["metric"] != metric:
                     continue
                 labelled = True
+                eligible_cases.add(case_id)
                 verdicts = observed[case_id, metric, row["judgment"]]
                 binary_scored = bool(verdicts.intersection(CLASSES))
                 if row["expected"] in CLASSES:
@@ -213,7 +215,8 @@ def _decision(cases, thresholds, policy, report=None):
             "rate_checks": rate_checks,
         }
     categories = {}
-    counts = Counter(case["category"] for case in cases)
+    # Only a label on a required metric can produce an observation for category coverage.
+    counts = Counter(case["category"] for case in cases if case["id"] in eligible_cases)
     observed_counts = Counter(case["category"] for case in cases if case["id"] in observed_categories)
     for category, minimum in policy["min_category_cases"].items():
         categories[category] = {
@@ -225,13 +228,14 @@ def _decision(cases, thresholds, policy, report=None):
         }
         for phase, actual in (("expected", counts[category]), ("observed", observed_counts[category])):
             if (phase == "expected" or evaluated) and actual < minimum:
+                basis = " (selected cases with a label on a required metric)" if phase == "expected" else ""
                 reasons.append(
                     {
                         "code": f"{phase}_category_coverage",
                         "category": category,
                         "actual": actual,
                         "minimum": minimum,
-                        "message": f"{category}: {phase} category case coverage {actual} below {minimum}",
+                        "message": f"{category}: {phase} category case coverage {actual} below {minimum}{basis}",
                     }
                 )
     insufficient = any(reason["code"] != "rate_exceeded" for reason in reasons)

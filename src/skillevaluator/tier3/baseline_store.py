@@ -13,6 +13,8 @@ import os
 import re
 import stat
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import Any
 
@@ -370,6 +372,15 @@ def baseline_eligibility(
     return condition_eligibility(run_dir, agents, identity, "without_skill", require_fresh=True)
 
 
+@dataclass
+class ConditionSnapshot:
+    """Retain exactly the inputs checked for one comparison arm."""
+
+    config: dict[str, Any] = dataclass_field(default_factory=dict)
+    summaries: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
+    rows: dict[str, list[dict[str, Any]]] = dataclass_field(default_factory=dict)
+
+
 def condition_eligibility(
     run_dir: Path,
     agents: list[str],
@@ -378,6 +389,7 @@ def condition_eligibility(
     *,
     require_fresh: bool = False,
     collected_result: dict[str, Any] | None = None,
+    snapshot: ConditionSnapshot | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     """Validate a retained arm, or the runner's not-yet-published collection."""
     from skillevaluator.tier3.harbor.collector import (
@@ -405,6 +417,8 @@ def condition_eligibility(
             raise ValueError("invalid result/config")
     except (OSError, ValueError):
         return ["missing or corrupt result/config"], {}
+    if snapshot is not None:
+        snapshot.config = config
     if collected_result is None and run_directory_sort_key(run_dir, require_completed_result=True) is None:
         return ["run is not completed under the current result contract"], result
     baseline = result.get("baseline", config.get("baseline", {}))
@@ -478,6 +492,10 @@ def condition_eligibility(
                 reasons.append(f"{agent}: {arm_label} summary is incomplete or failed")
             rows = load_condition_rows(run_dir, agent, arm)
             scored, failures = _partition_scoreable_rewards(rows)
+            # Comparisons only consume the snapshot after all eligibility checks succeed.
+            if snapshot is not None:
+                snapshot.summaries[agent] = summary
+                snapshot.rows[agent] = rows
             policy = identity["attempt_policy"]
             # Publication caps are applied in launch order. The identity stores the sorted set.
             case_ids = result["expected_case_ids"]

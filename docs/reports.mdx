@@ -1065,7 +1065,8 @@ A run credential has eight or more characters and is:
   `api_key`, `access_key`, `auth`, `credential`, `password` or `secret` (`-` or
   nothing may replace `_`; any case) or `token` not followed by `s`, or the
   user, the password, the `user:password` pair or all of a URL with credentials
-  that a value holds.
+  that a value holds. `TIKTOKEN_CACHE_DIR` names a cache folder, so its value
+  counts only when it holds such a URL.
 
 A variable is passed to Harbor when it is a `harbor.runtime_env` entry, carries
 the provider's credentials, or is a host variable that Harbor takes in every
@@ -1434,8 +1435,11 @@ target digest when recorded. `latest` also records bounded rejected candidates.
 The report configuration retains this block for later rendering.
 
 Available comparisons contain per-agent `current_overall`, `prior_overall`,
-`delta`, `metrics` (current/prior/delta), optional custom metric deltas, and
-`regression` when delta is negative. The top-level regression flag is true
+`delta`, `metrics` (current/prior/delta), `custom_metrics`, and
+`regression` when delta is negative. Each custom metric that both runs scored
+has `paired_cases`, the number of cases scored in both, and current/prior/delta
+over those cases. With no shared case it has only `paired_cases: 0`. A custom
+metric that only one run scored is not listed. The top-level regression flag is true
 when any available agent comparison regresses. Incompatible or missing scored
 evidence for any selected agent makes the whole comparison unavailable, with
 no regression flag. Reports show this

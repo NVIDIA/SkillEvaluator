@@ -15759,7 +15759,7 @@ def check_error_recovery(
             lines = [line for line in obs.splitlines() if re.search("not found|No such file", line)]
             # A line without a job in the text, or two scripts with one name, is work that could get lost.
             if all(jobs) and len(lines) <= len(jobs) and len(named) == len(set(named)):
-                python_jobs = set(jobs) if all(re.search(rf"\b{name}\b", line) for line in lines) else set()
+                python_jobs = set(jobs) if all(re.search(rf"\b{name}(?![\w-])", line) for line in lines) else set()
 
         for j in range(i + 1, len(exec_calls)):
             retry_idx, retry_call = exec_calls[j]

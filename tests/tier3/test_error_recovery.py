@@ -486,6 +486,12 @@ _CLAUDE_STILL_RUNS = {
         ),
         ("python", "python a/main.py && python b/main.py", "python3 a/main.py", False),
         ("python docker", "python a.py && python b.py; docker info", "python3 a.py && python3 b.py", False),
+        (
+            "python python-config",
+            "python a.py && python b.py; python-config --libs",
+            "python3 a.py && python3 b.py",
+            False,
+        ),
         ("python python3", "python a.py && python b.py; python3 c.py", "python3.11 a.py && python3.11 b.py", False),
         (
             "python",

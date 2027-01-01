@@ -45,7 +45,14 @@ def _trajectory(*events):
             None,
         ),
         (False, "Command was manually backgrounded by user with ID: b1. Output is being written to: /tmp/b1", None),
+        (
+            False,
+            "Command running in background with ID: b1. You will be notified.\nSession cwd remains /w; no change.",
+            None,
+        ),
         (False, "Ran Command in the background with ID: b1\nCommand finished with ID: b1", True),
+        # A finished command printed a file that holds the notice.
+        (False, "Command running in background with ID: b1.\nread it with cat", True),
         (True, "Exit code: 7", False),
         (True, "Exit code: 0", True),
         (False, "calculation complete", True),

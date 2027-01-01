@@ -133,17 +133,22 @@ def normalized_tool_call_observation(step: dict[str, Any], tool_call: dict[str, 
     )
 
 
+def _ends_in_claude_background_notice(observation: str) -> bool:
+    """Whether the result ends in Claude Code's notice that the command still runs.
+
+    Output can come before the notice, but only these lines come after it. With any other text there, a
+    finished command printed the notice, as `cat` of a log can.
+    """
+    for line in reversed(observation.splitlines()):
+        if line.strip() and not line.startswith(("[metadata]", "Session cwd ", "Shell cwd ")):
+            return re.match(r"Command .{0,80}\bbackground(?:ed)?\b.{0,20}\bID: [\w-]", line) is not None
+    return False
+
+
 def claude_background_call(name: str, arguments: Any, observation: str) -> bool:
     return name.lower() == "bash" and (
         (isinstance(arguments, dict) and arguments.get("run_in_background") is True)
-        or (
-            name == "Bash"
-            # The notice can follow output, and Harbor adds a `[metadata]` line after it.
-            and re.search(
-                r"^Command [^\r\n]{0,80}\bbackground(?:ed)?\b[^\r\n]{0,20}\bID: [\w-]", observation, re.MULTILINE
-            )
-            is not None
-        )
+        or (name == "Bash" and _ends_in_claude_background_notice(observation))
     )
 
 

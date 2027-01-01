@@ -232,6 +232,10 @@ All notable changes to SkillEvaluator are documented in this file.
   A multiplier of 2 gives setup 240 seconds before the agent starts. A value
   below 1 can shorten setup too. For example, 0.5 gives setup 60 seconds.
 
+- Tier 3 dataset generation no longer adds SkillEvaluator's package folder to
+  `sys.path`. After a call from Python, a program's own top-level modules such
+  as `utils` or `models` could resolve to SkillEvaluator's.
+
 - `tier3 migrate-dataset` now reports the entry and field when invalid routing
   labels, assertions or script references would fail strict validation. Both
   preview and write stop before producing a dataset.

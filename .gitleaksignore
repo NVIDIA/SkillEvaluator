@@ -7,3 +7,8 @@ d9381cd0e7957b723b32fd4d6533dee8f0bab83d:tests/validators/test_quality_unbounded
 fa290b247f83f4298b6aad84ddefcce44a1eadc6:tests/ci/test_run_tier1.py:generic-api-key:976
 # Synthetic curl API-key header fixture from an earlier commit of the Antigravity converter tests.
 605056b65532fb4c628c9545efbade88363f7a6e:tests/test_trace_import.py:curl-auth-header:732
+# Synthetic JDBC token fixtures from an earlier commit of the JDBC URL check.
+eebfcfdce15559074f4fd10178d325d77d094a10:tests/validators/test_pii_grouping.py:generic-api-key:223
+eebfcfdce15559074f4fd10178d325d77d094a10:tests/validators/test_pii_grouping.py:generic-api-key:224
+eebfcfdce15559074f4fd10178d325d77d094a10:tests/validators/test_pii_grouping.py:generic-api-key:225
+eebfcfdce15559074f4fd10178d325d77d094a10:tests/validators/test_pii_grouping.py:generic-api-key:226

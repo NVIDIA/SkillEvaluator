@@ -677,6 +677,14 @@ All notable changes to SkillEvaluator are documented in this file.
   when it starts with a lower-case letter or `_` and has a word such as `pass`
   and no digit, because a password can start with `$`. A password that is
   partly literal, such as `${DB_PASSWORD:-secret}`, is still reported.
+- The PII check reports a JDBC URL for its password, no longer for its address.
+  `jdbc:postgresql://localhost:5432/app` holds no secret and passes now. A literal
+  password or token in the URL (`?user=app&password=...`, `;accessToken=...`) is
+  reported, also when the URL has no port and passed before, and so is a password
+  after the URL on the same line, such as `-password=...`, `"password": "..."` or
+  `getConnection("jdbc:...", "app", "...")`. Variables are skipped as in other
+  database URLs, and so are code such as `password=password` and text such as
+  `password: see Vault`.
 - The PII check no longer reports a short signed number as an international phone
   number. Four digits after a `+` were enough, so a percentage such as
   `+49.53%`, a count such as `+1700`, a UTC offset such as `+0530` and a code

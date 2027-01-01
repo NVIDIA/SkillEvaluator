@@ -18,11 +18,11 @@
 # names no person and is skipped in code (SecurityValidator._is_proton_virtual_profile).
 # A placeholder in place of the user name (<user>, {user}, $USER, %USERNAME%, * or ...)
 # names no person either. It must be the whole folder name: a letter or digit after it, up
-# to the next separator (on Windows also a closing quote or backtick, as the path may end
-# there), may be of a name (<first>.doe, <first>+doe, <b>alice</b>, %C3%93scar). The slash
-# of a closing tag is no separator. A folder that ".." leads to (/Users/$USER/../alice/) may
-# be a name too. The atomic group (?>...) keeps a long run of placeholder characters from
-# being scanned repeatedly.
+# to the next separator, may be of a name (<first>.doe, <first>+doe, <b>alice</b>,
+# %C3%93scar). The slash of a closing tag is no separator. A Windows path can end without
+# one, so a quote or backtick right before C: also closes it (\1). A folder that ".." leads
+# to (/Users/$USER/../alice/) may be a name too. The atomic group (?>...) keeps a long run
+# of placeholder characters from being scanned repeatedly.
 personal_paths:
   - pattern: '/Users/(?!(?>(?:(?:\$(?:env:)?\w+|\$\([^()/\\]*\)|\$?[<{]+[^<>{}/\\]*[>}]+|%\w+%|\*+|\.{3,})[._-]*)+)(?!(?:[^/\\\s]|</\w+>)*\w)(?!\S{0,200}[/\\]\.\.[/\\]))[^/\s]+/'
     severity: high
@@ -42,7 +42,7 @@ personal_paths:
       - "DELETE /users"
       - "api/users"
 
-  - pattern: 'C:\\Users\\(?!(?>(?:(?:\$(?:env:)?\w+|\$\([^()/\\]*\)|\$?[<{]+[^<>{}/\\]*[>}]+|%\w+%|\*+|\.{3,})[._-]*)+)(?!(?:[^/\\\s"`]|</\w+>)*\w)(?!\S{0,200}[/\\]\.\.[/\\]))[^\\\s]+'
+  - pattern: 'C:\\Users\\(?!(?>(?<=(["''`])C:\\Users\\)|)(?>(?:(?:\$(?:env:)?\w+|\$\([^()/\\]*\)|\$?[<{]+[^<>{}/\\]*[>}]+|%\w+%|\*+|\.{3,})[._-]*)+)(?!(?:(?!\1)[^/\\\s]|</\w+>)*\w)(?!\S{0,200}[/\\]\.\.[/\\]))[^\\\s]+'
     severity: high
     description: Personal Windows user path
     suggestion: "Use generic path like C:\\path\\to\\file or %USERPROFILE% variable"

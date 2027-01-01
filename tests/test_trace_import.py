@@ -711,9 +711,9 @@ def test_pii_categories_and_stability():
     assert redact(f"{service_account} jane@company.com")[0] == f"{service_account} [redacted-pii]"
     trailer = "Co-Authored-By: Claude <noreply@anthropic.com>"
     assert redact(f"{trailer} jane@company.com")[0] == f"{trailer} [redacted-pii]"
-    placeholders = "/Users/<name>/file C:\\Users\\%USERNAME%\\file"
+    placeholders = "/Users/<name>/file C:\\Users\\%USERNAME%\\file `C:\\Users\\%USERNAME%`\uff0c\u7136\u540e"
     assert redact(f"{placeholders} /Users/jane/file")[0] == f"{placeholders} /Users/<user>/file"
-    joined = "/Users/<first>+doe/file C:\\Users\\%USERNAME%+doe\\file C:\\Users\\<first>.doe\\file"
+    joined = "/Users/<first>+doe/file C:\\Users\\%USERNAME%+doe\\file C:\\Users\\%USERNAME%`doe\\file"
     assert redact(joined)[0] == "/Users/<user>/file C:\\Users\\<user>\\file C:\\Users\\<user>\\file"
 
 

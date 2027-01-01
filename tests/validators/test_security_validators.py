@@ -1429,6 +1429,9 @@ class TestPIIValidatorStructuredFindings:
             ("C:\\Users\\%USERNAME%+doe\\file", "C:\\Users\\%USERNAME%+doe"),
             ("/Users/<first>'doe/file", "/Users/<first>'doe/"),
             ("C:\\Users\\{first},doe", "C:\\Users\\{first},doe"),
+            # Nothing opened the quote or backtick, so it does not close the path.
+            ("C:\\Users\\%USERNAME%`doe\\file", "C:\\Users\\%USERNAME%`doe"),
+            ('C:\\Users\\<first>"doe', 'C:\\Users\\<first>"doe'),
             ("/Users/<b>alice</b>/project", "/Users/<b>alice</"),
             ("/Users/<b><first></b>doe/project", "/Users/<b><first></"),
             ("/Users/<b><i>alice</i></b>/project", "/Users/<b><i>alice</"),

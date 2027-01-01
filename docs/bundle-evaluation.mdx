@@ -877,7 +877,9 @@ The run stops, with a message that says why, when it finds any of these:
   before the bundle is read);
 - lift mode `integration` on a dataset with no cross-component case, or a
   behavior-signal field that cannot be scored (see
-  [Dataset readiness](#dataset-readiness)).
+  [Dataset readiness](#dataset-readiness));
+- a `should_trigger` that is not `true` or `false` in any dataset row, including
+  rows the run does not select.
 
 These stop the run with exit status 1, except that a linked or unparseable
 `evals/config.yml`, `--max-cost-usd` without a price file, `--skip-baseline`

@@ -379,6 +379,30 @@ def test_an_authored_lift_mode_that_needs_the_baseline_skips_tier_3_and_the_comm
     assert not (tmp_path / "flagged").exists() and launches == []
 
 
+def test_validate_refuses_non_boolean_should_trigger_before_launching_an_agent(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path)
+    dataset = bundle / "skills" / "member" / "evals" / "evals.json"
+    cases = json.loads(dataset.read_text(encoding="utf-8"))
+    # Even a row outside the five-case selection is authored and is validated before any agent starts.
+    cases.append({"id": "case-6", "prompt": "Perform fixture task 6.", "should_trigger": "false"})
+    dataset.write_text(json.dumps(cases), encoding="utf-8")
+    launches = _offline_engine(monkeypatch)
+
+    outcome = _validate(
+        bundle,
+        tmp_path / "reports",
+        "--tiers",
+        "1,3",
+        "--block-on-agent-eval",
+        "--results-dir",
+        str(tmp_path / "results"),
+    )
+
+    assert outcome.exit_code == 1, outcome.output
+    assert launches == []
+    assert "should_trigger must be true or false, got str." in " ".join(outcome.output.split())
+
+
 def test_a_retry_of_the_run_leaves_the_live_view_polling(tmp_path, monkeypatch):
     bundle = _bundle(tmp_path)
     launches = _offline_engine(monkeypatch)

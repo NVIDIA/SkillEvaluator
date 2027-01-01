@@ -171,6 +171,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `skillevaluator[tier2]` the same way you installed SkillEvaluator,
   instead of the unsupported `make install EXTRAS=tier2`.
 
+- Tier 3 `--compare-to` and `compare-versions --prior latest` now withhold
+  the comparison if the selected prior evidence changes before scoring.
+  Replacing a run under the same ID could reverse a regression verdict.
+
 - Tier 3 tool efficiency counts web searches, page fetches and Codex
   `view_image` calls as work. `WebSearch`, `WebFetch` and Codex
   `web_search_call` and `web_search` were counted as wasted, so a skill that

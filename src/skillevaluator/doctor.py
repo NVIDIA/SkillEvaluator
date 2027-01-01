@@ -13,7 +13,9 @@ from __future__ import annotations
 import importlib.util
 import math
 import re
+import sys
 from collections.abc import Callable, Iterable, Sequence
+from pathlib import Path
 from typing import Any
 
 from rich.box import SIMPLE
@@ -45,6 +47,8 @@ _MINIMUM_SCANNER_VERSIONS: dict[str, tuple[int, int, int]] = {
     "gitleaks": (8, 0, 0),
 }
 _SCANNER_LABELS = {"skillspector": "SkillSpector"}
+# Scanners that SkillEvaluator's own packages install next to its interpreter.
+_BUNDLED_SCANNERS = {"bandit": "installed with SkillEvaluator", "pip-audit": "installed with the security extra"}
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _PROBE_TEXT = "SkillEvaluator readiness check"
 _STATUS_RANK = {"pass": 0, "warn": 1, "fail": 2}
@@ -69,7 +73,7 @@ def _probe_run_options(command: str) -> dict[str, Any]:
     return {}
 
 
-def _scanner_row(tool: Any, timeout: float) -> Row:
+def _scanner_row(tool: Any, timeout: float, no_download: bool = False) -> Row:
     """Report one scanner's resolved executable and version without a shell."""
     label = _SCANNER_LABELS.get(tool.command, tool.name)
     if tool.configuration_error:
@@ -77,7 +81,25 @@ def _scanner_row(tool: Any, timeout: float) -> Row:
     if not tool.is_available:
         return (label, "fail", f"not installed. {tool.get_install_hint()}")
     version_args = ["version"] if tool.command == "gitleaks" else ["--version"]
-    result = tool.run(version_args, timeout=timeout, log_command=False, **_probe_run_options(tool.command))
+    found = tool.path
+    result = tool.run(
+        version_args,
+        timeout=timeout,
+        log_command=False,
+        download=not no_download,
+        **_probe_run_options(tool.command),
+    )
+    missing = None
+    if no_download and result.managed_install_failed:
+        missing = result.error_message
+        if tool.path != found:
+            # The probe rejected the SkillSpector on PATH and selected the managed one.
+            missing += f" in a supported version (found {found})"
+    elif no_download and result.success and result.exit_code != 0 and tool.resolution_source == "uv tool run":
+        missing = "not installed (uv needs a download to run it)"
+    if missing is not None:
+        note = "A run without --no-download sets up the pinned release"
+        return (label, "fail", f"{missing}. {note}. {tool.get_install_hint()}")
     if result.error_message:
         detail = result.error_message
         if result.managed_install_failed:
@@ -97,6 +119,8 @@ def _scanner_row(tool: Any, timeout: float) -> Row:
     elif tool.resolution_source != "automatic":
         # Managed provisioning: "uv tool run" for SkillSpector, "managed" for Gitleaks.
         location += f" ({tool.resolution_source})"
+    elif tool.command in _BUNDLED_SCANNERS and Path(tool.path).parent == Path(sys.executable or "").parent:
+        location += f" ({_BUNDLED_SCANNERS[tool.command]})"
     if result.exit_code != 0:
         return (label, "fail", f"version probe exited with status {result.exit_code}; {location}")
     match = _VERSION_RE.search(result.stdout) or _VERSION_RE.search(result.stderr)
@@ -106,10 +130,13 @@ def _scanner_row(tool: Any, timeout: float) -> Row:
     minimum = _MINIMUM_SCANNER_VERSIONS.get(tool.command)
     if minimum is not None and version < minimum:
         required = ".".join(str(part) for part in minimum)
+        remedy = tool.get_install_hint()
+        if tool.resolution_source.startswith("override:"):
+            remedy = f"Update that {tool.name} or unset {tool.override_env}."
         return (
             label,
             "fail",
-            f"{match.group(0)} at {location} is older than the supported {required}. {tool.get_install_hint()}",
+            f"{match.group(0)} at {location} is older than the supported {required}. {remedy}",
         )
     return (label, "pass", f"{match.group(0)} at {location}")
 
@@ -157,7 +184,7 @@ def _skillspector_cli_provider_row() -> Row | None:
     )
 
 
-def _tier1_rows(checks: str | None, timeout: float) -> list[Row]:
+def _tier1_rows(checks: str | None, timeout: float, no_download: bool) -> list[Row]:
     from skillevaluator.tier1.commands import RECOGNIZED_CHECKS, enabled_check_lineup
     from skillevaluator.utils.tool_runner import Tools
 
@@ -168,7 +195,7 @@ def _tier1_rows(checks: str | None, timeout: float) -> list[Row]:
     names = dict.fromkeys(name for check in lineup for name in _SCANNERS_BY_CHECK.get(check, ()))
     if not names:
         return [("Tier 1 scanners", "pass", "the selected checks run no external scanner")]
-    rows = [_scanner_row(getattr(Tools, name), timeout) for name in names]
+    rows = [_scanner_row(getattr(Tools, name), timeout, no_download) for name in names]
     if "skillspector" in names and (cli_row := _skillspector_cli_provider_row()) is not None:
         rows.append(cli_row)
     return rows
@@ -272,13 +299,15 @@ def readiness_rows(
     checks: str | None = None,
     verify_models: bool = False,
     timeout: float = DEFAULT_PROBE_TIMEOUT_SEC,
+    no_download: bool = False,
 ) -> list[Row]:
     """Return ``(check, pass|warn|fail, detail)`` rows for Tier 1 or Tier 2.
 
     Tier 1 reports the external scanner each selected check runs. Tier 2
     resolves the embedding and LLM providers offline; ``verify_models`` also
     sends one embedding and one chat request. ``timeout`` bounds each scanner
-    probe and each live request.
+    probe and each live request. ``no_download`` reports a scanner that Tier 1
+    would download as not installed instead of setting it up.
     """
     if tier not in {"1", "2"}:
         raise ValueError("Expected tier 1 or 2")
@@ -286,7 +315,7 @@ def readiness_rows(
         raise ValueError(f"Timeout must be finite, positive and at most {MAX_PROBE_TIMEOUT_SEC:g} seconds")
     rows: list[Row] = [("CLI package", "pass", f"skillevaluator {__version__}")]
     if tier == "1":
-        rows.extend(_tier1_rows(checks, timeout))
+        rows.extend(_tier1_rows(checks, timeout, no_download))
     else:
         rows.extend(_tier2_rows(verify_models=verify_models, timeout=timeout))
     return rows
@@ -351,8 +380,11 @@ def doctor(
     checks: str | None = None,
     verify_models: bool = False,
     timeout: float = DEFAULT_PROBE_TIMEOUT_SEC,
+    no_download: bool = False,
 ) -> int:
     """Print Tier 1 or Tier 2 readiness and return 1 when any check failed."""
-    rows = readiness_rows(tier=tier, checks=checks, verify_models=verify_models, timeout=timeout)
+    rows = readiness_rows(
+        tier=tier, checks=checks, verify_models=verify_models, timeout=timeout, no_download=no_download
+    )
     print_readiness_table(rows, title=f"SkillEvaluator Doctor (Tier {tier})")
     return 1 if failed_readiness(rows) else 0

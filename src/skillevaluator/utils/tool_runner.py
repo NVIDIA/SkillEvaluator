@@ -553,7 +553,7 @@ class ExternalTool:
         self._configuration_error: str | None = None
         self._version: str | None = None
         self._uv_run: tuple[str, tuple[str, ...]] | None = None
-        self._ensure: tuple[str, Callable[[], str | None]] | None = None
+        self._ensure: tuple[str, Callable[..., str | None]] | None = None
         self._skillspector_candidate: str | None = None
         override_env = self.override_env
         name = self.name
@@ -735,6 +735,7 @@ class ExternalTool:
         log_command: bool = True,
         env: Mapping[str, str] | None = None,
         replace_env: bool = False,
+        download: bool = True,
     ) -> ToolResult:
         """Execute tool with given arguments.
 
@@ -748,6 +749,8 @@ class ExternalTool:
             replace_env: Use ``env`` as the complete child environment instead
                 of merging it over the parent. Use this for credential-isolated
                 subprocesses.
+            download: Whether a managed scanner that is not set up may be
+                downloaded first. When False, it is a managed install failure.
 
         Returns:
             ToolResult with stdout, stderr, and error info
@@ -791,10 +794,15 @@ class ExternalTool:
             )
 
         launch_args = self._launch_args()
-        if self._ensure is not None and self._path == self._ensure[0] and (error := self._ensure[1]()):
-            return ToolResult(
-                success=False, stdout="", stderr="", exit_code=-1, error_message=error, managed_install_failed=True
-            )
+        if self._ensure is not None and self._path == self._ensure[0]:
+            ensure = self._ensure[1]
+            if error := ensure() if download else ensure(download=False):
+                return ToolResult(
+                    success=False, stdout="", stderr="", exit_code=-1, error_message=error, managed_install_failed=True
+                )
+        if launch_args and not download:
+            # The wheel alone is not enough: uv also fetches its dependencies and a Python.
+            launch_args = ("--offline", *launch_args)
 
         executable = self._path
         if cwd is not None and not Path(executable).is_absolute():

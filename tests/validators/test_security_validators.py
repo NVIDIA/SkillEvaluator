@@ -1401,6 +1401,68 @@ class TestPIIValidatorStructuredFindings:
         assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
         assert result.passed is (reported is None)
 
+    @pytest.mark.parametrize(
+        ("line", "reported"),
+        [
+            ("cd /Users/<user>/project", None),
+            ("ls /Users/$USER/Library /Users/${USER}/Library", None),
+            ("du -sh /Users/*/Library", None),
+            ("Look in /Users/.../Library.", None),
+            ("GET https://api.company.com/users/<id>/orders", None),
+            ("Open `C:\\Users\\<username>`.", None),
+            ("Open C:\\Users\\<Your Name>\\Documents", None),
+            ("<code>C:\\Users\\<user></code> /Users/<b><user></b>/project", None),
+            ("dir C:\\Users\\%USERNAME%\\Documents", None),
+            ('f"C:\\Users\\{user}\\Documents"', None),
+            ('copy "C:\\Users\\<user>" D:\\backup\\home', None),
+            ("/Users/${current_user.name}/project C:\\Users\\${env:USERNAME}\\project", None),
+            ("C:\\Users\\${{ github.actor }}\\project /Users/$(whoami)/project", None),
+            ("/Users/<first>.<last>/project C:\\Users\\%USERNAME%.%USERDOMAIN%\\project", None),
+            # Text joined to a placeholder, or a folder that ".." leads to, may be a name.
+            ("/Users/<first>.doe/project", "/Users/<first>.doe/"),
+            ("/Users/$USER.doe/project", "/Users/$USER.doe/"),
+            ("/Users/${USER}doe/project", "/Users/${USER}doe/"),
+            ("/Users/*-jdoe/project", "/Users/*-jdoe/"),
+            ("/Users/...-jdoe/project", "/Users/...-jdoe/"),
+            ("C:\\Users\\<first>.doe\\Documents", "C:\\Users\\<first>.doe"),
+            ("/Users/<first>+doe/file", "/Users/<first>+doe/"),
+            ("C:\\Users\\%USERNAME%+doe\\file", "C:\\Users\\%USERNAME%+doe"),
+            ("/Users/<first>'doe/file", "/Users/<first>'doe/"),
+            ("C:\\Users\\{first},doe", "C:\\Users\\{first},doe"),
+            ("/Users/<first>\\.doe/file", "/Users/<first>\\.doe/"),
+            ("C:\\Users\\%USERNAME% doe\\file", "C:\\Users\\%USERNAME%"),
+            # A quote or backtick may be a literal one, so it never ends the name.
+            ("C:\\Users\\%USERNAME%`doe\\file", "C:\\Users\\%USERNAME%`doe"),
+            ("Open ``C:\\Users\\%USERNAME%`doe\\file``", "C:\\Users\\%USERNAME%`doe"),
+            ("Get-Item 'C:\\Users\\%USERNAME%''doe\\file'", "C:\\Users\\%USERNAME%''doe"),
+            ("Open `C:\\Users\\<user>`\uff0c\u7136\u540e", "C:\\Users\\<user>`\uff0c\u7136\u540e"),
+            # A fallback value is a name, not a placeholder.
+            ("/Users/${USER:-alice.smith}/Documents", "/Users/${USER:-alice.smith}/"),
+            ("/Users/${USER-alice}/Documents", "/Users/${USER-alice}/"),
+            ("C:\\Users\\${user||'alice'}\\file", "C:\\Users\\${user||'alice'}"),
+            ("/Users/<b>alice</b>/project", "/Users/<b>alice</"),
+            ("/Users/<b><first></b>doe/project", "/Users/<b><first></"),
+            ("/Users/<b><i>alice</i></b>/project", "/Users/<b><i>alice</"),
+            ("/Users/**alice**/project", "/Users/**alice**/"),
+            ("file:///Users/%C3%93scar/project", "/Users/%C3%93scar/"),
+            ("/Users/$USER/../alice/project", "/Users/$USER/"),
+            ("C:\\Users\\<user>\\..\\alice\\project", "C:\\Users\\<user>"),
+            ('"C:\\Users\\%USERNAME%\\My Documents\\..\\..\\alice\\file"', "C:\\Users\\%USERNAME%"),
+            # A placeholder no longer hides the path after it on the line.
+            ("cp /Users/<user>/notes /Users/alice/notes", "/Users/alice/"),
+        ],
+    )
+    def test_placeholder_user_name_is_not_a_personal_path(self, tmp_path: Path, line: str, reported: str | None):
+        from skillevaluator.validators.security import SecurityValidator
+
+        document = tmp_path / "guide.md"
+        document.write_text(f"{line}\n", encoding="utf-8")
+
+        result = SecurityValidator(use_llm=False).validate_pii_only(document)
+
+        assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
+        assert result.passed is (reported is None)
+
     def test_pii_scan_creates_structured_findings(self, tmp_path: Path):
         """Test that PII scan creates Finding objects with full context."""
         from skillevaluator.validators.security import SecurityValidator

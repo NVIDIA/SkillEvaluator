@@ -264,6 +264,8 @@ class CorrectnessConfig(TypedDict):
     lib_pyproject: FixedCheckRule
     api_docs: TermsRule
     guide_length: GuideLengthRule
+    metadata_author: FixedCheckRule
+    metadata_tags: FixedCheckRule
 
 
 class QualityConfig(TypedDict):
@@ -482,6 +484,8 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
         "lib_pyproject": {},
         "api_docs": _TERMS,
         "guide_length": {"min_lines": _validate_positive_int},
+        "metadata_author": {},
+        "metadata_tags": {},
     },
 }
 _TOP_LEVEL_KEYS = frozenset({"expected_headers", *_RULE_SECTIONS})

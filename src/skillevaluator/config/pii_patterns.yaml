@@ -212,7 +212,20 @@ jwt_tokens:
 
 # Generic secrets/credentials in code
 hardcoded_secrets:
-  - pattern: '(?i)(secret|password|passwd|pwd|api[-_]?key|apikey|auth[-_]?token|bearer)\s*[=:]\s*[''"][^''"]{16,}[''"]'
+  # A value is not reported when it is only a variable, as in the database URLs above, or a reference to a secrets manager.
+  - pattern: |-
+      (?x)
+      (secret|password|passwd|pwd|api[-_]?key|apikey|auth[-_]?token|bearer)\s*[=:]\s*['"]
+      (?!
+        (?:
+          \$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32}|env:\w+)
+        | \$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w\ -]+>
+        | (?:\{\{\s*)?op://[^/'"]+/[^/'"]+/[^'"]+       # 1Password
+        | projects/[^/'"]+/secrets/[^'"]+             # Google Secret Manager
+        )
+        ['"](?![^\s\w,;:&|()\[\]{}<>`\\]*\w)            # no text glued on, as in "$NAME"'hunter2'
+      )
+      [^'"]{16,}['"]
     severity: critical
     description: Hardcoded secret/credential in code
     suggestion: "Use environment variable or secrets manager instead of hardcoded value"

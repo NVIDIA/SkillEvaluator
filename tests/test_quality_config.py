@@ -1091,6 +1091,78 @@ def test_readme_link_quality_rule(
         assert issues[0]["suggestion"] == suggestion
 
 
+@pytest.mark.parametrize("directory", ["scripts", "references", "assets"])
+@pytest.mark.parametrize(
+    ("settings", "deduction", "message", "suggestion"),
+    [
+        (None, 10, "Windows-style paths detected", "Use forward slashes for cross-platform compatibility"),
+        ("points: 3", 3, "Windows-style paths detected", "Use forward slashes for cross-platform compatibility"),
+        ("points: 7, message: Local path, suggestion: Use slashes", 7, "Local path", "Use slashes"),
+        ("points: 0", 0, None, None),
+    ],
+)
+def test_windows_paths_quality_rule(
+    tmp_path: Path, directory: str, settings: str | None, deduction: int, message: str | None, suggestion: str | None
+) -> None:
+    manifest = tmp_path / "SKILL.md"
+    content = (
+        "---\nname: example-skill\ndescription: Use when summarizing meeting notes.\n---\n"
+        "\n## Examples\n\nSee `{path}`.\n"
+    )
+    config_path = (
+        None if settings is None else _write_config(tmp_path, f"correctness: {{windows_paths: {{{settings}}}}}")
+    )
+    validator = QualityScoreValidator(quality_config=config_path)
+    manifest.write_text(content.format(path=f"{directory}/helper"), encoding="utf-8")
+    baseline = validator.validate(tmp_path).metadata["quality_scores"]["dimensions"]["correctness"]
+    manifest.write_text(content.format(path=directory + r"\helper"), encoding="utf-8")
+    scored = validator.validate(tmp_path).metadata["quality_scores"]["dimensions"]["correctness"]
+
+    assert baseline["score"] - scored["score"] == deduction
+    issues = [issue for issue in scored["issues"] if issue not in baseline["issues"]]
+    assert [issue["message"] for issue in issues] == ([] if message is None else [message])
+    assert all(issue["severity"] == "warning" for issue in issues)
+    if suggestion is not None:
+        assert issues[0]["suggestion"] == suggestion
+
+
+@pytest.mark.parametrize(
+    ("settings", "line_count", "deduction", "message", "suggestion"),
+    [
+        (None, 19, 15, "Guide-only skill has very little content (19 lines)", None),
+        (None, 20, 0, None, None),
+        ("min_lines: 19", 19, 0, None, None),
+        ("min_lines: 21", 20, 15, "Guide-only skill has very little content (20 lines)", None),
+        ("points: 0", 19, 0, None, None),
+        ("points: 7, message: Short guide, suggestion: Add steps", 19, 7, "Short guide (19 lines)", "Add steps"),
+    ],
+)
+def test_guide_length_quality_rule(
+    tmp_path: Path, settings: str | None, line_count: int, deduction: int, message: str | None, suggestion: str | None
+) -> None:
+    content = "---\nname: example-skill\ndescription: Use when summarizing meeting notes.\n---\n"
+    content += "\n".join(f"Step {i}: summarize the notes." for i in range(line_count - 4))
+    (tmp_path / "SKILL.md").write_text(content + "\n\n", encoding="utf-8")
+    config_path = (
+        None if settings is None else _write_config(tmp_path, f"correctness: {{guide_length: {{{settings}}}}}")
+    )
+    result = QualityScoreValidator(quality_config=config_path).validate(tmp_path)
+    quality = result.metadata["quality_scores"]
+    assert quality["skill_type"] == "guide-only"
+    issues = [
+        issue
+        for issue in quality["dimensions"]["correctness"]["issues"]
+        if issue["message"].startswith(("Guide-only skill has very little content", "Short guide"))
+    ]
+    assert [issue["message"] for issue in issues] == ([] if message is None else [message])
+    if issues:
+        assert issues[0]["deduction"] == deduction
+        assert issues[0]["severity"] == "warning"
+        assert issues[0]["suggestion"] == (
+            suggestion or "Guide skills should have detailed instructions since they have no code"
+        )
+
+
 def test_custom_file_with_only_name_convention_points_keeps_every_other_packaged_value(tmp_path: Path) -> None:
     config_path = tmp_path / "quality.yaml"
     config_path.write_text("discoverability:\n  name_convention:\n    points: 4\n", encoding="utf-8")
@@ -1295,6 +1367,26 @@ def test_reserved_terms_are_stored_without_surrounding_whitespace(tmp_path: Path
             r"correctness\.reserved_name\.points must be a non-negative",
         ),
         (
+            "correctness: {windows_paths: {points: -1}}\n",
+            r"correctness\.windows_paths\.points must be a non-negative",
+        ),
+        (
+            "correctness: {windows_paths: {pattern: abc}}\n",
+            r"unknown key\(s\) in correctness\.windows_paths: pattern",
+        ),
+        (
+            "correctness: {guide_length: {min_lines: 0}}\n",
+            r"correctness\.guide_length\.min_lines must be a positive integer",
+        ),
+        (
+            "correctness: {guide_length: {min_lines: 2.5}}\n",
+            r"correctness\.guide_length\.min_lines must be a positive integer",
+        ),
+        (
+            "correctness: {guide_length: {min_lines: true}}\n",
+            r"correctness\.guide_length\.min_lines must be a positive integer",
+        ),
+        (
             "correctness: {readme_link: {points: -1}}\n",
             r"correctness\.readme_link\.points must be a non-negative",
         ),
@@ -1435,11 +1527,13 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
     assert set(packaged["correctness"]) == {
         "reserved_name",
         "readme_link",
+        "windows_paths",
         "resource_docs",
         "lib_resource_docs",
         "examples",
         "script_docs",
         "api_docs",
+        "guide_length",
     }
 
 

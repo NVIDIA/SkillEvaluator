@@ -2796,7 +2796,9 @@ def _check_prerequisites(
                 api = k8s_client.CoreV1Api()
                 api.get_api_resources(_request_timeout=5.0)
                 if not gke.is_gke_workload_identity_allowed(environment_kwargs):
-                    target_namespace = str((environment_kwargs or {}).get("namespace") or "default").strip() or "default"
+                    target_namespace = (
+                        str((environment_kwargs or {}).get("namespace") or "default").strip() or "default"
+                    )
                     bound_gcp_sa = gke.inspect_bound_gcp_service_account(
                         api,
                         namespace=target_namespace,

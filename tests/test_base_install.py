@@ -24,6 +24,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 BLOCKED = {
     "anthropic", "boto3", "botocore", "harbor", "openai", "litellm",
@@ -101,16 +102,56 @@ with tempfile.TemporaryDirectory() as temporary_directory:
     assert "Install skillevaluator[tier3]" in autopilot.output, (autopilot.output, autopilot.exception)
     assert not (skill / "evals").exists()
 
+    for mode, flags, expected in (
+        ("docker", [], 0),
+        ("local", ["--env-mode", "local"], 0),
+        ("blocking", ["--block-on-agent-eval"], 1),
+    ):
+        with patch("skillevaluator.cli._offer_local_runtime_install") as offer:
+            combined = CliRunner().invoke(
+                cli,
+                [
+                    "validate", str(skill), "--tiers", "1,3", "--no-llm", "--checks", "schema",
+                    "-o", str(temporary_root / mode), *flags,
+                ],
+                terminal_width=160,
+            )
+        offer.assert_not_called()
+        assert combined.exit_code == expected, (combined.output, combined.exception)
+        assert "Install skillevaluator[tier3]" in combined.output, combined.output
+        assert "no valid task source" not in combined.output
+        assert "running with-skill and baseline trials" not in combined.output
+        assert not (skill / "evals").exists()
+
     generated = CliRunner().invoke(cli, ["create-eval-dataset", str(skill), "--no-llm", "--grounding", "skill"])
     assert generated.exit_code == 0, (generated.output, generated.exception)
     assert (skill / "evals" / "evals.json").is_file()
     checked = CliRunner().invoke(cli, ["tier3", "validate", str(skill), "--json"])
     assert checked.exit_code == 0, (checked.output, checked.exception)
 
-    for args in (["tier3", "doctor"], ["tier3", "evaluate", str(skill)]):
+    for command, extra, artifact in (
+        ("init-custom-grader", [], "grader.py"),
+        ("init-harbor-task", ["--with-config"], "harbor/dataset.toml"),
+    ):
+        target = temporary_root / command
+        shutil.copytree(FIXTURE, target)
+        scaffold = CliRunner().invoke(cli, [command, str(target), *extra])
+        assert scaffold.exit_code == 0, (scaffold.output, scaffold.exception)
+        assert (target / "evals" / artifact).is_file()
+
+    for args in (
+        ["tier3", "doctor"],
+        ["tier3", "evaluate", str(skill)],
+        ["tier3", str(skill)],
+        [
+            "tier3", "interact", str(temporary_root / "init-custom-grader"),
+            str(temporary_root / "init-harbor-task"), "--eval-source", str(skill),
+        ],
+    ):
         live = CliRunner().invoke(cli, args)
         assert live.exit_code == 1, (live.output, live.exception)
         assert "Install skillevaluator[tier3]" in live.output, (live.output, live.exception)
+    assert not (temporary_root / "interaction-results").exists()
 
 for tier in ("tier1", "tier2", "tier3"):
     help_result = CliRunner().invoke(cli, [tier, "--help"])

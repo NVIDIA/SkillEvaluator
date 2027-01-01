@@ -97,6 +97,7 @@ from skillevaluator.tier1.commands import (
     run_validation,
     runs_schema_check,
 )
+from skillevaluator.tier3.extras import harbor_available, is_missing_tier3_extra, require_harbor
 from skillevaluator.tier3_environments import all_env_modes
 from skillevaluator.tier_group import TierGroup
 from skillevaluator.utils.helpers import resolve_git_root
@@ -1160,11 +1161,14 @@ def _run_agent_eval_or_skip(
     describing why Tier 3 could not run. Tier 3 remains advisory by default,
     and callers can opt into blocking behavior.
     """
+    from skillevaluator.evaluation.tier3_report import advisory_skip_result, agent_eval_result_from_run
     from skillevaluator.publication_identity import publication_target_name
 
     # Persist the entry name that publication targets record, not a lexical
     # alias that a case- or normalization-insensitive filesystem accepted.
     skill_name = publication_target_name(target_path) or target_path.name
+    if not harbor_available():
+        return advisory_skip_result(TIER3_EXTRA_MISSING, skill_name=skill_name)
     if validate_source:
         from skillevaluator.evaluation.tier3_report import dataset_required_result
         from skillevaluator.tier3.evals_spec import validate_tier3_source
@@ -1181,10 +1185,6 @@ def _run_agent_eval_or_skip(
             )
 
     from skillevaluator.evaluation import EvaluationOptions, EvaluationService
-    from skillevaluator.evaluation.tier3_report import (
-        advisory_skip_result,
-        agent_eval_result_from_run,
-    )
 
     options = EvaluationOptions(
         skill_path=target_path,
@@ -1353,7 +1353,7 @@ def _ensure_autopilot_dataset(
 
     service = EvaluationService()
     try:
-        import harbor  # noqa: F401 - check before autopilot writes a dataset
+        require_harbor()
 
         if eval_source_exists():
             echo("Autopilot: reusing the existing evaluation source unchanged.")
@@ -1433,8 +1433,6 @@ def _ensure_autopilot_dataset(
     except click.ClickException:
         raise
     except ImportError as exc:
-        from skillevaluator.tier3.extras import is_missing_tier3_extra
-
         if is_missing_tier3_extra(exc):
             raise click.ClickException(TIER3_EXTRA_MISSING) from exc
         raise click.ClickException(str(exc)) from exc
@@ -3246,7 +3244,8 @@ def validate(
         _print_run_banner(target_path, resolved_type, getattr(policy, "profile", None))
         _print_tier_banner(_TIER_BANNERS["tier1"])
 
-    if run_tier3 and env_mode == "local":
+    missing_harbor = run_tier3 and not harbor_available()
+    if run_tier3 and env_mode == "local" and not missing_harbor:
         _offer_local_runtime_install(agents)
 
     # Autopilot source generation must precede every tier's publication-target
@@ -3257,7 +3256,7 @@ def validate(
     autopilot_dataset_note: str | None = None
     _offer_scanner_install(checks, skip)
     view.start()
-    if autopilot:
+    if autopilot and not missing_harbor:
         # Generation now precedes Tier 1, so surface it on the first live block
         # instead of leaving the pipeline view blank while the dataset is prepared.
         view.tier_start(0)
@@ -3400,15 +3399,16 @@ def validate(
         if autopilot_dataset_note:
             tier3_config_rows.append(detail_row("dataset", autopilot_dataset_note))
 
-        view.tier_progress(
-            tier3_index,
-            [
-                *tier3_config_rows,
-                stage_hint_row(
-                    "status", "running bundle trials…" if plugin_scan else "running with-skill and baseline trials…"
-                ),
-            ],
-        )
+        if not missing_harbor:
+            view.tier_progress(
+                tier3_index,
+                [
+                    *tier3_config_rows,
+                    stage_hint_row(
+                        "status", "running bundle trials…" if plugin_scan else "running with-skill and baseline trials…"
+                    ),
+                ],
+            )
 
         from threading import Lock
 
@@ -4686,7 +4686,8 @@ def evaluate(
     if effective_max_cost is not None and effective_price_file is None:
         raise click.UsageError("--max-cost-usd requires --price-file")
     service = EvaluationService()
-    # Reject non-canonical values before a live run starts.
+    # Resolved before the service is built so a non-canonical value is refused
+    # at the boundary rather than after a long live run has already started.
     evaluated_source = _evaluated_source_from_options(
         evaluated_source_repository,
         evaluated_source_revision,
@@ -4749,7 +4750,7 @@ def evaluate(
         environment_kwargs=_parse_environment_kwargs_cli(environment_kwarg, env_mode=env_mode),
     )
     try:
-        import harbor  # noqa: F401 - live evaluation requires the tier3 extra
+        require_harbor()
 
         if plugin_options is None:  # a prepared runtime package builds its own cases
             require_valid_tier3_source(skill_path)
@@ -4832,8 +4833,6 @@ def evaluate(
     except (click.ClickException, click.exceptions.Exit):
         raise
     except ImportError as exc:
-        from skillevaluator.tier3.extras import is_missing_tier3_extra
-
         if not is_missing_tier3_extra(exc):
             raise click.ClickException(str(exc)) from exc
         raise click.ClickException(TIER3_EXTRA_MISSING) from exc
@@ -5180,8 +5179,6 @@ def _run_doctor(
                     else:
                         from skillevaluator.tier3.commands import doctor as collect_tier3
                 except ImportError as exc:
-                    from skillevaluator.tier3.extras import is_missing_tier3_extra
-
                     if not is_missing_tier3_extra(exc):
                         raise
                     if as_json:

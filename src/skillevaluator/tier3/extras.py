@@ -17,3 +17,24 @@ def is_missing_tier3_extra(exc: ImportError) -> bool:
     # A missing symbol or submodule in an installed dependency means a broken or
     # incompatible installation; preserve its real cause instead of claiming the extra is absent.
     return isinstance(exc, ModuleNotFoundError) and exc.name in TIER3_EXTRA_MODULES
+
+
+def harbor_available() -> bool:
+    """Only treat a missing top-level package as an absent Harbor runtime."""
+    try:
+        import harbor  # noqa: F401
+    except ModuleNotFoundError as exc:
+        if exc.name != "harbor":
+            raise
+        return False
+    return True
+
+
+def require_harbor() -> None:
+    """Stop live commands before provider selection or output creation."""
+    if not harbor_available():
+        import click
+
+        from skillevaluator.doctor import TIER3_EXTRA_MISSING
+
+        raise click.ClickException(TIER3_EXTRA_MISSING)

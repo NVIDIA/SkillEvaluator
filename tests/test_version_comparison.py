@@ -179,6 +179,27 @@ def test_explicit_incompatible_refuses_before_execution(evaluation):
     assert len(evaluation.launches) == 1
 
 
+@pytest.mark.parametrize("missing_config", [True, False])
+def test_invalid_prior_reports_only_the_evidence_failure(evaluation, missing_config):
+    prior = evaluation()
+    current = evaluation("b")
+    path = Path(prior["run_dir"])
+    if missing_config:
+        (path / "run_config.json").unlink()
+        reason = "missing or corrupt result/config"
+    else:
+        path = path.rename(path.with_name("baseline-v1"))
+        reason = "run is not completed under the current result contract"
+    comparison = compare_versions(Path(current["run_dir"]), path)
+    assert comparison["status"] == "unavailable"
+    assert comparison["reasons"] == [f"prior: {reason}"]
+    with pytest.raises(ValueError) as exc:
+        select_prior_version(
+            path.parent, path.name, current["comparison_identity"], current_run_dir=Path(current["run_dir"])
+        )
+    assert str(exc.value) == f"Cannot compare to {path.name}: {reason}"
+
+
 def test_latest_requires_different_skill_and_can_be_unavailable(evaluation):
     prior = evaluation()
     same = evaluation(compare_to="latest")
@@ -745,11 +766,108 @@ def test_prior_latest_lists_the_candidates_it_skipped(evaluation):
     assert [candidate["run_id"] for candidate in payload["rejected_candidates"]] == [damaged["run_id"]]
 
 
+@pytest.mark.parametrize("role", ["current", "prior"])
+def test_external_evidence_rejects_a_complete_replacement_under_the_same_run_id(evaluation, monkeypatch, role):
+    prior, current = evaluation("a", 0.8), evaluation("b", 0.2)
+
+    def gate(*extra):
+        return _gate(evaluation, current, current["run_id"], prior["run_id"], "--json", "--fail-on-regression", *extra)
+
+    original = gate()
+    assert original.exit_code == 1 and json.loads(original.stdout)["regression"] is True
+    record = json.loads(original.stdout)["evidence"]
+    assert record["status"] == "observed"
+    pins = ("--expect-evidence", record["current_sha256"], record["prior_sha256"])
+    matched = gate(*pins)
+    assert matched.exit_code == 1 and json.loads(matched.stdout)["evidence"]["status"] == "matched"
+    assert "Regression: opencode" in matched.stderr
+
+    # Generate a second valid recording in the same slot, including its own summaries.
+    slot = Path((current if role == "current" else prior)["run_dir"])
+    slot.rename(slot.parent / "_original")
+
+    def reserve(root, timestamp):
+        assert root == slot.parent
+        slot.mkdir()
+        runner.mark_generated_output_root(slot)
+        return slot
+
+    monkeypatch.setattr(runner, "_reserve_run_dir", reserve)
+    replacement = evaluation("b", 1.0) if role == "current" else evaluation("a", 0.0)
+    assert replacement["run_id"] == slot.name
+    observed = gate()
+    assert observed.exit_code == 0
+    # Recomputing both reference values from the replacement itself cannot expose it.
+    local = json.loads(observed.stdout)["evidence"]
+    assert gate("--expect-evidence", local["current_sha256"], local["prior_sha256"]).exit_code == 0
+    refused = gate(*pins)
+    assert refused.exit_code == 1, refused.output
+    payload = json.loads(refused.stdout)
+    assert payload["status"] == "unavailable" and payload["agents"] == {}
+    assert "regression" not in payload and "evidence" not in payload
+    assert role in str(payload["reasons"]) and "evidence" in str(payload["reasons"])
+
+
+@pytest.mark.parametrize("change", ["reverse", "empty", "result", "summary", "reward", "latest"])
+def test_evidence_pins_bind_both_resolved_runs(evaluation, change):
+    evaluation("a", 0.2)
+    current = evaluation("b", 0.8)
+    args = (evaluation, current, "latest", "latest", "--json")
+    evidence = json.loads(_gate(*args).stdout)["evidence"]
+    pins = [evidence["current_sha256"], evidence["prior_sha256"]]
+    root = Path(current["run_dir"])
+    summary = root / "opencode/with-skill/summary.json"
+    summary.write_text(json.dumps(json.loads(summary.read_text()), indent=4, sort_keys=True))
+    valid = _gate(*args, "--expect-evidence", *pins)
+    assert valid.exit_code == 0 and json.loads(valid.stdout)["evidence"]["status"] == "matched"
+    human = _gate(*args[:-1], "--expect-evidence", *pins)
+    assert human.exit_code == 0 and "match the supplied evidence digests" in human.stdout
+    if change == "reverse":
+        pins.reverse()
+    elif change == "empty":
+        pins[0] = ""
+    elif change == "latest":
+        evaluation("c", 0.9)
+    elif change == "reward":
+        reward = next((summary.parent / "trials").glob("*/reward.json"))
+        _write(reward, {**json.loads(reward.read_text()), "note": "changed"})
+    else:
+        path = summary if change == "summary" else root / "result.json"
+        _write(path, {**json.loads(path.read_text()), "note": "changed"})
+    refused = _gate(*args, "--expect-evidence", *pins)
+    assert refused.exit_code == 1 and json.loads(refused.stdout)["status"] == "unavailable"
+
+
+def test_compare_scores_the_reward_rows_it_checked(evaluation, monkeypatch):
+    from skillevaluator.tier3 import version_comparison
+
+    prior, current = evaluation("a", 0.8), evaluation("b", 0.2)
+    current_dir = Path(current["run_dir"])
+    reward = next((current_dir / "opencode/with-skill/trials").glob("*/reward.json"))
+    original = version_comparison._eligible
+
+    def checked(directory, *args, **kwargs):
+        outcome = original(directory, *args, **kwargs)
+        if directory == current_dir:
+            row = json.loads(reward.read_text())
+            row.update(dict.fromkeys(current["agents"]["opencode"]["metrics_with_skill"], 1.0))
+            _write(reward, row)
+        return outcome
+
+    monkeypatch.setattr(version_comparison, "_eligible", checked)
+    result = _gate(evaluation, current, current["run_id"], prior["run_id"], "--json", "--fail-on-regression")
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["agents"]["opencode"]["delta"] == -0.6
+
+
 def test_compare_versions_help_documents_fail_on_regression():
     command = cli.get_command(click.Context(cli), "tier3").get_command(click.Context(cli), "compare-versions")
     option = next(param for param in command.params if param.name == "fail_on_regression")
     assert option.is_flag
     result = CliRunner().invoke(cli, ["tier3", "compare-versions", "--help"])
     assert result.exit_code == 0, result.output
+    help_text = " ".join(result.stdout.split())
+    assert "Exits 1 when the comparison is unavailable" in help_text
+    assert "when --fail-on-regression is set and its gate fails" in help_text
     assert f"--fail-on-regression {option.help}" in " ".join(result.stdout.split())
     assert "overall score only, any drop" in option.help

@@ -97,6 +97,11 @@ All notable changes to SkillEvaluator are documented in this file.
   do not change, they are separate from `--llm-verify`, and a `disagreed`
   verdict is not a waiver.
 
+- `tier3 compare-versions --json` now reports the evidence digest of each
+  resolved run. Pass both independently saved values with `--expect-evidence`
+  to withhold the verdict if a retained comparison input changed. The command
+  scores the same reward rows it checked.
+
 - `tier3 compare-versions --fail-on-regression` gates CI on a skill-version
   regression. After printing the usual table or `--json` output, it exits `1`
   and writes the reason to stderr when any agent's overall score dropped

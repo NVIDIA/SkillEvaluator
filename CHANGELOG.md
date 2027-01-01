@@ -167,6 +167,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 tool efficiency counts web searches, page fetches and Codex
+  `view_image` calls as work. `WebSearch`, `WebFetch` and Codex
+  `web_search_call` and `web_search` were counted as wasted, so a skill that
+  researches on the web lost credit for every lookup. Affected
+  `skill_efficiency` scores rise.
+
 - Tier 3 tool efficiency no longer counts a command as wasted because its
   text contains a help, version, lookup or install word. Comments,
   here-document bodies and quoted text are data, so writing

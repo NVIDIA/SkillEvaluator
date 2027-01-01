@@ -1331,11 +1331,13 @@ the files on this page:
 scored tool calls that did productive work. For Claude Code, Codex and OpenCode
 tool names, these calls are productive: reading, searching, listing, writing,
 editing or patching files (`Write`, `Edit`, `MultiEdit`, `apply_patch`, `LS`,
-OpenCode `list`, Codex `list_dir` and `grep_files`, and similar), running
-commands and activating a skill. MCP tools named `mcp__server__tool`, as Claude
-Code records them, are productive too. When a missing or empty Harbor trajectory
-is rebuilt from `codex.txt`, the recorded `server` and `tool` fields produce the
-same MCP name and remain separate, so `__` inside a server name does not change
+OpenCode `list`, Codex `list_dir` and `grep_files`, and similar), searching the
+web or fetching a page (`WebSearch`, `WebFetch`, Codex `web_search_call` and
+`web_search`), Codex `view_image`, running commands and activating a skill. MCP
+tools named `mcp__server__tool`, as Claude Code records them, are productive
+too. When a missing or empty Harbor trajectory is rebuilt from `codex.txt`, the
+recorded `server` and `tool` fields produce the same MCP name and remain
+separate, so `__` inside a server name does not change
 its identity. Codex MCP calls in Harbor's existing graded trajectory are not yet
 recognized as MCP; their bare names and OpenCode names such as `server_tool` are
 classified like any other tool, and most such names count as wasted. A Codex name

@@ -63,6 +63,21 @@ def test_member_datasets_combine_with_deterministic_unique_ids(tmp_path: Path) -
     }
 
 
+@pytest.mark.parametrize("dataset_path", ["evals/evals.jsonl", "skills/a/evals/evals.jsonl"])
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
+def test_jsonl_preserves_unicode_separators(tmp_path: Path, dataset_path: str, separator: str) -> None:
+    prompts = [f"First{separator}Last", "Another prompt", "Final prompt"]
+    lines = [json.dumps({"id": str(i), "prompt": prompt}, ensure_ascii=False) for i, prompt in enumerate(prompts)]
+    root = _plugin(
+        tmp_path,
+        {"skills/a/SKILL.md": _skill("a"), dataset_path: lines[0] + "\r\n\n" + lines[1] + "\r" + lines[2] + "\n"},
+    )
+
+    source = root / "evals" if dataset_path.startswith("evals/") else None
+    wrapper = stage_wrapper_skill(_package(root), tmp_path / "out", evals_source=source)
+    assert [entry["question"] for entry in _entries(wrapper)] == prompts
+
+
 def test_explicit_eval_source_wins_and_is_never_agent_visible(tmp_path: Path) -> None:
     root = _plugin(
         tmp_path,

@@ -2683,7 +2683,7 @@ def _build_agent(
         "cases": _cases(info),
         **{
             field: info[field]
-            for field in RUN_STATISTICS_FIELDS
+            for field in (*RUN_STATISTICS_FIELDS, "partial_comparison")
             if isinstance(info.get(field), dict) or (field in info and info[field] is None)
         },
     }
@@ -3476,15 +3476,18 @@ def _evaluator_cards(
         baseline = _custom_metric_score(metric, custom_without_skill, [])
         # Separate arm averages cannot establish that any case was scored by both arms.
         lift = _lift_value(metric, custom_lift)
-        cards.append(
-            _evaluator_card(
-                metric,
-                {"with_skill": with_skill, "baseline": baseline, "lift": lift},
-                label=f"Custom: {metric}",
-                rewards=rewards,
-                report_budget=report_budget,
-            )
+        card = _evaluator_card(
+            metric,
+            {"with_skill": with_skill, "baseline": baseline, "lift": lift},
+            label=f"Custom: {metric}",
+            rewards=rewards,
+            report_budget=report_budget,
         )
+        entry = custom_lift.get(metric)
+        paired = entry.get("paired_cases") if isinstance(entry, dict) else None
+        if type(paired) is int and paired >= 0:
+            card["comparison_basis"] = {"paired_cases": paired}
+        cards.append(card)
     return cards
 
 
@@ -4725,17 +4728,22 @@ def _agent_quality_verdict(agent: dict[str, Any]) -> str:
         return VERDICT_NEUTRAL
     if _never_activated(agent):
         return VERDICT_INCONCLUSIVE
-    from skillevaluator.tier3.attempt_verdict import required_check_failure_reason
-
     required_checks = agent.get("required_checks")
     required_check_arm = required_checks.get("with_skill") if isinstance(required_checks, dict) else None
-    if required_check_failure_reason(required_check_arm):
-        return VERDICT_FAIL
     dimensions = {
         str(dimension.get("id")): dimension
         for dimension in agent.get("dimensions") or []
         if isinstance(dimension, dict)
     }
+    return scored_quality_verdict(dimensions, required_check_arm)
+
+
+def scored_quality_verdict(dimensions: dict[str, Any], required_checks: dict[str, Any] | None) -> str:
+    """Apply the same quality rule to complete runs and explicitly scoped case comparisons."""
+    from skillevaluator.tier3.attempt_verdict import required_check_failure_reason
+
+    if required_check_failure_reason(required_checks):
+        return VERDICT_FAIL
     scores: list[float] = []
     incomplete = False
     for dimension_id in _DIMENSION_IDS:

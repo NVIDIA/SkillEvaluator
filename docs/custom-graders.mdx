@@ -86,6 +86,8 @@ optional — the config already selects it.
 
 The [receivables aging example](https://github.com/NVIDIA/SkillEvaluator/tree/main/examples/receivables-aging) uses a custom grader to check a saved JSON report in paired trials. It includes synthetic cases for partial payments, mixed currencies and missing due dates.
 
+The [revenue retention example](https://github.com/NVIDIA/SkillEvaluator/tree/main/examples/revenue-retention) grades three related rates in one report. Its synthetic cases cover new customers, expansion, renewal due dates and missing inputs, where the correct answer is `not assessed`.
+
 ### Check a shared answer key
 
 The [shared answer key example](https://github.com/NVIDIA/SkillEvaluator/tree/main/examples/shared-answer-key)
@@ -478,10 +480,12 @@ Custom scores flow into the same results tree as everything else:
   The lift entry records both shared-case means, their difference (with skill
   minus without skill) and the number of shared cases (`paired_cases`).
   The per-arm averages still include all scored trials, so subtracting them
-  can give a different answer. With no shared case the metric has no lift entry.
+  can give a different answer. When both arms score a metric on disjoint cases,
+  its entry records `paired_cases: 0` and omits the delta. A missing entry
+  alone does not establish that the arms had no cases in common.
 - In `default_plus_custom` mode, reports keep the standard metric and
   dimension view and add your scores as clearly labeled `Custom:` entries
-  alongside it, each with its own lift; custom metrics never change the
+  alongside it, with lift where available. Custom metrics never change the
   standard dimension scores.
 - In `custom_only` mode, your `overall` reward drives pass@k and the overall
   lift. The standard dimension rows stay visible but render `NO SCORE` —

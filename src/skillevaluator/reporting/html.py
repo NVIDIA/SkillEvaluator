@@ -113,6 +113,7 @@ from skillevaluator.reporting.run_status import Status, result_status, result_ti
 from skillevaluator.reporting.summary_copy import format_attempt_score, format_pass_threshold
 from skillevaluator.reporting.telemetry_view import build_telemetry_view
 from skillevaluator.reporting.tier2_views import is_catalog_setup_record, tier2_scope_views, tier2_target_label
+from skillevaluator.reporting.tier3_coverage import partial_comparison_message
 from skillevaluator.reporting.tier3_scope import (
     completed_agent_result,
     tolerated_baseline_agents,
@@ -945,7 +946,9 @@ def _sanitize_tier3_pass_at_k(value: object) -> dict[str, Any]:
 
 
 def _sanitize_tier3_comparison_basis(value: object) -> dict[str, Any] | None:
-    """Keep an evaluator card's judge-model lift exclusions only when they name a case count."""
+    """Keep only recorded custom pair counts or judge-model exclusions."""
+    if isinstance(value, dict) and (paired := _strict_nonnegative_count(value.get("paired_cases"))) is not None:
+        return {"paired_cases": paired}
     if not isinstance(value, dict) or not (excluded_cases := _nonnegative_count(value.get("excluded_cases"))):
         return None
     return {
@@ -1051,6 +1054,11 @@ def _sanitize_tier3_agent(value: dict[str, Any], *, comparison_block_reason: str
     ]
     agent["findings"] = [_sanitize_tier3_dimension(item) for item in _dict_list(agent.get("findings"))]
     agent["pass_at_k"] = _sanitize_tier3_pass_at_k(agent.get("pass_at_k"))
+    agent.pop("partial_comparison_message", None)
+    if message := partial_comparison_message(agent):
+        agent["partial_comparison_message"] = message
+    else:
+        agent.pop("partial_comparison", None)
     # The drill-down and steps chart render baseline rows from
     # ``trials_baseline`` (with-skill rows come from the top-level trials), so
     # those rows get the same render-time bounds as with-skill rows.

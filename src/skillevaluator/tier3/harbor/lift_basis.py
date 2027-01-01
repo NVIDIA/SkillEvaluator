@@ -76,7 +76,7 @@ def _status(rewards: Sequence[dict[str, Any]], metric: str) -> str | None:
     """``None`` when some trial scored *metric*, else why none did."""
     if any(_scored(reward, metric) is not None for reward in rewards):
         return None
-    if all(metric_is_not_applicable(reward, metric) for reward in rewards):
+    if rewards and all(metric_is_not_applicable(reward, metric) for reward in rewards):
         return EXCLUDED_NOT_APPLICABLE
     return EXCLUDED_NO_VALUE
 
@@ -102,6 +102,8 @@ def paired_custom_lift(treatment: TrialRows, control: TrialRows, metrics: set[st
     for name in sorted(metrics):
         shared = left[name].keys() & right[name].keys()
         if not shared:
+            # Distinguish a measured lack of overlap from a comparison never run.
+            lift[name] = {"paired_cases": 0}
             continue
         # Give each case equal weight so uneven attempt counts cannot reverse the sign.
         w, wo = (round(fmean(fmean(arm[name][case]) for case in shared), 4) for arm in (left, right))
@@ -213,11 +215,12 @@ def pair_metric_scores(
         counts[metric] = {"cases": len(shared[metric]), "trials": trials}
         if not shared[metric]:
             excluded_metrics.append({"metric": metric, "reason": EXCLUDED_NO_SHARED_CASE, "arms": list(arms)})
-            if all(
-                reason == EXCLUDED_NOT_APPLICABLE
+            metric_reasons = [
+                reason
                 for (_, reason, _), names in excluded.items()
                 if metric in names and reason not in _CASE_LEVEL_REASONS
-            ):
+            ]
+            if metric_reasons and all(reason == EXCLUDED_NOT_APPLICABLE for reason in metric_reasons):
                 not_comparable.append(metric)
 
     entries = [

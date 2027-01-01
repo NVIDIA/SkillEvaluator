@@ -345,6 +345,17 @@ def test_localized_examples_script_documentation_and_instruction_options(
         ("Используй, когда «я могу найти «отчёт».", "Description uses first/second person", None),
         ("当「你可以检查「构建」时使用。", "Description uses first/second person", None),
         ("Используй, когда пишут «я могу открыть «Отчёт» сам».", None, "Description uses first/second person"),
+        ("Use when asked («can I see my build») for logs.", None, "Description uses first/second person"),
+        (
+            "Use when the user says »fix the build« and I can run »make test« for the project.",
+            "Description uses first/second person",
+            None,
+        ),
+        (
+            "Use when the user asks »why is it slow?« and I can run »make test« for the project.",
+            "Description uses first/second person",
+            None,
+        ),
         (
             'Use when "map kernels" is requested for your build, not "list kernels".',
             "Description uses first/second person",

@@ -24,6 +24,7 @@ from skillevaluator.reporting.declarative_coverage import render_declarative_cov
 from skillevaluator.reporting.harbor_viewer import harbor_job_links, normalize_harbor_viewer_for_display
 from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION
 from skillevaluator.reporting.terminal_styles import AMBER, FAINT, GREEN, RED, TEXT, lift_style
+from skillevaluator.reporting.tier3_coverage import partial_comparison_message
 from skillevaluator.subject_wording import bundle_run_wording, is_bundle_result, reword
 from skillevaluator.tier3.attempt_verdict import required_check_failure_reason
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
@@ -429,9 +430,16 @@ def _concise_trial_reason(reason: str) -> str:
     return reason
 
 
-def _render_incomplete_execution(*, result: Mapping[str, Any], console: Console, safe: Any) -> set[str]:
+def _render_incomplete_execution(
+    *, result: Mapping[str, Any], console: Console, safe: Any, has_partial: bool
+) -> set[str]:
     """Show execution evidence once, without implying an unscored skill failed."""
-    body = Text(reword("Evaluation did not complete; skill lift was not measured.") + "\n")
+    agents = result.get("agents")
+    body = Text(
+        "Evaluation did not complete.\n"
+        if has_partial
+        else reword("Evaluation did not complete; skill lift was not measured.") + "\n"
+    )
     coverage = _attempt_coverage(result)
     if coverage:
         body.append(f"Scored attempts: {coverage}\n", style="bold")
@@ -447,7 +455,6 @@ def _render_incomplete_execution(*, result: Mapping[str, Any], console: Console,
             body.append(f"\n{safe(scope)}: " if scope else "\n", style="bold")
             body.append(safe(message) + "\n")
 
-    agents = result.get("agents")
     for agent, raw in agents.items() if isinstance(agents, Mapping) else []:
         if not isinstance(raw, Mapping):
             continue
@@ -798,6 +805,11 @@ def _render_agent_scores(
     basis = lift.get("basis")
     if isinstance(basis, Mapping) and basis.get("pairing") == "same_cases_per_metric":
         table.caption = "Lift compares the cases scored by both arms for each evaluator."
+    if show_baseline and any(isinstance(item, Mapping) and "paired_cases" in item for item in custom_lift.values()):
+        table.caption = (
+            str(table.caption or "")
+            + " Named custom lift compares shared cases only. Arm scores include all scored trials."
+        ).strip()
     if _not_applicable_metrics(data, "with_skill") or _not_applicable_metrics(data, "without_skill"):
         table.caption = (
             str(table.caption or "")
@@ -820,6 +832,10 @@ def _render_agent_scores(
                     else None
                 )
                 baseline_score, baseline_bar = _score_cell(baseline_value)
+                paired = persisted.get("paired_cases")
+                if type(paired) is int and paired >= 0:
+                    basis = f"{paired} shared" if paired else "no shared cases"
+                    row[0].append(f" ({basis})")
                 row.extend([baseline_score, baseline_bar, _delta_cell(delta, skipped=with_skipped)])
             table.add_row(*row)
 
@@ -1274,8 +1290,15 @@ def _render_evaluation_result(
         if isinstance(raw, Mapping)
         for variant in ("with_skill", "without_skill")
     )
+    has_partial = False
+    for name, data in agents.items() if isinstance(agents, Mapping) else []:
+        if isinstance(data, Mapping) and (comparison := partial_comparison_message(data)):
+            console.print(Text(f"{safe(name)} — {comparison}", style="bold yellow"))
+            has_partial = True
     if incomplete:
-        rendered_feedback_messages = _render_incomplete_execution(result=result, console=console, safe=safe)
+        rendered_feedback_messages = _render_incomplete_execution(
+            result=result, console=console, safe=safe, has_partial=has_partial
+        )
     has_cases = False
     if isinstance(agents, Mapping) and agents and not incomplete:
         if len(agents) > 1 and not budget_reason:

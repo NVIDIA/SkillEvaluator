@@ -146,6 +146,62 @@ def test_help_lists_the_shared_run_options_and_the_bundle_controls_and_omits_the
     assert agents + "Default follows the provider" in plugin and "NeMo Gym" not in plugin
 
 
+@pytest.mark.parametrize(
+    ("load", "config", "flags", "install"),
+    [
+        ("wrapper", "", [], True),
+        ("wrapper", "", ["--skip-skill-deps"], False),
+        ("native", "plugin:\n  skip_skill_deps: true\n", [], False),
+        ("native", "plugin:\n  skip_skill_deps: true\n", ["--install-skill-deps"], True),
+    ],
+)
+def test_plugin_skill_dependencies_in_generated_images(tmp_path, monkeypatch, load, config, flags, install):
+    from skillevaluator.tier3.harbor import runner
+    from tier3.test_private_comparison_engine_acceptance import _harbor_result
+    from tier3.test_private_runtime_report_acceptance import _offline_engine
+
+    _offline_engine(monkeypatch)
+    root = _plugin(tmp_path / "plugin")
+    if config:
+        (root / "evals").mkdir()
+        (root / "evals/config.yml").write_text("schema_version: 1\n" + config)
+    for version, name in enumerate(("a", "b"), start=1):
+        skill = root / "skills" / name
+        (skill / "scripts").mkdir(parents=True)
+        (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Fixture.\n---\nBody.\n")
+        (skill / "scripts/requirements.txt").write_text(f"conflicting=={version}\n")
+        (skill / "scripts/apt-packages.txt").write_text("extra-library\n")
+    images = {}
+
+    def launch(**kwargs):
+        tasks = [path for path in kwargs["dataset"].iterdir() if path.is_dir()]
+        arm = kwargs["job_name"].rsplit("-", 1)[-1]
+        images[arm] = (tasks[0] / "environment/Dockerfile").read_text()
+        _harbor_result(kwargs["jobs_dir"] / kwargs["job_name"], tasks, kwargs["n_attempts"])
+        return True, ""
+
+    monkeypatch.setattr(runner, "_run_harbor", launch)
+    args = [
+        "tier3",
+        "evaluate-plugin",
+        str(root),
+        "--agents",
+        "claude-code",
+        "--plugin-load",
+        load,
+        "--no-agent-runtime-preflight",
+        "--progress",
+        "off",
+        *flags,
+    ]
+    outcome = CliRunner().invoke(cli, args)
+    assert outcome.exit_code == 0, (outcome.output, outcome.exception)
+    for requirement in ("conflicting==1", "conflicting==2", "extra-library"):
+        assert (requirement in images["with"]) is install
+        assert requirement not in images["without"]
+    assert all("ragas~=" in image for image in images.values())
+
+
 def test_the_command_is_listed_under_tier3_only():
     tier3_help = CliRunner().invoke(cli, ["tier3", "--help"]).output
     top_help = CliRunner().invoke(cli, ["--help"]).output

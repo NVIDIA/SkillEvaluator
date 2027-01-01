@@ -35,6 +35,7 @@ from skillevaluator.tier3.dataset_utils import DATASET_EXTENSIONS, load_dataset_
 from skillevaluator.tier3.evals_config import CONFIG_FILENAMES, _validate_config, load_evals_config, read_config_data
 from skillevaluator.tier3.evals_spec import validate_harbor_contract, validate_skillevaluators
 from skillevaluator.tier3.harbor import (
+    DEFAULT_AGENT_TIMEOUT_SEC,
     DEFAULT_LLM_VERIFIER_TIMEOUT_SEC,
     HARBOR_AGENTS,
     HARBOR_AGENTS_SUPPORTED,
@@ -609,7 +610,7 @@ description = {toml_quote("Custom SkillEvaluator Harbor task")}
 entry_id = {toml_quote(case_id)}
 
 [agent]
-timeout_sec = 300.0
+timeout_sec = {DEFAULT_AGENT_TIMEOUT_SEC}
 
 [verifier]
 timeout_sec = {DEFAULT_LLM_VERIFIER_TIMEOUT_SEC}

@@ -54,6 +54,7 @@ from skillevaluator.constants import (
     SKILL_MANIFEST_VARIANTS,
     SKILL_NOT_SHIPPED_DIRS,
 )
+from skillevaluator.skillspector_diagnostics import tp4_code_span
 from skillevaluator.utils.structured_data import (
     ScalarConstructionError,
     StructuredDataLimitError,
@@ -130,9 +131,10 @@ AGENT_CONTROL_PATH_ROLES = frozenset(
 # payloads. The artifact-integrity rules AE2 (content does not match the
 # extension) and AE3 (a text file with embedded NUL bytes) flag a file
 # disguised from classification, including the file-role classification here.
-# They stay blocking on every path. YR4 also carries lexical prompt-injection
-# rules, so it is scoped like other agent-threat rules.
-_ARTIFACT_WIDE_RULE_ID = re.compile(r"SC\d+|YR[123]|AE[23]")
+# TP4 assesses declared behavior across the skill, even if its evidence is a
+# snippet in a guide. Keep it in scope when scanners report the snippet's path.
+# YR4 also carries lexical prompt-injection rules, so scope it like other agent threats.
+_ARTIFACT_WIDE_RULE_ID = re.compile(r"SC\d+|YR[123]|AE[23]|TP4")
 _ARTIFACT_WIDE_CATEGORIES = frozenset({"supply chain"})
 # Task inputs that Tier 3 stages into ``/workspace/input/``, not into the skill.
 EVAL_INPUT_ROLE = "eval_input"
@@ -628,6 +630,9 @@ def _located_issue(issue: Mapping[str, object], *, scan_root: Path) -> tuple[str
 
     The report paths are None when the issue's occurrences are malformed.
     """
+    if span := tp4_code_span(issue):
+        location = normalize_report_path(span[0], scan_root=scan_root)
+        return location, (location,)
     location = normalize_report_path(_issue_file(issue), scan_root=scan_root)
     report_files = issue_report_files(issue)
     if report_files is None:

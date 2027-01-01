@@ -7,6 +7,7 @@ import copy
 import hashlib
 import io
 import json
+from functools import partial
 from pathlib import Path
 
 import click
@@ -90,6 +91,7 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         active.update(custom=custom, cases=list(custom["with"]) if custom else ["case-001"])
         active.update(score=score, grading=options.get("grading_mode", "default"))
         (skill / "SKILL.md").write_text(f"---\nname: demo\ndescription: Arithmetic note\n---\nVersion {version}\n")
+        options.setdefault("evaluated_source", {"repository": "example/skill", "commit": version * 40})
         return runner.run_harbor_eval(
             skill,
             ["opencode"],
@@ -97,7 +99,6 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
             env_mode="docker",
             agent_runtime_preflight=False,
             agent_models={"opencode": "openai/test-model"},
-            evaluated_source={"repository": "example/skill", "commit": version * 40},
             **options,
         )
 
@@ -141,13 +142,30 @@ def test_sparse_custom_lift_survives_collection_report_and_version_readback(eval
     assert agent["custom_with_skill"] == {"quality": 0.7, "cost": 1.0}
     assert agent["custom_without_skill"] == {"quality": 0.3, "cost": 0.0}
     assert agent["custom_lift"] == {
-        "quality": {"with_skill": 0.4, "without_skill": 0.6, "delta": -0.2, "direction": "down", "paired_cases": 1}
+        "cost": {"paired_cases": 0},
+        "quality": {"with_skill": 0.4, "without_skill": 0.6, "delta": -0.2, "direction": "down", "paired_cases": 1},
     }
     assert json.loads((run / "opencode/custom_lift.json").read_text()) == agent["custom_lift"]
-    report = agent_eval_result_from_directory(evaluation.skill, run, use_llm_judge=False).metadata["agent_eval"]
+    result = agent_eval_result_from_directory(evaluation.skill, run, use_llm_judge=False)
+    report = result.metadata["agent_eval"]
     cards = {card["id"]: card for card in report["agents"]["opencode"]["evaluator_cards"]}
     assert cards["quality"]["lift"] == -0.2
     assert cards["cost"]["lift"] is None
+    assert cards["quality"]["comparison_basis"] == {"paired_cases": 1}
+    assert cards["cost"]["comparison_basis"] == {"paired_cases": 0}
+    html = HTMLReporter().render_all([result])
+    assert "Lift compares 1 shared case. Arm scores include all scored trials." in html
+    assert "No case was scored by both arms." in html
+    # The caption must also survive without a standard lift basis.
+    custom_only = copy.deepcopy(current)
+    custom_only["metric_set"] = "custom-only"
+    custom_only["agents"]["opencode"]["lift"] = {}
+    stream = io.StringIO()
+    render_evaluation_result(custom_only, console=Console(file=stream, width=200), verbose=True)
+    text = stream.getvalue()
+    assert "Named custom lift compares shared cases only" in text
+    assert "quality (1 shared)" in text
+    assert "cost (no shared cases)" in text
     for comparison in (current["prior_version_comparison"], compare_versions(run, Path(prior["run_dir"]))):
         assert comparison["agents"]["opencode"]["custom_metrics"] == {
             "quality": {"current": 0.4, "prior": 0.6, "delta": -0.2}
@@ -171,6 +189,59 @@ def test_latest_requires_different_skill_and_can_be_unavailable(evaluation):
     different = evaluation("b", 0.2, compare_to="latest")
     assert different["prior_version_comparison"]["status"] == "available"
     assert different["prior_version_comparison"]["source_run_id"] in {same["run_id"], prior["run_id"]}
+
+
+def test_latest_skips_a_run_without_a_recorded_revision(evaluation, monkeypatch):
+    prior = evaluation("a", 0.8)
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "publication_target_from_path", lambda _path: None)
+        unknown = evaluation("b", 0.1, evaluated_source=None)
+    current = evaluation("c", 0.2, compare_to="latest")
+
+    comparison = current["prior_version_comparison"]
+    assert comparison["source_run_id"] == prior["run_id"]
+    assert comparison["regression"] is True
+    assert comparison["rejected_candidates"][0]["run_id"] == unknown["run_id"]
+    assert "unrecorded" in str(comparison["rejected_candidates"])
+
+
+@pytest.fixture(params=[("skill", "commit"), ("commit", "skill"), ("commit", "content"), ("content", "commit")])
+def disjoint_revisions(request, evaluation, monkeypatch):
+    def evaluate(kind, version, *args, **options):
+        if kind == "skill":
+            return evaluation(version, *args, evaluated_source=None, **options)
+        if kind == "content":
+            options["evaluated_source"] = {"content_digest": f"sha256:{version * 64}"}
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "publication_target_from_path", lambda _path: None)
+            return evaluation(version, *args, **options)
+
+    return tuple(partial(evaluate, kind) for kind in request.param)
+
+
+def test_latest_rejects_disjoint_revision_fields(disjoint_revisions):
+    first, second = disjoint_revisions
+    first("a")
+    comparison = second("a", compare_to="latest")["prior_version_comparison"]
+
+    assert comparison["status"] == "unavailable"
+    assert "no shared revision evidence" in comparison["rejected_candidates"][0]["reasons"][0]
+    assert "regression" not in comparison
+
+
+def test_prior_latest_skips_disjoint_revision_fields(evaluation, disjoint_revisions):
+    comparable, other = disjoint_revisions
+    prior = comparable("a", 0.8)
+    skipped = other("b", 0.1)
+    current = comparable("b", 0.2, compare_to="latest")
+
+    result = _gate(evaluation, current, current["run_id"], "latest", "--json", "--fail-on-regression")
+    assert result.exit_code == 1, result.output
+    for comparison in (current["prior_version_comparison"], json.loads(result.stdout)):
+        assert comparison["source_run_id"] == prior["run_id"]
+        assert [item["run_id"] for item in comparison["rejected_candidates"]] == [skipped["run_id"]]
+        assert comparison["agents"]["opencode"]["delta"] == -0.6
+        assert comparison["regression"] is True
 
 
 def test_identical_explicit_source_is_flagged(evaluation):

@@ -2699,7 +2699,7 @@
                 </span><a class="trial-coverage" href="#tier3-page-agents">Coverage: {% if overview_coverage.known %}{{ overview_coverage.scored }} of {{ overview_coverage.expected }} scored{% if overview_coverage.expected > overview_coverage.scored %} · {{ overview_coverage.expected - overview_coverage.scored }} unscored{% endif %}{% else %}{{ hero_trials }}{% endif %}</a>
                 {% if t3_coverage_messages %}<a href="#tier3-coverage-notices">Coverage details</a>{% endif %}
                 </div>
-                {% if hero_score is none %}<p id="tier3-quality-unavailable">Quality measurements unavailable.{% if t3_best_name %} Recorded best agent: {{ t3_best_name }}; review scoped evidence in Agent Details.{% endif %}</p>{% endif %}
+                {% if hero_score is none %}<p id="tier3-quality-unavailable">{% if t3_agents.values() | selectattr('partial_comparison_message') | list %}Full-run quality is unavailable. Agent Scorecards show results for the cases scored in both arms.{% else %}Quality measurements unavailable.{% endif %}{% if t3_best_name %} Recorded best agent: {{ t3_best_name }}; review scoped evidence in Agent Details.{% endif %}</p>{% endif %}
                 {% for tolerated in tolerated_baselines or [] %}
                 <span class="tolerated-baseline">Baseline incomplete for <strong>{{ tolerated.name }}</strong>{% if tolerated.scored_attempts is not none and tolerated.expected_attempts is not none %} ({{ tolerated.scored_attempts }} of {{ tolerated.expected_attempts }} attempts scored){% endif %}: baseline timeouts were tolerated by <code>--tolerate-baseline-timeouts</code>; baseline and uplift unavailable.</span>
                 {% endfor %}
@@ -2956,8 +2956,12 @@
                              onkeydown="tier3MaybeActivateAgentLink(event, '{{ t3_agent_anchor_ids[name] }}')"
                              aria-label="Open Agent Details for {{ name }}" title="Open Agent Details for {{ name }}">
                             <div class="t3-agent-name">{{ name }}</div>
+                            {% if agent.partial_comparison_message %}
+                            <div class="t3-dim-hint">{{ agent.partial_comparison_message }}</div>
+                            {% else %}
                             <div class="t3-agent-score" style="color:{{ score_color }};">{{ "%.2f" | format(agent.with_skill) if agent.with_skill is not none else 'N/A' }}</div>
                             <div class="t3-dim-hint">{% if agent.lift is not none and agent.get('skill_activation', {}).get('status') != 'never_activated' %}{{ "%+.2f" | format(agent.lift) }} lift{% else %}{{ unavailable_lift(agent.with_skill, agent.baseline, agent.get('skill_activation', {})) }}{% endif %}</div>
+                            {% endif %}
                             <div class="t3-dim-hint">{{ agent.num_trials or 0 }} trials{% if agent.num_trials_baseline %} · {{ agent.num_trials_baseline }} baseline{% endif %}{% if agent.execution_status %} · {{ agent.execution_status | title }}{% endif %}</div>
                             {% set card_coverage = presentation.coverage.agents.get(name, {}) %}
                             {% if card_coverage %}<div class="t3-dim-hint">{% for condition, label in [('with_skill', 'With skill'), ('without_skill', 'Baseline')] %}{% set arm = card_coverage.get(condition) %}{% if arm %}{{ ' · ' if not loop.first else '' }}{{ label | reword }} {{ arm.scored if arm.scored is not none else '?' }}/{{ arm.expected if arm.expected is not none else '?' }} scored{% endif %}{% endfor %}</div>{% endif %}
@@ -3078,7 +3082,7 @@
                     </tr></thead>
                     <tbody>
                     {% for name, agent in t3_agents.items() %}
-                        {% set pak = agent.pass_at_k or {} %}
+                        {% set pak = agent.partial_comparison.pass_at_k if agent.partial_comparison_message else (agent.pass_at_k or {}) %}
                         {% set wp = pak.with_skill or {} %}
                         {% set bp = pak.without_skill or {} %}
                         {% set lf = pak.lift or {} %}
@@ -3090,7 +3094,7 @@
                         {% set arm_delta = wp_rate - bp_rate if wp_rate is number and bp_rate is number else none %}
                         {% if wp %}
                         <tr>
-                            <td><strong>{{ name }}</strong></td>
+                            <td><strong>{{ name }}</strong>{% if agent.partial_comparison_message %}<div>Partial · {{ agent.partial_comparison.paired_cases }} of {{ agent.partial_comparison.expected_cases }} paired cases</div>{% endif %}</td>
                             <td>{{ 'With skill' | reword }}</td>
                             <td>{% if wp_rate is number and wp_rate is not boolean %}{{ "%.0f%%" | format(wp_rate * 100) }}{% else %}N/A{% endif %}</td>
                             <td>{% if wi %}{{ wi | adaptive_interval_percent }}{% else %}—{% endif %}</td>
@@ -3825,7 +3829,13 @@
                                     <div class="t3-delta {{ ev_lift_class }}" style="margin-top:0.4rem; display:inline-block;">{{ "%+.2f" | format(card.lift) }} lift</div>
                                 {% endif %}
                                 {% set lift_excluded_cases = card.comparison_basis.excluded_cases if card.comparison_basis else 0 %}
-                                {% if lift_excluded_cases %}
+                                {% if card.comparison_basis and card.comparison_basis.paired_cases is defined %}
+                                    {% set shared = card.comparison_basis.paired_cases %}
+                                    <div class="t3-dim-hint t3-eval-lift-note">
+                                        {% if shared %}Lift compares {{ shared }} shared {{ 'case' if shared == 1 else 'cases' }}. Arm scores include all scored trials.
+                                        {% else %}No lift. No case was scored by both arms.{% endif %}
+                                    </div>
+                                {% elif lift_excluded_cases %}
                                     {% set one_lift_excluded_case = lift_excluded_cases == 1 %}
                                     {% set lift_excluded_label = lift_excluded_cases ~ (' case' if one_lift_excluded_case else ' cases') %}
                                     {# Only a card with both arm scores can say they include the cases. #}

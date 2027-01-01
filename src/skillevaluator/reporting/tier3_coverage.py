@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Describe Tier 3 agent arms that ran but did not complete.
 
-Each Tier 3 agent runs a with-skill arm and a no-skill baseline arm. When one
-arm fails, for example because an attempt hit the agent timeout, the other arm
-keeps its scores and the failed arm has none. Reports must not read that gap
-as an arm that never ran. These helpers read the per-condition counters the
+Each Tier 3 agent runs a with-skill arm and a no-skill baseline arm. When an
+arm times out, reports may compare the remaining complete pairs while retaining
+the failed execution and its counts. These helpers read the per-condition counters the
 collector records (``conditions.<arm>.execution_status``, ``scored_attempts``
 and ``expected_attempts``), so the JSON payload, the HTML report, the terminal
 and ``BENCHMARK.md`` describe the gap in the same words.
@@ -14,6 +13,7 @@ and ``BENCHMARK.md`` describe the gap in the same words.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -57,6 +57,7 @@ class IncompleteArm:
     expected: int | None
     failure: str | None = None
     agent_failed: bool = False
+    partial_comparison: str | None = None
 
     @property
     def counts_known(self) -> bool:
@@ -91,7 +92,51 @@ class IncompleteArm:
             details.append(f"first failure: {self.failure}")
         detail_text = f" ({'; '.join(details)})" if details else ""
         outcome = " The agent and the Tier 3 run are marked failed." if self.agent_failed else ""
-        return f"{_ARM_LABELS[self.condition]} {self.state}{detail_text}.{outcome} {_NOT_REPORTED[self.condition]}"
+        detail = self.partial_comparison if self.partial_comparison is not None else _NOT_REPORTED[self.condition]
+        return f"{_ARM_LABELS[self.condition]} {self.state}{detail_text}.{outcome} {detail}".rstrip()
+
+
+def partial_comparison_message(agent: Mapping[str, Any]) -> str | None:
+    """Render only bounded, consistent values from the saved diagnostic comparison."""
+    partial = agent.get("partial_comparison")
+    if agent.get("execution_status") != "failed" or not isinstance(partial, dict):
+        return None
+    paired, expected = _count(partial.get("paired_cases")), _count(partial.get("expected_cases"))
+    verdict, lift = partial.get("verdict"), partial.get("lift")
+    rates = partial.get("pass_at_k")
+    conditions = agent.get("conditions")
+    if (
+        not paired
+        or not expected
+        or paired >= expected
+        or verdict not in ("pass", "neutral", "fail")
+        or type(lift) not in (int, float)
+        or not -1 <= lift <= 1
+        or not isinstance(rates, dict)
+        or not isinstance(conditions, dict)
+    ):
+        return None
+    values = []
+    for name in _ARM_LABELS:
+        condition = conditions.get(name)
+        if (
+            not isinstance(condition, dict)
+            or _count(condition.get("expected_cases")) != expected
+            or (_count(condition.get("scored_cases")) or 0) < paired
+        ):
+            return None
+        arm = rates.get(name)
+        if not isinstance(arm, dict) or _count(arm.get("total_cases")) != paired:
+            return None
+        passed = _count(arm.get("passed_cases"))
+        rate = arm.get("rate")
+        if passed is None or passed > paired or type(rate) not in (int, float) or rate != round(passed / paired, 4):
+            return None
+        values.append(f"{passed / paired:.1%}")
+    return (
+        f"Partial result on {paired} of {expected} paired cases after agent timeouts. "
+        f"Quality verdict {verdict.upper()}, pass rate {values[0]} vs. {values[1]} baseline, overall lift {lift:+.2f}."
+    )
 
 
 def incomplete_arms(agent: object) -> list[IncompleteArm]:
@@ -104,6 +149,7 @@ def incomplete_arms(agent: object) -> list[IncompleteArm]:
     if not isinstance(agent, dict) or not isinstance(conditions := agent.get("conditions"), dict):
         return []
     agent_failed = agent.get("execution_status") == "failed"
+    partial = partial_comparison_message(agent)
     arms = []
     for condition in _ARM_LABELS:
         record = conditions.get(condition)
@@ -116,8 +162,11 @@ def incomplete_arms(agent: object) -> list[IncompleteArm]:
                 _count(record.get("expected_attempts")),
                 _first_failure(record.get("execution_errors")),
                 agent_failed,
+                partial,
             )
         )
+        if partial:
+            partial = ""  # One paired comparison covers both incomplete arms.
     return arms
 
 

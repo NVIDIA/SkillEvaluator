@@ -52,6 +52,19 @@ def _same_skill_revision(current: dict[str, Any], prior: dict[str, Any]) -> bool
     return current_revision == prior_revision
 
 
+def _revision_evidence(skill: dict[str, Any]) -> tuple[Any, Any, Any]:
+    source = skill.get("evaluated_source") if isinstance(skill.get("evaluated_source"), dict) else {}
+    return _skill_revision(skill)[1], source.get("commit"), source.get("content_digest")
+
+
+def _latest_rejection(current: dict[str, Any], prior: dict[str, Any]) -> str | None:
+    # Compare the strongest evidence recorded by both runs, keeping commits and content digests distinct.
+    for left, right in zip(_revision_evidence(current), _revision_evidence(prior), strict=True):
+        if left and right:
+            return "skill identity is unchanged" if left == right else None
+    return "no shared revision evidence: each revision field is unrecorded in at least one run"
+
+
 def _eligible(
     run_dir: Path,
     identity: dict[str, Any],
@@ -116,10 +129,10 @@ def select_prior_version(
             continue
         reasons, result = _eligible(candidate, identity)
         provenance = _provenance(identity, result, candidate)
-        if requested == "latest" and (
-            provenance["identical_skill"] or not any(_skill_revision(identity.get("skill", {})))
-        ):
-            reasons.append("skill identity is unchanged or unrecorded; not a different skill revision")
+        if requested == "latest":
+            reason = _latest_rejection(provenance["current_skill_identity"], provenance["source_skill_identity"])
+            if reason:
+                reasons.append(reason)
         if reasons:
             if requested != "latest":
                 raise ValueError(f"Cannot compare to {requested}: " + "; ".join(reasons))

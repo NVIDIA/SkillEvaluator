@@ -364,6 +364,7 @@ def test_load_evals_config_reads_load_lift_mode_and_trial_retries(tmp_path, retr
         pytest.param(
             "harbor:\n  trial_retries: 1.5\n", r"harbor\.trial_retries must be an integer", id="retries-float"
         ),
+        pytest.param("plugin:\n  skip_skill_deps: 1\n", r"plugin\.skip_skill_deps must be true or false", id="deps"),
         pytest.param("plugin:\n  load: eager\n", r"plugin\.load must be one of: auto, native, wrapper", id="load"),
         pytest.param("plugin:\n  lift_mode: all\n", r"plugin\.lift_mode must be one of: both, ", id="lift-mode"),
         pytest.param("plugin:\n  loader: native\n", r"unknown plugin key\(s\): loader", id="unknown-key"),

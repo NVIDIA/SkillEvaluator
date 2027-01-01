@@ -727,6 +727,9 @@ def test_database_password_is_collected_in_decoded_form():
     assert redactor.text(call + 'pages"') == call + '[REDACTED]"'
     assert redactor.text("x;PASSWORD=pony-two") == "[REDACTED]"
     assert Redactor({"MY_REDACTED_VALUE"}).text("a [REDACTED] note") == "a [REDACTED] note"
+    # The publisher refuses an older report if the match is the only value.
+    url = "jdbc:postgresql://db/app?password=REDACTED"
+    assert sensitive_values("database_credentials", url) == {url, "REDACTED"}
     redactor = Redactor({call + "postgres"})
     assert redactor.text('", "sa", "postgres") in postgr...') == '", "sa", "[REDACTED]") in postgr...'
     redactor = Redactor({"jdbc:h2:mem:orders;PASSWORD=scratch", "scratch"})
@@ -901,7 +904,8 @@ def test_redactor_masks_a_short_jdbc_password_in_cut_text(line):
     # A report is masked more than once, so no value may match inside a marker.
     for placeholder in ("REDACTED", "ACTED", "REDACTED_PASSWORD", "[RED9x8y7z"):
         example = line.format(n=1, password=placeholder)
-        redactor = Redactor(collect_sensitive_bytes([example.encode()]))
+        key = f"-----BEGIN PRIVATE KEY-----\n{placeholder}\n-----END PRIVATE KEY-----"
+        redactor = Redactor(collect_sensitive_bytes([example.encode(), key.encode()]))
         safe = redactor.text(f"{example} and {example[:-5]}...")
         assert redactor.text(safe) == safe
     password = "".join(f"{digit}k" for digit in range(3, 10))

@@ -203,6 +203,8 @@ All notable changes to SkillEvaluator are documented in this file.
 - CI scans skills with a large `skill.oms.sig` signature again. The credential
   preflight read its one long line and stopped the whole run, so no skill got a
   report. No report quotes that generated file.
+- A skill with a private key example whose body is `REDACTED` no longer keeps the
+  reports of a CI run from being published.
 
 - NeMo Gym leaves only the affected attempt unscored when a verifier
   reward contains a non-finite number or an integer outside the JSON

@@ -133,14 +133,16 @@ def normalized_tool_call_observation(step: dict[str, Any], tool_call: dict[str, 
     )
 
 
-def _ends_in_claude_background_notice(observation: str) -> bool:
-    """Whether the result ends in Claude Code's notice that the command still runs.
+def _left_running_by_claude(observation: str) -> bool:
+    """Whether the result says that Claude Code left the command running.
 
-    Output can come before the notice, but only these lines come after it. With any other text there, a
-    finished command printed the notice, as `cat` of a log can.
+    The closing metadata line settles it. Without one, the notice must be the last text: with other text
+    after it, a finished command printed the notice, as `cat` of a log can.
     """
     for line in reversed(observation.splitlines()):
-        if line.strip() and not line.startswith(("[metadata]", "Session cwd ", "Shell cwd ")):
+        if line.startswith("[metadata] "):
+            return '"backgroundTaskId": "' in line
+        if line.strip() and not line.startswith(("Session cwd ", "Shell cwd ")):
             return re.match(r"Command .{0,80}\bbackground(?:ed)?\b.{0,20}\bID: [\w-]", line) is not None
     return False
 
@@ -148,7 +150,7 @@ def _ends_in_claude_background_notice(observation: str) -> bool:
 def claude_background_call(name: str, arguments: Any, observation: str) -> bool:
     return name.lower() == "bash" and (
         (isinstance(arguments, dict) and arguments.get("run_in_background") is True)
-        or (name == "Bash" and _ends_in_claude_background_notice(observation))
+        or (name == "Bash" and _left_running_by_claude(observation))
     )
 
 

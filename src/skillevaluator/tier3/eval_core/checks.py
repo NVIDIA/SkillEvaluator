@@ -15438,14 +15438,21 @@ def _python_jobs(command: str, program: re.Pattern[str], proven: bool = False) -
     A job that the text does not settle is "". With ``proven``, return only the jobs that a zero exit of
     the whole command proves to have succeeded, which are those in its closing ``&&`` list.
     """
-    text = _split_heredocs(command)[0].rstrip()
-    tokens = [";", *_split_punctuation_runs(_shell_tokens(text, strip_comment_text=True), arithmetic=False)]
+    text, heredocs, _ = _split_heredocs(command)
+    tokens = [";"]
+    for token in _split_punctuation_runs(_shell_tokens(text.rstrip(), strip_comment_text=True), arithmetic=False):
+        # A list goes on after a line break or a comment that follows its operator, and `|&` is a pipe.
+        if tokens[-1] not in {"&&", "||", "|"} or token not in {";", "#", "&"}:
+            tokens.append(token)
     if proven:
         last = max(i for i, token in enumerate(tokens) if token in {";", "&", "||"})
         closing = tokens[last + 1 :]
         # `exit 0`, `exec` and an EXIT trap can end the command with zero before its closing list runs.
         skipped = tokens[last] == "||" or not {"exit", "exec", "trap"}.isdisjoint(tokens)
         if skipped or any(token in {"!", ")"} or "`" in token for token in closing):
+            return []
+        # An earlier `||` or `!` may cover the whole pipe that a block starts.
+        if "|" in closing and closing[0] in _COMPOUND_CLOSERS:
             return []
         tokens = closing
     jobs: list[str] = []
@@ -15459,13 +15466,14 @@ def _python_jobs(command: str, program: re.Pattern[str], proven: bool = False) -
         # A pipe hides the exit status of the command before it.
         if (proven and token == "|") or not words or not program.fullmatch(_shell_executable(words[0])):
             continue
-        if words[1:2] in ([], ["-"], ["-c"]):
+        runs = words[1] if words[1:] else "-"
+        if runs == "-c" or (runs == "-" and heredocs):
             job = "-"
-        elif words[1] == "-m":
+        elif runs == "-m":
             # pip does many jobs, so its arguments count too.
             job = " ".join(words[1:] if words[2:3] == ["pip"] else words[1:3])
         else:
-            script = re.fullmatch(r"(?!-)(?:.*/)?([\w.-]+)", words[1])
+            script = re.fullmatch(r"(?!-)(?:.*/)?([\w.-]+)", runs)
             job = script[1] if script else ""
         # Asking for help or for the version is a job of its own.
         asked = [word for word in words[2:] if word in {"--help", "-h", "--version", "-V"}]
@@ -15759,7 +15767,8 @@ def check_error_recovery(
             lines = [line for line in obs.splitlines() if re.search("not found|No such file", line)]
             # A line without a job in the text, or two scripts with one name, is work that could get lost.
             if all(jobs) and len(lines) <= len(jobs) and len(named) == len(set(named)):
-                python_jobs = set(jobs) if all(re.search(rf"\b{name}(?![\w-])", line) for line in lines) else set()
+                lost = rf"(?<![\w./-]){name}['\u2019]?: (?:command not|not|No such file)|not found: {name}(?![\w.-])"
+                python_jobs = set(jobs) if all(re.search(lost, line) for line in lines) else set()
 
         for j in range(i + 1, len(exec_calls)):
             retry_idx, retry_call = exec_calls[j]
@@ -15771,7 +15780,7 @@ def check_error_recovery(
                 if j - i <= 5
                 else bool(cmd.split()) and cmd.split() == retry_cmd.split()
             )
-            if python_jobs and not matches:
+            if python_jobs and not matches and succeeded[j]:
                 python_jobs.difference_update(_proven_python_jobs(j))
                 matches = not python_jobs
             if matches and succeeded[j]:

@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from skillevaluator.reporting import HTMLReporter, MarkdownReporter, SARIFReporter
 from skillevaluator.reporting.finding_summary import refresh_finding_identities
 from skillevaluator.reporting.retained import retained_results
+from skillevaluator.utils.path_security import matches_filesystem_name
 from skillevaluator.utils.secret_redaction import SENSITIVE_PII_CATEGORIES, Redactor, sensitive_values
 from skillevaluator.utils.secure_fs import SecureRoot
 from skillevaluator.validators.security import SecurityValidator
@@ -54,6 +55,9 @@ def collect_sensitive_values(skill: Path) -> set[str]:
         files.extend(Path(directory) / name for name in names)
         if len(files) > MAX_FILES:
             raise ValueError("The credential preflight exceeded its file limit.")
+    # No report quotes the generated signature of the skill, a single line that
+    # lists every signed file and soon exceeds the line length limit.
+    files = [path for path in files if path.parent != skill or not matches_filesystem_name(path, {"skill.oms.sig"})]
     with SecureRoot(skill) as root:
         return collect_sensitive_bytes(root.read_bytes(path.relative_to(skill), MAX_FILE_BYTES)[0] for path in files)
 

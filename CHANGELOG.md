@@ -358,6 +358,11 @@ All notable changes to SkillEvaluator are documented in this file.
   limit it hit (1 MiB per file or 8 MiB in total), and its fix hint says to
   make the file smaller, remove it, or validate a copy without it. The check
   still fails.
+- After a call to the `bedrock` provider, the prompt that asks the model for
+  Tier 3 fix suggestions no longer has ordinary words masked, such as
+  `apt[REDACTED]s.txt` for `apt-packages.txt`. LiteLLM sets `TIKTOKEN_CACHE_DIR`
+  to a folder in its own package, and that path was treated as a credential.
+  Credentials in a URL that the variable holds are still masked.
 - The Tier 3 dimension and insights judges now reject the entire reply if
   a JSON key repeats, a value is `NaN` or `Infinity`, a number overflows,
   or nesting exceeds 128 levels. The same rules now apply to bare JSON,

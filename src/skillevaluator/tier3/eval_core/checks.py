@@ -26,6 +26,7 @@ import warnings
 from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from fnmatch import fnmatchcase
+from functools import cache
 from typing import Any, NamedTuple
 
 if __package__:
@@ -15428,6 +15429,129 @@ def _command_executes_skill(command: str, expected_script: str | None, paths: li
     )
 
 
+_PYTHON_RE = re.compile(r"python(?:3(?:\.\d+)?)?")
+_INSTALLER_RE = re.compile(r"uv|pipx|pip(?:3(?:\.\d+)?)?")
+_PACKAGE_RE = re.compile(r"([A-Za-z0-9][\w.-]*)(?:\[[^\]]*\])?\s*(?:[<>=!~@;].*)?", re.DOTALL)
+_VERSION_OR_HELP = frozenset({"--version", "-V", "--help", "-h"})
+# Installer options whose next word is a value, not a package to install.
+_INSTALL_VALUE_OPTION_RE = re.compile(
+    r"-[cfipPt]|--(?:constraint|target|(?:extra-|default-)?index(?:-url)?|find-links|python(?:-version)?|prefix|root"
+    r"|no-binary|only-binary|(?:upgrade|reinstall)-package|suffix|pip-args|cache-dir|directory|project|with)"
+)
+# Commands that answer "no" in silence, so the output does not show that the command they guard was skipped.
+_SILENT_GUARDS = frozenset({"command", "type", "hash", "which", "test", "[", "[[", "grep"})
+
+
+class _ShellRun(NamedTuple):
+    """One simple command of a shell text."""
+
+    program: str
+    packages: frozenset[str]  # what it installs, when it is a uv, pipx or pip install
+    idle: bool  # it only asks for a version or for help
+
+
+def _shell_runs(command: str, exited_zero: bool = False, depth: int = 0) -> list[tuple[_ShellRun, bool]]:
+    """Return each simple command, and whether it surely ran and could not fail unseen.
+
+    ``exited_zero`` says that the whole command exited zero. That proves its closing ``&&`` list succeeded.
+    """
+    # Comments go first: an apostrophe in one would hide the start of a heredoc after it.
+    text = _split_heredocs(_shell_lexing._without_shell_comment_text(command) or command)[0]
+    tokens = _split_punctuation_runs(_shell_tokens(text.rstrip(), strip_comment_text=True), arithmetic=False)
+    last_break = max((i for i, token in enumerate(tokens) if token in _SHELL_SEPARATORS - {"&&"}), default=-1)
+    runs: list[tuple[_ShellRun, bool]] = []
+    start, nesting, before, guarded = 0, 0, ";", False
+    for end, after in enumerate([*tokens, ";"]):
+        if after not in _SHELL_SEPARATORS:
+            continue
+        segment = tokens[start:end]
+        leaders = _command_position_words(segment)
+        nesting += len(_COMPOUND_OPENERS.intersection(leaders) - {"{"})
+        guarded = guarded and before not in {";", "&"}
+        # Any output redirection except `2>&1` may take the error message away.
+        seen = after != "||" and not any(">" in w and w != "2>&" and _REDIRECTION_WORD_RE.fullmatch(w) for w in segment)
+        proven = exited_zero and start > last_break and before != "||"
+        sure = nesting == 0 and "!" not in leaders and (proven or (seen and not guarded))
+        begin = _command_start(segment, {})
+        words = _without_redirections(segment[_unwrap_shell_command(segment, begin, {}) or 0 :])
+        words = [word.replace(_QUOTED_SYNTAX_MARK, "") for word in words if word not in _GROUPING_TOKENS]
+        program = _shell_executable(words[0]) if words else ""
+        payload = _shell_c_payload(words, 0, {}) if program in _SHELL_COMMAND_INTERPRETERS else None
+        if payload and depth < _MAX_SHELL_REFERENCE_DEPTH:
+            runs.extend((run, sure and inner) for run, inner in _shell_runs(payload, proven, depth + 1))
+        elif words:
+            idle = not _VERSION_OR_HELP.isdisjoint(words[1:2])
+            runs.append((_ShellRun(program, _installed_packages(words), idle), sure))
+        if program == "exit":
+            break
+        guarded = guarded or bool(_SILENT_GUARDS.intersection(segment[begin : begin + 1]))
+        nesting -= len(_COMPOUND_CLOSERS.intersection(leaders) - {"}"})
+        before, start = after, end + 1
+    return runs
+
+
+def _package_name(text: str) -> str:
+    return re.sub(r"[-_.]+", "-", text).strip("-").lower()
+
+
+def _installed_packages(words: list[str]) -> frozenset[str]:
+    """Return what a uv, pipx or pip command installs; empty when it is not an install."""
+    if words[1:2] == ["-m"] and _PYTHON_RE.fullmatch(_shell_executable(words[0])):
+        words = words[2:]
+    if not words or not _INSTALLER_RE.fullmatch(_shell_executable(words[0])) or "--dry-run" in words:
+        return frozenset()
+    operands: list[str] = []
+    rest = iter(words[1:])
+    for word in rest:
+        option = re.fullmatch(r"(--[\w-]+|-[A-Za-z])=?(.*)", word, re.DOTALL)
+        if option is None:
+            operands.append(word)
+        elif option[1] in {"-r", "--requirement", "--requirements", "-e", "--editable"}:
+            operands.append(f"{option[1].strip('-')[0]} {option[2] or next(rest, '')}")
+        elif not option[2] and _INSTALL_VALUE_OPTION_RE.fullmatch(option[1]):
+            next(rest, None)
+    operands = operands[1:] if operands[:1] in (["tool"], ["pip"]) else operands
+    if operands[:1] != ["install"]:
+        return frozenset()
+    # A requirements file, a path and a URL stay as written, so each only equals itself.
+    names = (_package_name(name[1]) if (name := _PACKAGE_RE.fullmatch(word)) else word for word in operands[1:])
+    return frozenset(names) - {"#"}
+
+
+def _stand_in_test(missing: str, failed: list[_ShellRun], skill_text: str) -> Callable[[_ShellRun], bool]:
+    """Return a test for the later commands that do the job ``missing`` had in the ``failed`` command."""
+    jobs = [run for run in failed if run.program == missing]
+    wanted = frozenset().union(*(run.packages for run in jobs))
+    only_installs = all(run.packages or run.idle for run in jobs)
+    named = {_package_name(word) for word in re.findall(r"[\w.-]+", skill_text)}
+
+    def stands_in(run: _ShellRun) -> bool:
+        if run.program == missing or not jobs:
+            return run.program == missing
+        installed = run.packages - {missing}
+        if missing in {"python", "python3"} and not (wanted and only_installs):
+            return not run.idle and _PYTHON_RE.fullmatch(run.program) is not None and wanted <= installed
+        if wanted:
+            return only_installs and wanted <= installed
+        # `uv --version` names no package, so the later install must be of one that the skill names.
+        return only_installs and bool(_INSTALLER_RE.fullmatch(missing)) and not named.isdisjoint(installed)
+
+    return stands_in
+
+
+def _missing_programs(observation: str) -> tuple[dict[str, str], str]:
+    """Return the programs that the output reports as not found, each with its line, and the rest of the output."""
+    programs: dict[str, str] = {}
+    rest: list[str] = []
+    for line in observation.splitlines():
+        found = _classify_execution_failure("", line, None, None) if re.search("not found|No such file", line) else {}
+        if found.get("missing_kind") == "executable":
+            programs.setdefault(_shell_executable(found["missing"]), line)
+        else:
+            rest.append(line)
+    return programs, "\n".join(rest)
+
+
 def check_error_recovery(
     tool_calls: list[dict[str, Any]],
     expected_script: str | None = None,
@@ -15673,6 +15797,17 @@ def check_error_recovery(
         for i, (_, call) in enumerate(exec_calls)
     ]
 
+    @cache
+    def _sure_runs(index: int) -> set[_ShellRun]:
+        # The commands of a successful call that surely did their job.
+        tc = exec_calls[index][1]
+        not_found, output = _missing_programs(str(tc.get("observation", "")))
+        # A zero exit can hide a failure, as in `pip install x | tail -1`.
+        if "No module named" in output or failure_text_re.search(output):
+            return set()
+        runs = _shell_runs(_cmd_text(tc), _exit_status(tc) == 0)
+        return {run for run, sure in runs if sure and run.program not in not_found}
+
     corrections: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     seen_fail_indices: set[int] = set()
@@ -15697,6 +15832,17 @@ def check_error_recovery(
         }
         failures.append(failure)
 
+        # The programs this command needed and did not find, each with a test for its stand-ins.
+        absent: dict[str, Callable[[_ShellRun], bool]] = {}
+        if attribution["fault"] == "environment" and attribution["missing_kind"] == "executable":
+            names = {_shell_executable(attribution["missing"])}
+            for name, line in _missing_programs(obs)[0].items():
+                other = _classify_execution_failure(cmd, line, expected_script, dependency_context)
+                names |= {name} if other["fault"] == "environment" else set()
+            failed_runs = [run for run, _ in _shell_runs(cmd)]
+            skill_text = str((dependency_context or {}).get("skill_text", ""))
+            absent = {name: _stand_in_test(name, failed_runs, skill_text) for name in names}
+
         for j in range(i + 1, len(exec_calls)):
             retry_idx, retry_call = exec_calls[j]
             retry_cmd = _cmd_text(retry_call)
@@ -15707,6 +15853,9 @@ def check_error_recovery(
                 if j - i <= 5
                 else bool(cmd.split()) and cmd.split() == retry_cmd.split()
             )
+            if absent and not matches and succeeded[j]:
+                absent = {name: test for name, test in absent.items() if not any(map(test, _sure_runs(j)))}
+                matches = not absent
             if matches and succeeded[j]:
                 corrections.append(
                     {

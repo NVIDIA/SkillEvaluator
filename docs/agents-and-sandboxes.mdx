@@ -765,6 +765,10 @@ auto-installed only when there is no custom `evals/environment/Dockerfile`.
 With a custom Dockerfile, install those dependencies there yourself. A required
 tool or module that is unavailable makes the case `environment_invalid` and
 UNSCORED, not a skill defect; the report names the missing dependency and fix.
+A missing program does not count when a later command did its job: `python3`
+ran in place of `python`, or `uv`, `pipx` or pip installed the same package
+that another of them could not. A program that nothing replaced, such as
+`docker`, still leaves the case UNSCORED.
 When an import or executable name differs from its package name, the report
 asks you to install the package that provides it or ship it with the skill.
 

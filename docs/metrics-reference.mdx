@@ -119,8 +119,10 @@ skill_execution = mean(activation, script_execution, workflow_order, error_recov
 - On a negative case (`should_trigger: false`), the mean is not used: the score
   is `check_negative_case`'s own 1.0 (the skill was correctly not triggered) or
   0.0 (it was).
-- If `error_recovery` reports `environment_invalid` — the skill's declared
-  tooling was missing from the environment — the verifier stops, writes the
+- If `error_recovery` reports `environment_invalid` — tooling that the skill
+  needs was missing from the environment, and no later command
+  [did its job](/skills/skillevaluator/agents-and-sandboxes#custom-dockerfiles)
+  — the verifier stops, writes the
   trial with `evaluation_status: "failed"` and no metric scores, and the
   collector leaves it UNSCORED, excluded from the arm averages rather than
   counted as a zero.

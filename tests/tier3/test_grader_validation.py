@@ -78,6 +78,56 @@ def test_invalid_suite(suite_dir, mutation, message):
         gv.load_suite(suite_dir)
 
 
+@pytest.mark.parametrize("placeholder", ["", " \t", " NoNe ", "null", "n/A", "-"])
+@pytest.mark.parametrize("index", [0, 1, 2])
+def test_behavior_labels_cannot_target_discarded_steps(suite_dir, placeholder, index):
+    suite = gv.load_suite(suite_dir)
+    case = suite["cases"][0]
+    case["entry"]["expected_behavior"].insert(index, placeholder)
+    case["expected"]["metrics"]["behavior_check"].insert(index, False)
+    write_suite(suite_dir, suite)
+
+    with pytest.raises(ValueError, match=rf"{case['id']}: expected_behavior step {index + 1} "):
+        gv.load_suite(suite_dir)
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_shifted_behavior_labels_rejected_before_qualification(suite_dir, qualification_policy, monkeypatch, offline):
+    suite = gv.load_suite(suite_dir)
+    case = suite["cases"][0]
+    case["entry"]["expected_behavior"].insert(0, "N/A")
+    case["expected"]["metrics"]["behavior_check"].insert(0, False)
+    write_suite(suite_dir, suite)
+    policy = json.loads(qualification_policy.read_text())
+    policy["required_metrics"] = ["behavior_steps"]
+    qualification_policy.write_text(json.dumps(policy))
+    monkeypatch.setattr(gv, "resolve_llm_provider", lambda: pytest.fail("provider accessed"))
+    output = suite_dir / "results"
+    args = ["tier3", "validate-grader", str(suite_dir), "--case", case["id"], "-o", str(output)]
+    args.extend(["--qualification-policy", str(qualification_policy)])
+    result = CliRunner().invoke(cli, args + (["--check-suite"] if offline else []))
+    assert result.exit_code == 2, result.output
+    assert "expected_behavior step 1" in result.output
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("behaviors", "label"),
+    [
+        (["  Read the instructions. ", "Return N/A."], [True, False]),
+        (["N/A", "Return a number."], "pass"),
+        (["none"], "not_applicable"),
+    ],
+)
+def test_behavior_labels_preserve_numbered_and_scalar_cases(suite_dir, behaviors, label):
+    suite = gv.load_suite(suite_dir)
+    case = suite["cases"][0]
+    case["entry"]["expected_behavior"] = behaviors
+    case["expected"]["metrics"]["behavior_check"] = label
+    write_suite(suite_dir, suite)
+    assert gv.load_suite(suite_dir) == suite
+
+
 def test_suite_accepts_declarative_entry_checks(suite_dir):
     suite = json.loads((suite_dir / "suite.json").read_text())
     case = suite["cases"][0]

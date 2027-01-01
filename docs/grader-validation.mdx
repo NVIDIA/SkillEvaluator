@@ -107,8 +107,13 @@ different purpose: it verifies recorded evidence supporting the author's label.
 
 Expected overall is `pass`, `fail` or `insufficient_evidence`. Metric labels
 also allow `not_applicable`; omit metrics without independent labels.
-Behavior can instead be a boolean list exactly matching expected behavior length
-(only for a case without `checks`).
+For a case without `checks`, Behavior can instead be a boolean list with one
+label per `expected_behavior` step in order. The verifier removes blank steps
+and placeholders such as `none`, `null`, `n/a` and `-` before numbering the
+remaining steps. With boolean labels, suite validation rejects these entries
+before grading. Remove the skipped step and its matching label together.
+An instruction such as `Return N/A.` remains a numbered step.
+
 A null trajectory is allowed only for unavailable-evidence cases labelled
 insufficient evidence. Missing referenced files are errors, not abstentions.
 

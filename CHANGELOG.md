@@ -184,6 +184,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - `tier3 validate` now explains that negative cases count toward dataset size
   even when `custom_only` skips the standard check for unwanted skill activation.
   This coverage note leaves `--strict` exit codes unchanged.
+- `tier3 validate-grader` rejects per-step Behavior labels for blank or
+  placeholder requirements that the verifier skips. This prevents later
+  judgments from being compared with the wrong labels.
+
 - Tier 3 activation reports now leave failed target lookups and reads unknown
   unless another call establishes invocation. A failed attempt can still fail a
   negative control. Native `Skill` calls must match the full skill name to earn

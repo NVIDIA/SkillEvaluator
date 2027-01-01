@@ -809,6 +809,12 @@ All notable changes to SkillEvaluator are documented in this file.
   trajectory segments, are now added exactly. A run whose costs add up to
   exactly the limit, such as $0.10 and $0.20 under $0.30, is no longer reported
   as "Budget overrun observed".
+- With the `openai` LLM provider, `OPENAI_API_KEY` and `SKILL_EVAL_LLM_API_KEY`
+  are stripped of surrounding whitespace, as every other provider key already
+  is, and a blank `OPENAI_API_KEY` no longer hides a set
+  `SKILL_EVAL_LLM_API_KEY`. A key with a trailing space or newline used to fail
+  every LLM call with `LLM connection failed` while embeddings with the same
+  key worked.
 
 ### Documentation
 

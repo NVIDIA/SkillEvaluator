@@ -6,6 +6,13 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Configure the Tier 1 `metadata.author` and `metadata.tags` warnings with
+  `correctness.metadata_author` and `correctness.metadata_tags` in
+  `--quality-config`. The default five-point deduction, messages, suggestions
+  and matching behavior stay the same; set `points: 0` to turn either rule off.
+  The packaged `quality_config` digest changes once; existing custom
+  configurations keep their digest.
+
 - Configure the guide-only minimum number of non-blank manifest lines with
   `correctness.guide_length` in `--quality-config`. The default threshold of
   20 lines, 15-point deduction and finding wording stay the same. Set
@@ -169,6 +176,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 Harbor compares named custom metrics on equally weighted shared
   cases in live runs and version comparisons. Reports leave lift unavailable
   when the two arms score the metric on disjoint cases.
+- Each custom metric in `tier3 compare-versions --json` and
+  `prior_version_comparison` now has `paired_cases`, the number of cases that
+  both runs scored. A metric that the runs scored on disjoint cases has only
+  `paired_cases: 0`, without `current`, `prior` or `delta`.
 
 - When agent timeouts leave comparable cases, reports show a partial
   verdict, pass rates and lift with paired coverage. The missing attempts
@@ -628,6 +639,17 @@ All notable changes to SkillEvaluator are documented in this file.
   `--pii-waivers` entry for one now matches no finding, so it is reported as a LOW
   `stale-pii-waiver` and can be removed.
 
+- The PII check no longer reports a macOS or Windows home folder whose user name is
+  a placeholder. `/Users/<user>/`, `/Users/$USER/`, `/Users/*/`, `/Users/.../`,
+  `C:\Users\<username>` or `C:\Users\%USERNAME%` in a skill was a HIGH
+  `personal_paths` finding and failed the check. A name next to a placeholder, such
+  as `/Users/**alice**/`, a fallback value, such as `/Users/${USER:-alice}/`, a path
+  with a `..` segment later on its line, such as `/Users/$USER/../alice/`, and a word
+  such as `/Users/yourname/` are still reported. Only the first path on a line is reported, so a personal path after a
+  placeholder that used to be hidden is reported now. A `--pii-waivers` entry for a
+  placeholder now matches no finding, so it is reported as a LOW `stale-pii-waiver`
+  and can be removed.
+
 - The PII check now reports a password in a `mongodb+srv://` or `rediss://`
   URL, in a URL that names a driver, such as `postgresql+psycopg2://`, in a
   Redis URL without a user name and in a Unix socket URL without a host, so a
@@ -892,6 +914,9 @@ All notable changes to SkillEvaluator are documented in this file.
   the `openai-compatible` provider: chat, embeddings and OpenCode on one base
   URL and key, and the Messages endpoint for Claude Code. The tab says why the
   default Codex agent does not work there.
+- Eval Datasets explains where to keep author notes. A README or notes file in
+  the skill folder reaches the with-skill arm but not the baseline, which can
+  raise the measured lift. Keep such notes beside the skill folder.
 - The provider recipes in Configuration add a BF16.ai tab for the
   `openai-compatible` provider: chat, Codex and the Anthropic Messages
   endpoint for Claude Code on one key, with a separate embedding provider

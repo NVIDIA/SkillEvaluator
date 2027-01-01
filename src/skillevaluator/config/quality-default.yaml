@@ -368,3 +368,13 @@ correctness:
     min_lines: 20
     message: "Guide-only skill has very little content"
     suggestion: "Guide skills should have detailed instructions since they have no code"
+  # Recommended frontmatter metadata.author field is missing or null.
+  metadata_author:
+    points: 5
+    message: "SKILL_SPEC recommended field missing: 'metadata.author'"
+    suggestion: "Add 'author' under metadata: — Author name or team (under metadata:)"
+  # Recommended frontmatter metadata.tags field is missing or null.
+  metadata_tags:
+    points: 5
+    message: "SKILL_SPEC recommended field missing: 'metadata.tags'"
+    suggestion: "Add 'tags' under metadata: — Categorization tags (under metadata:, list of 1-5 items)"

@@ -1124,18 +1124,10 @@ class QualityScoreValidator(ValidatorBase):
             # as absent metadata rather than indexing into it.
             metadata = {}
 
-        nested_fields = {
-            "author": "Author name or team (under metadata:)",
-            "tags": "Categorization tags (under metadata:, list of 1-5 items)",
-        }
-        for field_name, desc in nested_fields.items():
-            if field_name not in metadata or metadata[field_name] is None:
-                qs.correctness.deduct(
-                    5,
-                    "warning",
-                    f"SKILL_SPEC recommended field missing: 'metadata.{field_name}'",
-                    f"Add '{field_name}' under metadata: — {desc}",
-                )
+        for field_name, rule_name in (("author", "metadata_author"), ("tags", "metadata_tags")):
+            rule = self.quality_config["correctness"][rule_name]
+            if rule["points"] and (field_name not in metadata or metadata[field_name] is None):
+                qs.correctness.deduct(rule["points"], "warning", rule["message"], rule["suggestion"])
 
 
 def _score_to_grade(score: float) -> str:

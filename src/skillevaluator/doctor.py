@@ -47,8 +47,12 @@ _MINIMUM_SCANNER_VERSIONS: dict[str, tuple[int, int, int]] = {
     "gitleaks": (8, 0, 0),
 }
 _SCANNER_LABELS = {"skillspector": "SkillSpector"}
-# Scanners that SkillEvaluator's own packages install next to its interpreter.
-_BUNDLED_SCANNERS = {"bandit": "installed with SkillEvaluator", "pip-audit": "installed with the security extra"}
+# What uv prints when ``--offline`` kept it from fetching a Python, a package list or a package.
+_UV_OFFLINE_ERRORS = (
+    "but uv is set to offline mode",
+    "Packages were unavailable because the network was disabled",
+    "Network connectivity is disabled, but the requested data wasn't found in the cache",
+)
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _PROBE_TEXT = "SkillEvaluator readiness check"
 _STATUS_RANK = {"pass": 0, "warn": 1, "fail": 2}
@@ -73,6 +77,24 @@ def _probe_run_options(command: str) -> dict[str, Any]:
     return {}
 
 
+def _missing_without_download(tool: Any, found: str, result: Any) -> str | None:
+    """Say what a probe with ``--no-download`` left out, or None when a download is not what it lacked."""
+    from skillevaluator.utils.scanner_install import NOT_INSTALLED
+
+    if result.error_message == NOT_INSTALLED:
+        # A changed path means the probe rejected the SkillSpector on PATH and selected the managed one.
+        return NOT_INSTALLED if tool.path == found else f"{NOT_INSTALLED} in a supported version (found {found})"
+    # Older uv releases wrap these messages.
+    stderr = " ".join(result.stderr.split())
+    if (
+        result.exit_code != 0
+        and tool.resolution_source == "uv tool run"
+        and any(error in stderr for error in _UV_OFFLINE_ERRORS)
+    ):
+        return f"{NOT_INSTALLED} (uv needs a download to run it)"
+    return None
+
+
 def _scanner_row(tool: Any, timeout: float, no_download: bool = False) -> Row:
     """Report one scanner's resolved executable and version without a shell."""
     label = _SCANNER_LABELS.get(tool.command, tool.name)
@@ -89,15 +111,7 @@ def _scanner_row(tool: Any, timeout: float, no_download: bool = False) -> Row:
         download=not no_download,
         **_probe_run_options(tool.command),
     )
-    missing = None
-    if no_download and result.managed_install_failed:
-        missing = result.error_message
-        if tool.path != found:
-            # The probe rejected the SkillSpector on PATH and selected the managed one.
-            missing += f" in a supported version (found {found})"
-    elif no_download and result.success and result.exit_code != 0 and tool.resolution_source == "uv tool run":
-        missing = "not installed (uv needs a download to run it)"
-    if missing is not None:
+    if no_download and (missing := _missing_without_download(tool, found, result)):
         note = "A run without --no-download sets up the pinned release"
         return (label, "fail", f"{missing}. {note}. {tool.get_install_hint()}")
     if result.error_message:
@@ -119,8 +133,8 @@ def _scanner_row(tool: Any, timeout: float, no_download: bool = False) -> Row:
     elif tool.resolution_source != "automatic":
         # Managed provisioning: "uv tool run" for SkillSpector, "managed" for Gitleaks.
         location += f" ({tool.resolution_source})"
-    elif tool.command in _BUNDLED_SCANNERS and Path(tool.path).parent == Path(sys.executable or "").parent:
-        location += f" ({_BUNDLED_SCANNERS[tool.command]})"
+    elif Path(tool.path).parent == Path(sys.executable or "").parent:
+        location += " (next to SkillEvaluator's Python)"
     if result.exit_code != 0:
         return (label, "fail", f"version probe exited with status {result.exit_code}; {location}")
     match = _VERSION_RE.search(result.stdout) or _VERSION_RE.search(result.stderr)

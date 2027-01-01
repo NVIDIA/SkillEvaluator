@@ -55,7 +55,8 @@ DOWNLOAD_TIMEOUT_SECONDS = 120
 _MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 
 
-_NOT_INSTALLED = "not installed"
+# The ``ensure_*`` error when a download is needed but not allowed.
+NOT_INSTALLED = "not installed"
 _CHECKSUM_FAILED = "download failed checksum verification"
 _SIZE_LIMIT_EXCEEDED = "download exceeded the size limit"
 
@@ -131,7 +132,7 @@ def ensure_skillspector_wheel(*, download: bool = True) -> str | None:
         if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == SKILLSPECTOR_WHEEL_SHA256:
             return None
         if not download:
-            return _NOT_INSTALLED
+            return NOT_INSTALLED
         payload = _download_verified(
             SKILLSPECTOR_WHEEL_URL, SKILLSPECTOR_WHEEL_SHA256, f"SkillSpector {SKILLSPECTOR_VERSION}"
         )
@@ -225,7 +226,7 @@ def ensure_gitleaks(*, download: bool = True) -> str | None:
     target = managed_gitleaks_path()
     if target is not None and target.is_file() and os.access(target, os.X_OK):
         return None
-    return install_gitleaks() if download else _NOT_INSTALLED
+    return install_gitleaks() if download else NOT_INSTALLED
 
 
 def install_gitleaks() -> str | None:

@@ -138,9 +138,9 @@ def claude_background_call(name: str, arguments: Any, observation: str) -> bool:
         (isinstance(arguments, dict) and arguments.get("run_in_background") is True)
         or (
             name == "Bash"
-            and re.fullmatch(
-                r"Command running in background with ID: [\w-]+(?:\. Output is being written to: [^\r\n]+)?\.?",
-                observation.strip(),
+            # The notice can follow output, and Harbor adds a `[metadata]` line after it.
+            and re.search(
+                r"^Command [^\r\n]{0,80}\bbackground(?:ed)?\b[^\r\n]{0,20}\bID: [\w-]", observation, re.MULTILINE
             )
             is not None
         )

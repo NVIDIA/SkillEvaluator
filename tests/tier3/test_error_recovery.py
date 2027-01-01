@@ -430,10 +430,18 @@ def test_skill_fault_overrides_environment_in_score(checker):
     assert scored["score"] is not None
 
 
-# Codex returns early from a command that still runs; its output so far may hold any text.
-_STILL_RUNS = _call("", "Process running with session ID 7\nOutput:\nexit code 0") | {
+# Codex and Claude Code return early from a command that still runs; its output so far may hold any text.
+_CODEX_STILL_RUNS = {
     "action": "exec_command",
     "action_input": {"cmd": "python3 run.py"},
+    "observation": "Process running with session ID 7\nOutput:\nexit code 0",
+}
+_CLAUDE_STILL_RUNS = {
+    "action": "Bash",
+    "action_input": {"command": "python3 run.py"},
+    "observation": "Command running in background with ID: b1. Output is being written to: /tmp/b1.output\n\n"
+    '[metadata] {"noOutputExpected": false, "backgroundTaskId": "b1", "assistantAutoBackgrounded": false}',
+    "is_error": False,
 }
 
 
@@ -450,19 +458,35 @@ _STILL_RUNS = _call("", "Process running with session ID 7\nOutput:\nexit code 0
         ("python", "python -m pip install demo", "python3 -m pip install demo 2>&1", True),
         ("python", "python a.py; python b.py", ["python3 a.py", "python3 b.py"], True),
         ("python", "python run.py", [_call("python3 run.py", "exit code 1"), "python3 run.py"], True),
+        ("python", "python run.py --help", "python3 run.py --help", True),
+        ("python python", "python -c 'print(1)'; python -c 'print(2)'", "python3 -c 'print(1, 2)'", True),
         # Other work, or a job that is not clear.
+        ("python", "python run.py", ["python3 run.py --help", "python3 run.py -h"], False),
+        ("python", "python -m pytest -q", ["python3 -m pytest --version", "python3 -m pytest -V"], False),
         ("python", "python a.py; python b.py | head", "python3 a.py", False),
         ("python", "python run.py", "python3 other.py", False),
         ("python", "python run.py", "python3 -c 'print(1)'", False),
         ("python", "python -m pytest -q", "python3 -m json.tool a.json", False),
         ("python", "python -m pip install demo", "python3 -m pip list", False),
         ("python", "python --version", "python3 --version", False),
-        ("python", "python $SCRIPT", "python3 $SCRIPT", False),
+        ("python", "python $SCRIPT --help", "python3 $SCRIPT --help", False),
         ("python", "bash run.sh", "python3 run.py", False),
         ("python", "python run.py", "python2 run.py", False),
         ("python3.13", "python3.13 run.py", "python3 run.py", False),
-        # Something else was missing or failed too.
-        ("python docker", "python run.py; docker info", "python3 run.py", False),
+        # Something else was missing or failed too, or the text does not show every job.
+        ("python python", "bash all.sh; python a.py", "python3 a.py", False),
+        (
+            "python",
+            _call(
+                "find . -exec python {} +; python a.py",
+                "find: 'python': No such file or directory\nbash: python: command not found\nexit code 127",
+            ),
+            "python3 a.py",
+            False,
+        ),
+        ("python", "python a/main.py && python b/main.py", "python3 a/main.py", False),
+        ("python docker", "python a.py && python b.py; docker info", "python3 a.py && python3 b.py", False),
+        ("python python3", "python a.py && python b.py; python3 c.py", "python3.11 a.py && python3.11 b.py", False),
         (
             "python",
             _call("python run.py; make", "bash: python: command not found\nexit code 2"),
@@ -471,7 +495,8 @@ _STILL_RUNS = _call("", "Process running with session ID 7\nOutput:\nexit code 0
         ),
         # The same job, without proof that it ran and succeeded.
         ("python", "python run.py", [_call("python3 run.py", "done")], False),
-        ("python", "python run.py", [_STILL_RUNS], False),
+        ("python", "python run.py", [_CODEX_STILL_RUNS], False),
+        ("python", "python run.py", [_CLAUDE_STILL_RUNS], False),
         ("python", "python run.py", "python3 run.py | tail -1", False),
         ("python", "python run.py", "python3 run.py |& tail -1", False),
         ("python", "python run.py", "python3 run.py; echo EXIT=$?", False),

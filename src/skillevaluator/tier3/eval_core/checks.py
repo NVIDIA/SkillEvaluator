@@ -15432,8 +15432,8 @@ def _command_executes_skill(command: str, expected_script: str | None, paths: li
 _PYTHON_RE = re.compile(r"python(?:3(?:\.\d+)?)?")
 
 
-def _python_jobs(command: str, program: re.Pattern[str], proven: bool = False) -> set[str]:
-    """Return what the calls of ``program`` run: a script's file name, a module, or "-" for inline code.
+def _python_jobs(command: str, program: re.Pattern[str], proven: bool = False) -> list[str]:
+    """Return what each call of ``program`` runs: a script's file name, a module, or "-" for inline code.
 
     A job that the text does not settle is "". With ``proven``, return only the jobs that a zero exit of
     the whole command proves to have succeeded, which are those in its closing ``&&`` list.
@@ -15446,9 +15446,9 @@ def _python_jobs(command: str, program: re.Pattern[str], proven: bool = False) -
         # `exit 0`, `exec` and an EXIT trap can end the command with zero before its closing list runs.
         skipped = tokens[last] == "||" or not {"exit", "exec", "trap"}.isdisjoint(tokens)
         if skipped or any(token in {"!", ")"} or "`" in token for token in closing):
-            return set()
+            return []
         tokens = closing
-    jobs: set[str] = set()
+    jobs: list[str] = []
     start = 0
     for end, token in enumerate([*tokens, ";"]):
         if token not in _SHELL_SEPARATORS:
@@ -15460,13 +15460,16 @@ def _python_jobs(command: str, program: re.Pattern[str], proven: bool = False) -
         if (proven and token == "|") or not words or not program.fullmatch(_shell_executable(words[0])):
             continue
         if words[1:2] in ([], ["-"], ["-c"]):
-            jobs.add("-")
+            job = "-"
         elif words[1] == "-m":
             # pip does many jobs, so its arguments count too.
-            jobs.add(" ".join(words[1:] if words[2:3] == ["pip"] else words[1:3]))
+            job = " ".join(words[1:] if words[2:3] == ["pip"] else words[1:3])
         else:
             script = re.fullmatch(r"(?!-)(?:.*/)?([\w.-]+)", words[1])
-            jobs.add(script[1] if script else "")
+            job = script[1] if script else ""
+        # Asking for help or for the version is a job of its own.
+        asked = [word for word in words[2:] if word in {"--help", "-h", "--version", "-V"}]
+        jobs.append(job and " ".join([job, *asked]))
     return jobs
 
 
@@ -15716,12 +15719,12 @@ def check_error_recovery(
     ]
 
     @cache
-    def _proven_python_jobs(index: int) -> set[str]:
+    def _proven_python_jobs(index: int) -> list[str]:
         call = exec_calls[index][1]
         # A command that still runs may already have printed an exit code line.
         if _exit_status(call) != 0 or skill_access_unresolved(call):
-            return set()
-        return _python_jobs(_cmd_text(call), _PYTHON_RE, proven=True) - {""}
+            return []
+        return _python_jobs(_cmd_text(call), _PYTHON_RE, proven=True)
 
     corrections: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
@@ -15751,8 +15754,12 @@ def check_error_recovery(
         python_jobs: set[str] = set()
         name = attribution.get("missing")
         if attribution["fault"] == "environment" and name in {"python", "python3"} and _exit_status(call) == 127:
-            missing = {_classify_execution_failure("", line, None, None).get("missing") for line in obs.splitlines()}
-            python_jobs = _python_jobs(cmd, re.compile(name)) if missing <= {None, name} else set()
+            jobs = _python_jobs(cmd, re.compile(name))
+            named = [job for job in jobs if job != "-"]
+            lines = [line for line in obs.splitlines() if re.search("not found|No such file", line)]
+            # A line without a job in the text, or two scripts with one name, is work that could get lost.
+            if all(jobs) and len(lines) <= len(jobs) and len(named) == len(set(named)):
+                python_jobs = set(jobs) if all(re.search(rf"\b{name}\b", line) for line in lines) else set()
 
         for j in range(i + 1, len(exec_calls)):
             retry_idx, retry_call = exec_calls[j]
@@ -15765,7 +15772,7 @@ def check_error_recovery(
                 else bool(cmd.split()) and cmd.split() == retry_cmd.split()
             )
             if python_jobs and not matches:
-                python_jobs -= _proven_python_jobs(j)
+                python_jobs.difference_update(_proven_python_jobs(j))
                 matches = not python_jobs
             if matches and succeeded[j]:
                 corrections.append(

@@ -125,3 +125,19 @@ def test_nested_headings_and_indented_code_stay_in_enclosing_section() -> None:
         ("## Next", 11, 12),
     ]
     assert chunks[0].text == section.strip()
+
+
+@pytest.mark.parametrize("blank_line", [False, True])
+def test_heading_after_html_closing_tag_needs_blank_line(blank_line: bool) -> None:
+    first = "## A\n<details>\n<summary>S</summary>"
+    second = "## Inside details\ntext\n</details>"
+    third = "## B\nx"
+    separator = "\n\n" if blank_line else "\n"
+    content = first + "\n\n" + second + separator + third
+    chunks = chunk_file(collected(content), min_chars=1)
+    expected = [("## A", 1, 3, first)]
+    if blank_line:
+        expected += [("## Inside details", 5, 7, second), ("## B", 9, 10, third)]
+    else:
+        expected += [("## Inside details", 5, 9, second + separator + third)]
+    assert [(c.heading, c.start_line, c.end_line, c.text) for c in chunks] == expected

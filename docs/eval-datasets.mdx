@@ -97,18 +97,22 @@ Keep those notes beside the skill folder:
 </FileTree>
 
 Neither arm receives `my-skill-notes.md` by default, and the validator does not
-warn about it. Three things to watch:
+warn about it. Things to watch:
 
 - Do not link to the notes or write their relative path, such as
   `../my-skill-notes.md`, in `SKILL.md`. Tier 3 copies repository files that
   `SKILL.md` points to into the with-skill arm.
 - `--copy-repo` copies the surrounding repository, notes included, into both arms.
-- For a plugin bundle, keep the notes outside the bundle folder. A native load
-  copies that folder for Claude Code.
+- In a plugin bundle, `skills/` is inside the bundle folder, and a native load
+  copies that whole folder for Claude Code. Keep the notes outside the bundle.
+- When the skill folder is the whole repository, its `README.md` is copied too.
+  Leave the expected decisions out of it.
+- In a `group` workspace, the companion skills and any notes in their folders
+  are copied into both arms.
 
-A notes file directly in `evals/` is not copied either, but the validator warns
-about a file it does not recognize, and `--strict` turns that warning into a
-failure. `evals/EVAL.md` is recognized and causes no warning. Use it only for
+A notes file directly in `evals/`, such as `evals/NOTES.md`, is not copied
+either, but the validator warns about it, and `--strict` turns that warning into
+a failure. `evals/EVAL.md` is recognized and causes no warning. Use it only for
 guidance on generating cases, because `create-eval-dataset` reads it.
 
 ## Dataset format

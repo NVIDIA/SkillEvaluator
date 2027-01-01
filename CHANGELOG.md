@@ -150,6 +150,9 @@ All notable changes to SkillEvaluator are documented in this file.
   three leading spaces and keeps heading-like text in HTML blocks and nested
   containers within its surrounding section. Evidence line ranges stay accurate.
 
+- NeMo Gym leaves only the affected attempt unscored when a verifier
+  reward contains a non-finite number or an integer outside the JSON
+  safe range, even in nested data. Later attempts still count.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
 - Tier 3 Harbor compares named custom metrics on equally weighted shared

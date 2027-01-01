@@ -727,10 +727,10 @@ the prior/current score table; the JSON names the current run as
 print reasons and exit nonzero. Available comparisons exit 0 unless
 `--fail-on-regression` is set.
 
-`--prior latest` picks the newest comparable completed run of a different
-skill revision that is older than the current run, which may not be the
-previous revision. With `--json`, `rejected_candidates` lists the runs it
-skipped and why.
+`--prior latest` picks the newest compatible completed run of a different
+skill revision older than the current run. It may skip the immediately
+preceding revision. The JSON field `rejected_candidates`
+lists skipped runs and the reasons for skipping them.
 
 `--fail-on-regression` makes the command a CI gate. It prints the same output,
 then exits 1 and writes one line per reason to stderr when:
@@ -756,6 +756,7 @@ job just produced as `--current` instead of `latest`.
 | `--prior RUN` | required | Prior retained run id, or `latest`: the newest comparable completed run of a different skill revision. |
 | `--results-dir DIRECTORY` | normal results-root resolution | External results root containing the per-skill directory. |
 | `--json` | off | Print the complete comparison block as JSON. |
+| `--expect-evidence CURRENT_SHA256 PRIOR_SHA256` | off | Check [independently saved evidence digests](/skills/skillevaluator/tier3-run-reference#check-a-comparison-against-an-independent-record), current first. A mismatch makes the comparison unavailable and exits 1. |
 | `--fail-on-regression` | off | After printing output, exit 1 when any agent's overall score dropped (overall score only, any drop), the comparison is unavailable, both selectors resolve to the same run, or `--current latest` skipped a newer unfinished run. The reason goes to stderr. |
 
 ## tier3 evaluate
@@ -1458,9 +1459,10 @@ skillevaluator doctor --tier 1 --checks security,code-integrity,dependency
 skillevaluator doctor --tier 2 --verify-models
 skillevaluator doctor --tier all
 skillevaluator doctor --tier 1 --json
+skillevaluator doctor --tier 1 --no-download
 ```
 
-- **Tier 1** reports each external scanner the selected checks run: SkillSpector for `security`, Bandit, Semgrep and Gitleaks for `code-integrity`, and pip-audit for `dependency`. Each row shows the resolved executable, the override variable when one selected it, and the version from a bounded version probe. The probe never starts a shell. A scanner fails when it is missing, its override is malformed, or the probe exits nonzero or times out. It also fails when it is older than the release the validators parse: Bandit 1.9.4 or Gitleaks 8. An unreported version is a warning. The probe sets up a missing or unsupported SkillSpector and, on Linux and macOS, a missing Gitleaks as the [first Tier 1 run](/skills/skillevaluator/installation-options#system-tools) does: it downloads the pinned, checksum-verified release into `SKILLEVALUATOR_RUNTIME_DIR` and builds SkillSpector's uv environment, for which uv downloads Python 3.12 or 3.13 when neither is installed. It needs the same network access the first time. It never prompts, runs no system package manager, and leaves the tools on `PATH` unchanged; Bandit, Semgrep and pip-audit are only probed. If SkillEvaluator cannot download or save the pinned scanner artifact, the row reports the error and names the command to install the scanner yourself. If the download arrives but fails its checksum or exceeds the size limit, the row reports that and names no command, because a manual install does not check what it fetches against the pinned checksum.
+- **Tier 1** reports each external scanner the selected checks run: SkillSpector for `security`, Bandit, Semgrep and Gitleaks for `code-integrity`, and pip-audit for `dependency`. Each row shows the resolved executable, the override variable when one selected it, and the version from a bounded version probe. A scanner selected from next to SkillEvaluator's Python, without an override, is marked as such, also when it is too old, reports no version or exits nonzero. SkillSpector is marked only when its version is accepted. In a virtual environment, `uv tool` or `pipx` install, SkillEvaluator puts Bandit there, and its security extra puts pip-audit there. The probe never starts a shell. A scanner fails when it is missing, its override is malformed, or the probe exits nonzero or times out. It also fails when it is older than the release the validators parse: Bandit 1.9.4 or Gitleaks 8. An unreported version is a warning. The probe sets up a missing or unsupported SkillSpector and, on Linux and macOS, a missing Gitleaks as the [first Tier 1 run](/skills/skillevaluator/installation-options#system-tools) does: it downloads the pinned, checksum-verified release into `SKILLEVALUATOR_RUNTIME_DIR` and builds SkillSpector's uv environment, for which uv downloads Python 3.12 or 3.13 when neither is installed. It needs the same network access the first time. It never prompts, runs no system package manager, and leaves the tools on `PATH` unchanged; Bandit, Semgrep and pip-audit are only probed. If SkillEvaluator cannot download or save the pinned scanner artifact, the row reports the error and names the command to install the scanner yourself. If the download arrives but fails its checksum or exceeds the size limit, the row reports that and names no command, because a manual install does not check what it fetches against the pinned checksum. With `--no-download`, the probe downloads nothing and writes nothing to `SKILLEVALUATOR_RUNTIME_DIR`. A scanner it would have downloaded fails as not installed, with the install command. So does a downloaded SkillSpector when uv still needs a package or a Python. When uv has them all, it can build SkillSpector's environment in its own cache. If the SkillSpector on `PATH` was not accepted, the not-installed row also gives its version or says that the version could not be verified.
 - **Tier 2** checks that the embedding provider and the LLM provider used for duplicate analysis resolve, without a network request. With `--verify-models`, it also sends one embedding request and one chat request, each bounded by `--timeout` and sent without retries. The chat request uses the same output ceiling as a skill's duplicate-content verdict requests, listed under [Defaults and safety limits](/skills/skillevaluator/tier2-reference#defaults-and-safety-limits) in the Tier 2 reference. Failures show only the HTTP status and a remedy, never the provider's response body.
 - **all** runs Tiers 1, 2 and 3 in order. A failed tier does not stop the next, and the exit code is nonzero when any tier fails.
 
@@ -1470,6 +1472,7 @@ An option for a tier that is not selected exits with a usage error before any ch
 | --- | --- | --- |
 | `--tier [1\|2\|3\|all]` | `3` | Readiness to check: Tier 1 scanners, Tier 2 providers, Tier 3 live evaluation, or all three in order. |
 | `--checks TEXT` | `validate`'s default checks | Tier 1 only. Comma-separated checks whose scanners to probe, with the same names as `validate --checks`; add `dependency` to include pip-audit. |
+| `--no-download` | off | Tier 1 only. Report a missing scanner as not installed instead of downloading it. |
 | `--timeout FLOAT` | `60` | Tier 1, and Tier 2 with `--verify-models`. Seconds allowed for each scanner version probe and each Tier 2 live request, including a Bedrock chat request; must be finite, greater than 0 and at most 3600. |
 | `-a, --agents TEXT` | provider-native | Comma-separated agents to check. Defaults: NVIDIA Build=`opencode`, OpenAI and OpenAI-compatible=`codex`, Anthropic and Bedrock=`claude-code`. |
 | `--env-mode` | `docker` | Backend to check (same 27 modes as [tier3 evaluate](#tier3-evaluate)). |
@@ -1507,11 +1510,11 @@ control characters removed (tab and newline are kept), as in the table.
 
 A missing Tier 3 extra is a tier `3` entry with status `fail` and that detail, not a stderr line. Exit codes are unchanged: `0` when no row fails, `1` when any row fails (`warn` does not fail).
 
-`-a`, `--env-mode`, `--backend`, `--environment-kwarg` and `--agent-model` apply to Tier 3 only. `skillevaluator tier3 doctor` checks only Tier 3. It takes the Tier 3 flags, including `--agent-model`, `--verify-models`, and `--json`, and has no `--tier`, `--checks` or `--timeout`.
+`-a`, `--env-mode`, `--backend`, `--environment-kwarg` and `--agent-model` apply to Tier 3 only. `skillevaluator tier3 doctor` checks only Tier 3. It takes the Tier 3 flags, including `--agent-model`, `--verify-models`, and `--json`, and has no `--tier`, `--checks`, `--no-download` or `--timeout`.
 
 ## health-check
 
-Quick readiness check for the CLI and the selected live-eval backend. Use it as an install smoke test or a fast CI preflight. It has fewer options than [doctor](#doctor): `health-check` has no `--agent-model` and no `--verify-models`, so it never sends a live provider request, no `--skill` and no `--verify-setup`, so it never starts a skill's Docker setup, and no `--backend`. `--tier` and `--checks` work as in `doctor`, and `--timeout` bounds only the Tier 1 scanner probes.
+Quick readiness check for the CLI and the selected live-eval backend. Use it as an install smoke test or a fast CI preflight. It has fewer options than [doctor](#doctor): `health-check` has no `--agent-model` and no `--verify-models`, so it never sends a live provider request, no `--skill` and no `--verify-setup`, so it never starts a skill's Docker setup, and no `--backend`. `--tier`, `--checks` and `--no-download` work as in `doctor`, and `--timeout` bounds only the Tier 1 scanner probes.
 
 ```bash title="Quick readiness check"
 skillevaluator health-check
@@ -1523,6 +1526,7 @@ skillevaluator health-check --tier 1 --json
 | --- | --- | --- |
 | `--tier [1\|2\|3\|all]` | `3` | Readiness to check, as in [doctor](#doctor). Tier 2 resolves providers offline. |
 | `--checks TEXT` | `validate`'s default checks | Tier 1 only. Checks whose scanners to probe. |
+| `--no-download` | off | Tier 1 only. Report a missing scanner as not installed instead of downloading it. |
 | `--timeout FLOAT` | `60` | Tier 1 only. Seconds allowed for each scanner version probe; must be finite, greater than 0 and at most 3600. |
 | `-a, --agents TEXT` | provider-native | Comma-separated agents to check. Defaults: NVIDIA Build=`opencode`, OpenAI and OpenAI-compatible=`codex`, Anthropic and Bedrock=`claude-code`. |
 | `--env-mode` | `docker` | Backend to check (same 27 modes as [tier3 evaluate](#tier3-evaluate)). |

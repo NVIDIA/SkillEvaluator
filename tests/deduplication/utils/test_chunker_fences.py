@@ -101,3 +101,43 @@ def test_line_separators_in_text_do_not_shift_fences_or_sections(separator: str,
         ("## Next", 9, 10),
     ]
     assert chunks[1].text == usage.strip()
+
+
+@pytest.mark.parametrize("offset", [0, 5])
+@pytest.mark.parametrize("indent", [" ", "  ", "   "])
+def test_atx_headings_use_commonmark_section_boundaries(offset: int, indent: str) -> None:
+    content = f"## Usage\n<!--\n# Internal heading\n-->\nRun the tool safely.\n{indent}## Next\nDone\n"
+    chunks = chunk_file(collected(content, offset), min_chars=1)
+    assert [(chunk.heading, chunk.start_line, chunk.end_line) for chunk in chunks] == [
+        ("## Usage", offset + 1, offset + 5),
+        ("## Next", offset + 6, offset + 7),
+    ]
+    assert chunks[0].text == "\n".join(content.splitlines()[:5])
+    assert chunks[1].text == "## Next\nDone"
+
+
+def test_nested_headings_and_indented_code_stay_in_enclosing_section() -> None:
+    section = "## Usage\n\n> # Quoted heading\n\n- Sample\n\n  ## Nested heading\n\n    # Literal code\n\n"
+    content = section + "## Next\nDone\n"
+    chunks = chunk_file(collected(content), min_chars=1)
+    assert [(chunk.heading, chunk.start_line, chunk.end_line) for chunk in chunks] == [
+        ("## Usage", 1, 9),
+        ("## Next", 11, 12),
+    ]
+    assert chunks[0].text == section.strip()
+
+
+@pytest.mark.parametrize("blank_line", [False, True])
+def test_heading_after_html_closing_tag_needs_blank_line(blank_line: bool) -> None:
+    first = "## A\n<details>\n<summary>S</summary>"
+    second = "## Inside details\ntext\n</details>"
+    third = "## B\nx"
+    separator = "\n\n" if blank_line else "\n"
+    content = first + "\n\n" + second + separator + third
+    chunks = chunk_file(collected(content), min_chars=1)
+    expected = [("## A", 1, 3, first)]
+    if blank_line:
+        expected += [("## Inside details", 5, 7, second), ("## B", 9, 10, third)]
+    else:
+        expected += [("## Inside details", 5, 9, second + separator + third)]
+    assert [(c.heading, c.start_line, c.end_line, c.text) for c in chunks] == expected

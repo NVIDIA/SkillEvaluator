@@ -711,6 +711,12 @@ def test_pii_categories_and_stability():
     assert redact(f"{service_account} jane@company.com")[0] == f"{service_account} [redacted-pii]"
     trailer = "Co-Authored-By: Claude <noreply@anthropic.com>"
     assert redact(f"{trailer} jane@company.com")[0] == f"{trailer} [redacted-pii]"
+    placeholders = "/Users/<name>/file C:\\Users\\%USERNAME%\\file `C:\\Users\\%USERNAME%`"
+    assert redact(f"{placeholders} /Users/jane/file")[0] == f"{placeholders} /Users/<user>/file"
+    joined = "/Users/<first>+doe/file C:\\Users\\%USERNAME%+doe\\file C:\\Users\\%USERNAME%`doe\\file"
+    assert redact(joined)[0] == "/Users/<user>/file C:\\Users\\<user>\\file C:\\Users\\<user>\\file"
+    quoted = "``C:\\Users\\%USERNAME%`doe\\file`` 'C:\\Users\\%USERNAME%''doe\\file' /Users/<first>\\.doe/file"
+    assert redact(quoted)[0] == "``C:\\Users\\<user>\\file`` 'C:\\Users\\<user>\\file' /Users/<user>/file"
 
 
 def test_bare_home_paths_are_redacted_idempotently():

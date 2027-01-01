@@ -27,6 +27,7 @@ from skillevaluator.tier3.harbor import runner, runtime_preflight
 from skillevaluator.tier3.result_display import render_evaluation_result
 from skillevaluator.tier3.version_comparison import compare_versions, select_prior_version, version_comparison_lines
 from test_baseline_store import _job, _write
+from test_issue55_collector_truth import _default_reward, _write_complete_job_result, _write_reward
 
 
 @pytest.fixture
@@ -52,12 +53,15 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(runner, "render_agent_eval_html_report", lambda *_args, **_kwargs: tmp_path / "report.html")
 
     def emit(_skill, target, **_kwargs):
-        task = target / "case-001"
-        task.mkdir(parents=True)
-        (task / "task.toml").write_text(
-            'schema_version = "1.3"\n[task]\nname = "case-001"\n[metadata]\nentry_id = "case-001"\n'
-        )
-        return [task]
+        tasks = []
+        for case in active["cases"]:
+            task = target / case
+            task.mkdir(parents=True)
+            (task / "task.toml").write_text(
+                f'schema_version = "1.3"\n[task]\nname = "{case}"\n[metadata]\nentry_id = "{case}"\n'
+            )
+            tasks.append(task)
+        return tasks
 
     monkeypatch.setattr(runner, "generate_harbor_tasks", emit)
     active = {}
@@ -66,13 +70,25 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     def launch(**kwargs):
         launches.append(kwargs)
         for condition, suffix, score in (("with_skill", "with", active["score"]), ("baseline", "without", 0.5)):
-            if kwargs[condition] is not None:
-                _job(kwargs["jobs_dir"] / f"demo-opencode-{suffix}", score, grading_mode=active["grading"])
+            if kwargs[condition] is None:
+                continue
+            job = kwargs["jobs_dir"] / f"demo-opencode-{suffix}"
+            if active["custom"] is None:
+                _job(job, score, grading_mode=active["grading"])
+                continue
+            for case, metrics in active["custom"][suffix].items():
+                trial = f"{case}__attempt"
+                _write(
+                    job / trial / "result.json", {"trial_name": trial, "task_id": {"path": str(job / "tasks" / case)}}
+                )
+                _write_reward(job, trial, {**_default_reward(case, score), "custom_metrics": metrics})
+            _write_complete_job_result(job, [f"{case}__attempt" for case in active["cases"]])
         return []
 
     monkeypatch.setattr(runner, "_run_agent_pair", launch)
 
-    def evaluate(version="a", score=0.8, **options):
+    def evaluate(version="a", score=0.8, *, custom=None, **options):
+        active.update(custom=custom, cases=list(custom["with"]) if custom else ["case-001"])
         active.update(score=score, grading=options.get("grading_mode", "default"))
         (skill / "SKILL.md").write_text(f"---\nname: demo\ndescription: Arithmetic note\n---\nVersion {version}\n")
         options.setdefault("evaluated_source", {"repository": "example/skill", "commit": version * 40})
@@ -112,11 +128,78 @@ def test_live_and_readback_share_regression_math(evaluation, grading_mode):
     assert readback == {key: value for key, value in comparison.items() if key != "rejected_candidates"}
 
 
+def test_sparse_custom_lift_survives_collection_report_and_version_readback(evaluation):
+    # Both arms scored quality twice. Only case-a overlaps, and the sign reverses.
+    # The attempt-like suffixes belong to distinct declared cases.
+    treatment = {"case-a": {"quality": 0.4}, "case-a-attempt1": {"quality": 1, "cost": 1}, "case-a-attempt2": {}}
+    control = {"case-a-attempt2": {"quality": 0, "cost": 0}, "case-a-attempt1": {}, "case-a": {"quality": 0.6}}
+    prior = evaluation(custom={"with": control, "without": control})
+    assert "error" not in prior, prior.get("error")
+    current = evaluation("b", custom={"with": treatment, "without": control}, compare_to=prior["run_id"])
+    assert "error" not in current, current.get("error")
+    run = Path(current["run_dir"])
+    agent = current["agents"]["opencode"]
+    assert agent["custom_with_skill"] == {"quality": 0.7, "cost": 1.0}
+    assert agent["custom_without_skill"] == {"quality": 0.3, "cost": 0.0}
+    assert agent["custom_lift"] == {
+        "cost": {"paired_cases": 0},
+        "quality": {"with_skill": 0.4, "without_skill": 0.6, "delta": -0.2, "direction": "down", "paired_cases": 1},
+    }
+    assert json.loads((run / "opencode/custom_lift.json").read_text()) == agent["custom_lift"]
+    result = agent_eval_result_from_directory(evaluation.skill, run, use_llm_judge=False)
+    report = result.metadata["agent_eval"]
+    cards = {card["id"]: card for card in report["agents"]["opencode"]["evaluator_cards"]}
+    assert cards["quality"]["lift"] == -0.2
+    assert cards["cost"]["lift"] is None
+    assert cards["quality"]["comparison_basis"] == {"paired_cases": 1}
+    assert cards["cost"]["comparison_basis"] == {"paired_cases": 0}
+    html = HTMLReporter().render_all([result])
+    assert "Lift compares 1 shared case. Arm scores include all scored trials." in html
+    assert "No case was scored by both arms." in html
+    # The caption must also survive without a standard lift basis.
+    custom_only = copy.deepcopy(current)
+    custom_only["metric_set"] = "custom-only"
+    custom_only["agents"]["opencode"]["lift"] = {}
+    stream = io.StringIO()
+    render_evaluation_result(custom_only, console=Console(file=stream, width=200), verbose=True)
+    text = stream.getvalue()
+    assert "Named custom lift compares shared cases only" in text
+    assert "quality (1 shared)" in text
+    assert "cost (no shared cases)" in text
+    for comparison in (current["prior_version_comparison"], compare_versions(run, Path(prior["run_dir"]))):
+        # No shared case means no delta, but the metric must stay listed.
+        assert comparison["agents"]["opencode"]["custom_metrics"] == {
+            "cost": {"paired_cases": 0},
+            "quality": {"current": 0.4, "prior": 0.6, "delta": -0.2, "paired_cases": 1},
+        }
+
+
 def test_explicit_incompatible_refuses_before_execution(evaluation):
     prior = evaluation()
     current = evaluation("b", 0.2, compare_to=prior["run_id"], n_attempts=2)
     assert "attempt policy changed" in str(current["error"])
     assert len(evaluation.launches) == 1
+
+
+@pytest.mark.parametrize("missing_config", [True, False])
+def test_invalid_prior_reports_only_the_evidence_failure(evaluation, missing_config):
+    prior = evaluation()
+    current = evaluation("b")
+    path = Path(prior["run_dir"])
+    if missing_config:
+        (path / "run_config.json").unlink()
+        reason = "missing or corrupt result/config"
+    else:
+        path = path.rename(path.with_name("baseline-v1"))
+        reason = "run is not completed under the current result contract"
+    comparison = compare_versions(Path(current["run_dir"]), path)
+    assert comparison["status"] == "unavailable"
+    assert comparison["reasons"] == [f"prior: {reason}"]
+    with pytest.raises(ValueError) as exc:
+        select_prior_version(
+            path.parent, path.name, current["comparison_identity"], current_run_dir=Path(current["run_dir"])
+        )
+    assert str(exc.value) == f"Cannot compare to {path.name}: {reason}"
 
 
 def test_latest_requires_different_skill_and_can_be_unavailable(evaluation):
@@ -588,8 +671,8 @@ def test_regression_gate_refuses_a_missing_step_even_when_all_attempts_remain(ev
     prior = evaluation("a", 0.8 if damaged == "current" else (1.0, 0.0))
     current = evaluation("b", (0.0, 1.0) if damaged == "current" else 0.2)
 
-    def gate():
-        return _gate(evaluation, current, current["run_id"], prior["run_id"], "--json", "--fail-on-regression")
+    def gate(*extra):
+        return _gate(evaluation, current, current["run_id"], prior["run_id"], "--json", "--fail-on-regression", *extra)
 
     intact = gate()
     assert intact.exit_code == 1, intact.output
@@ -601,6 +684,14 @@ def test_regression_gate_refuses_a_missing_step_even_when_all_attempts_remain(ev
     summary = json.loads((arm / "summary.json").read_text())
     assert (summary["num_trials"], summary["num_reward_rows"]) == (1, 2)
     (arm / "trials/case-001__attempt__step-0/reward.json").unlink()
+    # An externally pinned comparison must also reject incomplete evidence before scoring.
+    evidence = json.loads(intact.stdout)["evidence"]
+    pinned = gate("--expect-evidence", evidence["current_sha256"], evidence["prior_sha256"])
+    assert pinned.exit_code == 1, pinned.output
+    rejected = json.loads(pinned.stdout)
+    assert rejected["status"] == "unavailable" and not rejected["agents"]
+    assert "regression" not in rejected and "evidence" not in rejected
+    assert "reward row count" in str(rejected["reasons"])
     partial = gate()
     assert partial.exit_code == 1, partial.output
     payload = json.loads(partial.stdout)
@@ -727,11 +818,108 @@ def test_prior_latest_lists_the_candidates_it_skipped(evaluation):
     assert [candidate["run_id"] for candidate in payload["rejected_candidates"]] == [damaged["run_id"]]
 
 
+@pytest.mark.parametrize("role", ["current", "prior"])
+def test_external_evidence_rejects_a_complete_replacement_under_the_same_run_id(evaluation, monkeypatch, role):
+    prior, current = evaluation("a", 0.8), evaluation("b", 0.2)
+
+    def gate(*extra):
+        return _gate(evaluation, current, current["run_id"], prior["run_id"], "--json", "--fail-on-regression", *extra)
+
+    original = gate()
+    assert original.exit_code == 1 and json.loads(original.stdout)["regression"] is True
+    record = json.loads(original.stdout)["evidence"]
+    assert record["status"] == "observed"
+    pins = ("--expect-evidence", record["current_sha256"], record["prior_sha256"])
+    matched = gate(*pins)
+    assert matched.exit_code == 1 and json.loads(matched.stdout)["evidence"]["status"] == "matched"
+    assert "Regression: opencode" in matched.stderr
+
+    # Generate a second valid recording in the same slot, including its own summaries.
+    slot = Path((current if role == "current" else prior)["run_dir"])
+    slot.rename(slot.parent / "_original")
+
+    def reserve(root, timestamp):
+        assert root == slot.parent
+        slot.mkdir()
+        runner.mark_generated_output_root(slot)
+        return slot
+
+    monkeypatch.setattr(runner, "_reserve_run_dir", reserve)
+    replacement = evaluation("b", 1.0) if role == "current" else evaluation("a", 0.0)
+    assert replacement["run_id"] == slot.name
+    observed = gate()
+    assert observed.exit_code == 0
+    # Recomputing both reference values from the replacement itself cannot expose it.
+    local = json.loads(observed.stdout)["evidence"]
+    assert gate("--expect-evidence", local["current_sha256"], local["prior_sha256"]).exit_code == 0
+    refused = gate(*pins)
+    assert refused.exit_code == 1, refused.output
+    payload = json.loads(refused.stdout)
+    assert payload["status"] == "unavailable" and payload["agents"] == {}
+    assert "regression" not in payload and "evidence" not in payload
+    assert role in str(payload["reasons"]) and "evidence" in str(payload["reasons"])
+
+
+@pytest.mark.parametrize("change", ["reverse", "empty", "result", "summary", "reward", "latest"])
+def test_evidence_pins_bind_both_resolved_runs(evaluation, change):
+    evaluation("a", 0.2)
+    current = evaluation("b", 0.8)
+    args = (evaluation, current, "latest", "latest", "--json")
+    evidence = json.loads(_gate(*args).stdout)["evidence"]
+    pins = [evidence["current_sha256"], evidence["prior_sha256"]]
+    root = Path(current["run_dir"])
+    summary = root / "opencode/with-skill/summary.json"
+    summary.write_text(json.dumps(json.loads(summary.read_text()), indent=4, sort_keys=True))
+    valid = _gate(*args, "--expect-evidence", *pins)
+    assert valid.exit_code == 0 and json.loads(valid.stdout)["evidence"]["status"] == "matched"
+    human = _gate(*args[:-1], "--expect-evidence", *pins)
+    assert human.exit_code == 0 and "match the supplied evidence digests" in human.stdout
+    if change == "reverse":
+        pins.reverse()
+    elif change == "empty":
+        pins[0] = ""
+    elif change == "latest":
+        evaluation("c", 0.9)
+    elif change == "reward":
+        reward = next((summary.parent / "trials").glob("*/reward.json"))
+        _write(reward, {**json.loads(reward.read_text()), "note": "changed"})
+    else:
+        path = summary if change == "summary" else root / "result.json"
+        _write(path, {**json.loads(path.read_text()), "note": "changed"})
+    refused = _gate(*args, "--expect-evidence", *pins)
+    assert refused.exit_code == 1 and json.loads(refused.stdout)["status"] == "unavailable"
+
+
+def test_compare_scores_the_reward_rows_it_checked(evaluation, monkeypatch):
+    from skillevaluator.tier3 import version_comparison
+
+    prior, current = evaluation("a", 0.8), evaluation("b", 0.2)
+    current_dir = Path(current["run_dir"])
+    reward = next((current_dir / "opencode/with-skill/trials").glob("*/reward.json"))
+    original = version_comparison._eligible
+
+    def checked(directory, *args, **kwargs):
+        outcome = original(directory, *args, **kwargs)
+        if directory == current_dir:
+            row = json.loads(reward.read_text())
+            row.update(dict.fromkeys(current["agents"]["opencode"]["metrics_with_skill"], 1.0))
+            _write(reward, row)
+        return outcome
+
+    monkeypatch.setattr(version_comparison, "_eligible", checked)
+    result = _gate(evaluation, current, current["run_id"], prior["run_id"], "--json", "--fail-on-regression")
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["agents"]["opencode"]["delta"] == -0.6
+
+
 def test_compare_versions_help_documents_fail_on_regression():
     command = cli.get_command(click.Context(cli), "tier3").get_command(click.Context(cli), "compare-versions")
     option = next(param for param in command.params if param.name == "fail_on_regression")
     assert option.is_flag
     result = CliRunner().invoke(cli, ["tier3", "compare-versions", "--help"])
     assert result.exit_code == 0, result.output
+    help_text = " ".join(result.stdout.split())
+    assert "Exits 1 when the comparison is unavailable" in help_text
+    assert "when --fail-on-regression is set and its gate fails" in help_text
     assert f"--fail-on-regression {option.help}" in " ".join(result.stdout.split())
     assert "overall score only, any drop" in option.help

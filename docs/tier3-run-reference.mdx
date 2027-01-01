@@ -674,6 +674,36 @@ just produced as `--current` instead of `latest`. See
 [`tier3 compare-versions`](/skills/skillevaluator/cli-reference#tier3-compare-versions).
 The static semver option `--previous-version` is unrelated and unchanged.
 
+### Check a comparison against an independent record
+
+An available `--json` comparison includes `evidence.current_sha256` and
+`evidence.prior_sha256`. Without reference values, `evidence.status` is
+`observed`. When the runs are known to be correct, save each digest with
+its run ID in a separate trusted CI record. A current run's digest can
+later be used as the prior digest. To record a first run before it has a
+prior, compare it with itself using `--current RUN --prior RUN --json`
+without `--fail-on-regression`. Both digest fields identify that run.
+
+Supply the saved values in the same order as the selectors. For example,
+a later CI job with those values in its environment can run
+
+```bash
+skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR \
+  --expect-evidence "$CURRENT_SHA256" "$PRIOR_SHA256" --json --fail-on-regression
+```
+
+A match sets `evidence.status` to `matched`. The normal regression gate still
+applies. A mismatch withholds scores and the regression decision, even without
+`--fail-on-regression`. With `latest`, the command checks the resolved runs
+and does not search for an older match.
+
+Each digest covers the run ID, parsed result and configuration, selected
+with-skill summaries and restored reward rows in scoring order. JSON spacing
+and object key order do not matter. Separate trajectory files are outside
+this check. The caller supplies the trust in the original record. Recomputing
+the expected values from the same files under review cannot detect a complete
+replacement, and a match alone cannot establish who produced a run.
+
 ### Baseline-only runs
 
 `--skip-with-skill` is the counterpart of `--skip-baseline`: it stages and runs

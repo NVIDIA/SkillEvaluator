@@ -189,6 +189,10 @@ All notable changes to SkillEvaluator are documented in this file.
   like stay wasted, also in most `sh -c` and `$(...)` commands. Affected
   `skill_efficiency` scores rise.
 
+- Tier 3 flags standard metrics whose per-attempt and per-case lift have
+  opposite signs. Other differences appear in `--verbose` and `lift.json`.
+  Published scores and verdicts stay the same.
+
 - Tier 2 Markdown deduplication recognizes top-level ATX headings with up to
   three leading spaces and keeps heading-like text in HTML blocks and nested
   containers within its surrounding section. Evidence line ranges stay accurate.

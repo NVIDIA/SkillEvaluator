@@ -1163,6 +1163,62 @@ def test_guide_length_quality_rule(
         )
 
 
+@pytest.mark.parametrize(
+    ("field_name", "rule_name", "default_suggestion"),
+    [
+        ("author", "metadata_author", "Add 'author' under metadata: — Author name or team (under metadata:)"),
+        (
+            "tags",
+            "metadata_tags",
+            "Add 'tags' under metadata: — Categorization tags (under metadata:, list of 1-5 items)",
+        ),
+    ],
+)
+@pytest.mark.parametrize("meta_state", ["missing", "null"])
+@pytest.mark.parametrize(
+    ("settings", "deduction", "message", "suggestion"),
+    [
+        (None, 5, None, None),
+        ("points: 2", 2, None, None),
+        ("points: 8, message: Missing field, suggestion: Add it", 8, "Missing field", "Add it"),
+        ("points: 0", 0, None, None),
+    ],
+)
+def test_metadata_field_quality_rules(
+    tmp_path: Path,
+    field_name: str,
+    rule_name: str,
+    default_suggestion: str,
+    meta_state: str,
+    settings: str | None,
+    deduction: int,
+    message: str | None,
+    suggestion: str | None,
+) -> None:
+    manifest = tmp_path / "SKILL.md"
+    body = "\n".join(f"Step {i}: summarize the notes." for i in range(16))
+    content = (
+        "---\nname: example-skill\ndescription: Use when summarizing meeting notes.\n{meta}---\n"
+        f"\n## Examples\n\n{body}\n"
+    )
+    config_path = None if settings is None else _write_config(tmp_path, f"correctness: {{{rule_name}: {{{settings}}}}}")
+    validator = QualityScoreValidator(quality_config=config_path)
+    present_value = "example-team" if field_name == "author" else "[notes]"
+    manifest.write_text(content.format(meta=f"metadata:\n  {field_name}: {present_value}\n"), encoding="utf-8")
+    baseline = validator.validate(tmp_path).metadata["quality_scores"]["dimensions"]["correctness"]
+    absent_meta = "" if meta_state == "missing" else f"metadata:\n  {field_name}: null\n"
+    manifest.write_text(content.format(meta=absent_meta), encoding="utf-8")
+    scored = validator.validate(tmp_path).metadata["quality_scores"]["dimensions"]["correctness"]
+
+    assert baseline["score"] - scored["score"] == deduction
+    issues = [issue for issue in scored["issues"] if issue not in baseline["issues"]]
+    expected_message = message or f"SKILL_SPEC recommended field missing: 'metadata.{field_name}'"
+    assert [issue["message"] for issue in issues] == ([] if deduction == 0 else [expected_message])
+    assert all(issue["severity"] == "warning" for issue in issues)
+    if issues:
+        assert issues[0]["suggestion"] == (suggestion or default_suggestion)
+
+
 def test_custom_file_with_only_name_convention_points_keeps_every_other_packaged_value(tmp_path: Path) -> None:
     config_path = tmp_path / "quality.yaml"
     config_path.write_text("discoverability:\n  name_convention:\n    points: 4\n", encoding="utf-8")
@@ -1371,6 +1427,10 @@ def test_reserved_terms_are_stored_without_surrounding_whitespace(tmp_path: Path
             r"correctness\.windows_paths\.points must be a non-negative",
         ),
         (
+            "correctness: {competing_output_formats: {formats: [JSON]}}\n",
+            r"unknown key\(s\) in correctness\.competing_output_formats: formats",
+        ),
+        (
             "correctness: {windows_paths: {pattern: abc}}\n",
             r"unknown key\(s\) in correctness\.windows_paths: pattern",
         ),
@@ -1385,6 +1445,22 @@ def test_reserved_terms_are_stored_without_surrounding_whitespace(tmp_path: Path
         (
             "correctness: {guide_length: {min_lines: true}}\n",
             r"correctness\.guide_length\.min_lines must be a positive integer",
+        ),
+        (
+            "correctness: {metadata_author: {points: -1}}\n",
+            r"correctness\.metadata_author\.points must be a non-negative",
+        ),
+        (
+            "correctness: {metadata_author: {field: author}}\n",
+            r"unknown key\(s\) in correctness\.metadata_author: field",
+        ),
+        (
+            "correctness: {metadata_tags: {points: -1}}\n",
+            r"correctness\.metadata_tags\.points must be a non-negative",
+        ),
+        (
+            "correctness: {metadata_tags: {field: tags}}\n",
+            r"unknown key\(s\) in correctness\.metadata_tags: field",
         ),
         (
             "correctness: {readme_link: {points: -1}}\n",
@@ -1528,12 +1604,15 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
         "reserved_name",
         "readme_link",
         "windows_paths",
+        "competing_output_formats",
         "resource_docs",
         "lib_resource_docs",
         "examples",
         "script_docs",
         "api_docs",
         "guide_length",
+        "metadata_author",
+        "metadata_tags",
     }
 
 

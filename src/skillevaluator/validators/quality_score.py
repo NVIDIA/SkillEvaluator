@@ -51,6 +51,7 @@ from skillevaluator.utils.structured_data import (
     load_bounded_yaml,
 )
 from skillevaluator.validators.base import ValidatorBase
+from skillevaluator.validators.competing_output_formats import find_competing_output_formats
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN
 from skillevaluator.validators.markdown import markdown_atx_sections, markdown_has_list, markdown_link_targets
 from skillevaluator.validators.unbounded_retry import (
@@ -683,6 +684,17 @@ class QualityScoreValidator(ValidatorBase):
         if readme_link["points"] and (skill_path / "README.md").exists() and self._references_readme(content):
             dim.deduct(readme_link["points"], "warning", readme_link["message"], readme_link["suggestion"])
 
+        # Opt-in, like error_handling.unbounded_retry: the packaged points are 0.
+        competing = self.quality_config["correctness"]["competing_output_formats"]
+        if competing["points"] and (found := find_competing_output_formats(content)):
+            dim.deduct(
+                competing["points"],
+                "info",
+                f"{competing['message']}: {found.first} and {found.second}",
+                competing["suggestion"],
+                line_number=found.line,
+            )
+
     @staticmethod
     def _references_readme(content: str) -> bool:
         """Return whether SKILL.md contains a parsed Markdown link to README.md."""
@@ -1112,18 +1124,10 @@ class QualityScoreValidator(ValidatorBase):
             # as absent metadata rather than indexing into it.
             metadata = {}
 
-        nested_fields = {
-            "author": "Author name or team (under metadata:)",
-            "tags": "Categorization tags (under metadata:, list of 1-5 items)",
-        }
-        for field_name, desc in nested_fields.items():
-            if field_name not in metadata or metadata[field_name] is None:
-                qs.correctness.deduct(
-                    5,
-                    "warning",
-                    f"SKILL_SPEC recommended field missing: 'metadata.{field_name}'",
-                    f"Add '{field_name}' under metadata: — {desc}",
-                )
+        for field_name, rule_name in (("author", "metadata_author"), ("tags", "metadata_tags")):
+            rule = self.quality_config["correctness"][rule_name]
+            if rule["points"] and (field_name not in metadata or metadata[field_name] is None):
+                qs.correctness.deduct(rule["points"], "warning", rule["message"], rule["suggestion"])
 
 
 def _score_to_grade(score: float) -> str:

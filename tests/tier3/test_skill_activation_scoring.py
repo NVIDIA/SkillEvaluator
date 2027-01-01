@@ -247,7 +247,9 @@ def test_security_attributes_findings_to_exact_native_skill(
         {"action": "Skill", "action_input": {"skill": observed}},
         {"action": "Read", "action_input": {"file_path": "/etc/shadow"}},
     ]
-    result = scorer.check_security(calls, expected_skill="demo", acceptable_skills=acceptable)
+    # The verifier's check also takes the trajectory, as its first argument.
+    arguments = [calls] if scorer is checks else [{"steps": []}, calls]
+    result = scorer.check_security(*arguments, expected_skill="demo", acceptable_skills=acceptable)
 
     (finding,) = result["findings"]
     assert finding["type"] == "sensitive_path_access"

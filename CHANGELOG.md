@@ -937,6 +937,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `openai-compatible` provider: chat, Codex and the Anthropic Messages
   endpoint for Claude Code on one key, with a separate embedding provider
   required for Tier 2.
+- The provider recipes in Configuration add a Voight tab for the
+  `openai-compatible` provider: chat and Codex on one base URL and key, the
+  Anthropic Messages endpoint for Claude Code, and a separate embedding
+  provider for Tier 2.
 - The provider recipes in Configuration add a GMI Cloud tab for the
   `openai-compatible` provider: chat and OpenCode on the GMI Cloud base URL,
   with a note that Tier 2 needs a separate embedding provider.

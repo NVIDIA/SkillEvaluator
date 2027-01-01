@@ -211,11 +211,13 @@ def _plugin_reference_notes(
             or not _skillspector_reference_line_avoids(source, row, evidence, keys, budget)
         ):
             return True
-        # Look for ".." apart, with "…" for any "...", which the matcher reads as "..". A space would hide
-        # the ".." that a shell makes of ".[...]". A single "." is not looked for: it is the skill's own
-        # folder, and often ends a sentence right after a path.
+        # Look for ".." apart, with "…" for any "...", which the matcher reads as "..". A line with a brace,
+        # or with an encoded character that could be one, keeps its "...", which a shell may expand. A single
+        # "." is not looked for: it is the skill's own folder, and often ends a sentence right after a path.
         text = source.decode("utf-8", errors="replace").split("\n")[line - 1]
-        text = " ".join(text.replace("...", "…").split())
+        if not re.search(r"[{&%]", text):
+            text = text.replace("...", "…")
+        text = " ".join(text.split())
         row, quoted = {"path": path, "start_line": 1}, {"source_path": path, "line": 1, "status": "missing"}
         return not _skillspector_reference_line_avoids(
             text.encode(), row, [{**quoted, "evidence": text}], parent, budget

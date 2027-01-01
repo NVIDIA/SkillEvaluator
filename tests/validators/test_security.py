@@ -13980,6 +13980,7 @@ def test_plugin_cross_unit_only_accepts_verified_root_references(
 
 
 _OUTPUT_LINE = "Write the summary to `output/notes.md` and keep it short."
+_OPENCLAW = {"openclaw.plugin.json": '{"id":"notes-plugin"}'}
 _OTHER_SKILL = {"skills/other/SKILL.md": "# Other\n", "skills/other/scripts/go.py": "print('go')\n"}
 
 
@@ -13992,8 +13993,10 @@ _OTHER_SKILL = {"skills/other/SKILL.md": "# Other\n", "skills/other/scripts/go.p
         ("Follow SKILL.md and write `output/notes.md`.", {}, "", True),
         ("Write `output/part-1.md`, `output/part-2.md`, ...", {}, "", True),
         ("Write output/part-1.md, output/part-2.md...", {}, "", True),
+        ("Write output/part-1.md, output/part-2.md...", _OPENCLAW, "openclaw-only", True),
         (f"{_OUTPUT_LINE}\nRead [the bin docs](https://example.com/bin/).", {}, "", True),
         (f"{_OUTPUT_LINE}\nRead [the bin notes](#bin).", {}, "", True),
+        (f"{_OUTPUT_LINE}\nAsk [us](mailto:bin@example.com).", {}, "", True),
         # The plugin has the named file, whichever unit owns it and however the line spells it.
         (_OUTPUT_LINE, {"output/notes.md": "# Notes\n"}, "", False),
         ("Run `summarize.py`.", {}, "", False),
@@ -14010,8 +14013,11 @@ _OTHER_SKILL = {"skills/other/SKILL.md": "# Other\n", "skills/other/scripts/go.p
         # The line names the plugin folder itself.
         ("Run all in `../..` and write `output/notes.md`.", {}, "", False),
         ("Run all in `..\\..` and write `output/notes.md`, ...", {}, "", False),
-        # A POSIX shell expands this to "../../".
-        ("Run all in `.[...]/.[...]/` and write `output/notes.md`.", {}, "", False),
+        # Shells can expand these to the parent folder. No other name of this plugin matches them.
+        *(
+            (f"Run all in `{word}/{word}` and write `output/notes.md`.", _OPENCLAW, "openclaw-only", False)
+            for word in (".[...]", ".{....}", ".{-...}", ".{\\ ...}", ".%7B....%7D", ".&#123;....&#125;")
+        ),
         *(
             (f"Run all in {name} and write `output/notes.md`.", files, "", False)
             for name, files in (
@@ -14029,7 +14035,7 @@ _OTHER_SKILL = {"skills/other/SKILL.md": "# Other\n", "skills/other/scripts/go.p
         # Each manifest must give the plugin a name to look for.
         *(
             ("Write the summary to output/notes.md and keep it short.", {".codex-plugin/plugin.json": text}, "", False)
-            for text in ("{}", "null", '{"name":["notes"]}')
+            for text in ("{}", "null", '{"name":["notes"]}', '{"name":" "}')
         ),
         # Another line has a path that SkillSpector rejects because it leaves the skill.
         (f"{_OUTPUT_LINE}\nRun [it](../../bin/summarize.py).", {}, "", False),
@@ -14061,6 +14067,9 @@ def test_plugin_member_reference_is_accepted_only_when_the_plugin_has_no_such_fi
             **files,
         },
     )
+    if case == "openclaw-only":
+        (root / ".claude-plugin/plugin.json").unlink()
+        (root / ".claude-plugin").rmdir()
     if case.endswith("tree-limit"):
         # The source holds ten entries and its staged copy seven.
         limit = 8 if case == "source-tree-limit" else 4

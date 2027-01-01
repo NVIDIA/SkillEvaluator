@@ -878,6 +878,9 @@ All notable changes to SkillEvaluator are documented in this file.
   the `openai-compatible` provider: chat, embeddings and OpenCode on one base
   URL and key, and the Messages endpoint for Claude Code. The tab says why the
   default Codex agent does not work there.
+- Eval Datasets explains where to keep author notes. A README or notes file in
+  the skill folder reaches the with-skill arm but not the baseline, which can
+  raise the measured lift. Keep such notes beside the skill folder.
 - The provider recipes in Configuration add a BF16.ai tab for the
   `openai-compatible` provider: chat, Codex and the Anthropic Messages
   endpoint for Claude Code on one key, with a separate embedding provider

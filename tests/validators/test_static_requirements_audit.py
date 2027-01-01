@@ -96,6 +96,21 @@ def test_symlink_is_not_followed(tmp_path, monkeypatch):
     assert result.is_incomplete
 
 
+def test_requirements_behind_a_linked_scripts_folder_are_not_read(tmp_path):
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "requirements.txt").write_text("idna==3.10")
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "scripts").symlink_to(private, target_is_directory=True)
+    result = DependencySecurityValidator(use_safety=False)._validate_single_skill(skill)
+    assert result.is_incomplete
+    assert result.warnings == [
+        "scripts/ is a symlink and was not searched for requirements files; use a regular folder instead"
+    ]
+    assert "requirements.txt" not in " ".join(result.messages)
+
+
 @pytest.mark.parametrize("marker", ['"foo" in extras', '"foo" in dependency_groups'])
 def test_unsupported_marker_context_is_incomplete_instead_of_crashing(tmp_path, monkeypatch, marker):
     result, calls = _audit(tmp_path, monkeypatch, f"demo==1; {marker}")

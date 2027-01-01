@@ -72,6 +72,9 @@ HARBOR_AGENTS = HARBOR_AGENTS_SUPPORTED | HARBOR_AGENTS_EXPERIMENTAL
 
 AGENT_ALIASES = {"claude": "claude-code"}
 
+# Allow long tool-using turns through a gateway without extending the verifier budget.
+DEFAULT_AGENT_TIMEOUT_SEC = 900.0
+
 # Accuracy, custom goal, and behavior can each make two sequential 90-second
 # direct public-provider attempts. The remaining minute covers verifier
 # overhead and fail-closed artifact writes.
@@ -86,6 +89,7 @@ def canonical_agent_name(agent: str) -> str:
 __all__ = [
     "AGENT_ALIASES",
     "CONTAINER_AGENT_IMPORT_PATHS",
+    "DEFAULT_AGENT_TIMEOUT_SEC",
     "DEFAULT_ENV_MODE",
     "DEFAULT_LLM_VERIFIER_TIMEOUT_SEC",
     "DOCKER_AGENT_IMPORT_PATHS",

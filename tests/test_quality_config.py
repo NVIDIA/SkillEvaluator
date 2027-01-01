@@ -1174,6 +1174,7 @@ def test_guide_length_quality_rule(
         ),
     ],
 )
+@pytest.mark.parametrize("meta_state", ["missing", "null"])
 @pytest.mark.parametrize(
     ("settings", "deduction", "message", "suggestion"),
     [
@@ -1188,6 +1189,7 @@ def test_metadata_field_quality_rules(
     field_name: str,
     rule_name: str,
     default_suggestion: str,
+    meta_state: str,
     settings: str | None,
     deduction: int,
     message: str | None,
@@ -1204,7 +1206,8 @@ def test_metadata_field_quality_rules(
     present_value = "example-team" if field_name == "author" else "[notes]"
     manifest.write_text(content.format(meta=f"metadata:\n  {field_name}: {present_value}\n"), encoding="utf-8")
     baseline = validator.validate(tmp_path).metadata["quality_scores"]["dimensions"]["correctness"]
-    manifest.write_text(content.format(meta=""), encoding="utf-8")
+    absent_meta = "" if meta_state == "missing" else f"metadata:\n  {field_name}: null\n"
+    manifest.write_text(content.format(meta=absent_meta), encoding="utf-8")
     scored = validator.validate(tmp_path).metadata["quality_scores"]["dimensions"]["correctness"]
 
     assert baseline["score"] - scored["score"] == deduction

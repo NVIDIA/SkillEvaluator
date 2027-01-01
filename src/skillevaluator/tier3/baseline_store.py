@@ -14,6 +14,8 @@ import re
 import shutil
 import stat
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import Any
 
@@ -300,9 +302,15 @@ def reward_rows_digest(digests: list[bytes]) -> str:
     return "sha256-v1:" + hashlib.sha256(b"".join(sorted(digests))).hexdigest()
 
 
-def reuse_baseline_rows(run_dir: Path, agent: str, trials_dir: Path) -> tuple[list[dict[str, Any]], str]:
+def reuse_baseline_rows(
+    run_dir: Path, agent: str, trials_dir: Path, *, expected_digest: str | None = None
+) -> tuple[list[dict[str, Any]], str]:
     """Copy the same verified reward snapshot used for scoring."""
     summary = json.loads((run_dir / agent / "without-skill/summary.json").read_text(encoding="utf-8"))
+    if not isinstance(summary, dict) or (
+        expected_digest is not None and summary.get("reward_rows_digest") != expected_digest
+    ):
+        raise ValueError("Reward digest differs from the selected baseline")
     rows = load_condition_rows(run_dir, agent, "without_skill", summary=summary, copy_to=trials_dir)
     return rows, summary["reward_rows_digest"]
 
@@ -384,6 +392,15 @@ def baseline_eligibility(
     return condition_eligibility(run_dir, agents, identity, "without_skill", require_fresh=True)
 
 
+@dataclass
+class ConditionSnapshot:
+    """Retain exactly the inputs checked for one comparison arm."""
+
+    config: dict[str, Any] = dataclass_field(default_factory=dict)
+    summaries: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
+    rows: dict[str, list[dict[str, Any]]] = dataclass_field(default_factory=dict)
+
+
 def condition_eligibility(
     run_dir: Path,
     agents: list[str],
@@ -392,6 +409,7 @@ def condition_eligibility(
     *,
     require_fresh: bool = False,
     collected_result: dict[str, Any] | None = None,
+    snapshot: ConditionSnapshot | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     """Validate a retained arm, or the runner's not-yet-published collection."""
     from skillevaluator.tier3.harbor.collector import _condition_execution_summary, _partition_scoreable_rewards
@@ -414,6 +432,8 @@ def condition_eligibility(
             raise ValueError("invalid result/config")
     except (OSError, ValueError):
         return ["missing or corrupt result/config"], {}
+    if snapshot is not None:
+        snapshot.config = config
     if collected_result is None and run_directory_sort_key(run_dir, require_completed_result=True) is None:
         return ["run is not completed under the current result contract"], result
     baseline = result.get("baseline", config.get("baseline", {}))
@@ -485,6 +505,10 @@ def condition_eligibility(
                 raise ValueError(f"{arm_label} reward digest differs between summary and result")
             rows = load_condition_rows(run_dir, agent, arm, summary=summary)
             scored, failures = _partition_scoreable_rewards(rows)
+            # Comparisons only consume the snapshot after all eligibility checks succeed.
+            if snapshot is not None:
+                snapshot.summaries[agent] = summary
+                snapshot.rows[agent] = rows
             policy = identity["attempt_policy"]
             execution = _condition_execution_summary(
                 scored,
@@ -522,6 +546,9 @@ def select_baseline(root: Path, requested: str, agents: list[str], identity: dic
             "source_run_id": candidate.name,
             "source_evaluated_at": result.get("evaluated_at"),
             "source_run_dir": str(candidate),
+            "source_reward_digests": {
+                agent: result["agents"][agent]["conditions"]["without_skill"]["reward_rows_digest"] for agent in agents
+            },
             "source_identity": copy.deepcopy(result["comparison_identity"]),
         }
     return {"mode": "fresh", "rejected_candidates": rejected, "reuse_reason": "no compatible completed fresh baseline"}

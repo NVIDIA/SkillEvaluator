@@ -637,6 +637,10 @@ corresponding condition in `result.json`. The digest covers each trial directory
 name and the full redacted reward, including step annotations. JSON whitespace
 and object key order can change without invalidating the evidence.
 
+The runner keeps each selected baseline digest through collection. If a
+different summary and matching rewards replace that arm during execution,
+collection fails before scoring or copying the replacement.
+
 A missing or inconsistent digest makes that arm ineligible. Restore the
 complete original run or repeat the evaluation. Runs saved before this field
 was introduced can still be viewed. They need a fresh evaluation for reuse
@@ -692,6 +696,36 @@ a newer run that has no completed result. In CI, pass the id of the run the job
 just produced as `--current` instead of `latest`. See
 [`tier3 compare-versions`](/skills/skillevaluator/cli-reference#tier3-compare-versions).
 The static semver option `--previous-version` is unrelated and unchanged.
+
+### Check a comparison against an independent record
+
+An available `--json` comparison includes `evidence.current_sha256` and
+`evidence.prior_sha256`. Without reference values, `evidence.status` is
+`observed`. When the runs are known to be correct, save each digest with
+its run ID in a separate trusted CI record. A current run's digest can
+later be used as the prior digest. To record a first run before it has a
+prior, compare it with itself using `--current RUN --prior RUN --json`
+without `--fail-on-regression`. Both digest fields identify that run.
+
+Supply the saved values in the same order as the selectors. For example,
+a later CI job with those values in its environment can run
+
+```bash
+skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR \
+  --expect-evidence "$CURRENT_SHA256" "$PRIOR_SHA256" --json --fail-on-regression
+```
+
+A match sets `evidence.status` to `matched`. The normal regression gate still
+applies. A mismatch withholds scores and the regression decision, even without
+`--fail-on-regression`. With `latest`, the command checks the resolved runs
+and does not search for an older match.
+
+Each digest covers the run ID, parsed result and configuration, selected
+with-skill summaries and restored reward rows in scoring order. JSON spacing
+and object key order do not matter. Separate trajectory files are outside
+this check. The caller supplies the trust in the original record. Recomputing
+the expected values from the same files under review cannot detect a complete
+replacement, and a match alone cannot establish who produced a run.
 
 ### Baseline-only runs
 

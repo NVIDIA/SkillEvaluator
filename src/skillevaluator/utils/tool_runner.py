@@ -553,8 +553,10 @@ class ExternalTool:
         self._configuration_error: str | None = None
         self._version: str | None = None
         self._uv_run: tuple[str, tuple[str, ...]] | None = None
-        self._ensure: tuple[str, Callable[[], str | None]] | None = None
+        self._ensure: tuple[str, Callable[..., str | None]] | None = None
         self._skillspector_candidate: str | None = None
+        # Why a probe did not accept the discovered SkillSpector.
+        self.rejected_candidate: str | None = None
         override_env = self.override_env
         name = self.name
 
@@ -581,13 +583,13 @@ class ExternalTool:
                 elif self._path is None:
                     self._resolve_managed()
 
-    def _accept_skillspector_candidate(self, version: str | None) -> bool:
+    def _accept_skillspector_candidate(self, version: str | None, *, download: bool = True) -> bool:
         """Keep a supported plain X.Y.Z release or switch to the managed runtime."""
         if version is not None and SEMVER_RE.fullmatch(version) and Version(version) >= _MIN_SKILLSPECTOR_VERSION:
             return True
-        detail = (
+        detail = self.rejected_candidate = (
             f"Automatically discovered SkillSpector {version or '(version could not be verified)'} "
-            f"at {self._path}; expected a plain X.Y.Z release >= {SKILLSPECTOR_VERSION}."
+            f"at {self._path}; expected a plain X.Y.Z release >= {SKILLSPECTOR_VERSION}"
         )
         self._path = None
         self._version = None
@@ -595,14 +597,15 @@ class ExternalTool:
         override = self.override_env or "SKILLEVALUATOR_SKILLSPECTOR_PATH"
         if self._path is not None:
             logger.warning(
-                "%s Using the managed runtime via uv tool run. Set %s to an absolute executable path "
-                "for an intentional override.",
+                "%s. %sSet %s to an absolute executable path for an intentional override.",
                 detail,
+                # Without a download, the managed runtime may not be there to use.
+                "Using the managed runtime via uv tool run. " if download else "",
                 override,
             )
         else:
             self._configuration_error = (
-                f"{detail} The pinned runtime requires uv and a valid SKILLEVALUATOR_RUNTIME_DIR; "
+                f"{detail}. The pinned runtime requires uv and a valid SKILLEVALUATOR_RUNTIME_DIR; "
                 f"install uv or correct the runtime directory, or set {override} to an absolute executable path "
                 "for an intentional override."
             )
@@ -735,6 +738,7 @@ class ExternalTool:
         log_command: bool = True,
         env: Mapping[str, str] | None = None,
         replace_env: bool = False,
+        download: bool = True,
     ) -> ToolResult:
         """Execute tool with given arguments.
 
@@ -748,6 +752,8 @@ class ExternalTool:
             replace_env: Use ``env`` as the complete child environment instead
                 of merging it over the parent. Use this for credential-isolated
                 subprocesses.
+            download: Whether a managed scanner that is not set up may be
+                downloaded first. When False, it is a managed install failure.
 
         Returns:
             ToolResult with stdout, stderr, and error info
@@ -773,7 +779,7 @@ class ExternalTool:
                 else None
             )
             self._version = version or ""
-            if self._accept_skillspector_candidate(version) and args == ["--version"]:
+            if self._accept_skillspector_candidate(version, download=download) and args == ["--version"]:
                 return ToolResult(True, probe.stdout or "", probe.stderr or "", probe.returncode)
             timeout -= time.monotonic() - started
 
@@ -791,10 +797,15 @@ class ExternalTool:
             )
 
         launch_args = self._launch_args()
-        if self._ensure is not None and self._path == self._ensure[0] and (error := self._ensure[1]()):
-            return ToolResult(
-                success=False, stdout="", stderr="", exit_code=-1, error_message=error, managed_install_failed=True
-            )
+        if self._ensure is not None and self._path == self._ensure[0]:
+            ensure = self._ensure[1]
+            if error := ensure() if download else ensure(download=False):
+                return ToolResult(
+                    success=False, stdout="", stderr="", exit_code=-1, error_message=error, managed_install_failed=True
+                )
+        if launch_args and not download:
+            # The wheel alone is not enough: uv also fetches its dependencies and a Python.
+            launch_args = ("--offline", *launch_args)
 
         executable = self._path
         if cwd is not None and not Path(executable).is_absolute():

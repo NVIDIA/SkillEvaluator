@@ -30,20 +30,14 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from skillevaluator.tier3.attempt_verdict import attempt_verdict, scored_goal_accuracy
-from skillevaluator.tier3.baseline_store import (
-    BASELINE_ANNOTATION_KEYS,
-    measured_condition_usage,
-    reuse_baseline_rows,
-    reward_row_digest,
-    reward_rows_digest,
-)
+from skillevaluator.tier3.baseline_store import BASELINE_ANNOTATION_KEYS, measured_condition_usage, reuse_baseline_rows
 from skillevaluator.tier3.declarative_coverage import agent_declarative_checks
 from skillevaluator.tier3.eval_core.atif_helpers import extract_tool_calls_as_dicts
 from skillevaluator.tier3.eval_core.checks import SECURITY_INSPECTION_INCOMPLETE
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text
 from skillevaluator.tier3.harbor import baseline_timeouts, codex_progress
 from skillevaluator.tier3.harbor.activation import observed_skill_invocation, summarize_skill_activation
-from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores
+from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores, paired_custom_lift
 from skillevaluator.tier3.harbor.metrics import (
     CUSTOM_ONLY_METRIC_SET,
     CUSTOM_SCORE_POLICY,
@@ -6281,12 +6275,17 @@ def _compute_custom_lift(
     without_custom_scores: dict[str, float],
     with_rewards: list[dict[str, Any]],
     without_rewards: list[dict[str, Any]],
+    expected_case_ids: list[str] | None = None,
     *,
     include_overall: bool = False,
 ) -> dict[str, Any]:
     """Compute lift for user-owned custom metrics."""
-    lift: dict[str, Any] = {}
-
+    expected = set(expected_case_ids) if expected_case_ids else None
+    lift = paired_custom_lift(
+        [(_entry_id(row, expected), row) for row in with_rewards],
+        [(_entry_id(row, expected), row) for row in without_rewards],
+        with_custom_scores.keys() & without_custom_scores.keys(),
+    )
     if include_overall:
         w = _average_overall(with_rewards)
         wo = _average_overall(without_rewards)
@@ -6298,17 +6297,6 @@ def _compute_custom_lift(
                 "delta": delta,
                 "direction": "up" if delta > 0 else ("down" if delta < 0 else "flat"),
             }
-
-    for metric in sorted(set(with_custom_scores) & set(without_custom_scores)):
-        w = with_custom_scores[metric]
-        wo = without_custom_scores[metric]
-        delta = round(w - wo, 4)
-        lift[metric] = {
-            "with_skill": w,
-            "without_skill": wo,
-            "delta": delta,
-            "direction": "up" if delta > 0 else ("down" if delta < 0 else "flat"),
-        }
 
     return lift
 
@@ -7036,6 +7024,8 @@ def _save_trials(
     secret_values: set[str] | None = None,
 ) -> str:
     """Save trial artifacts and return the digest of the published rewards."""
+    from skillevaluator.tier3.baseline_store import reward_row_digest, reward_rows_digest
+
     digests = []
     agent = _bounded_reward_metadata_text(agent) or "unknown"
     agent_model = _bounded_reward_metadata_text(agent_model)
@@ -8201,6 +8191,7 @@ def collect_harbor_results(
     skip_baseline: bool = False,
     skip_with_skill: bool = False,
     reused_baseline_dir: Path | None = None,
+    selected_baseline_digests: dict[str, str] | None = None,
     n_attempts: int = 1,
     pass_threshold: float = 0.50,
     stop_on_pass: bool = False,
@@ -8656,13 +8647,17 @@ def collect_harbor_results(
 
             if without_job_dir:
                 if reused_baseline_dir is not None:
-                    without_job_ok, without_job_failure = True, ""
-                    without_collected_rewards, without_digest = reuse_baseline_rows(
-                        reused_baseline_dir, agent, agent_dir / "without-skill" / "trials"
-                    )
-                    without_rewards, invalid_score_failures = _partition_scoreable_rewards(
-                        without_collected_rewards, integrity_errors=without_integrity_errors
-                    )
+                    # Standalone collection can supply a directory without a runner selection.
+                    expected = None if selected_baseline_digests is None else selected_baseline_digests.get(agent, "")
+                    try:
+                        without_collected_rewards, without_digest = reuse_baseline_rows(
+                            reused_baseline_dir, agent, agent_dir / "without-skill" / "trials", expected_digest=expected
+                        )
+                    except (OSError, ValueError, RecursionError):
+                        without_job_failure = "Cannot verify reward evidence for the selected baseline"
+                        (agent_dir / "without-skill").mkdir(exist_ok=True)
+                        without_integrity_errors.append(without_job_failure)
+                        without_collected_rewards, without_digest = [], None
                 else:
                     without_job_ok, without_job_failure = validate_harbor_job_result(
                         without_job_dir / "result.json",
@@ -8694,9 +8689,10 @@ def collect_harbor_results(
                         if without_job_ok or preserve_partial
                         else []
                     )
-                    without_rewards, invalid_score_failures = _partition_scoreable_rewards(
-                        without_collected_rewards, integrity_errors=without_integrity_errors
-                    )
+                without_rewards, invalid_score_failures = _partition_scoreable_rewards(
+                    without_collected_rewards, integrity_errors=without_integrity_errors
+                )
+                if reused_baseline_dir is None:
                     _observe_private_trials(
                         agent,
                         "without_skill",
@@ -9010,6 +9006,7 @@ def collect_harbor_results(
                 without_custom_scores,
                 with_logical_rewards,
                 without_logical_rewards,
+                expected_case_ids=agent_expected_case_ids,
                 include_overall=not with_scores and not without_scores,
             )
             if custom_lift:
@@ -9274,8 +9271,14 @@ def collect_harbor_results(
             all_results["agents"], tolerance_candidates, tolerance_rejected, launch_errors
         )
         tolerance_warnings: list[str] = []
+        from skillevaluator.tier3.harbor import run_statistics
+
         for agent in sorted(tolerated):
             baseline_timeouts.settle(all_results["agents"][agent], tolerance_records[agent])
+            # The agent reports no baseline or lift, so it keeps no paired comparison either.
+            run_statistics.withdraw_partial_comparison(
+                all_results, agent, agent_dir=output_dir / agent, output_dir=output_dir
+            )
             # Reports reload agents from disk, so the decision travels with the arms.
             _write_generated_root_json(
                 output_dir / agent / baseline_timeouts.RECORD_ARTIFACT, output_dir, tolerance_records[agent]

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -21,7 +22,7 @@ from rich.console import Console
 from skillevaluator import doctor as readiness
 from skillevaluator.cli import cli
 from skillevaluator.constants import CONTENT_DEDUP_LLM_MAX_TOKENS
-from skillevaluator.utils import tool_runner
+from skillevaluator.utils import scanner_install, tool_runner
 from skillevaluator.utils.tool_runner import ExternalTool, Tools
 
 _SCANNERS = ("skillspector", "gitleaks", "bandit", "semgrep", "pip_audit")
@@ -106,16 +107,22 @@ def test_tier1_probes_each_scanner_the_selected_checks_run(scanners, checks, com
     assert all(call[1]["timeout"] == 4 for call in scanners.calls)
 
 
-def test_tier1_reports_each_scanner_version_and_path(scanners) -> None:
+@pytest.mark.parametrize(
+    ("interpreter", "beside"),
+    [("/other/python", ""), ("/doctor-tools/python", " (next to SkillEvaluator's Python)")],
+)
+def test_tier1_reports_each_scanner_version_and_path(scanners, monkeypatch, interpreter, beside) -> None:
+    monkeypatch.setattr(sys, "executable", interpreter)
+
     rows = _rows(tier="1", checks="security,code-integrity,dependency")
 
     assert rows == {
         "CLI package": rows["CLI package"],
-        "SkillSpector": ("pass", "2.11.2 at /doctor-tools/skillspector"),
-        "Bandit": ("pass", "1.9.4 at /doctor-tools/bandit"),
-        "Semgrep": ("pass", "1.166.0 at /doctor-tools/semgrep"),
-        "Gitleaks": ("pass", "8.21.2 at /doctor-tools/gitleaks"),
-        "pip-audit": ("pass", "2.10.1 at /doctor-tools/pip-audit"),
+        "SkillSpector": ("pass", f"2.11.2 at /doctor-tools/skillspector{beside}"),
+        "Bandit": ("pass", f"1.9.4 at /doctor-tools/bandit{beside}"),
+        "Semgrep": ("pass", f"1.166.0 at /doctor-tools/semgrep{beside}"),
+        "Gitleaks": ("pass", f"8.21.2 at /doctor-tools/gitleaks{beside}"),
+        "pip-audit": ("pass", f"2.10.1 at /doctor-tools/pip-audit{beside}"),
     }
 
 
@@ -274,20 +281,35 @@ def test_tier1_reports_an_explicit_executable_override(scanners, monkeypatch, tm
 
     rows = _rows(tier="1", checks="code")
 
-    assert rows["Bandit"] == ("pass", f"1.9.4 at {executable.resolve()} (from SKILLEVALUATOR_BANDIT_PATH)")
+    location = f"{executable.resolve()} (from SKILLEVALUATOR_BANDIT_PATH)"
+    assert rows["Bandit"] == ("pass", f"1.9.4 at {location}")
 
+    scanners.output["bandit"] = "bandit 1.9.3\n"
 
-def _managed_scanners(scanners, monkeypatch, tmp_path, *, download_errors=None) -> dict[str, ExternalTool]:
-    """No scanner is installed, so SkillSpector runs through uv and Gitleaks is the managed binary."""
-    errors = download_errors or {}
-    monkeypatch.setenv("SKILLEVALUATOR_RUNTIME_DIR", str(tmp_path))
-    monkeypatch.setattr(
-        tool_runner, "resolve_tool_path", lambda command, **_kwargs: "/env/bin/uv" if command == "uv" else None
+    # Reinstalling SkillEvaluator would not change which Bandit the override selects.
+    assert _rows(tier="1", checks="code")["Bandit"] == (
+        "fail",
+        f"1.9.3 at {location} is older than the supported 1.9.4. "
+        "Update that Bandit or unset SKILLEVALUATOR_BANDIT_PATH.",
     )
+
+
+def _managed_scanners(
+    scanners, monkeypatch, tmp_path, *, download_errors=None, installed=None
+) -> dict[str, ExternalTool]:
+    """No scanner is installed, so SkillSpector runs through uv and Gitleaks is the managed binary.
+
+    *installed* replaces the executables that resolve and keeps the real install functions.
+    """
+    errors = download_errors or {}
+    resolved = installed or {"uv": "/env/bin/uv"}
+    monkeypatch.setenv("SKILLEVALUATOR_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(tool_runner, "resolve_tool_path", lambda command, **_kwargs: resolved.get(command))
     monkeypatch.setattr(tool_runner, "gitleaks_platform", lambda: ("linux", "x64"))
-    # Without an error, the wheel and the binary are already in place and the probes download nothing.
-    monkeypatch.setattr(tool_runner, "ensure_skillspector_wheel", lambda: errors.get("SkillSpector"))
-    monkeypatch.setattr(tool_runner, "ensure_gitleaks", lambda: errors.get("Gitleaks"))
+    if installed is None:
+        # Without an error, the wheel and the binary are already in place and the probes download nothing.
+        monkeypatch.setattr(tool_runner, "ensure_skillspector_wheel", lambda **_kwargs: errors.get("SkillSpector"))
+        monkeypatch.setattr(tool_runner, "ensure_gitleaks", lambda **_kwargs: errors.get("Gitleaks"))
     scanners.output["uv"] = "SkillSpector v2.14.0\n"
     tools = {
         "SkillSpector": ExternalTool(
@@ -327,6 +349,123 @@ def test_tier1_reports_source_selected_during_probe(scanners, monkeypatch) -> No
     )
 
 
+def _ran(stdout="", *, status=0, stderr="") -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess([], status, stdout=stdout, stderr=stderr)
+
+
+def _rejected(version, missing="") -> str:
+    return (
+        f"pinned release not installed{missing}. Automatically discovered SkillSpector {version} at "
+        f"/old/skillspector; expected a plain X.Y.Z release >= {scanner_install.SKILLSPECTOR_VERSION}"
+    )
+
+
+@pytest.mark.parametrize("output", [["--json"], []], ids=["json", "table"])
+@pytest.mark.parametrize(
+    ("on_path", "uv", "reason"),
+    [
+        (None, None, "not installed"),
+        (_ran("SkillSpector v2.11.2"), None, _rejected("2.11.2")),
+        (_ran("SkillSpector v2.15.0rc1"), None, _rejected("2.15.0rc1")),
+        (_ran("development build"), None, _rejected("(version could not be verified)")),
+        (_ran("SkillSpector v2.14.0", status=1), None, _rejected("(version could not be verified)")),
+        (subprocess.TimeoutExpired("skillspector", 30), None, _rejected("(version could not be verified)")),
+        (
+            _ran("SkillSpector v2.11.2"),
+            _ran(status=2, stderr="hint: but uv is set to offline mode"),
+            _rejected("2.11.2", " (uv needs a download to run it)"),
+        ),
+        (None, _ran("SkillSpector v2.14.0"), None),
+    ],
+)
+def test_no_download_probes_without_entering_the_install_path(
+    scanners, monkeypatch, tmp_path, output, on_path, uv, reason
+) -> None:
+    runtime = tmp_path / "runtime"
+    wheel = runtime / "skillspector" / scanner_install.SKILLSPECTOR_VERSION / scanner_install.SKILLSPECTOR_WHEEL
+    gitleaks = runtime / "gitleaks" / scanner_install.GITLEAKS_VERSION / "gitleaks"
+    installed = {"uv": "/env/bin/uv"}
+    launched = []
+    if on_path is not None:
+        installed["skillspector"] = "/old/skillspector"
+        launched.append(["/old/skillspector", "--version"])
+    if uv is not None:
+        wheel.parent.mkdir(parents=True)
+        wheel.write_bytes(b"wheel")
+        monkeypatch.setattr(scanner_install, "SKILLSPECTOR_WHEEL_SHA256", hashlib.sha256(b"wheel").hexdigest())
+        launched.append(["/env/bin/uv", "--offline", *scanner_install.skillspector_uv_run_args(wheel), "--version"])
+    if reason is None:
+        gitleaks.parent.mkdir(parents=True)
+        gitleaks.touch(mode=0o755)
+    before = sorted(runtime.rglob("*"))
+    monkeypatch.setattr(scanner_install, "_download_verified", lambda *_args: pytest.fail("entered the install path"))
+    tools = _managed_scanners(scanners, monkeypatch, runtime, installed=installed)
+    answer = tool_runner._run_subprocess
+
+    def run(command, **kwargs):
+        done = answer(command, **kwargs)
+        scripted = {"/old/skillspector": on_path, "/env/bin/uv": uv}.get(command[0]) or done
+        if isinstance(scripted, Exception):
+            raise scripted
+        return scripted
+
+    monkeypatch.setattr(tool_runner, "_run_subprocess", run)
+
+    args = ["health-check", "--tier", "1", "--checks", "security,code", "--no-download", *output]
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == (1 if reason else 0), result.output
+    # Nothing was downloaded, so the warning about a rejected SkillSpector must not claim a managed run.
+    assert "Using the managed runtime" not in " ".join(result.output.split())
+    shown = result.stdout
+    if output:
+        rows = json.loads(shown)["tiers"][0]["checks"]
+        shown = "".join(row["check"] + row["status"] + row["detail"] for row in rows)
+    expected = {
+        "SkillSpector": "pass 2.14.0 at /env/bin/uv (uv tool run) Bandit",
+        "Gitleaks": f"pass 8.21.2 at {gitleaks} (managed)",
+    }
+    if reason is not None:
+        note = "A run without --no-download sets up the pinned release"
+        expected = {
+            "SkillSpector": f"fail {reason}. {note}. {tools['SkillSpector'].get_install_hint()} Bandit",
+            "Gitleaks": f"fail not installed. {note}. {tools['Gitleaks'].get_install_hint()}",
+        }
+    # The table folds long details, so compare without whitespace.
+    for label, row in expected.items():
+        assert "".join(f"{label} {row}".split()) in "".join(shown.split())
+    assert [call[0] for call in scanners.calls if "skillspector" in " ".join(call[0])] == launched
+    assert sorted(runtime.rglob("*")) == before
+
+
+@pytest.mark.parametrize(
+    ("stderr", "needs_download"),
+    [
+        # What uv 0.13 prints with --offline. Releases such as 0.9 also wrap the lines.
+        ("hint: A managed Python download is available for Python >=3.12, but uv is set to offline mode", True),
+        ("hint: Packages were unavailable because\n      the network was disabled. When the network", True),
+        ("cause: Network connectivity is disabled, but the requested data wasn't found in the cache: https://x", True),
+        ("hint: A managed Python download is available, but Python downloads are set to 'never'", False),
+        ("error: Failed to parse: `uv.toml`", False),
+        ("ModuleNotFoundError: No module named 'yara'", False),
+    ],
+)
+def test_uv_failure_blames_the_download_only_when_offline_mode_caused_it(
+    scanners, monkeypatch, tmp_path, stderr, needs_download
+) -> None:
+    hint = _managed_scanners(scanners, monkeypatch, tmp_path)["SkillSpector"].get_install_hint()
+    failed = subprocess.CompletedProcess([], 2, stdout="", stderr=stderr)
+    monkeypatch.setattr(tool_runner, "_run_subprocess", lambda *_args, **_kwargs: failed)
+    status_row = ("fail", "version probe exited with status 2; /env/bin/uv (uv tool run)")
+    note = "not installed (uv needs a download to run it). A run without --no-download sets up the pinned release"
+
+    row = _rows(tier="1", checks="security", no_download=True)["SkillSpector"]
+
+    assert row == (("fail", f"{note}. {hint}") if needs_download else status_row)
+    # A default run may download, so offline mode then comes from the user's own uv settings.
+    assert _rows(tier="1", checks="security")["SkillSpector"] == status_row
+
+
 def _validation_scanner_diagnostic(label, path) -> str:
     from skillevaluator.validators.secrets import SecretsValidator
     from skillevaluator.validators.security import SecurityValidator
@@ -360,6 +499,7 @@ def test_tier1_failed_managed_install_names_the_manual_install(scanners, monkeyp
     hint = tools[label].get_install_hint()
     assert hint.startswith("Install with: ")
     assert rows[label] == ("fail", f"{error}. {hint}")
+    assert _rows(tier="1", checks="security,code", no_download=True)[label] == rows[label]
     assert _validation_scanner_diagnostic(label, tmp_path) == f"{error}. {hint}"
     # The download never completed, so nothing was launched for this scanner.
     assert all(call[0][0] != tools[label].path for call in scanners.calls)
@@ -443,33 +583,40 @@ def test_tier1_scanner_failure_does_not_hide_other_scanners(scanners, monkeypatc
     assert readiness.doctor(tier="1", checks="code", timeout=4) == 1
 
 
+_BESIDE = " (next to SkillEvaluator's Python)"
+
+
 @pytest.mark.parametrize(
-    ("command", "output", "status"),
+    ("command", "output", "exit_code", "beside", "expected"),
     [
-        ("bandit", "bandit 1.9.3\n", "fail"),
-        ("bandit", "bandit 1.9.4\n", "pass"),
-        ("gitleaks", "v7.6.1\n", "fail"),
-        ("gitleaks", "v8.0.0\n", "pass"),
+        ("bandit", "bandit 1.9.4", 0, "", ("pass", "1.9.4 at {path}")),
+        ("bandit", "bandit 1.9.3", 0, "", ("fail", "1.9.3 at {path} is older than the supported 1.9.4. {hint}")),
+        # Only an override gets the advice to unset a variable.
+        ("bandit", "bandit 1.9.3", 0, _BESIDE, ("fail", "1.9.3 at {path} is older than the supported 1.9.4. {hint}")),
+        ("bandit", "bandit 1.9.4", 3, _BESIDE, ("fail", "version probe exited with status 3; {path}")),
+        ("gitleaks", "v8.0.0", 0, "", ("pass", "8.0.0 at {path}")),
+        ("gitleaks", "v7.6.1", 0, "", ("fail", "7.6.1 at {path} is older than the supported 8.0.0. {hint}")),
+        ("semgrep", "development build", 0, "", ("warn", "version not reported; {path}")),
+        ("semgrep", "development build", 0, _BESIDE, ("warn", "version not reported; {path}")),
     ],
 )
-def test_tier1_rejects_scanners_older_than_the_supported_release(scanners, command, output, status) -> None:
-    scanners.output[command] = output
+def test_tier1_rejects_scanners_older_than_the_supported_release(
+    scanners, monkeypatch, command, output, exit_code, beside, expected
+) -> None:
+    answer = tool_runner._run_subprocess
+    path = f"/doctor-tools/{command}"
+    monkeypatch.setattr(
+        tool_runner,
+        "_run_subprocess",
+        lambda argv, **kw: _ran(output, status=exit_code) if argv[0] == path else answer(argv, **kw),
+    )
+    monkeypatch.setattr(sys, "executable", "/doctor-tools/python" if beside else "/other/python")
 
-    rows = _rows(tier="1", checks="code")
+    row = _rows(tier="1", checks="code")[command.capitalize()]
 
-    label = {"bandit": "Bandit", "gitleaks": "Gitleaks"}[command]
-    assert rows[label][0] == status
-    if status == "fail":
-        assert "is older than the supported" in rows[label][1]
-
-
-def test_tier1_unreported_version_warns_without_failing(scanners) -> None:
-    scanners.output["semgrep"] = "development build\n"
-
-    rows = _rows(tier="1", checks="code")
-
-    assert rows["Semgrep"] == ("warn", "version not reported; /doctor-tools/semgrep")
-    assert readiness.doctor(tier="1", checks="code") == 0
+    status, detail = expected
+    assert row == (status, detail.format(path=path + beside, hint=getattr(Tools, command).get_install_hint()))
+    assert readiness.doctor(tier="1", checks="code") == (status == "fail")
 
 
 @pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf"), 3600.5, 1e300])

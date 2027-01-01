@@ -16466,10 +16466,12 @@ _PRODUCTIVE_TOOL_NAMES = frozenset(
         "edit_file",
         "apply_patch",
         "applypatch",
-        # Web search and page reads. Codex records both as web_search_call.
+        # Web search and page reads. Codex uses one name for both: web_search_call
+        # in Harbor's trajectory, web_search in one rebuilt from codex.txt.
         "webfetch",
         "websearch",
         "web_search_call",
+        "web_search",
         # Codex's image reader.
         "view_image",
     }

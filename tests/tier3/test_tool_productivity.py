@@ -62,6 +62,7 @@ def _classify(module, call: dict, expected_script: str | None = None) -> str:
         _call("WebSearch", query="pip install torch --help"),
         _call("WebFetch", url="https://example.com/which", prompt="Summarize"),
         _call("web_search_call", action_type="open_page", url="https://example.com/"),
+        _call("web_search", query="https://example.com/which"),
         _call("view_image", path="/workspace/chart.png"),
         _call("mcp__github__get_issue", issue=1),
     ],

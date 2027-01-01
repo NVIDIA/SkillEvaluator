@@ -555,6 +555,8 @@ class ExternalTool:
         self._uv_run: tuple[str, tuple[str, ...]] | None = None
         self._ensure: tuple[str, Callable[..., str | None]] | None = None
         self._skillspector_candidate: str | None = None
+        # Why a probe did not accept the discovered SkillSpector.
+        self.rejected_candidate: str | None = None
         override_env = self.override_env
         name = self.name
 
@@ -581,13 +583,13 @@ class ExternalTool:
                 elif self._path is None:
                     self._resolve_managed()
 
-    def _accept_skillspector_candidate(self, version: str | None) -> bool:
+    def _accept_skillspector_candidate(self, version: str | None, *, download: bool = True) -> bool:
         """Keep a supported plain X.Y.Z release or switch to the managed runtime."""
         if version is not None and SEMVER_RE.fullmatch(version) and Version(version) >= _MIN_SKILLSPECTOR_VERSION:
             return True
-        detail = (
+        detail = self.rejected_candidate = (
             f"Automatically discovered SkillSpector {version or '(version could not be verified)'} "
-            f"at {self._path}; expected a plain X.Y.Z release >= {SKILLSPECTOR_VERSION}."
+            f"at {self._path}; expected a plain X.Y.Z release >= {SKILLSPECTOR_VERSION}"
         )
         self._path = None
         self._version = None
@@ -595,14 +597,15 @@ class ExternalTool:
         override = self.override_env or "SKILLEVALUATOR_SKILLSPECTOR_PATH"
         if self._path is not None:
             logger.warning(
-                "%s Using the managed runtime via uv tool run. Set %s to an absolute executable path "
-                "for an intentional override.",
+                "%s. %sSet %s to an absolute executable path for an intentional override.",
                 detail,
+                # Without a download, the managed runtime may not be there to use.
+                "Using the managed runtime via uv tool run. " if download else "",
                 override,
             )
         else:
             self._configuration_error = (
-                f"{detail} The pinned runtime requires uv and a valid SKILLEVALUATOR_RUNTIME_DIR; "
+                f"{detail}. The pinned runtime requires uv and a valid SKILLEVALUATOR_RUNTIME_DIR; "
                 f"install uv or correct the runtime directory, or set {override} to an absolute executable path "
                 "for an intentional override."
             )
@@ -776,7 +779,7 @@ class ExternalTool:
                 else None
             )
             self._version = version or ""
-            if self._accept_skillspector_candidate(version) and args == ["--version"]:
+            if self._accept_skillspector_candidate(version, download=download) and args == ["--version"]:
                 return ToolResult(True, probe.stdout or "", probe.stderr or "", probe.returncode)
             timeout -= time.monotonic() - started
 

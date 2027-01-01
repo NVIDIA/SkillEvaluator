@@ -440,10 +440,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `detector_message`. Regenerate exact `--skillspector-baseline` fingerprints
   after upgrading. Older fingerprints are ignored and reported as
   `fingerprint_version_mismatch`.
-- `doctor --tier 1` and `health-check --tier 1` mark a scanner that lies next to
-  SkillEvaluator's Python, also when it is too old, reports no version or exits
-  with an error. For a too-old Bandit from `SKILLEVALUATOR_BANDIT_PATH`, the row
-  now says to update it or unset the variable.
+- `doctor --tier 1` and `health-check --tier 1` mark a scanner they selected
+  from next to SkillEvaluator's Python, unless an override selected it. For a
+  too-old Bandit from `SKILLEVALUATOR_BANDIT_PATH`, the row now says to update
+  it or unset the variable.
 - `tier3 validate` warns when nested routing metadata disagrees with the
   skill or trigger setting used to score a case.
 - Interrupted Docker and Kata Codex trials retain a bounded timeline of

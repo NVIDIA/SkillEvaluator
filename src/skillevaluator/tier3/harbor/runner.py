@@ -200,7 +200,7 @@ from skillevaluator.tier3.output_provenance import (
     write_output_file_atomically,
 )
 from skillevaluator.tier3.results_location import publish_latest_results
-from skillevaluator.tier3.version_comparison import compare_versions, select_prior_version
+from skillevaluator.tier3.version_comparison import compare_after_execution, select_prior_version
 from skillevaluator.tier3.workflow import checked_run_snapshot
 from skillevaluator.tier3_environments import (
     DEFAULT_ENV_MODE,
@@ -7520,12 +7520,7 @@ def _run_harbor_eval_impl(
     if errors:
         _merge_launch_execution_errors(results, errors)
     if prior_version is not None:
-        comparison = (
-            compare_versions(run_dir, Path(prior_version["source_run_dir"]), collected_result=results)
-            if prior_version["status"] == "available"
-            else prior_version
-        )
-        comparison["rejected_candidates"] = prior_version.get("rejected_candidates", [])
+        comparison = compare_after_execution(run_dir, prior_version, results)
         results["prior_version_comparison"] = comparison
         run_config["prior_version_comparison"] = comparison
     reporter.emit(ProgressEvent(stage="report", state="running"))

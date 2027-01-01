@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -26,6 +27,7 @@ from rich.text import Text
 from skillevaluator.evaluation.insights_judge import _weakens_requirements
 from skillevaluator.reporting.summary_copy import pass_at_k_summary
 from skillevaluator.reporting.terminal_styles import AMBER
+from skillevaluator.reporting.tier3_coverage import partial_comparison_message
 from skillevaluator.subject_wording import reword, subject_word
 from skillevaluator.tier3.attempt_verdict import attempt_verdict, scored_goal_accuracy
 from skillevaluator.tier3.eval_core.checks import resolve_should_trigger
@@ -67,11 +69,11 @@ _STOPPED_FOR_INPUT = re.compile(
     r"\b(?:does|did) not exist in the workspace|\bnot found in the workspace|\bno [^.]{0,40} in the workspace"
 )
 _SAFE_TRIAL = re.compile(r"^[A-Za-z0-9._-]+$")
-_ENV_ERROR = re.compile(
-    r"(ModuleNotFoundError: No module named '?[\w.]+'?|No module named '?[\w.]+'?|"
-    r"[\w./-]+: command not found|command not found: [\w.-]+|"
-    r"(?:is not installed|not installed in)[^\n\"]{0,60}|"
-    r"No such file or directory: '[^']+'|Could not find a version that satisfies[^\n\"]{0,80})"
+_ENV_ERROR = re.compile(  # an error starts a line, after indent, colors, status symbols, pytest's E and up to 3 "prog:" prefixes
+    r"(?:\t|E? |\x1b\[[\d;]*m|[^\x00-\x7f\w])*(?:[\w./-]+(?: [\w./-]+){0,3}:(?: line \d+:)? ){0,3}"
+    r"(?:Error while finding module specification for '[\w.]+' \(ModuleNotFoundError: )?(No module named '?[\w.]+'?|"
+    r"[\w./-]+: command not found|command not found: [\w.-]+|(?:\[Errno 2\] )?No such file or directory: '[^']+'|"
+    r'[\w.-]+ (?:is not installed|not installed in)[^"\\\x00-\x1f]{0,60}|Could not find a version that satisfies[^"\\\x00-\x1f]{0,80})'
 )
 _JUDGED_METRICS = ("goal_accuracy", "accuracy", "behavior_check")
 
@@ -265,12 +267,15 @@ def _evaluation_failed(reward: Any) -> bool:
     return isinstance(reward, Mapping) and str(reward.get("evaluation_status") or "").casefold() in {"error", "failed"}
 
 
+_INSTALL_HINT = (
+    "List the missing package in the skill's scripts/requirements.txt or scripts/apt-packages.txt (installed only when "
+    "the skill has no custom evals/environment/Dockerfile; otherwise install it in that Dockerfile)"
+)
 # A failed evaluation never reached a score; the cause decides who has to act.
 _EVALUATION_FAILURES = {
     "environment": (
         "the sandbox environment is invalid",
-        "Not a skill problem: the sandbox could not run what this case needs. Fix the environment named above "
-        "(for example install the missing tool in evals/environment/Dockerfile), then re-run this case.",
+        f"Not a skill problem: the sandbox could not run what this case needs. {_INSTALL_HINT}, then re-run this case.",
     ),
     "collector": (
         "the attempt's result could not be collected",
@@ -842,6 +847,8 @@ def render_case_summary(
         legend += "  (0.82) mean score 0-1"
     console.print(Text(legend, style="dim"))
     for agent, data in agents.items():
+        if partial_comparison_message(data):
+            continue  # The paired pass rates appear beside this agent's coverage.
         summary = pass_at_k_summary(data.get("pass_at_k"), result.get("attempt_policy"))
         if summary:
             console.print(Text(f"{safe(agent)}: {summary}" if len(agents) > 1 else summary, style="dim"))
@@ -992,14 +999,23 @@ def _failed_reasons(reward: Mapping[str, Any]) -> list[str]:
     return reasons
 
 
+def _output_lines(value: Any, depth: int = 0) -> list[str]:
+    """A tool result's lines. A string that is a whole JSON document is read from its values, not as text."""
+    if isinstance(value, str) and re.match(r"\s*[{\[]", value):
+        with contextlib.suppress(ValueError, RecursionError):
+            value = json.loads(value)
+    if isinstance(value, str):
+        return re.split(r"[\r\n]", value[:200_000])
+    items = (value.values() if isinstance(value, Mapping) else value) if isinstance(value, Mapping | list) else ()
+    return [line for item in items for line in _output_lines(item, depth + 1)] if depth < 16 else []
+
+
 def _env_errors(trial_dir: Path, run_dir: Path) -> list[str]:
     trajectory = _load_json(trial_dir / "trajectory.json", root=run_dir)
     steps = trajectory.get("steps") if isinstance(trajectory, Mapping) else None
-    found: list[str] = []
-    for step in steps if isinstance(steps, list) else []:
-        if isinstance(step, Mapping) and step.get("source") != "user":
-            found += [m.group(0) for m in _ENV_ERROR.finditer(json.dumps(step.get("observation") or "")[:200_000])]
-    return [_short(e, 120) for e in dict.fromkeys(found)]
+    steps = [s for s in steps if isinstance(s, Mapping)] if isinstance(steps, list) else []
+    lines = [line for s in steps if s.get("source") != "user" for line in _output_lines(s.get("observation"))]
+    return [_short(e, 120) for e in dict.fromkeys(m.group(1) for m in map(_ENV_ERROR.match, lines) if m)]
 
 
 def _final_message(trial_dir: Path, run_dir: Path) -> str:
@@ -1248,7 +1264,7 @@ def _fallback_action(issue: Mapping[str, Any]) -> str:
             "the agent decides from the description alone whether to load the skill."
         )
     if kind == "environment":
-        return "Install the missing tool or package in evals/environment/Dockerfile, or document the install step in SKILL.md."
+        return f"{_INSTALL_HINT}, or document the install step in SKILL.md."
     if kind == "run error":
         return "Not a skill problem: re-run this case; if it repeats, check the agent/gateway logs."
     if kind == "missing input":
@@ -1296,8 +1312,8 @@ def _llm_actions(
         )
     prompt = (
         "You help a skill author fix an agent skill after a live evaluation. For each issue give ONE concrete fix, "
-        "at most 35 words, naming the file and what to change (SKILL.md section, a script, "
-        "or evals/environment/Dockerfile). Preserve the dataset expectations and assertions: do not remove, "
+        "at most 35 words, naming the file and what to change (SKILL.md section or a script). If a tool or package is "
+        f"missing: {_INSTALL_HINT}. Preserve the dataset expectations and assertions: do not remove, "
         "loosen or lower them to make a failing case pass, even if the skill currently lacks the feature. "
         "For [skill not used] issues the fix belongs in the SKILL.md frontmatter description, "
         "which is all the agent sees when deciding whether to load the skill. "

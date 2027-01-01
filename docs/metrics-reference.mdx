@@ -223,6 +223,17 @@ goal_accuracy = 1.0 if the judge answers achieved, else 0.0
 only when it is exactly 0.0 or 1.0, and any failure falls back to the prompt
 judge. As with `accuracy`, a `score` field in the reply is ignored.
 
+If the reference only requires avoiding a skill, the prompt judge checks the
+agent's actions for skill use. It can accept a request for missing input.
+If the reference also requires an edit or another result, the judge still
+requires that work. Negative routing cases use this prompt judge even when
+RAGAS is available. The judge applies the same activation check in both
+evaluation arms. A failed access attempt and an attempt with an unknown
+result each get their own diagnostic. The prompt confirms activation when
+the trace attributes a successful result to the target access. Reconstructed
+traces without detected activation remain inconclusive. The separate
+`skill_execution` check still scores routing.
+
 `goal_accuracy` also acts as a required check: see
 [Attempt verdicts and pass@k](#attempt-verdicts-and-passk).
 
@@ -593,9 +604,12 @@ type. Only one block below can fire on a given skill:
 
 Some rules are configurable with `--quality-config`, so their deductions and
 thresholds are defaults rather than fixed: the Reliability rules and the
-expected-heading list, the reserved-name words and resource-documentation terms
-(Correctness), the description length limits and the description word lists
-(Discoverability), and the token budget and instruction word lists (Efficiency).
+expected-heading list, the README-link rule, reserved-name words and
+resource-documentation terms (Correctness), every Discoverability rule (the description length limits, the folder-name
+length and naming-convention rules and the description word lists), and every
+Efficiency rule (the token budget, line repetition, the instruction word lists and
+list format, and the reference-file rules). See
+[Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks) for the settings.
 Packaged prose and heading rules use English, Russian, and Chinese alternatives.
 The evaluator applies the same configured vocabulary to every skill without
 language detection.

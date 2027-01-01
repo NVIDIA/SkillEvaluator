@@ -61,7 +61,19 @@ from skillevaluator.provider_config import (
     resolve_llm_provider,
     skillspector_reasoning_effort,
 )
-from skillevaluator.skillspector_diagnostics import completeness_record, merge_completeness
+from skillevaluator.skillspector_cli import (
+    SKILLSPECTOR_CLI_PROVIDERS,
+    SKILLSPECTOR_CLI_RUNTIME_ENV_NAMES,
+    ci_environment_marker,
+    copy_selected_environment,
+    inside_scanned_tree,
+    skillspector_absolute_path_env,
+    skillspector_cli_provider_refusal,
+    skillspector_cli_provider_status,
+    skillspector_process_env,
+    with_cli_provider_hint,
+)
+from skillevaluator.skillspector_diagnostics import completeness_record, merge_completeness, tp4_code_span
 from skillevaluator.skillspector_provenance import SKILLSPECTOR_LLM_ANALYZERS, sanitize_skillspector_llm_provenance
 from skillevaluator.skillspector_reference_caveats import (
     reference_caveat_metadata,
@@ -73,6 +85,7 @@ from skillevaluator.skillspector_references import (
     REFERENCE_SUMMARY_KEY,
     ReportNormalizer,
     combine_reference_summaries,
+    diagnostic_text,
     index_legacy_reference_reasons,
     issue_diagnostics,
     reference_suggestion,
@@ -131,7 +144,7 @@ _AUTHOR_IDENTITY_RE = re.compile(r"^\S[^<>\n]* <(?P<email>[^<>@\s]+@[^<>\s]+)>$"
 _SKILLSPECTOR_POLICY_EXIT_CODES = frozenset({0, 1})
 # SkillSpector maps an unreadable or invalid --baseline file to exit code 2.
 _SKILLSPECTOR_INPUT_ERROR_EXIT_CODE = 2
-_SKILLSPECTOR_BASELINE_SCHEMA_VERSION = 2
+_SKILLSPECTOR_FINDINGS_POLICY_VERSION = (2, 14, 0)
 # SkillSpector's baseline loader limits (v2.12.0 and later); a file beyond
 # them is rejected by SkillSpector, so the pre-check stops there too.
 _SKILLSPECTOR_BASELINE_MAX_BYTES = 2 * 1024 * 1024
@@ -243,6 +256,13 @@ _SKILLSPECTOR_SEVERITY_POINTS = {"CRITICAL": 50, "HIGH": 25, "MEDIUM": 10, "LOW"
 _SKILLSPECTOR_EXECUTABLE_MULTIPLIER = 1.3
 _SKILLSPECTOR_RISK_SCORE_FLOORS_BY_RULE_ID = {"SC8": 51}
 _SKILLSPECTOR_DIMINISHING_WEIGHTS = (1.0, 0.5, 0.25)
+# SkillSpector meta-review annotations copied onto findings, and its review
+# outcomes ranked by how strongly they say a finding is real. Any other outcome
+# (such as ``missing`` or ``failed``) or none is no verdict, ranked between
+# ``low-confidence`` and ``disagreed``.
+_LLM_REVIEW_FIELDS = ("llm_review_outcome", "llm_review_confidence")
+_LLM_REVIEW_OUTCOME_RANKS = {"confirmed": 3, "low-confidence": 2, "disagreed": 0}
+_LLM_REVIEW_NO_VERDICT_RANK = 1
 # Ledger exceptions quoted in an incomplete-analysis error, and the length of each quoted field.
 _SKILLSPECTOR_INCOMPLETE_EXAMPLES = 3
 _SKILLSPECTOR_REPORT_TEXT_MAX_CHARS = 200
@@ -259,30 +279,9 @@ _SKILLSPECTOR_PROVIDER_MAP = {
     "openai": "openai",
     "openai-compatible": "openai",
     "aimlapi": "openai",
+    "cometapi": "openai",
 }
 _SKILLSPECTOR_OPENAI_REGISTRY = Path(__file__).resolve().parents[1] / "config" / "skillspector-openai-model-registry.yaml"
-_SKILLSPECTOR_PROCESS_ENV_NAMES = frozenset(
-    {
-        "COMSPEC",
-        "HOME",
-        "LANG",
-        "LC_ALL",
-        "LC_CTYPE",
-        "PATH",
-        "PATHEXT",
-        "REQUESTS_CA_BUNDLE",
-        # SkillSpector's own workflow deadline, raised together with the watchdog.
-        "SKILLSPECTOR_MAX_WORKFLOW_SECONDS",
-        "SSL_CERT_DIR",
-        "SSL_CERT_FILE",
-        "SYSTEMROOT",
-        "TEMP",
-        "TMP",
-        "TMPDIR",
-        "USERPROFILE",
-        "WINDIR",
-    }
-)
 _SKILLSPECTOR_AWS_ENV_NAMES = frozenset(
     {
         "AWS_ACCESS_KEY_ID",
@@ -309,71 +308,12 @@ _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV = {
     "bedrock": _SKILLSPECTOR_AWS_ENV_NAMES,
     "openai": frozenset({"OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_PROJECT_ID"}),
 }
-# Forwarded variables that name a file or directory. The LLM stage runs outside
-# the caller's directory, so a relative value is first resolved against it.
-# ``PATH`` is left as it is: its relative entries then no longer resolve inside
-# the caller's directory.
-_SKILLSPECTOR_PATH_ENV_NAMES = frozenset(
-    {
-        "AWS_CONFIG_FILE",
-        "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
-        "AWS_SHARED_CREDENTIALS_FILE",
-        "AWS_WEB_IDENTITY_TOKEN_FILE",
-        "CLAUDE_CONFIG_DIR",
-        "HOME",
-        "NODE_EXTRA_CA_CERTS",
-        "REQUESTS_CA_BUNDLE",
-        "SKILLSPECTOR_MODEL_REGISTRY",
-        "SSL_CERT_DIR",
-        "SSL_CERT_FILE",
-        "TEMP",
-        "TMP",
-        "TMPDIR",
-        "USERPROFILE",
-    }
-)
 
 
-@dataclass(frozen=True)
-class _SkillSpectorCliProvider:
-    """A SkillSpector provider that runs the LLM analysis through a logged-in agent CLI."""
-
-    binary: str
-    # Variables that locate the CLI's own login. None of them holds a credential.
-    login_env: frozenset[str]
-    login_command: str
-
-
-# Explicit opt-ins only: no credential exists for the bridge to detect, so it
-# never selects one of these on its own. No provider credential is forwarded.
-# ``claude`` looks up its macOS Keychain entry by ``USER`` and moves its login
-# with ``CLAUDE_CONFIG_DIR``; ``opencode`` keeps ``auth.json`` under
-# ``XDG_DATA_HOME``.
-# SkillSpector's ``gemini_cli`` is not enabled: its non-interactive permission
-# model has not been verified to the same standard as these two, so it stays
-# fail-closed like the disabled ``codex_cli`` and ``antigravity_cli``.
-_SKILLSPECTOR_CLI_PROVIDERS = {
-    "claude_cli": _SkillSpectorCliProvider("claude", frozenset({"CLAUDE_CONFIG_DIR", "USER"}), "claude auth login"),
-    "opencode_cli": _SkillSpectorCliProvider("opencode", frozenset({"XDG_DATA_HOME"}), "opencode auth login"),
-}
-_SKILLSPECTOR_CLI_RUNTIME_ENV_NAMES = frozenset({"NODE_EXTRA_CA_CERTS"})
 _SKILLSPECTOR_LLM_WORKDIR_CREATE_FAILED = "skillspector-llm did not run: its working directory could not be created"
 _SKILLSPECTOR_LLM_WORKDIR_INSIDE_SCAN = (
     "skillspector-llm did not run: the temporary directory is inside the directory being scanned"
 )
-# Set by CI systems on their runners. A local CLI provider is refused there:
-# the analysis would run on a personal login instead of an API key.
-_CI_ENV_NAMES = (
-    "CI",
-    "GITHUB_ACTIONS",
-    "GITLAB_CI",
-    "JENKINS_URL",
-    "TF_BUILD",
-    "BUILDKITE",
-    "TEAMCITY_VERSION",
-    "CODEBUILD_BUILD_ID",
-)
-_CI_ENV_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 
 _SKILLSPECTOR_LLM_FAILURE_MARKERS = (
     "authorization failed",
@@ -733,10 +673,6 @@ def _skillspector_provider_retry_error(stage_name: str) -> str:
     )
 
 
-def _copy_selected_environment(environ: Mapping[str, str], names: Iterable[str]) -> dict[str, str]:
-    return {name: environ[name] for name in names if environ.get(name, "").strip()}
-
-
 def _skillspector_timeout_seconds(environ: Mapping[str, str] | None = None) -> int:
     """Return the SkillSpector subprocess watchdog configured by the operator."""
     source = os.environ if environ is None else environ
@@ -766,41 +702,16 @@ def _skillspector_timeout_seconds(environ: Mapping[str, str] | None = None) -> i
     return timeout
 
 
-def _skillspector_process_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    source = os.environ if environ is None else environ
-    return _copy_selected_environment(source, _SKILLSPECTOR_PROCESS_ENV_NAMES)
-
-
 def _skillspector_operator_env(environ: Mapping[str, str]) -> dict[str, str]:
     """Return operator-set SkillSpector slot models, model registry and reasoning effort.
 
     ``SKILLSPECTOR_TEMPERATURE`` stays out: current reasoning models reject a
     custom temperature, which would fail every LLM request.
     """
-    return _copy_selected_environment(
+    return copy_selected_environment(
         environ,
         (name for name in environ if name.startswith("SKILLSPECTOR_MODEL_") or name == "SKILLSPECTOR_REASONING_EFFORT"),
     )
-
-
-def _skillspector_absolute_path_env(child_env: Mapping[str, str]) -> dict[str, str]:
-    """Return *child_env* with relative path-valued variables resolved against the current directory.
-
-    The AWS SDK expands home and environment variables in its config and
-    shared credentials paths. Leave those expressions for the SDK.
-    """
-    resolved = dict(child_env)
-    for name in _SKILLSPECTOR_PATH_ENV_NAMES & resolved.keys():
-        # OpenSSL reads SSL_CERT_DIR as a list of directories.
-        parts = resolved[name].split(os.pathsep) if name == "SSL_CERT_DIR" else [resolved[name]]
-        sdk_expands = name in {"AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"}
-        resolved[name] = os.pathsep.join(
-            part
-            if not part or Path(part).is_absolute() or (sdk_expands and (part.startswith("~") or "$" in part))
-            else str(Path.cwd() / part)
-            for part in parts
-        )
-    return resolved
 
 
 def _skillspector_uv_data_env(child_env: Mapping[str, str], cwd: Path) -> dict[str, str]:
@@ -822,192 +733,6 @@ def _skillspector_uv_data_env(child_env: Mapping[str, str], cwd: Path) -> dict[s
     return skillspector_uv_directory_env(uv, without, cwd)
 
 
-_MAX_SYMLINK_HOPS = 64
-
-
-def _symlink_hops(path: Path) -> list[Path]:
-    """Return each symbolic link the absolute *path* passes through, then where it ends.
-
-    Raises ``OSError`` when a link cannot be read and ``RuntimeError`` when the
-    chain does not end.
-    """
-    hops: list[Path] = []
-    current = Path(path.anchor)
-    pending = list(path.parts[1:])
-    followed = 0
-    while pending:
-        part = pending.pop(0)
-        if part == os.curdir:
-            continue
-        if part == os.pardir:
-            current = current.parent
-            continue
-        candidate = current / part
-        if not candidate.is_symlink():
-            current = candidate
-            continue
-        followed += 1
-        if followed > _MAX_SYMLINK_HOPS:
-            raise RuntimeError(f"too many symbolic links in {path}")
-        hops.append(candidate)
-        target = candidate.readlink()
-        if target.is_absolute():
-            current = Path(target.anchor)
-            pending = [*target.parts[1:], *pending]
-        else:
-            pending = [*target.parts, *pending]
-    hops.append(current)
-    return hops
-
-
-def _inside_scanned_tree(path: str | Path, roots: Iterable[Path], *, include_self: bool = False) -> bool:
-    """Whether *path* lies inside one of *roots*: as named, resolved, or at any link on the way.
-
-    A link that sits in a scanned tree decides where the path ends, even when
-    it ends outside. A path that cannot be resolved counts as inside, so the
-    caller fails closed.
-    """
-    roots = tuple(roots)
-    try:
-        named = Path(path).absolute()
-        locations = dict.fromkeys((named, *_symlink_hops(named), named.resolve()))
-    except (OSError, RuntimeError):
-        return True
-    for location in locations:
-        for ancestor in (location, *location.parents) if include_self else location.parents:
-            for root in roots:
-                try:
-                    if ancestor.samefile(root):
-                        return True
-                except OSError:
-                    continue
-    return False
-
-
-def _ci_environment_marker(environ: Mapping[str, str] | None = None) -> str | None:
-    """Return the first variable that marks a CI runner, or ``None`` outside CI."""
-    source = os.environ if environ is None else environ
-    for name in _CI_ENV_NAMES:
-        value = source.get(name, "").strip().lower()
-        if value and value not in _CI_ENV_FALSE_VALUES:
-            return name
-    return None
-
-
-# Why an agent CLI that PATH resolves is not used. Each completes "the <cli> on PATH ...".
-_CLI_BINARY_NOT_ABSOLUTE = "resolves through a relative PATH entry or the current directory"
-_CLI_BINARY_IN_SCANNED_TREE = "is inside the directory being scanned"
-
-
-@dataclass(frozen=True)
-class _SkillSpectorCliProviderStatus:
-    """The local CLI provider ``SKILLSPECTOR_PROVIDER`` names and whether it can run here."""
-
-    provider: str
-    binary: str
-    login_command: str
-    ci_marker: str | None
-    # The CLI on PATH when SkillSpector may start it, else ``None``.
-    binary_path: str | None
-    # Why the CLI on PATH is not used; ``None`` when it is usable or absent.
-    binary_issue: str | None = None
-
-
-def _locate_agent_cli(
-    binary: str, search_path: str | None, scanned_roots: Iterable[Path]
-) -> tuple[str | None, str | None]:
-    """Return the agent CLI on *search_path* that SkillSpector may start, or why the one found is not used.
-
-    SkillSpector executes the CLI it finds on PATH, and the skill under review
-    is untrusted. A CLI that resolves relative to the caller's directory, or
-    that lies inside a scanned directory, could be one the skill supplies, so
-    it counts as not found. The first covers a relative or empty PATH entry
-    and the current directory, which the lookup searches first on Windows.
-    """
-    found = shutil.which(binary, path=search_path)
-    if found is None:
-        return None, None
-    if not Path(found).is_absolute():
-        return None, _CLI_BINARY_NOT_ABSOLUTE
-    if _inside_scanned_tree(found, scanned_roots):
-        return None, _CLI_BINARY_IN_SCANNED_TREE
-    return found, None
-
-
-def _skillspector_cli_provider_status(
-    environ: Mapping[str, str] | None = None,
-    *,
-    scanned_roots: Iterable[Path] = (),
-) -> _SkillSpectorCliProviderStatus | None:
-    """Describe the selected local CLI provider, or ``None`` when another provider is selected.
-
-    Only the binary is located. Its login is not probed: that would start the
-    agent CLI, and SkillSpector checks the login itself when the stage runs.
-    *scanned_roots* are the directories under review; a caller without a scan
-    passes none.
-    """
-    source = os.environ if environ is None else environ
-    provider = source.get("SKILLSPECTOR_PROVIDER", "").strip().lower()
-    spec = _SKILLSPECTOR_CLI_PROVIDERS.get(provider)
-    if spec is None:
-        return None
-    binary_path, binary_issue = _locate_agent_cli(spec.binary, source.get("PATH"), scanned_roots)
-    return _SkillSpectorCliProviderStatus(
-        provider=provider,
-        binary=spec.binary,
-        login_command=spec.login_command,
-        ci_marker=_ci_environment_marker(source),
-        binary_path=binary_path,
-        binary_issue=binary_issue,
-    )
-
-
-def _skillspector_cli_provider_refusal(status: _SkillSpectorCliProviderStatus | None) -> str | None:
-    """Why the LLM stage must not start on the selected local CLI provider, or ``None``."""
-    if status is None:
-        return None
-    if status.ci_marker is not None:
-        return (
-            f"skillspector-llm did not run: SKILLSPECTOR_PROVIDER={status.provider} runs on a local "
-            f"{status.binary} login and is refused in CI ({status.ci_marker} is set). "
-            "Use an API-key provider in CI, or rerun without --llm."
-        )
-    if status.binary_issue is not None:
-        return (
-            f"skillspector-llm did not run: SKILLSPECTOR_PROVIDER={status.provider} needs the "
-            f"{status.binary} CLI, but the {status.binary} on PATH {status.binary_issue}. A CLI that the "
-            f"skill under review could supply is not used. Put a {status.binary} installed elsewhere first "
-            "on PATH through an absolute entry, or use an API-key provider."
-        )
-    if status.binary_path is None:
-        return (
-            f"skillspector-llm did not run: SKILLSPECTOR_PROVIDER={status.provider} needs the "
-            f"{status.binary} CLI, which was not found on PATH. Install it and log in with "
-            f"`{status.login_command}`, or use an API-key provider."
-        )
-    return None
-
-
-def _with_cli_provider_hint(message: str, status: _SkillSpectorCliProviderStatus | None) -> str:
-    """Append fixed login advice when a failed LLM stage ran on a local CLI provider.
-
-    SkillSpector's diagnostics stay redacted, so the advice names the usual
-    causes instead of the one that occurred.
-    """
-    if status is None:
-        return message
-    release_hint = (
-        ". Check that the installed OpenCode release is supported by SkillSpector"
-        if status.provider == "opencode_cli"
-        else ""
-    )
-    return (
-        f"{message}. SKILLSPECTOR_PROVIDER={status.provider} runs on your local {status.binary} login: "
-        f"check that {status.binary} is logged in (`{status.login_command}`) and that SKILLSPECTOR_MODEL, "
-        f"when set, names a model that login can use{release_hint}"
-    )
-
-
 def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
     """Map public provider settings into an invocation-scoped SkillSpector environment.
 
@@ -1018,20 +743,20 @@ def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
     ``SKILLSPECTOR_PROVIDER=nv_build`` is bridged and returns ``nv_build``.
     """
     source = os.environ
-    child_env = _skillspector_process_env(source)
+    child_env = skillspector_process_env(source)
     child_env.update(_skillspector_operator_env(source))
     skillspector_provider = source.get("SKILLSPECTOR_PROVIDER", "").strip().lower()
     skillspector_model = source.get("SKILLSPECTOR_MODEL", "").strip()
 
     if skillspector_provider:
-        cli_provider = _SKILLSPECTOR_CLI_PROVIDERS.get(skillspector_provider)
-        if cli_provider is not None and _ci_environment_marker(source) is None:
+        cli_provider = SKILLSPECTOR_CLI_PROVIDERS.get(skillspector_provider)
+        if cli_provider is not None and ci_environment_marker(source) is None:
             # The CLI authenticates with its own login, so no provider
             # credential is forwarded: only what locates that login.
             child_env["SKILLSPECTOR_PROVIDER"] = skillspector_provider
             if skillspector_model:
                 child_env["SKILLSPECTOR_MODEL"] = skillspector_model
-            login_env = _copy_selected_environment(source, cli_provider.login_env)
+            login_env = copy_selected_environment(source, cli_provider.login_env)
             # The XDG Base Directory specification makes a relative value
             # invalid, and ``uv tool run`` reads this variable as well when it
             # starts SkillSpector, so only an absolute one is forwarded.
@@ -1039,7 +764,7 @@ def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
             if xdg_data_home is not None and not Path(xdg_data_home).is_absolute():
                 del login_env["XDG_DATA_HOME"]
             child_env.update(login_env)
-            child_env.update(_copy_selected_environment(source, _SKILLSPECTOR_CLI_RUNTIME_ENV_NAMES))
+            child_env.update(copy_selected_environment(source, SKILLSPECTOR_CLI_RUNTIME_ENV_NAMES))
             return child_env, skillspector_provider
         if cli_provider is not None:
             # Refused in CI. The stage is not started; should it be, this
@@ -1051,7 +776,7 @@ def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
             if skillspector_model:
                 child_env["SKILLSPECTOR_MODEL"] = skillspector_model
             child_env.update(
-                _copy_selected_environment(source, _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV[skillspector_provider])
+                copy_selected_environment(source, _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV[skillspector_provider])
             )
             return child_env, None
         if skillspector_provider != "nv_build":
@@ -1082,7 +807,7 @@ def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
         provider.model if "SKILL_EVAL_LLM_MODEL" in resolution_env else SKILLSPECTOR_DEFAULT_MODELS[provider.provider]
     )
 
-    if provider.provider in {"nv_build", "openai-compatible", "aimlapi"}:
+    if provider.provider in {"nv_build", "openai-compatible", "aimlapi", "cometapi"}:
         # Only SkillSpector's openai_compatible adapter sends custom headers; it needs an API key.
         prefix = "SKILLSPECTOR_COMPAT" if provider.extra_headers and provider.api_key else "OPENAI"
         if provider.extra_headers and not provider.api_key:
@@ -1102,7 +827,7 @@ def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
     else:
         child_env.update(provider.child_environment())
         if provider.provider == "bedrock":
-            child_env.update(_copy_selected_environment(source, _SKILLSPECTOR_AWS_ENV_NAMES))
+            child_env.update(copy_selected_environment(source, _SKILLSPECTOR_AWS_ENV_NAMES))
 
     return child_env, provider.provider
 
@@ -1128,7 +853,7 @@ def _skillspector_llm_env() -> tuple[dict[str, str], str | None]:
     """Return the LLM-stage SkillSpector environment and the provider the bridge resolved."""
     child_env, provider_id = _skillspector_provider_env()
     # An agent CLI takes no reasoning-effort setting, so none is defaulted for it.
-    if provider_id not in _SKILLSPECTOR_CLI_PROVIDERS:
+    if provider_id not in SKILLSPECTOR_CLI_PROVIDERS:
         effort = _skillspector_default_reasoning_effort(child_env)
         if effort is not None:
             child_env.setdefault("SKILLSPECTOR_REASONING_EFFORT", effort)
@@ -1367,17 +1092,19 @@ def _inspect_skillspector_baseline(path: Path) -> tuple[dict, str | None]:
         return state, (
             f"SkillSpector baseline {', '.join(malformed)} in {name} must be a mapping with 'hash' and 'reason'"
         )
+    # Field aliases match SkillSpector's rule loader.
+    scopes = [
+        ("id", "rule_id", _BASELINE_ID_MIN_LITERAL_RUN),
+        ("path", "file", _BASELINE_TEXT_MIN_LITERAL_RUN),
+        ("message", "message", _BASELINE_TEXT_MIN_LITERAL_RUN),
+    ]
+    if version == 3:
+        scopes.append(("detector_message", "detector_message", _BASELINE_TEXT_MIN_LITERAL_RUN))
     unbounded = [
-        index
-        for index, rule in enumerate(rule_list)
-        # Field aliases match SkillSpector's rule loader.
+        index for index, rule in enumerate(rule_list)
         if not any(
             _baseline_glob_has_literal_scope(rule.get(field) or rule.get(alias), min_run=min_run)
-            for field, alias, min_run in (
-                ("id", "rule_id", _BASELINE_ID_MIN_LITERAL_RUN),
-                ("path", "file", _BASELINE_TEXT_MIN_LITERAL_RUN),
-                ("message", "message", _BASELINE_TEXT_MIN_LITERAL_RUN),
-            )
+            for field, alias, min_run in scopes
         )
     ]
     if unbounded:
@@ -1387,20 +1114,16 @@ def _inspect_skillspector_baseline(path: Path) -> tuple[dict, str | None]:
             f"{_BASELINE_ID_MIN_LITERAL_RUN} literal characters in a row, or a path or message glob with "
             f"{_BASELINE_TEXT_MIN_LITERAL_RUN}; a broader rule would suppress nearly every finding"
         )
-    if version == _SKILLSPECTOR_BASELINE_SCHEMA_VERSION:
-        # SkillSpector rejects a version 2 entry without a reason.
+    if version in (2, 3):
         unexplained = [
-            f"rule {index}" for index, rule in enumerate(rule_list) if not _is_non_empty_text(rule.get("reason"))
-        ]
-        unexplained += [
-            f"fingerprint {index}"
-            for index, entry in enumerate(fingerprint_list)
-            if not _is_non_empty_text(entry.get("reason"))
+            f"{kind} {index}"
+            for kind, entries in (("rule", rule_list), ("fingerprint", fingerprint_list))
+            for index, entry in enumerate(entries) if not _is_non_empty_text(entry.get("reason"))
         ]
         if unexplained:
             return state, (
                 f"SkillSpector baseline {name} has no reason for {', '.join(unexplained)}; "
-                "a version 2 baseline needs a non-empty reason on every rule and fingerprint"
+                f"a version {version} baseline needs a non-empty reason on every rule and fingerprint"
             )
     return state, None
 
@@ -4232,17 +3955,17 @@ class SecurityValidator(ValidatorBase):
             result.metadata["skillspector_reasoning_effort"] = child_env.get("SKILLSPECTOR_REASONING_EFFORT")
             if provider_id is not None:
                 result.metadata["skillspector_provider_id"] = provider_id
-            cli_provider = _skillspector_cli_provider_status(
+            cli_provider = skillspector_cli_provider_status(
                 scanned_roots=self._scanned_roots(scan_root, original_root)
             )
-            refusal = _skillspector_cli_provider_refusal(cli_provider)
+            refusal = skillspector_cli_provider_refusal(cli_provider)
             if refusal is not None:
                 # SkillSpector is not started; the static stage's findings are kept.
                 result.add_error(refusal)
                 result.mark_scan_incomplete(stage_name)
                 return result
         else:
-            child_env = _skillspector_process_env()
+            child_env = skillspector_process_env()
         # Read from the parent environment: the isolated child environment omits it.
         timeout = _skillspector_timeout_seconds()
         result.metadata["skillspector_timeout_seconds"] = timeout
@@ -4261,7 +3984,7 @@ class SecurityValidator(ValidatorBase):
                 return result
             with workdir:
                 # SkillSpector starts the agent CLI below the same temporary directory.
-                if cli_provider is not None and _inside_scanned_tree(
+                if cli_provider is not None and inside_scanned_tree(
                     workdir.name, self._scanned_roots(scan_root, original_root), include_self=True
                 ):
                     result.add_error(
@@ -4270,7 +3993,7 @@ class SecurityValidator(ValidatorBase):
                     )
                     result.mark_scan_incomplete(stage_name)
                     return result
-                llm_env = _skillspector_absolute_path_env(child_env)
+                llm_env = skillspector_absolute_path_env(child_env)
                 llm_env.update(_skillspector_uv_data_env(llm_env, Path(workdir.name)))
                 tool_result = Tools.skillspector.run(
                     args, timeout=timeout, env=llm_env, replace_env=True, cwd=Path(workdir.name)
@@ -4299,7 +4022,7 @@ class SecurityValidator(ValidatorBase):
                 managed_install_failed = bool(error_message)
             if error_message and managed_install_failed and not is_rejected_scanner_download(error_message):
                 error_message = f"{error_message}. {Tools.skillspector.get_install_hint()}"
-            detail = error_message or _with_cli_provider_hint(
+            detail = error_message or with_cli_provider_hint(
                 # A logged-out CLI ends the stage this way, like any failed provider call.
                 f"{stage_name} failed with unexpected exit code {tool_result.exit_code}: "
                 "scanner diagnostics were redacted",
@@ -4331,7 +4054,7 @@ class SecurityValidator(ValidatorBase):
 
         if use_llm and _skillspector_llm_stderr_failed(tool_result.stderr):
             result.add_error(
-                _with_cli_provider_hint(
+                with_cli_provider_hint(
                     "skillspector-llm reported failed LLM analysis; provider or model diagnostics were redacted",
                     cli_provider,
                 )
@@ -4405,7 +4128,7 @@ class SecurityValidator(ValidatorBase):
 
         if use_llm and not _skillspector_report_confirms_llm(data):
             result.add_error(
-                _with_cli_provider_hint(
+                with_cli_provider_hint(
                     "skillspector-llm did not confirm available LLM analysis; "
                     "provider or model diagnostics were redacted",
                     cli_provider,
@@ -4434,20 +4157,62 @@ class SecurityValidator(ValidatorBase):
 
     @staticmethod
     def _deduplicate_skillspector_findings(result: ValidationResult) -> None:
-        """Deduplicate findings repeated by static and enriched reports."""
-        unique = []
-        seen: set[tuple[str, str, int | None, str]] = set()
+        """Deduplicate findings repeated by static and enriched reports.
+
+        The first copy of each finding is kept. When its copies carry
+        SkillSpector meta-review annotations, it takes the outcome and
+        confidence of the one copy :meth:`_preferred_llm_review` picks, so the
+        annotation does not depend on report order.
+        """
+        copies_by_key: dict[tuple[str, str, int | None, str], list[Finding]] = {}
         for finding in result.findings:
             key = (finding.check_name, finding.file_path, finding.line_number, finding.message)
-            if key not in seen:
-                seen.add(key)
-                unique.append(finding)
+            copies_by_key.setdefault(key, []).append(finding)
+        unique = [copies[0] for copies in copies_by_key.values()]
+        for kept, *repeats in copies_by_key.values():
+            if not repeats or not isinstance(kept.metadata, dict):
+                continue
+            review = SecurityValidator._preferred_llm_review([kept, *repeats])
+            if review is not None:
+                for field in _LLM_REVIEW_FIELDS:
+                    kept.metadata.pop(field, None)
+                kept.metadata.update(review)
         if len(unique) != len(result.findings):
             errors = result.independent_errors()
             warnings = result.independent_warnings()
             result.findings = unique
             # Dropping a repeated finding lowers nothing, so every error stays.
             result.recalculate_keeping_independent(errors, warnings, keep_all_errors=True)
+
+    @staticmethod
+    def _preferred_llm_review(copies: Sequence[Finding]) -> dict | None:
+        """Return the meta-review annotation of the copy that least suggests dismissal.
+
+        Outcome and confidence always come from the same copy. Outcomes rank
+        ``confirmed``, ``low-confidence``, no verdict (such as ``missing`` or
+        ``failed``), then ``disagreed``. Among equal ranks a stated confidence
+        beats none, the highest confidence wins (the lowest for ``disagreed``),
+        and then the outcome name, so the choice does not depend on the order
+        of *copies*.
+        """
+
+        def preference(review: dict) -> tuple[int, float, str]:
+            outcome = review.get("llm_review_outcome")
+            outcome = outcome if isinstance(outcome, str) else ""
+            confidence = review.get("llm_review_confidence")
+            if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+                score = -math.inf
+            else:
+                score = -float(confidence) if outcome == "disagreed" else float(confidence)
+            return _LLM_REVIEW_OUTCOME_RANKS.get(outcome, _LLM_REVIEW_NO_VERDICT_RANK), score, outcome
+
+        reviews = [
+            review
+            for copy in copies
+            if isinstance(copy.metadata, dict)
+            and (review := {field: copy.metadata[field] for field in _LLM_REVIEW_FIELDS if field in copy.metadata})
+        ]
+        return max(reviews, key=preference) if reviews else None
 
     @staticmethod
     def _drop_repeated_hook_reports(result: ValidationResult, enrichment: ValidationResult) -> None:
@@ -4607,17 +4372,12 @@ class SecurityValidator(ValidatorBase):
                 "skillspector JSON report is missing "
                 "'metadata.skillspector_version'; security scan did not complete"
             )
-        uses_completeness_schema = (
-            skillspector_version is not None
-            and skillspector_version >= _SKILLSPECTOR_COMPLETENESS_SCHEMA_VERSION
-        )
-        uses_statusless_completeness_schema = (
-            skillspector_version in _SKILLSPECTOR_STATUSLESS_COMPLETENESS_VERSIONS
-        )
-        uses_finding_identity = (
-            skillspector_version is not None
-            and skillspector_version >= _SKILLSPECTOR_FINDING_IDENTITY_VERSION
-        )
+        version = skillspector_version or (0, 0, 0)
+        uses_completeness_schema = version >= _SKILLSPECTOR_COMPLETENESS_SCHEMA_VERSION
+        uses_statusless_completeness_schema = version in _SKILLSPECTOR_STATUSLESS_COMPLETENESS_VERSIONS
+        uses_finding_identity = version >= _SKILLSPECTOR_FINDING_IDENTITY_VERSION
+        uses_findings_policy = version >= _SKILLSPECTOR_FINDINGS_POLICY_VERSION
+        budget_limited = False
         uses_versioned_completeness = uses_completeness_schema or uses_statusless_completeness_schema
         completeness_contract = "2.10+" if uses_completeness_schema else "2.9.5/2.9.6"
 
@@ -4798,6 +4558,10 @@ class SecurityValidator(ValidatorBase):
                     )
                     return False
 
+                budget_limited = uses_findings_policy and not is_complete and any(
+                    row.get("outcome") != "completed" and row.get("reason_code") in ("runtime_limit", "output_limit")
+                    for row in ledger_exceptions
+                )
                 analyzer_statuses = analysis_completeness.get("analyzer_statuses")
                 if not isinstance(analyzer_statuses, list) or not analyzer_statuses:
                     result.add_error(
@@ -5287,7 +5051,10 @@ class SecurityValidator(ValidatorBase):
             return False
         recommendation = risk.get("recommendation")
         expected_recommendation = _SKILLSPECTOR_RECOMMENDATION_BY_SEVERITY[severity]
-        if (incomplete_before or partial_reported) and severity == "LOW":
+        active_critical = uses_findings_policy and any(issue.get("severity") == "CRITICAL" for issue in issues)
+        if active_critical:
+            expected_recommendation = "DO_NOT_INSTALL"
+        elif (incomplete_before or partial_reported) and severity == "LOW":
             expected_recommendation = "CAUTION"
         if not isinstance(recommendation, str) or recommendation != expected_recommendation:
             result.add_error(
@@ -5351,7 +5118,7 @@ class SecurityValidator(ValidatorBase):
             )
             return False
 
-        expected_exit_code = 1 if score > 50 else 0
+        expected_exit_code = int(score > 50 or active_critical or budget_limited)
         if process_exit_code != expected_exit_code:
             result.add_error(
                 "skillspector process exit code does not match the report risk score; security scan did not complete"
@@ -6435,7 +6202,7 @@ class SecurityValidator(ValidatorBase):
     @staticmethod
     def _is_generated_artifact_issue(issue: dict, *, source_root: Path | None = None) -> bool:
         """Return True when a skillspector issue points at generated output."""
-        if issue.get("id") == "SC8":
+        if issue.get("id") in ("SC8", "TP4"):
             return False
         file_path, _line_number = SecurityValidator._parse_issue_location(issue)
         if not _is_filesystem_safe_path_text(file_path):
@@ -6743,15 +6510,9 @@ class SecurityValidator(ValidatorBase):
 
         Returns (Finding, is_error) where is_error is True for CRITICAL/HIGH.
 
-        An ``AE1`` (incomplete referenced artifact analysis) finding is named
-        by its rule when SkillSpector leaves ``pattern`` empty, as releases
-        before v2.12.0 do. When SkillSpector says which file it did not
-        completely inspect and why, its metadata and suggestion carry that
-        (:func:`~skillevaluator.skillspector_references.issue_diagnostics`),
-        with the reasons of earlier releases read from *completeness* or
-        *legacy_reason_index*. Paths count only inside *scan_root*. A
-        *normalizer* shared by a report's issues replaces *scan_root*, so each
-        distinct path and text is redacted once per report.
+        Share a normalizer across issues to redact each distinct path and text
+        once. AE1 uses the ledger for legacy reasons. TP4 uses the same code
+        range for file classification and reporting, leaving scanner scores intact.
         """
         g = _issue_field(issue)
         issue_sev = str(g("severity", "UNKNOWN")).upper()
@@ -6767,6 +6528,9 @@ class SecurityValidator(ValidatorBase):
             pattern = g("pattern", "Unknown")
         metadata = SecurityValidator._build_issue_metadata(issue)
         normalizer = normalizer or ReportNormalizer(scan_root)
+        if span := tp4_code_span(issue):
+            file_path, line_number, end = span
+            metadata.update(end_line=end, location_precision="source_span")
         metadata.update(
             issue_diagnostics(
                 issue,
@@ -6805,7 +6569,7 @@ class SecurityValidator(ValidatorBase):
 
     @staticmethod
     def _build_issue_metadata(issue: dict) -> dict:
-        """Extract optional confidence and intent into a metadata dict."""
+        """Extract optional confidence, intent, and LLM review annotations into a metadata dict."""
         metadata: dict = {}
         sp_confidence = issue.get("confidence")
         if sp_confidence is not None:
@@ -6813,6 +6577,24 @@ class SecurityValidator(ValidatorBase):
         intent = issue.get("intent")
         if intent:
             metadata["intent"] = intent
+        evidence = issue.get("evidence")
+        evidence_dict = evidence if isinstance(evidence, dict) else {}
+        raw_review_outcome = evidence_dict.get("llm_review_outcome")
+        if raw_review_outcome is None:
+            raw_review_outcome = issue.get("llm_review_outcome")
+        review_outcome = diagnostic_text(raw_review_outcome, max_length=64)
+        if review_outcome is not None:
+            metadata["llm_review_outcome"] = review_outcome
+        review_confidence = evidence_dict.get("llm_review_confidence")
+        if review_confidence is None:
+            review_confidence = issue.get("llm_review_confidence")
+        if (
+            not isinstance(review_confidence, bool)
+            and isinstance(review_confidence, (int, float))
+            and math.isfinite(review_confidence)
+            and 0 <= review_confidence <= 1
+        ):
+            metadata["llm_review_confidence"] = review_confidence
         return metadata
 
     @staticmethod
@@ -7277,10 +7059,8 @@ class SecurityValidator(ValidatorBase):
             return not any(word in cls._PAYMENT_LABEL_WORDS for word in words)
 
         if category == "phone_numbers":
-            # International phone syntax can begin at the ``+00`` exponent of a
-            # scientific-notation value and run into the next column. Only a
-            # candidate that starts inside such a literal is dropped, so a real
-            # phone number elsewhere on the line is still reported.
+            # The pattern can start at the ``+10`` exponent of a scientific-notation value. Only a candidate that starts
+            # inside such a literal is dropped, so a real phone number elsewhere on the line is still reported.
             window = (max(0, match.start() - 64), match.start() + 64)
             return any(
                 literal.start() <= match.start() < literal.end()
@@ -7703,6 +7483,8 @@ class SecurityValidator(ValidatorBase):
             matches = list(regex.finditer(scan_line))
             if matches and columns is not None and category in ("credit_cards", "phone_numbers"):
                 matches = columns.cell_matches(regex, line_num, line, matches)
+            if min_digits := pattern_def.get("min_digits"):
+                matches = [match for match in matches if sum(map(str.isdecimal, match.group())) >= min_digits]
             if excepted_card_digits:
                 matches = [
                     match for match in matches if re.sub(r"[\s-]", "", match.group()) not in excepted_card_digits
@@ -7825,7 +7607,7 @@ class SecurityValidator(ValidatorBase):
 
         logger.info(f"Running LLM verification on {len(findings)} finding(s)")
         verifier = FindingVerifier()
-        verdicts = verifier.verify(findings, skill_path)
+        verdicts = verifier.verify(findings, skill_path, scanned_roots=self._scanned_roots(skill_path, None))
 
         if not verdicts:
             result.mark_scan_incomplete("llm-verification")

@@ -13,6 +13,7 @@ import yaml
 from click.testing import CliRunner
 
 from skillevaluator.cli import cli
+from skillevaluator.tier3.dataset_migration import migrate_dataset
 from skillevaluator.tier3.dataset_utils import load_dataset_entries
 
 
@@ -52,6 +53,31 @@ def test_cli_previews_without_writing_and_writes_only_explicit_new_output(tmp_pa
     assert result.exit_code != 0
     assert "exist" in result.output.lower()
     assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
+def test_jsonl_migration_preserves_unicode_separators(tmp_path: Path, separator: str) -> None:
+    entries = [
+        _case(id="a", question=f"First{separator}Last"),
+        _case(id="b", question=f"a{separator * 2}b"),
+        _case(id="c"),
+    ]
+    source = tmp_path / "legacy.jsonl"
+    lines = [json.dumps(entry, ensure_ascii=False) for entry in entries]
+    source.write_bytes((lines[0] + "\r\n\n" + lines[1] + "\r" + lines[2] + "\n").encode("utf-8"))
+
+    assert load_dataset_entries(source) == entries
+    result = CliRunner().invoke(cli, ["tier3", "migrate-dataset", str(source), "--skill-name", "demo"])
+    assert result.exit_code == 0, result.output
+    prompts = [entry["question"] for entry in entries]
+    assert [entry["prompt"] for entry in json.loads(result.output)["evals"]] == prompts
+    for suffix in (".json", ".yaml", ".yml"):
+        destination = tmp_path / f"converted{suffix}"
+        result = CliRunner().invoke(
+            cli, ["tier3", "migrate-dataset", str(source), "--skill-name", "demo", "--output", str(destination)]
+        )
+        assert result.exit_code == 0, result.output
+        assert [entry["question"] for entry in load_dataset_entries(destination)] == prompts
 
 
 @pytest.mark.parametrize("suffix", [".json", ".jsonl", ".yaml", ".yml"])
@@ -106,6 +132,15 @@ def test_migration_preserves_every_authored_field_and_ids(tmp_path: Path, suffix
     assert migrate_dataset(destination, skill_name=None).dataset == result.dataset
 
 
+@pytest.mark.parametrize("suffix", [".json", ".jsonl", ".yaml", ".yml"])
+def test_migration_reads_a_dataset_that_starts_with_a_utf8_bom(tmp_path: Path, suffix: str) -> None:
+    source = _write(tmp_path / f"legacy{suffix}", [_case()])
+    source.write_bytes(b"\xef\xbb\xbf" + source.read_bytes())
+    result = migrate_dataset(source, skill_name="demo")
+    assert result.dataset["evals"][0]["prompt"] == "Résumé"
+    assert result.dataset["evals"][0]["expected_output"] == "done"
+
+
 def test_preferred_wrapper_metadata_survives_idempotent_conversion(tmp_path: Path) -> None:
     from skillevaluator.tier3.dataset_migration import migrate_dataset
 
@@ -135,7 +170,13 @@ def test_preferred_wrapper_metadata_survives_idempotent_conversion(tmp_path: Pat
         ([_case()], " ", "skill-name"),
         ({"skill_name": "one", "evals": [_case()]}, "two", "conflicting.*skill"),
         ([_case(expected_skill=42)], "demo", "expected_skill"),
-        ([_case(question=None)], "demo", "prompt"),
+        ([_case(expected_skill="   ")], "demo", "entry 0.*expected_skill"),
+        ([_case(), _case(id=8, expected_skill="  ")], None, "entry 1.*expected_skill"),
+        ([_case(should_trigger="false")], "demo", "entry 0.*should_trigger"),
+        ([_case(expected_behavior="done")], "demo", "entry 0.*expected_behavior"),
+        ([_case(assertions=[42])], "demo", "entry 0.*assertions"),
+        ([_case(expected_script=42)], "demo", "entry 0.*expected_script"),
+        ([_case(question=None)], "demo", "question"),
     ],
 )
 def test_invalid_or_ambiguous_input_is_rejected_before_writing(

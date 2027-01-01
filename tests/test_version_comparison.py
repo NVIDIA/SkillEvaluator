@@ -7,8 +7,10 @@ import copy
 import hashlib
 import io
 import json
+from functools import partial
 from pathlib import Path
 
+import click
 import pytest
 from click.testing import CliRunner
 from rich.console import Console
@@ -73,6 +75,7 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     def evaluate(version="a", score=0.8, **options):
         active.update(score=score, grading=options.get("grading_mode", "default"))
         (skill / "SKILL.md").write_text(f"---\nname: demo\ndescription: Arithmetic note\n---\nVersion {version}\n")
+        options.setdefault("evaluated_source", {"repository": "example/skill", "commit": version * 40})
         return runner.run_harbor_eval(
             skill,
             ["opencode"],
@@ -80,7 +83,6 @@ def evaluation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
             env_mode="docker",
             agent_runtime_preflight=False,
             agent_models={"opencode": "openai/test-model"},
-            evaluated_source={"repository": "example/skill", "commit": version * 40},
             **options,
         )
 
@@ -127,6 +129,59 @@ def test_latest_requires_different_skill_and_can_be_unavailable(evaluation):
     different = evaluation("b", 0.2, compare_to="latest")
     assert different["prior_version_comparison"]["status"] == "available"
     assert different["prior_version_comparison"]["source_run_id"] in {same["run_id"], prior["run_id"]}
+
+
+def test_latest_skips_a_run_without_a_recorded_revision(evaluation, monkeypatch):
+    prior = evaluation("a", 0.8)
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "publication_target_from_path", lambda _path: None)
+        unknown = evaluation("b", 0.1, evaluated_source=None)
+    current = evaluation("c", 0.2, compare_to="latest")
+
+    comparison = current["prior_version_comparison"]
+    assert comparison["source_run_id"] == prior["run_id"]
+    assert comparison["regression"] is True
+    assert comparison["rejected_candidates"][0]["run_id"] == unknown["run_id"]
+    assert "unrecorded" in str(comparison["rejected_candidates"])
+
+
+@pytest.fixture(params=[("skill", "commit"), ("commit", "skill"), ("commit", "content"), ("content", "commit")])
+def disjoint_revisions(request, evaluation, monkeypatch):
+    def evaluate(kind, version, *args, **options):
+        if kind == "skill":
+            return evaluation(version, *args, evaluated_source=None, **options)
+        if kind == "content":
+            options["evaluated_source"] = {"content_digest": f"sha256:{version * 64}"}
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "publication_target_from_path", lambda _path: None)
+            return evaluation(version, *args, **options)
+
+    return tuple(partial(evaluate, kind) for kind in request.param)
+
+
+def test_latest_rejects_disjoint_revision_fields(disjoint_revisions):
+    first, second = disjoint_revisions
+    first("a")
+    comparison = second("a", compare_to="latest")["prior_version_comparison"]
+
+    assert comparison["status"] == "unavailable"
+    assert "no shared revision evidence" in comparison["rejected_candidates"][0]["reasons"][0]
+    assert "regression" not in comparison
+
+
+def test_prior_latest_skips_disjoint_revision_fields(evaluation, disjoint_revisions):
+    comparable, other = disjoint_revisions
+    prior = comparable("a", 0.8)
+    skipped = other("b", 0.1)
+    current = comparable("b", 0.2, compare_to="latest")
+
+    result = _gate(evaluation, current, current["run_id"], "latest", "--json", "--fail-on-regression")
+    assert result.exit_code == 1, result.output
+    for comparison in (current["prior_version_comparison"], json.loads(result.stdout)):
+        assert comparison["source_run_id"] == prior["run_id"]
+        assert [item["run_id"] for item in comparison["rejected_candidates"]] == [skipped["run_id"]]
+        assert comparison["agents"]["opencode"]["delta"] == -0.6
+        assert comparison["regression"] is True
 
 
 def test_identical_explicit_source_is_flagged(evaluation):
@@ -344,3 +399,297 @@ def test_with_skill_eligibility_reasons_name_the_with_skill_arm(evaluation):
 
 def test_malformed_display_scores_are_unavailable():
     assert "unavailable" in version_comparison_lines({"status": "available", "agents": {"agent": {}}})[0]
+
+
+def test_compare_versions_fail_on_regression_gates_regressions(evaluation):
+    prior = evaluation("a", 0.8)
+    current = evaluation("b", 0.2)
+    root = Path(current["run_dir"]).parent
+    args = [
+        "tier3",
+        "compare-versions",
+        str(evaluation.skill),
+        "--current",
+        current["run_id"],
+        "--prior",
+        prior["run_id"],
+        "--results-dir",
+        str(root.parent),
+    ]
+    runner_cli = CliRunner()
+
+    # Default behavior without --fail-on-regression remains exit 0.
+    default_json = runner_cli.invoke(cli, [*args, "--json"])
+    assert default_json.exit_code == 0, default_json.output
+    default_payload = json.loads(default_json.stdout)
+    assert default_payload["status"] == "available"
+    assert default_payload["regression"] is True
+    assert default_payload["current_run_id"] == current["run_id"]
+    assert default_json.stderr == ""
+
+    default_table = runner_cli.invoke(cli, args)
+    assert default_table.exit_code == 0, default_table.output
+    assert "Regression" in default_table.stdout and "-0.6000" in default_table.stdout
+    assert f"Current run: {current['run_id']}" in default_table.stdout
+
+    # With --fail-on-regression, both JSON and human output are emitted unchanged and exit 1,
+    # with the reason on stderr.
+    gated_json = runner_cli.invoke(cli, [*args, "--json", "--fail-on-regression"])
+    assert gated_json.exit_code == 1, gated_json.output
+    assert json.loads(gated_json.stdout) == default_payload
+    assert gated_json.stderr == "Regression: opencode -0.6000\n"
+
+    gated_table = runner_cli.invoke(cli, [*args, "--fail-on-regression"])
+    assert gated_table.exit_code == 1, gated_table.output
+    assert gated_table.stdout == default_table.stdout
+    assert gated_table.stderr == "Regression: opencode -0.6000\n"
+
+
+@pytest.mark.parametrize("current_score", [0.8, 0.9])
+def test_compare_versions_fail_on_regression_passes_without_regression(evaluation, current_score):
+    prior = evaluation("a", 0.8)
+    current = evaluation("b", current_score)
+    root = Path(current["run_dir"]).parent
+    args = [
+        "tier3",
+        "compare-versions",
+        str(evaluation.skill),
+        "--current",
+        current["run_id"],
+        "--prior",
+        prior["run_id"],
+        "--results-dir",
+        str(root.parent),
+        "--fail-on-regression",
+    ]
+    runner_cli = CliRunner()
+
+    json_result = runner_cli.invoke(cli, [*args, "--json"])
+    assert json_result.exit_code == 0, json_result.output
+    payload = json.loads(json_result.stdout)
+    assert payload["status"] == "available"
+    assert payload["regression"] is False
+    assert json_result.stderr == ""
+
+    table_result = runner_cli.invoke(cli, args)
+    assert table_result.exit_code == 0, table_result.output
+    assert "Regression" in table_result.stdout and "False" in table_result.stdout
+
+
+def test_compare_versions_fail_on_regression_unavailable_exits_one(evaluation):
+    prior = evaluation("a", 0.8)
+    current = evaluation("b", 0.9)
+    reward = next((Path(current["run_dir"]) / "opencode/with-skill/trials").glob("*/reward.json"))
+    reward.unlink()
+    root = Path(current["run_dir"]).parent
+    args = [
+        "tier3",
+        "compare-versions",
+        str(evaluation.skill),
+        "--current",
+        current["run_id"],
+        "--prior",
+        prior["run_id"],
+        "--results-dir",
+        str(root.parent),
+        "--fail-on-regression",
+    ]
+    runner_cli = CliRunner()
+
+    json_result = runner_cli.invoke(cli, [*args, "--json"])
+    assert json_result.exit_code == 1, json_result.output
+    payload = json.loads(json_result.stdout)
+    assert payload["status"] == "unavailable"
+    assert payload["reasons"]
+    assert "regression" not in payload
+    assert json_result.stderr == "Regression gate failed: comparison unavailable\n"
+
+    table_result = runner_cli.invoke(cli, args)
+    assert table_result.exit_code == 1, table_result.output
+    assert "unavailable" in table_result.stdout
+
+    # Unavailable via --prior latest with no prior different revision also emits full output and exits 1.
+    no_prior_result = runner_cli.invoke(
+        cli,
+        [
+            "tier3",
+            "compare-versions",
+            str(evaluation.skill),
+            "--current",
+            prior["run_id"],
+            "--prior",
+            "latest",
+            "--results-dir",
+            str(root.parent),
+            "--json",
+            "--fail-on-regression",
+        ],
+    )
+    assert no_prior_result.exit_code == 1, no_prior_result.output
+    no_prior_payload = json.loads(no_prior_result.stdout)
+    assert no_prior_payload["status"] == "unavailable"
+    assert "regression" not in no_prior_payload
+
+
+def test_compare_versions_fail_on_regression_multi_agent_partial_regression(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    from skillevaluator.tier3 import version_comparison
+
+    skill = tmp_path / "demo"
+    skill.mkdir()
+    comparison = {
+        "status": "available",
+        "reasons": [],
+        "source_run_id": "run-prior",
+        "source_skill_identity": {"publication_target": {"skill_digest": "sha256:prior"}},
+        "identical_skill": False,
+        "regression": True,
+        "agents": {
+            "codex": {"prior_overall": 0.6, "current_overall": 0.8, "delta": 0.2, "regression": False},
+            "opencode": {"prior_overall": 0.8, "current_overall": 0.7, "delta": -0.1, "regression": True},
+        },
+    }
+    monkeypatch.setattr(version_comparison, "compare_retained_runs", lambda *_args: comparison)
+    args = ["tier3", "compare-versions", str(skill), "--current", "run-cur", "--prior", "run-prior"]
+    runner_cli = CliRunner()
+
+    default_res = runner_cli.invoke(cli, [*args, "--json"])
+    assert default_res.exit_code == 0, default_res.output
+    assert json.loads(default_res.stdout) == comparison
+
+    gated_res = runner_cli.invoke(cli, [*args, "--json", "--fail-on-regression"])
+    assert gated_res.exit_code == 1, gated_res.output
+    assert json.loads(gated_res.stdout) == comparison
+    assert gated_res.stderr == "Regression: opencode -0.1000\n"
+
+
+def _gate(evaluation, run, current, prior, *extra):
+    root = Path(run["run_dir"]).parent
+    return CliRunner().invoke(
+        cli,
+        [
+            "tier3",
+            "compare-versions",
+            str(evaluation.skill),
+            "--current",
+            current,
+            "--prior",
+            prior,
+            "--results-dir",
+            str(root.parent),
+            *extra,
+        ],
+    )
+
+
+def test_fail_on_regression_rejects_a_run_compared_with_itself(evaluation):
+    run = evaluation("a", 0.8)
+
+    # Without the flag the comparison stays available and flagged as not a version change.
+    default = _gate(evaluation, run, run["run_id"], run["run_id"])
+    assert default.exit_code == 0, default.output
+    assert "not a version change" in default.stdout
+
+    gated = _gate(evaluation, run, run["run_id"], run["run_id"], "--json", "--fail-on-regression")
+    assert gated.exit_code == 1, gated.output
+    assert json.loads(gated.stdout)["regression"] is False
+    assert f"both resolve to run {run['run_id']}; nothing was compared" in gated.stderr
+
+
+def test_missing_current_run_is_not_named_as_the_current_run(evaluation):
+    run = evaluation("a", 0.8)
+    missing = "20991231_000000_1_abcdefabcdef"
+
+    payload_result = _gate(evaluation, run, missing, run["run_id"], "--json", "--fail-on-regression")
+    assert payload_result.exit_code == 1, payload_result.output
+    payload = json.loads(payload_result.stdout)
+    assert payload["status"] == "unavailable"
+    assert "current_run_id" not in payload
+    assert payload_result.stderr == "Regression gate failed: comparison unavailable\n"
+
+    table = _gate(evaluation, run, missing, run["run_id"])
+    assert table.exit_code == 1, table.output
+    assert "Current run:" not in table.stdout
+    assert table.stdout.startswith("Versus prior version: unavailable")
+
+
+def test_fail_on_regression_latest_does_not_fall_back_to_the_prior_run(evaluation):
+    prior = evaluation("a", 0.8)
+    newer = evaluation("b", 0.2)
+    (Path(newer["run_dir"]) / "result.json").unlink()  # the new run did not finish
+
+    result = _gate(evaluation, prior, "latest", prior["run_id"], "--fail-on-regression")
+
+    assert result.exit_code == 1, result.output
+    assert f"Current run: {prior['run_id']}" in result.stdout
+    assert "nothing was compared" in result.stderr
+    assert f"newer run has no completed result ({newer['run_id']})" in result.stderr
+
+
+def test_fail_on_regression_latest_latest_does_not_pass_on_older_runs(evaluation):
+    evaluation("a", 0.5)
+    middle = evaluation("b", 0.8)
+    newest = evaluation("c", 0.1)
+    (Path(newest["run_dir"]) / "result.json").unlink()  # the newest run did not finish
+
+    default = _gate(evaluation, middle, "latest", "latest", "--json")
+    assert default.exit_code == 0, default.output
+    assert json.loads(default.stdout)["current_run_id"] == middle["run_id"]
+
+    gated = _gate(evaluation, middle, "latest", "latest", "--json", "--fail-on-regression")
+    assert gated.exit_code == 1, gated.output
+    assert json.loads(gated.stdout) == json.loads(default.stdout)
+    assert gated.stderr == (
+        f"Regression gate failed: --current latest resolved to run {middle['run_id']}, but a newer run has no "
+        f"completed result ({newest['run_id']}); pass the id of the run to check as --current\n"
+    )
+
+
+@pytest.mark.parametrize(("current_score", "exit_code"), [(0.7, 1), (0.9, 0)])
+def test_fail_on_regression_latest_latest_gates_the_newest_finished_run(evaluation, current_score, exit_code):
+    prior = evaluation("a", 0.8)
+    current = evaluation("b", current_score)
+
+    result = _gate(evaluation, current, "latest", "latest", "--json", "--fail-on-regression")
+
+    assert result.exit_code == exit_code, result.output
+    payload = json.loads(result.stdout)
+    assert payload["current_run_id"] == current["run_id"]
+    assert payload["source_run_id"] == prior["run_id"]
+    assert ("Regression: opencode" in result.stderr) is bool(exit_code)
+
+
+@pytest.mark.parametrize(("rerun_score", "exit_code"), [(0.78, 1), (0.8, 0), (0.9, 0)])
+def test_fail_on_regression_gates_a_rerun_of_the_same_revision_by_score(evaluation, rerun_score, exit_code):
+    first = evaluation("a", 0.8)
+    rerun = evaluation("a", rerun_score)
+
+    result = _gate(evaluation, rerun, rerun["run_id"], first["run_id"], "--fail-on-regression")
+
+    assert result.exit_code == exit_code, result.output
+    assert "not a version change" in result.stdout
+
+
+def test_prior_latest_lists_the_candidates_it_skipped(evaluation):
+    oldest = evaluation("a", 0.3)
+    damaged = evaluation("b", 0.9)
+    current = evaluation("c", 0.5)
+    next((Path(damaged["run_dir"]) / "opencode/with-skill/trials").glob("*/reward.json")).unlink()
+
+    result = _gate(evaluation, current, current["run_id"], "latest", "--json", "--fail-on-regression")
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["source_run_id"] == oldest["run_id"]
+    assert [candidate["run_id"] for candidate in payload["rejected_candidates"]] == [damaged["run_id"]]
+
+
+def test_compare_versions_help_documents_fail_on_regression():
+    command = cli.get_command(click.Context(cli), "tier3").get_command(click.Context(cli), "compare-versions")
+    option = next(param for param in command.params if param.name == "fail_on_regression")
+    assert option.is_flag
+    result = CliRunner().invoke(cli, ["tier3", "compare-versions", "--help"])
+    assert result.exit_code == 0, result.output
+    assert f"--fail-on-regression {option.help}" in " ".join(result.stdout.split())
+    assert "overall score only, any drop" in option.help

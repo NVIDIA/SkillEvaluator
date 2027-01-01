@@ -186,6 +186,66 @@ class TestPiiGroupingByValue:
         rule.write_text("Respond briefly and use the configured contact directory.\n", encoding="utf-8")
         assert SecurityValidator().validate_pii_only(rule).passed
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            *(
+                f"{scheme}://svc:hunter2@db.internal/app"
+                for scheme in ("mongodb+srv", "postgresql+psycopg2", "postgresql+asyncpg", "mysql+pymysql", "rediss")
+            ),
+            "redis://:hunter2@cache.internal:6379/0",
+            # A literal beside, inside or instead of a variable is still a password.
+            "postgresql://$DB_USER:hunter2@db.internal/app",
+            "postgresql://svc:${DB_PASSWORD:-hunter2}@db.internal/app",
+            "postgresql://svc:${PREFIX}hunter2@db.internal/app",
+            "postgresql://svc:$ecret-hunter2@db.internal/app",
+            "postgresql://svc:{hunter2@db.internal/app",
+            "postgresql://$DB_USER:$DB_PASSWORD@a/app postgresql://svc:hunter2@b/app",
+            "postgresql://svc:$ecrethunter@db.internal/app",
+            "postgresql://svc:$password1@db.internal/app",
+            "postgresql://svc:$Password@db.internal/app",
+            "postgresql://svc:$SuperSecret@db.internal/app",
+            "postgresql://svc:%(prefix)shunter2@db.internal/app",
+            "postgresql://svc:{{ .Values.password | default 'hunter2' }}@db.internal/app",
+            # The value of a positional template can sit on the same line.
+            "postgresql://svc:%s@db.internal/app' % 'hunter2'",
+            "postgresql://svc:{}@db.internal/app'.format('hunter2')",
+            # A Unix socket URL has no host.
+            "postgresql+psycopg2://admin:hunter22@/app?host=/run/db",
+        ],
+    )
+    def test_database_url_with_a_password_is_reported(self, tmp_path, url):
+        (tmp_path / "SKILL.md").write_text(f"Connect with {url}\n", encoding="utf-8")
+        result = SecurityValidator().validate_pii_only(tmp_path)
+        assert not result.passed
+        assert "database_credentials" in {f.check_name for f in result.findings}
+
+    @pytest.mark.parametrize(
+        "password",
+        [
+            "$DB_PASSWORD",
+            "${DB_PASSWORD}",
+            "${process.env.DB_PASSWORD}",
+            "${{ secrets.DB_PASSWORD }}",
+            "{{ db_password }}",
+            "{password}",
+            "{quote_plus(cfg.password)}",
+            "{os.environ['DB_PASSWORD']}",
+            '{os.getenv("DB_PASSWORD")}',
+            "<your-password>",
+            "$db_password",
+            "$dbPassword",
+            "$_secret",
+            "{{ .Values.password }}",
+            "{{- $.Values.db.password | urlquery -}}",
+            "%(password)s",
+        ],
+    )
+    def test_database_url_whose_password_is_a_variable_is_clean(self, tmp_path, password):
+        text = f"Use postgresql://app:{password}@db.internal/app or postgresql://app:{password}@/app?host=/run/db\n"
+        (tmp_path / "SKILL.md").write_text(text, encoding="utf-8")
+        assert SecurityValidator().validate_pii_only(tmp_path).passed
+
     def test_mdc_headings_and_slash_lines_are_scanned_like_markdown(self, tmp_path):
         rule = tmp_path / "escalation.mdc"
         rule.write_text(
@@ -334,7 +394,7 @@ class TestPiiGroupingByValue:
             ("a.csv", f"id,created_at\n1,{_TS}\n", {_TS: 2}),
             ("a.csv", f"id;timestamp\n1;{_TS}\n", {_TS: 2}),
             ("a.csv", "id,timestamp\n1,2024-01-15T10:00:00+0530\n", {}),
-            ("a.csv", "id,created\n1,2024-01-15T10:00:00+0530\n", {"+0530": 2}),
+            ("a.csv", "id,created\n1,2024-01-15T10:00:00+0530\n", {}),
             # The word counts inside a longer word too, so a column named like this is a timestamp or digest column.
             *(
                 ("a.csv", f"id,{header}\n1,{_TS}\n", {})
@@ -444,12 +504,30 @@ class TestPiiGroupingByValue:
             ),
             ("a.tsv", "item\tbin\tqty\tprice\n1\t2\t3\t4\n\n1001\t1024\t1200\t1100\n", {}),
             ("a.csv", f"id,timestamp\n1,{_TS}\n\n2,{_TS}\n", {_TS: 4}),
-            # A signed fraction is not a number with a country calling code, but a signed integer can be one.
-            ("a.csv", "metric,delta\nm1,+0.3741\n", {}),
-            ("a.csv", "metric,delta\nm1,+3477\nm2,+1.2345\n", {"+3477": 2, "+1.2345": 3}),
+            # A phone number has at least 7 digits and a country calling code, which never starts with 0.
+            ("a.csv", "metric,delta\nm1,+0.37415928\nm2,+3477\nm3,+1.2345\nm4,+683 400\n", {}),
+            ("a.csv", "name,phone\nJane,+683 4002\nSam,+6834002\n", {"+683 4002": 2, "+6834002": 3}),
             ("a.csv", "name,phone\nJane,+14155550123\n", {"+14155550123": 2}),
             ("a.csv", "name,phone\nJane,+44.2079460958\n", {"+44.2079460958": 2}),
-            ("a.txt", "metric,delta\nm1,+0.3741\n", {"+0.3741": 2}),
+            ("a.txt", "downloads +49.53% (+10-32%), U+2014, +1700 tokens, -mmin +1440, +0530\n", {}),
+            # Only the digits of the match count, not those of a value after it.
+            ("a.txt", "Release delta +1700 (100% increase), U+2014 (8212 decimal)\n", {}),
+            ("a.txt", "Fax +683 4002 (100% free)\n+33 6 12 34 56 78\n", {"+683 4002": 1, "+33 6 12 34": 2}),
+            ("a.txt", "up +1700 tokens, call +1 (415) 555-2671\n", {"+1 (415) 555-2671": 1}),
+            # A trunk prefix, a long area code, a "/" or a spaced "-" does not end the number before its seventh digit.
+            (
+                "a.txt",
+                "+33 (0)6 12 34 56 78\n+46-(0)8-12 34 56\n+33 (0)1.23.45.67.89\n+7 (48439) 2-14-56\n",
+                {"+33 (0)6 12 34": 1, "+46-(0)8-12 34": 2, "+33 (0)1.23.45": 3, "+7 (48439) 2-14": 4},
+            ),
+            (
+                "a.txt",
+                "+49 30/1234567\n+49 (0)30/12345678\n+49 30 / 1234567\n+49 30 - 1234567\n",
+                {"+49 30/1234567": 1, "+49 (0)30/12345678": 2, "+49 30 / 1234567": 3, "+49 30 - 1234567": 4},
+            ),
+            ("a.txt", "U+2028/2029, +2024/12/17, +1700/2000 tokens, +2000 - 1500, +10/100/1000 Mbps\n", {}),
+            # With no separator after the country code, that form is the same as U+2028/2029, as the docs say.
+            ("a.txt", "Tel.: +4930/1234567, +4930 - 1234567\n", {}),
             # A row is judged only when its columns are certain: width, header position and spanning records.
             ("a.csv", f"id,timestamp\n1,{_TS},x\n", {_TS: 2}),
             ("a.csv", f"id,timestamp\n{_TS}\n", {_TS: 2}),

@@ -84,6 +84,44 @@ optional — the config already selects it.
 
 </Steps>
 
+The [receivables aging example](https://github.com/NVIDIA/SkillEvaluator/tree/main/examples/receivables-aging) uses a custom grader to check a saved JSON report in paired trials. It includes synthetic cases for partial payments, mixed currencies and missing due dates.
+
+The [revenue retention example](https://github.com/NVIDIA/SkillEvaluator/tree/main/examples/revenue-retention) grades three related rates in one report. Its synthetic cases cover new customers, expansion, renewal due dates and missing inputs, where the correct answer is `not assessed`.
+
+### Check a shared answer key
+
+The [shared answer key example](https://github.com/NVIDIA/SkillEvaluator/tree/main/examples/shared-answer-key)
+adapts [XinchenHuang's three rows and paired controls](https://github.com/agentskills/agentskills/discussions/740#discussioncomment-20785331)
+and the [distinction between a score winner and a recorded choice](https://github.com/agentskills/agentskills/discussions/740#discussioncomment-20785790).
+
+A box may contain **at most ten** items. Before reading the key, write down
+the decisions for A (9), B (10) and C (11). The baseline uses `n <= 10`
+and the candidate uses `n < 10`. Only B distinguishes them.
+
+| Label for B | Baseline | Candidate | Score winner | Recorded choice | Recommendation |
+| --- | --- | --- | --- | --- | --- |
+| Reject (seeded error) | 2/3 | 3/3 | candidate | baseline | baseline |
+| Accept (corrected) | 3/3 | 2/3 | baseline | baseline | baseline |
+
+Both keys give five passes in six comparisons. Changing B reverses the
+ranking. The reviewer chose baseline throughout. A third case changes the
+rule to **fewer than ten** and leaves the earlier choice unknown. A fourth
+case is an unrelated request. Its grader checks only the copied code, so a
+`custom_only` run cannot show whether the agent loaded the skill.
+
+From a development checkout, validate the dataset and replay the grader offline.
+
+```bash
+skillevaluator tier3 validate examples/shared-answer-key --strict --harbor-contract
+python -m pytest tests/test_shared_answer_key_example.py -q
+```
+
+Expect four cases (provisional coverage) and passing tests. The tests stage
+the same task and grader with and without the audit skill. Both arms see the
+key being audited. Only the verifier receives the expected audit. Missing or
+malformed reports score zero when graded. These fixed outputs test the grader
+and provide no estimate of live skill lift.
+
 ### The reward contract
 
 `custom_only` still requires a numeric overall score. Qualitative reasons can
@@ -560,6 +598,34 @@ counts and make no statistical significance claim.
 (with minus without). `improvement` reverses it for lower-is-better metrics, so
 positive always means better. A missing baseline, disjoint attempts or missing
 scores produce null delta/improvement and `NO SCORE`, not a fabricated zero.
+
+### Check a lift claim against matched attempts
+
+The [synthetic input](assets/paired-lift.json) has a mean convergence rate of
+60% with the skill (0.90, 0.50, 0.40) and 50% without it (0.50). Did the
+skill improve convergence by 10 percentage points? From a repository checkout,
+import the fixture to check the matched attempts.
+
+```bash
+uv run skillevaluator tier3 import-metrics docs/assets/paired-lift.json \
+  --output-dir reports/paired-lift
+```
+
+In `external_metrics.json`, only attempt 3 of `adder` has both scores.
+The paired delta is **0.40 − 0.50 = −0.10**, a 10-point loss on that pair.
+Changing only which attempt has the baseline observation leaves both means
+unchanged but gives four possible comparisons in these synthetic runs.
+
+| Baseline attempt | Matched score with skill | Paired delta | Paired cases/attempts |
+| --- | --- | --- | --- |
+| 1 | 0.90 | +0.40 | 1/1 |
+| 2 | 0.50 | 0.00 | 1/1 |
+| 3 (file above) | 0.40 | −0.10 | 1/1 |
+| 4 | None | `NO SCORE` | 0/0 |
+
+Check `custom_lift.convergence_rate` for the delta and pair counts. Attempt 2
+is a measured tie. Attempt 4 has no match, so its delta is `null`. Preserve
+the original case and attempt IDs when comparing real runs.
 
 ## Troubleshooting
 

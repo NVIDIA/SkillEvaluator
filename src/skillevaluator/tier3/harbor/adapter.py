@@ -30,6 +30,7 @@ import tomllib
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import ROUND_CEILING, Decimal
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -46,7 +47,8 @@ from skillevaluator.tier3.case_ids import (
     validate_case_ids,
     validate_output_directory_path,
 )
-from skillevaluator.tier3.harbor import DEFAULT_LLM_VERIFIER_TIMEOUT_SEC
+from skillevaluator.tier3.evals_spec import dockerfile_escape_char, dockerfile_first_instruction_error
+from skillevaluator.tier3.harbor import DEFAULT_AGENT_TIMEOUT_SEC, DEFAULT_LLM_VERIFIER_TIMEOUT_SEC
 from skillevaluator.tier3.harbor.credential_policy import (
     VERIFIER_JUDGE_MODEL_ENV_VARS as _VERIFIER_JUDGE_MODEL_ENV_VARS,
 )
@@ -64,7 +66,8 @@ from skillevaluator.tier3.output_provenance import (
     write_generated_output_marker,
 )
 from skillevaluator.tier3.runtime_projection import runtime_cache_entry_is_excluded, task_skill_copy_lines
-from skillevaluator.tier3.toml_utils import extract_toml_metadata_entry_id, toml_quote
+from skillevaluator.tier3.toml_utils import extract_toml_metadata_entry_id
+from skillevaluator.tier3.toml_utils import toml_quote as _toml_quote
 from skillevaluator.utils.path_security import (
     find_git_repo_root,
     resolve_repo_context_root,
@@ -420,9 +423,10 @@ _RUNTIME_PROCESS_CONTROL_ENV_NAMES = frozenset(
         "no_proxy",
     }
 )
+_RUNTIME_LOADER_ENV_PREFIXES = ("BASH_FUNC_", "OPENSSL_")
 _RUNTIME_PROCESS_CONTROL_ENV_PREFIXES = (
+    *_RUNTIME_LOADER_ENV_PREFIXES,
     "AWS_",
-    "BASH_FUNC_",
     "COMPOSE_",
     "DOCKER_",
     "DYLD_",
@@ -1561,6 +1565,7 @@ def build_eval_base_image(
     evaluator_skill_path: Path | None = None,
     excluded_roots: Sequence[Path] = (),
     force_rebuild: bool = False,
+    skip_skill_deps: bool = False,
     action_out: list[str] | None = None,
 ) -> str:
     """Pre-build a Docker base image with verifier and public-provider dependencies.
@@ -1583,16 +1588,11 @@ def build_eval_base_image(
         and _validate_custom_dockerfile(evaluator_source / "evals" / "environment" / "Dockerfile") is None
     )
 
-    if has_custom_dockerfile:
-        extra_pip, extra_apt = _collect_all_skill_deps(
-            None,
-            reference_skills_dir,
-            workspace_skill_paths,
-            excluded_roots=excluded_roots,
-        )
+    if skip_skill_deps:
+        extra_pip, extra_apt = [], []
     else:
         extra_pip, extra_apt = _collect_all_skill_deps(
-            skill_path,
+            None if has_custom_dockerfile else skill_path,
             reference_skills_dir,
             workspace_skill_paths,
             excluded_roots=excluded_roots,
@@ -2267,6 +2267,7 @@ def _write_task_toml(
     agent_workdir: str | None = None,
     arm_suffix: str = "",
     canary_env: dict[str, str] | None = None,
+    setup_timeout_multiplier: float = 1.0,
 ) -> None:
     entry_id = entry.get("id", "unknown")
     expected_skill = entry.get("expected_skill") or "none"
@@ -2297,7 +2298,7 @@ entry_id = {_toml_quote(entry_id)}
 has_skill = {str(has_skill).lower()}
 
 [agent]
-timeout_sec = 300.0
+timeout_sec = {DEFAULT_AGENT_TIMEOUT_SEC}
 
 [verifier]
 timeout_sec = {DEFAULT_LLM_VERIFIER_TIMEOUT_SEC}
@@ -2317,7 +2318,10 @@ skills_dir = "/workspace/skills"
     # The planted canary variable reaches the agent's environment only: MCP validation below and the verifier
     # environment keep the operator's own variables.
     content += _runtime_env_toml_block({**(runtime_env or {}), **(canary_env or {})})
-    content += _pre_agent_setup_healthcheck_toml_block(pre_agent_setup)
+    if check := _setup_healthcheck(pre_agent_setup, setup_timeout_multiplier):
+        content += "\n[environment.healthcheck]\n"
+        for key, value in check.items():
+            content += f"{key} = {_toml_quote(value) if isinstance(value, str) else value}\n"
 
     if mcp_servers:
         validate_mcp_server_declarations(
@@ -2337,11 +2341,6 @@ skills_dir = "/workspace/skills"
 
     tomllib.loads(content)
     (task_dir / "task.toml").write_text(content, encoding="utf-8")
-
-
-def _toml_quote(value: str) -> str:
-    """Return a TOML-compatible quoted string."""
-    return toml_quote(value)
 
 
 def _toml_value(value: Any) -> str:
@@ -2366,11 +2365,10 @@ def _runtime_env_toml_block(runtime_env: dict[str, str] | None) -> str:
 
 
 def _pre_agent_setup_command(pre_agent_setup: list[str] | None) -> str:
-    commands = [cmd.strip() for cmd in (pre_agent_setup or []) if cmd and cmd.strip()]
-    if not commands:
+    script = "\n".join(cmd.strip() for cmd in (pre_agent_setup or []) if cmd and cmd.strip())
+    if not script:
         return ""
     check = (TEMPLATES_DIR / "setup_venv_pip.sh").read_text(encoding="utf-8")
-    script = "\n".join(commands)
     # Keep setup failures intact, including a final failed conditional or exit.
     # The no-op keeps a setup of comments only valid inside the subshell.
     # The repair is best effort: a setup that passed stays passed when its shell cannot start.
@@ -2388,25 +2386,19 @@ fi"""
 
 def _reject_baseline_pre_agent_setup(*, with_skill: bool, pre_agent_setup: list[str] | None) -> None:
     """Keep skill-owned setup code out of the observational baseline arm."""
-    if with_skill or not _pre_agent_setup_command(pre_agent_setup):
-        return
-    raise ValueError(
-        "harbor.pre_agent_setup/setup_commands cannot be used while staging a baseline; "
-        "use with_skill=True (the --skip-baseline path)"
-    )
+    if not with_skill and _pre_agent_setup_command(pre_agent_setup):
+        raise ValueError(
+            "harbor.pre_agent_setup/setup_commands cannot be used while staging a baseline; "
+            "use with_skill=True (the --skip-baseline path)"
+        )
 
 
-def _pre_agent_setup_healthcheck_toml_block(pre_agent_setup: list[str] | None) -> str:
-    command = _pre_agent_setup_command(pre_agent_setup)
-    if not command:
-        return ""
-    return f"""
-[environment.healthcheck]
-command = {_toml_quote(command)}
-interval_sec = 5.0
-timeout_sec = 120.0
-retries = 1
-"""
+def _setup_healthcheck(commands: list[str] | None, multiplier: float) -> dict[str, Any] | None:
+    if not (command := _pre_agent_setup_command(commands)):
+        return None
+    # Harbor uses whole seconds. Scale in decimal so 120 * 4.15 rounds to 498 instead of 499.
+    timeout = float((Decimal(str(multiplier)) * 120).to_integral_value(rounding=ROUND_CEILING))
+    return {"command": command, "interval_sec": 5.0, "timeout_sec": timeout, "retries": 1}
 
 
 def _write_entry_json(
@@ -2587,10 +2579,7 @@ def _validate_custom_dockerfile(path: Path) -> str | None:
         return f"Cannot read Dockerfile: {e}"
     if path.stat().st_size > 20_000:
         return "Dockerfile exceeds 20KB limit"
-    lines = [ln.strip() for ln in content.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    if not lines or not lines[0].upper().startswith("FROM"):
-        return "Dockerfile must start with a FROM instruction"
-    return None
+    return dockerfile_first_instruction_error(content)
 
 
 _DOCKER_HEREDOC_RE = re.compile(
@@ -2633,14 +2622,7 @@ def _dockerfile_heredocs(line: str) -> list[tuple[str, bool]]:
 def _dockerfile_logical_lines_from_content(content: str, *, source: str = "Dockerfile") -> list[str]:
     """Return Dockerfile instructions after applying its escape directive."""
     raw_lines = content.splitlines()
-    escape_char = "\\"
-    for raw_line in raw_lines:
-        directive = re.match(r"^\s*#\s*escape\s*=\s*([`\\])\s*$", raw_line, flags=re.IGNORECASE)
-        if directive:
-            escape_char = directive.group(1)
-            break
-        if raw_line.strip() and not raw_line.lstrip().startswith("#"):
-            break
+    escape_char = dockerfile_escape_char(content)
 
     logical_lines: list[str] = []
     pending = ""
@@ -2675,10 +2657,46 @@ def _dockerfile_logical_lines(path: Path) -> list[str]:
     return _dockerfile_logical_lines_from_content(path.read_text(encoding="utf-8"), source=str(path))
 
 
+def _dockerfile_arg_declarations(payload: str, escape_char: str = "\\") -> list[str]:
+    """Split an ARG payload into its ``name[=default]`` words the way Docker's parser does.
+
+    Whitespace inside quotes or after the escape character stays in the word,
+    quotes and escapes are kept for the caller, and a trailing escape is dropped.
+    """
+    words: list[str] = []
+    word = ""
+    quote: str | None = None
+    index = 0
+    while index < len(payload):
+        character = payload[index]
+        if quote is None and character.isspace():
+            if word:
+                words.append(word)
+            word = ""
+            index += 1
+            continue
+        if quote is None and character in {"'", '"'}:
+            quote = character
+        elif quote is not None and character == quote:
+            quote = None
+        elif character == escape_char and quote != "'":
+            if index + 1 == len(payload):
+                break
+            word += character
+            index += 1
+            character = payload[index]
+        word += character
+        index += 1
+    if word:
+        words.append(word)
+    return words
+
+
 def _dockerfile_final_explicit_user(content: str) -> str | None:
     """Return the statically known USER inherited by the final stage."""
     user: str | None = None
     stage_users: dict[str, str | None] = {}
+    global_args: dict[str, str | None] = {}
     current_stage_name: str | None = None
     current_stage_index = -1
 
@@ -2689,12 +2707,18 @@ def _dockerfile_final_explicit_user(content: str) -> str | None:
         if current_stage_name is not None:
             stage_users[current_stage_name.casefold()] = user
 
+    escape_char = dockerfile_escape_char(content)
     for line in _dockerfile_logical_lines_from_content(content):
         parts = line.split(None, 1)
         if not parts:
             continue
         instruction = parts[0].upper()
-        if instruction == "FROM" and len(parts) == 2:
+        if instruction == "ARG" and current_stage_index < 0 and len(parts) == 2:
+            for declaration in _dockerfile_arg_declarations(parts[1], escape_char):
+                name, separator, value = declaration.partition("=")
+                if separator:
+                    global_args[name] = value.strip("\"'")
+        elif instruction == "FROM" and len(parts) == 2:
             _save_current_stage()
             try:
                 from_parts = shlex.split(parts[1])
@@ -2706,7 +2730,8 @@ def _dockerfile_final_explicit_user(content: str) -> str | None:
                 (non_options[index + 1] for index, value in enumerate(non_options[:-1]) if value.upper() == "AS"),
                 None,
             )
-            user = stage_users.get(base.casefold())
+            resolved, unresolved = _resolve_docker_source_variables(base, global_args)
+            user = stage_users.get((base if unresolved else resolved).casefold())
             current_stage_index += 1
             current_stage_name = alias
         elif instruction == "USER" and len(parts) == 2:
@@ -2915,28 +2940,35 @@ def _dockerfile_resolved_build_context_sources(
     in_stage = False
     resolved_sources: list[tuple[str, str, bool]] = []
     build_arg_overrides = build_arg_overrides or {}
+    content = path.read_text(encoding="utf-8")
+    escape_char = dockerfile_escape_char(content)
 
     def _apply_arg(payload: str, *, stage_scope: bool) -> None:
-        name, separator, value = payload.partition("=")
-        name = name.strip()
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None:
+        declarations = _dockerfile_arg_declarations(payload, escape_char)
+        if not declarations:
             raise ValueError(f"Cannot safely parse custom Dockerfile ARG: {payload}")
-        target = stage_args if stage_scope else global_args
-        visible = {**stage_args, **stage_env} if stage_scope else dict(global_args)
-        if name in build_arg_overrides:
-            target[name] = build_arg_overrides[name]
-        elif separator:
-            raw_value = value.strip()
-            if _docker_expression_has_literal_dollar(raw_value):
-                raise ValueError(f"Cannot safely parse quoted or escaped Dockerfile ARG variable: {payload}")
-            resolved, unresolved = _resolve_docker_source_variables(raw_value.strip("\"'"), visible)
-            target[name] = None if unresolved else resolved
-        elif stage_scope and name in target:
-            return
-        elif stage_scope and name in global_args:
-            target[name] = global_args[name]
-        else:
-            target[name] = None
+        # One ARG may declare several names; Docker applies them in order.
+        for declaration in declarations:
+            name, separator, value = declaration.partition("=")
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None:
+                # Docker accepts a word such as a lone backslash under a backtick
+                # escape, but no $NAME reference resolved here can reach it.
+                continue
+            target = stage_args if stage_scope else global_args
+            visible = {**stage_args, **stage_env} if stage_scope else dict(global_args)
+            if name in build_arg_overrides:
+                target[name] = build_arg_overrides[name]
+            elif separator:
+                if _docker_expression_has_literal_dollar(value):
+                    raise ValueError(f"Cannot safely parse quoted or escaped Dockerfile ARG variable: {payload}")
+                resolved, unresolved = _resolve_docker_source_variables(value.strip("\"'"), visible)
+                target[name] = None if unresolved else resolved
+            elif stage_scope and name in target:
+                continue
+            elif stage_scope and name in global_args:
+                target[name] = global_args[name]
+            else:
+                target[name] = None
 
     def _apply_env(payload: str) -> None:
         if _docker_expression_has_literal_dollar(payload):
@@ -2981,7 +3013,7 @@ def _dockerfile_resolved_build_context_sources(
         elif trigger_instruction in {"FROM", "MAINTAINER", "ONBUILD"}:
             raise ValueError(f"Cannot safely parse unsupported Dockerfile ONBUILD trigger: {trigger}")
 
-    for line in _dockerfile_logical_lines(path):
+    for line in _dockerfile_logical_lines_from_content(content, source=str(path)):
         parts = line.split(None, 1)
         if len(parts) != 2:
             continue
@@ -3758,7 +3790,6 @@ _RUNTIME_LOADER_ENV_NAMES = frozenset(
         "_JAVA_OPTIONS",
     }
 )
-_RUNTIME_LOADER_ENV_PREFIXES = ("BASH_FUNC_",)
 _RUNTIME_LOADER_ENV_RESET = "ENV " + " ".join(f'{name}=""' for name in sorted(_RUNTIME_LOADER_ENV_NAMES))
 _RUNTIME_POLICY_ENV_RESET = 'ENV CLAUDE_CODE_DISABLE_POLICY_SKILLS="1"'
 _EVALUATOR_MANAGED_RUNTIME_ENV = {
@@ -4262,6 +4293,7 @@ def _write_dockerfile(
     exclude_skill_name: str | None = None,
     base_image: str = "",
     custom_dockerfile_mode: str = "rebase",
+    skip_skill_deps: bool = False,
     repo_context_skill_path: Path | None = None,
     repo_context_mode: str = "linked",
     compose_env_names: set[str] | None = None,
@@ -4480,8 +4512,8 @@ def _write_dockerfile(
         (env_dir / "Dockerfile").chmod(0o644)
         return
 
-    pip_reqs = _collect_txt_deps(skills_dir, "requirements.txt")
-    apt_pkgs = _collect_txt_deps(skills_dir, "apt-packages.txt")
+    pip_reqs = [] if skip_skill_deps else _collect_txt_deps(skills_dir, "requirements.txt")
+    apt_pkgs = [] if skip_skill_deps else _collect_txt_deps(skills_dir, "apt-packages.txt")
 
     dockerfile_lines = [
         "FROM python:3.12-slim",
@@ -5555,12 +5587,7 @@ def _native_standard_grader_environment_controls(
             and value == f"${{{name}}}"
         ):
             continue
-        if (
-            upper_name in reserved
-            or upper_name.startswith("HARBOR_")
-            or upper_name.startswith(_RUNTIME_LOADER_ENV_PREFIXES)
-            or upper_name.startswith(_RUNTIME_PROCESS_CONTROL_ENV_PREFIXES)
-        ):
+        if upper_name in reserved or upper_name.startswith(_RUNTIME_PROCESS_CONTROL_ENV_PREFIXES):
             controls.add(name)
     return controls
 
@@ -5774,7 +5801,7 @@ def _ensure_environment_env(task_dir: Path, runtime_env: dict[str, str]) -> None
     _mutate_native_task_toml(task_dir / "task.toml", update)
 
 
-def _ensure_pre_agent_setup_healthcheck(task_dir: Path, *, command: str) -> None:
+def _ensure_pre_agent_setup_healthcheck(task_dir: Path, *, check: dict[str, Any]) -> None:
     task_toml = task_dir / "task.toml"
 
     def update(data: dict[str, Any]) -> None:
@@ -5783,12 +5810,7 @@ def _ensure_pre_agent_setup_healthcheck(task_dir: Path, *, command: str) -> None
             raise TypeError("environment is not a table")
         if environment.get("healthcheck") is not None:
             raise ValueError("native task already defines an environment healthcheck")
-        environment["healthcheck"] = {
-            "command": command,
-            "interval_sec": 5.0,
-            "timeout_sec": 120.0,
-            "retries": 1,
-        }
+        environment["healthcheck"] = check
 
     try:
         _mutate_native_task_toml(task_toml, update)
@@ -5804,13 +5826,14 @@ def _native_task_toml_updates(
     grading_mode: str,
     verifier_names: tuple[str, ...],
     pre_agent_setup: list[str] | None,
+    setup_timeout_multiplier: float = 1.0,
     runtime_env: dict[str, str] | None = None,
 ) -> Iterator[Callable[[Path], None]]:
     """Each staged update re-renders task.toml once. Gym preflight follows this same sequence."""
     yield _ensure_native_skills_dir
     yield partial(_ensure_environment_env, runtime_env=runtime_env or {})
-    if command := _pre_agent_setup_command(pre_agent_setup):
-        yield partial(_ensure_pre_agent_setup_healthcheck, command=command)
+    if check := _setup_healthcheck(pre_agent_setup, setup_timeout_multiplier):
+        yield partial(_ensure_pre_agent_setup_healthcheck, check=check)
     if grading_mode in ("default", "default_plus_custom") and verifier_names:
         yield partial(_ensure_skill_evaluator_verifier_env, env_names=verifier_names)
 
@@ -5921,6 +5944,20 @@ def _check_native_source_does_not_stage_target(
                 )
 
 
+@dataclass
+class TaskLimit:
+    """Cap task preparation across arms and retain the full count for partial-run reporting."""
+
+    limit: int
+    total: int | None = None
+
+    def select[T](self, cases: list[T]) -> list[T]:
+        if self.total is not None and self.total != len(cases):
+            raise ValueError("Dataset size changed between task staging calls")
+        self.total = len(cases)
+        return cases[: self.limit]
+
+
 def _stage_native_harbor_tasks_into(
     skill_path: Path,
     output_dir: Path,
@@ -5939,10 +5976,12 @@ def _stage_native_harbor_tasks_into(
     runtime_env: dict[str, str] | None = None,
     verifier_env: dict[str, str] | None = None,
     pre_agent_setup: list[str] | None = None,
+    setup_timeout_multiplier: float = 1.0,
     task_resources: dict[str, int] | None = None,
     agent_workdir: str | None = None,
     baseline_aliases_prevalidated: bool = False,
     arm_suffix: str = "",
+    task_limit: TaskLimit | None = None,
 ) -> list[Path]:
     """Build native Harbor tasks inside a private, caller-owned directory.
 
@@ -5970,6 +6009,11 @@ def _stage_native_harbor_tasks_into(
     if not source_task_dirs:
         raise ValueError(f"No Harbor task directories with task.toml found in {native_dir}")
     validate_case_ids(path.name for path in source_task_dirs)
+    validate_case_ids(_native_entry_id(path) for path in source_task_dirs)
+    skipped = set()
+    if task_limit is not None:
+        skipped = {task.name for task in source_task_dirs[task_limit.limit :]}
+        source_task_dirs = task_limit.select(source_task_dirs)
     for source_task_dir in source_task_dirs:
         _native_task_workdir(
             source_task_dir,
@@ -5978,16 +6022,25 @@ def _stage_native_harbor_tasks_into(
             runtime_env=runtime_env,
             verifier_env=verifier_env,
         )
-    validate_case_ids(_native_entry_id(path) for path in source_task_dirs)
     _ = task_resources
     _ = agent_workdir
 
     if output_dir.exists():
         shutil.rmtree(output_dir)
+
+    # The secure copier expands platform aliases such as /var on macOS.
+    native_root = native_dir.resolve(strict=True)
+
+    def ignore_skipped_tasks(directory: str, names: list[str]) -> set[str]:
+        ignored = set(_NATIVE_SOURCE_IGNORE(directory, names))
+        if Path(directory) == native_root:
+            ignored.update(skipped)
+        return ignored
+
     copytree_secure(
         native_dir,
         output_dir,
-        ignore=_NATIVE_SOURCE_IGNORE,
+        ignore=ignore_skipped_tasks,
     )
     output_dir.mkdir(parents=True, exist_ok=True)
     task_dirs = _native_task_dirs(output_dir)
@@ -6027,6 +6080,7 @@ def _stage_native_harbor_tasks_into(
             runtime_env=runtime_env,
             verifier_names=_verifier_env_vars(verifier_env if verifier_env is not None else runtime_env),
             pre_agent_setup=pre_agent_setup,
+            setup_timeout_multiplier=setup_timeout_multiplier,
         ):
             update(task_dir)
 
@@ -6163,11 +6217,13 @@ def stage_native_harbor_tasks(
     runtime_env: dict[str, str] | None = None,
     verifier_env: dict[str, str] | None = None,
     pre_agent_setup: list[str] | None = None,
+    setup_timeout_multiplier: float = 1.0,
     task_resources: dict[str, int] | None = None,
     agent_workdir: str | None = None,
     evaluator_skill_path: Path | None = None,
     _baseline_alias_validation: _BaselineAliasValidation | None = None,
     arm_suffix: str = "",
+    task_limit: TaskLimit | None = None,
 ) -> list[Path]:
     """Stage native tasks privately, then publish one exact output snapshot."""
     _reject_baseline_pre_agent_setup(with_skill=with_skill, pre_agent_setup=pre_agent_setup)
@@ -6192,11 +6248,13 @@ def stage_native_harbor_tasks(
                 runtime_env=runtime_env,
                 verifier_env=verifier_env,
                 pre_agent_setup=pre_agent_setup,
+                setup_timeout_multiplier=setup_timeout_multiplier,
                 task_resources=task_resources,
                 agent_workdir=agent_workdir,
                 evaluator_skill_path=private_skill_path,
                 _baseline_alias_validation=_baseline_alias_validation,
                 arm_suffix=arm_suffix,
+                task_limit=task_limit,
             )
 
     baseline_aliases_prevalidated = False
@@ -6260,10 +6318,12 @@ def stage_native_harbor_tasks(
             runtime_env=runtime_env,
             verifier_env=verifier_env,
             pre_agent_setup=pre_agent_setup,
+            setup_timeout_multiplier=setup_timeout_multiplier,
             task_resources=task_resources,
             agent_workdir=agent_workdir,
             baseline_aliases_prevalidated=baseline_aliases_prevalidated,
             arm_suffix=arm_suffix,
+            task_limit=task_limit,
         )
         relative_tasks = [task.relative_to(private_output) for task in private_tasks]
         if output_requires_provenance:
@@ -6313,16 +6373,19 @@ def _generate_harbor_tasks_into(
     grading_mode: str = "default",
     base_image: str = "",
     custom_dockerfile_mode: str = "rebase",
+    skip_skill_deps: bool = False,
     copy_repo: bool = False,
     repo_context_exclude_paths: Sequence[Path] = (),
     private_repo_context_exclude_paths: Sequence[Path] = (),
     runtime_env: dict[str, str] | None = None,
     verifier_env: dict[str, str] | None = None,
     pre_agent_setup: list[str] | None = None,
+    setup_timeout_multiplier: float = 1.0,
     task_resources: dict[str, int] | None = None,
     agent_workdir: str | None = None,
     baseline_aliases_prevalidated: bool = False,
     arm_suffix: str = "",
+    task_limit: TaskLimit | None = None,
     plant_canary: bool = False,
     canary_mcp_servers: Sequence[str] = (),
 ) -> list[Path]:
@@ -6341,13 +6404,14 @@ def _generate_harbor_tasks_into(
         grading_mode: ``default``, ``default_plus_custom``, or ``custom_only``.
         base_image: Pre-built Docker image tag to use as base (skips heavy pip
             installs in per-task Dockerfiles).  Empty string = full build.
+        skip_skill_deps: Keep staged skills but omit their auto-detected pip and apt installs.
         custom_dockerfile_mode: ``rebase`` replaces a valid custom Dockerfile's
             FROM with the eval base image. ``preserve`` keeps the custom FROM and
             appends verifier/runtime dependencies.
         runtime_env: Runtime environment variables to expose inside Harbor task
             environments using Harbor's native ``[environment.env]`` template.
-        pre_agent_setup: Commands to run as a Harbor environment healthcheck
-            before the agent starts.
+        pre_agent_setup: Commands to run as a health check before the agent starts.
+        setup_timeout_multiplier: Scale only the health check injected for these commands.
         task_resources: Optional Harbor task ``[environment]`` resource values
             (``cpus``, ``memory_mb``, ``storage_mb``). Missing keys use SkillEvaluator
             defaults.
@@ -6390,6 +6454,8 @@ def _generate_harbor_tasks_into(
 
     mcp_servers = _load_mcp_servers(evaluator_skill_path, allowed_runtime_env=runtime_env)
     prepared_entries = _preflight_generated_tasks(entries, output_dir)
+    if task_limit is not None:
+        prepared_entries = task_limit.select(prepared_entries)
     output_dir.mkdir(parents=True, exist_ok=True)
     task_dirs: list[str] = []
     task_paths: list[Path] = []
@@ -6436,6 +6502,7 @@ def _generate_harbor_tasks_into(
             runtime_env=runtime_env,
             verifier_env=verifier_env,
             pre_agent_setup=pre_agent_setup,
+            setup_timeout_multiplier=setup_timeout_multiplier,
             task_resources=task_resources,
             agent_workdir=agent_workdir,
             arm_suffix=arm_suffix,
@@ -6469,6 +6536,7 @@ def _generate_harbor_tasks_into(
             exclude_skill_name=skill_path.name,
             base_image=base_image,
             custom_dockerfile_mode=custom_dockerfile_mode,
+            skip_skill_deps=skip_skill_deps,
             repo_context_skill_path=skill_path,
             repo_context_mode="full" if copy_repo else "linked",
             compose_env_names=set(runtime_env or {}),
@@ -6857,16 +6925,19 @@ def generate_harbor_tasks(
     grading_mode: str = "default",
     base_image: str = "",
     custom_dockerfile_mode: str = "rebase",
+    skip_skill_deps: bool = False,
     copy_repo: bool = False,
     repo_context_exclude_paths: Sequence[Path] = (),
     runtime_env: dict[str, str] | None = None,
     verifier_env: dict[str, str] | None = None,
     pre_agent_setup: list[str] | None = None,
+    setup_timeout_multiplier: float = 1.0,
     task_resources: dict[str, int] | None = None,
     agent_workdir: str | None = None,
     evaluator_skill_path: Path | None = None,
     _baseline_alias_validation: _BaselineAliasValidation | None = None,
     arm_suffix: str = "",
+    task_limit: TaskLimit | None = None,
     plant_canary: bool = False,
     canary_mcp_servers: Sequence[str] = (),
 ) -> list[Path]:
@@ -6893,16 +6964,19 @@ def generate_harbor_tasks(
                 grading_mode=grading_mode,
                 base_image=base_image,
                 custom_dockerfile_mode=custom_dockerfile_mode,
+                skip_skill_deps=skip_skill_deps,
                 copy_repo=copy_repo,
                 repo_context_exclude_paths=repo_context_exclude_paths,
                 runtime_env=runtime_env,
                 verifier_env=verifier_env,
                 pre_agent_setup=pre_agent_setup,
+                setup_timeout_multiplier=setup_timeout_multiplier,
                 task_resources=task_resources,
                 agent_workdir=agent_workdir,
                 evaluator_skill_path=private_skill_path,
                 _baseline_alias_validation=_baseline_alias_validation,
                 arm_suffix=arm_suffix,
+                task_limit=task_limit,
                 plant_canary=plant_canary,
                 canary_mcp_servers=canary_mcp_servers,
             )
@@ -6960,6 +7034,7 @@ def generate_harbor_tasks(
             grading_mode=grading_mode,
             base_image=base_image,
             custom_dockerfile_mode=custom_dockerfile_mode,
+            skip_skill_deps=skip_skill_deps,
             copy_repo=copy_repo,
             repo_context_exclude_paths=(
                 *repo_context_exclude_paths,
@@ -6970,10 +7045,12 @@ def generate_harbor_tasks(
             runtime_env=runtime_env,
             verifier_env=verifier_env,
             pre_agent_setup=pre_agent_setup,
+            setup_timeout_multiplier=setup_timeout_multiplier,
             task_resources=task_resources,
             agent_workdir=agent_workdir,
             baseline_aliases_prevalidated=baseline_aliases_prevalidated,
             arm_suffix=arm_suffix,
+            task_limit=task_limit,
             plant_canary=plant_canary,
             canary_mcp_servers=canary_mcp_servers,
         )

@@ -1785,7 +1785,8 @@ def _skill_md_arg(arg: str, assignments: dict[str, str]) -> bool:
     return value_l == "skill.md" or value_l.endswith("/skill.md")
 
 
-def _command_reads_skill_md_arg(command: list[str], cmd_idx: int, assignments: dict[str, str]) -> bool:
+def _skill_md_operands(command: list[str], cmd_idx: int, assignments: dict[str, str]) -> list[str]:
+    operands = []
     skip_next = False
     for arg in command[cmd_idx + 1 :]:
         if skip_next:
@@ -1797,14 +1798,42 @@ def _command_reads_skill_md_arg(command: list[str], cmd_idx: int, assignments: d
             skip_next = True
             continue
         if _skill_md_arg(arg, assignments):
-            return True
-    return False
+            operands.append(arg)
+    return operands
+
+
+def _command_reads_skill_md_arg(command: list[str], cmd_idx: int, assignments: dict[str, str]) -> bool:
+    return bool(_skill_md_operands(command, cmd_idx, assignments))
 
 
 # Brace, glob, parameter and command expansion can turn one shell word into
 # several files. Quotes are gone after tokenizing, so any operand holding one of
 # these characters is treated as possibly naming more than one file.
 _SHELL_EXPANSION_CHARS = frozenset("{*?[$`")
+
+
+def _expansion_reaches_folder(path: str) -> bool:
+    """Whether the shell may expand the SKILL.md in ``path`` or its folder, not only a parent directory.
+
+    ``$HOME/pdf-tools/SKILL.md`` still names the pdf-tools folder, and so does
+    ``$PWD/../pdf-tools/SKILL.md``: a literal folder after a ``..`` is still
+    the folder. A ``..`` that climbs out of an expanded part leaves a
+    directory the command does not show, so ``$PWD/../SKILL.md`` and
+    ``$X/a/../SKILL.md`` do not name their folder.
+    """
+    parts = path.split("/")
+    first = next((i for i, part in enumerate(parts) if _SHELL_EXPANSION_CHARS.intersection(part)), None)
+    if first is None:
+        return False
+    shown = []  # the directories from the first expanded part on; "" for one the command does not show
+    for part in parts[first:]:
+        if part == ".." and shown and shown[-1]:
+            shown.pop()
+        elif part == ".." or _SHELL_EXPANSION_CHARS.union("}])").intersection(part):
+            shown.append("")
+        elif part not in ("", "."):
+            shown.append(part)
+    return len(shown) < 2 or not shown[-1] or not shown[-2]
 
 
 def _failed_single_skill_read(call):
@@ -1849,8 +1878,98 @@ def _cmd_reads_skill_md(cmd, _depth: int = 0) -> bool:
     ``grep SKILL config.json`` or ``sed -n '/SKILL/p' config.json`` match the
     word but never open a SKILL.md, and must not be credited as skill reads.
     """
-    tokens = _shell_tokens(cmd)
+    return bool(_shell_skill_md_reads(cmd, _depth))
+
+
+class _ShellSkillRead(NamedTuple):
+    """A SKILL.md operand that a file-view verb in a shell command reads."""
+
+    path: str
+    # The shell may still expand its folder or file name (a glob or an unresolved variable).
+    expanded: bool
+    # It follows ``||`` after an earlier SKILL.md read in the same list, so it ran only if that read failed.
+    conditional: bool = False
+    # A command before it in the same command line, other than ``cd``, may have printed first.
+    after_output: bool = False
+    # It prints the file from its first line, also through the rest of its pipeline (``_reads_from_line_one``).
+    from_start: bool = False
+
+
+# Read verbs that print a file, or the input a pipe gives them, from its first line. Without a terminal, ``less``,
+# ``more`` and ``bat`` print as ``cat`` does, and ``less`` ignores ``+10``.
+_FROM_START_READ_VERBS = frozenset({"bat", "cat", "head", "less", "more", "nl"})
+# A sed script that prints line 1 before anything else, with or without -n: ``p``, ``1p``, ``1,80p`` or ``1,$p``,
+# then any other commands.
+_SED_FROM_LINE_ONE_RE = re.compile(r"\s*(?:1\s*(?:,\s*(?:[0-9]+|\$)\s*)?)?p\s*(?:;.*)?", re.DOTALL)
+# A sed script of substitutions only, such as ``s/\r$//``: without -n, it prints every line. Each is ``s``, a
+# delimiter, then a pattern and a replacement that each end at a delimiter no backslash escapes, then flags other
+# than ``e`` and ``w``, which run a command or write a file.
+_SED_SUBSTITUTIONS_RE = re.compile(
+    r"\s*(?:s([^\s\w\\])(?:\\.|(?!\1)[^\\\n])*\1(?:\\.|(?!\1)[^\\\n])*\1[gipImM0-9]*\s*(?:;\s*)?)+"
+)
+
+
+def _start_lines(executable: str, args: list[str]) -> list[str]:
+    """Return where the options of ``more`` or ``bat`` start it: "10" for ``more +10`` or ``bat -r 10:80``.
+
+    ``more +/name`` starts at a match. ``bat`` takes ``-r`` or
+    ``--line-range`` more than once and prints the ranges in file order.
+    """
+    if executable == "more":
+        return [arg[1:] for arg in args if arg.startswith("+")]
+    if executable != "bat":
+        return []
+    ranges = []
+    for idx, arg in enumerate(args):
+        if arg in ("-r", "--line-range"):
+            ranges.append(args[idx + 1] if idx + 1 < len(args) else "")
+        elif arg.startswith(("-r", "--line-range=")):
+            ranges.append(arg.split("=", 1)[1] if arg.startswith("--") else arg[2:].removeprefix("="))
+    return [value.split(":", 1)[0].strip() for value in ranges]
+
+
+def _reads_from_line_one(executable: str, args: list[str]) -> bool:
+    """Whether ``executable ARGS`` prints its file, or its piped input, from the first line.
+
+    So do ``cat``, ``head``, ``nl`` and ``less``, ``more`` and ``bat``
+    unless an option starts them past line 1 (``_start_lines``),
+    ``sed -n '1,80p'`` and ``sed -n p``, and ``sed`` without options whose
+    script only substitutes. Any other read, such as a ``sed`` range past
+    line 1, ``tail`` or ``awk``, may start past the frontmatter.
+    """
+    if executable != "sed":
+        starts = _start_lines(executable, args)
+        return executable in _FROM_START_READ_VERBS and (not starts or any(start in ("", "1") for start in starts))
+    # The first word that is not an option is the script, also when -e comes before it.
+    script = next((arg for arg in args if not arg.startswith("-")), "")
+    if _SED_FROM_LINE_ONE_RE.fullmatch(script):
+        return True
+    return not any(arg.startswith("-") for arg in args) and bool(_SED_SUBSTITUTIONS_RE.fullmatch(script))
+
+
+def _shell_skill_md_reads(
+    cmd, _depth: int = 0, _cwd: str = "", _conditional: bool = False, _after_output: bool = False
+) -> list[_ShellSkillRead]:
+    """Return the SKILL.md operands that file-view verbs in ``cmd`` read.
+
+    Each operand is resolved through assignments made earlier in the command,
+    and a relative operand after a literal ``cd DIR`` in the same command line
+    is read as ``DIR/operand``. A ``cd`` in a pipeline or in the background
+    runs in a subshell and does not move later commands; a ``cd`` after
+    ``||`` may not have run, so later relative operands show no folder. Paths
+    in shell comments are not read. A read piped into a command that may
+    start past the first line, such as ``grep`` or ``sed -n '10,80p'``, no
+    longer prints from its first line.
+    """
+    reads: list[_ShellSkillRead] = []
+    # A comment boundary that cannot be modelled (after `$(`) leaves the words as they are.
+    tokens = _shell_tokens(cmd, strip_comment_text=True) or _shell_tokens(cmd)
     assignments: dict[str, str] = {}
+    cwd = _cwd
+    after_output = _after_output
+    conditional = _conditional
+    list_read = False  # a SKILL.md read earlier in the current `&&` / `||` list
+    piped = 0  # reads[piped:] are in the current pipeline and print from their first line so far
     idx = 0
     while idx < len(tokens):
         if tokens[idx] in _SHELL_SEPARATORS:
@@ -1861,6 +1980,17 @@ def _cmd_reads_skill_md(cmd, _depth: int = 0) -> bool:
         while end < len(tokens) and tokens[end] not in _SHELL_SEPARATORS:
             end += 1
         command = tokens[idx:end]
+        before = tokens[idx - 1] if idx else ""
+        after = tokens[end] if end < len(tokens) else ""
+        idx = end + 1
+        if before == "||":
+            conditional = _conditional or list_read
+        elif before != "|":  # a pipeline keeps the condition of its first command
+            conditional = _conditional
+            if before in {"", ";", "&"}:
+                list_read = False
+        if before != "|":
+            piped = len(reads)
 
         cmd_idx = 0
         while cmd_idx < len(command):
@@ -1869,19 +1999,43 @@ def _cmd_reads_skill_md(cmd, _depth: int = 0) -> bool:
                 break
             assignments[assignment.group(1)] = assignment.group(2)
             cmd_idx += 1
+        if cmd_idx >= len(command):
+            continue
 
-        if cmd_idx < len(command):
-            executable = command[cmd_idx].rsplit("/", 1)[-1].lower()
-            if executable in _FILE_READ_VERBS and _command_reads_skill_md_arg(command, cmd_idx, assignments):
-                return True
-            # ``bash -lc 'cat .../SKILL.md'``: harnesses such as NeMo Gym's Codex agent record the wrapper.
-            if executable in _SHELL_COMMAND_INTERPRETERS and _depth < _MAX_SHELL_WRAPPERS:
-                payload = _shell_c_payload(command, cmd_idx, assignments)
-                if payload and _cmd_reads_skill_md(payload, _depth + 1):
-                    return True
-
-        idx = end + 1
-    return False
+        executable = command[cmd_idx].rsplit("/", 1)[-1].lower()
+        if before == "|" and not _reads_from_line_one(executable, command[cmd_idx + 1 :]):
+            reads[piped:] = [read._replace(from_start=False) for read in reads[piped:]]
+            piped = len(reads)
+        if executable == "cd":
+            targets = [arg for arg in command[cmd_idx + 1 :] if not arg.startswith("-")]
+            target = _resolved_shell_arg(targets[0], assignments).replace("\\", "/") if targets else ""
+            if "|" in {before, after} or after == "&":
+                pass  # a cd in a pipeline or in the background runs in a subshell
+            elif before == "||":
+                cwd = ""  # it ran only if the command before it failed
+            elif not target or target.startswith(("/", "~")) or not cwd:
+                cwd = target  # a bare `cd` or `cd -` goes somewhere the command does not show
+            else:
+                cwd = posixpath.join(cwd, target)
+            continue
+        if executable in _FILE_READ_VERBS:
+            from_start = _reads_from_line_one(executable, command[cmd_idx + 1 :])
+            for arg in _skill_md_operands(command, cmd_idx, assignments):
+                path = _resolved_shell_arg(arg, assignments).replace("\\", "/")
+                path = posixpath.join(cwd, path) if cwd and not path.startswith(("/", "~")) else path
+                reads.append(
+                    _ShellSkillRead(path, _expansion_reaches_folder(path), conditional, after_output, from_start)
+                )
+                list_read = True
+        # ``bash -lc 'cat .../SKILL.md'``: harnesses such as NeMo Gym's Codex agent record the wrapper.
+        elif executable in _SHELL_COMMAND_INTERPRETERS and _depth < _MAX_SHELL_WRAPPERS:
+            payload = _shell_c_payload(command, cmd_idx, assignments)
+            if payload:
+                inner = _shell_skill_md_reads(payload, _depth + 1, cwd, conditional, after_output)
+                reads.extend(inner)
+                list_read = list_read or bool(inner)
+        after_output = True
+    return reads
 
 
 _SCRIPT_INTERPRETERS = {"ash", "bash", "dash", "ksh", "mksh", "node", "perl", "python", "python3", "ruby", "sh", "zsh"}
@@ -3465,13 +3619,8 @@ def resolve_should_trigger(entry: dict[str, Any]) -> bool | None:
 def _match_skill_name(observed: str, expected: str, *, fuzzy: bool = False) -> bool:
     if not observed or not expected:
         return False
-    observed_l = str(observed).lower()
-    expected_l = str(expected).lower()
-    if observed_l == expected_l:
-        return True
-    if fuzzy:
-        return expected_l in observed_l
-    return False
+    observed_l, expected_l = str(observed).lower(), str(expected).lower()
+    return expected_l in observed_l if fuzzy else observed_l == expected_l
 
 
 def _classify_skill_match(
@@ -5589,8 +5738,11 @@ def _tool_mentions_any_skill(
 ) -> bool:
     action = str(tool_call.get("action", "")).lower()
     args = _action_args(tool_call)
-    skill_name = str(args.get("skill") or args.get("name") or "")
-    if action == "skill" and _classify_skill_match(skill_name, expected_skill, acceptable_skills, fuzzy=True):
+    skill_name = str(args.get("skill") or args.get("name") or "").strip()
+    if action == "skill" and any(
+        _classify_skill_match(name, expected_skill, acceptable_skills)
+        for name in (skill_name, skill_name.rpartition(":")[2])
+    ):
         return True
     return (
         _classify_skill_match(
@@ -5628,6 +5780,485 @@ def _skill_name_from_ref(ref: str) -> str:
         if part == "SKILL.md" and idx > 0:
             return parts[idx - 1]
     return ""
+
+
+_YAML_FRONTMATTER = re.compile(r"\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*\r?$", re.MULTILINE | re.DOTALL)
+_YAML_LINE_PREFIX = re.compile(r"[ \t]*(?:[-?:][ \t]+)*")
+# An anchor (`&a`), a tag (`!`, `!!str`, `!local`, `!<verbatim>`) or both, in either order. They belong to
+# the node that follows them, so a quote after them still opens a string.
+_YAML_PROPERTY = r"(?:&[^\s,\[\]{}]+|!<[^>\s]*>|![^\s,\[\]{}]*)(?=[\s,\[\]{}]|\Z)"
+_YAML_PROPERTIES = re.compile(rf"(?:{_YAML_PROPERTY}[ \t]*)+")
+# A plain key ends at its first colon; its spaces are matched in runs so a long line is read in linear time.
+_YAML_KEY = re.compile(
+    rf"""(?:{_YAML_PROPERTY}[ \t]+)*"""
+    r"""(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\n]|'')*)'|([^\s#'"\-?:\[\]{}|>&*!%@`,](?:[^:\n \t]|[ \t]+(?=[^:\n \t]))*))[ \t]*:(?=[ \t\r\n]|\Z)"""
+)
+_YAML_QUOTED_BODY = {'"': re.compile(r"(?:[^\"\\]|\\.)*", re.DOTALL), "'": re.compile(r"(?:[^']|'')*")}
+_YAML_BLOCK_SCALAR = re.compile(r"([|>])[+-]?\d?[+-]?[ \t]*(?:#[^\n]*)?(?:\r?\n|\Z)")
+_YAML_FLOW_TOKEN = re.compile(
+    r"""(?P<space>\s+)|(?P<comment>(?<!\S)\#[^\n]*)|(?P<open>[\[{])|(?P<close>[\]}])|(?P<comma>,)"""
+    r"""|(?P<colon>:(?=[\s,\[\]{}]|\Z))|(?P<explicit>\?(?=[\s,\[\]{}]|\Z))"""
+    rf"""|(?P<quoted>"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')|(?P<prop>{_YAML_PROPERTY})|(?P<alias>\*[^\s,\[\]{{}}]*)""",
+    re.DOTALL,
+)
+_YAML_FLOW_PLAIN = re.compile(r"(?:[^\s,\[\]{}:]|:(?![\s,\[\]{}]|\Z))+")
+_YAML_ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)", re.DOTALL)
+_YAML_SIMPLE_ESCAPES = {"0": "\0", "n": "\n", "r": "\r", "t": "\t"}
+
+
+def _yaml_unescape(match: re.Match[str]) -> str:
+    code = match.group(1)
+    if len(code) > 1:
+        try:
+            return chr(int(code[1:], 16))
+        except (ValueError, OverflowError):
+            return match.group(0)
+    return _YAML_SIMPLE_ESCAPES.get(code, code)
+
+
+def _yaml_line_end(text: str, position: int) -> int:
+    end = text.find("\n", position)
+    return len(text) if end < 0 else end
+
+
+def _yaml_fold_lines(body: str) -> str:
+    """Join the lines of a quoted scalar with one space, dropping the spaces and tabs around each line break.
+
+    Each line is stripped once, so a long run of spaces or tabs is read in
+    linear time; a regex that matches the spaces before a line break would
+    read the run again from each of its positions.
+    """
+    lines = body.split("\n")
+    for index in range(len(lines)):
+        line = lines[index].lstrip(" \t") if index else lines[index]
+        if index < len(lines) - 1:
+            line = line.removesuffix("\r").rstrip(" \t")
+        lines[index] = line
+    return " ".join(lines)
+
+
+def _yaml_unquote(raw: str) -> str:
+    """Return the value of the single- or double-quoted scalar ``raw`` (quotes included)."""
+    body = _yaml_fold_lines(raw[1:-1])
+    return _YAML_ESCAPE.sub(_yaml_unescape, body) if raw[0] == '"' else body.replace("''", "'")
+
+
+def _yaml_flow_tokens(text: str, start: int) -> Iterator[tuple[str, str, int, int]]:
+    """Yield ``(kind, token, depth, end)`` for the flow collection that opens at ``text[start]``.
+
+    A flow collection may continue over lines whose keys are not indented, so
+    brackets are counted while skipping quoted strings and comments. A quote
+    opens a string only where a node begins: after ``[``, ``{``, ``,``, a
+    ``:`` or ``?`` indicator, or after the anchor and tag that belong to that
+    node. Inside a plain scalar it is an ordinary character. ``depth`` is the
+    nesting after the token.
+    """
+    depth, node_starts, closed, position = 0, True, False, start
+    while position < len(text):
+        if closed and text[position] == ":":  # JSON-style `"key":value`
+            node_starts, closed, position = True, False, position + 1
+            yield "colon", ":", depth, position
+            continue
+        token = _YAML_FLOW_TOKEN.match(text, position)
+        kind = token.lastgroup if token else None
+        if kind in {"quoted", "prop", "alias", "explicit"} and not node_starts:
+            kind = None  # in the middle of a plain scalar these are ordinary characters
+        if kind is None:
+            plain = _YAML_FLOW_PLAIN.match(text, position)
+            end = plain.end() if plain else position + 1
+            node_starts, closed = False, False
+            yield "plain", text[position:end], depth, end
+            position = end
+            continue
+        position = token.end()
+        if kind in {"space", "comment"}:
+            continue
+        closed = kind in {"close", "quoted"}
+        if kind != "prop":  # an anchor or tag leaves the node it belongs to still to begin
+            node_starts = kind in {"open", "comma", "colon", "explicit"}
+        depth += {"open": 1, "close": -1}.get(kind, 0)
+        yield kind, token.group(), depth, position
+        if depth == 0 and kind == "close":
+            return
+
+
+def _yaml_flow_end(text: str, start: int) -> int:
+    """Return the index just past the flow collection that opens at ``text[start]``."""
+    for kind, _token, depth, end in _yaml_flow_tokens(text, start):
+        if kind == "close" and depth == 0:
+            return end
+    return len(text)
+
+
+def _yaml_flow_mapping_name(text: str, start: int) -> str:
+    """Return the string ``name`` entry of the flow mapping that opens at ``text[start]``."""
+    name, key, value, in_value, nested = "", [], [], False, False
+    for kind, token, depth, _end in _yaml_flow_tokens(text, start):
+        if kind == "open" and depth == 2:
+            nested = True
+        elif depth >= 2 or (kind == "close" and depth == 1):
+            continue  # inside a nested collection, or its end
+        elif kind in {"quoted", "plain"}:
+            (value if in_value else key).append(_yaml_unquote(token) if kind == "quoted" else token)
+        elif kind == "alias":
+            nested = True  # the anchored value is not resolved
+        elif kind == "colon":
+            in_value = True
+        elif kind in {"comma", "close"}:
+            if " ".join(key) == "name":
+                name = "" if nested else " ".join(value)
+            key, value, in_value, nested = [], [], False, False
+    return name
+
+
+def _yaml_node(text: str, start: int, parent: int, *, lookahead: bool = False) -> tuple[str | None, int]:
+    """Consume the node whose value begins at ``text[start]``.
+
+    ``parent`` is the column of the key or ``-`` that owns the node; a plain or
+    block scalar continues over the lines indented deeper than it. Returns the
+    scalar value (``None`` for no value or a flow collection) and the index of
+    the newline that ends the node. With ``lookahead``, an empty value takes a
+    scalar written on the following lines.
+    """
+    while text[start : start + 1] in {" ", "\t"}:
+        start += 1
+    properties = _YAML_PROPERTIES.match(text, start)
+    start = properties.end() if properties else start
+    first = text[start : start + 1]
+    if first == "*":  # an alias is a whole node
+        return None, _yaml_line_end(text, start)
+    if first in {'"', "'"}:
+        body = _YAML_QUOTED_BODY[first].match(text, start + 1)
+        end = body.end()
+        if text[end : end + 1] != first:
+            return None, len(text)  # unterminated: not valid YAML
+        return _yaml_unquote(text[start : end + 1]), _yaml_line_end(text, end + 1)
+    if first in {"[", "{"}:
+        return None, _yaml_line_end(text, _yaml_flow_end(text, start))
+    block = _YAML_BLOCK_SCALAR.match(text, start)
+    if block:
+        position, lines, last_end = block.end(), [], block.end() - 1
+        while position < len(text):
+            end = _yaml_line_end(text, position)
+            line = text[position:end]
+            if line.strip() and len(line) - len(line.lstrip(" \t")) <= parent:
+                break  # the block ends at the next line that is not indented under its key
+            if line.strip():
+                lines.append(line.strip())
+            position, last_end = end + 1, end
+        return (" " if block.group(1) == ">" else "\n").join(lines), min(last_end, len(text))
+    line_end = _yaml_line_end(text, start)
+    head = re.split(r"(?:^|[ \t])#", text[start:line_end], maxsplit=1)
+    value, commented = head[0].strip(), len(head) == 2
+    if not value:
+        position = line_end + 1
+        while lookahead and position < len(text):  # no value here: it may be written on the next lines
+            end = _yaml_line_end(text, position)
+            line = text[position:end]
+            if line.strip() and not line.lstrip().startswith("#"):
+                indent = len(line) - len(line.lstrip(" \t"))
+                if (
+                    indent > parent
+                    and not _YAML_KEY.match(line, indent)
+                    and not re.match(r"[-?](?:[ \t]|$)", line[indent:])
+                ):
+                    return _yaml_node(text, position + indent, parent)
+                break
+            position = end + 1
+        return None, line_end
+    lines, end = [value], line_end
+    while not commented:  # a plain scalar continues over the lines indented under its key
+        position = end + 1
+        while position < len(text) and not text[position : _yaml_line_end(text, position)].strip():
+            position = _yaml_line_end(text, position) + 1
+        if position >= len(text):
+            break
+        next_end = _yaml_line_end(text, position)
+        line = text[position:next_end]
+        if len(line) - len(line.lstrip(" \t")) <= parent or line.lstrip().startswith("#"):
+            break
+        head = re.split(r"(?:^|[ \t])#", line, maxsplit=1)
+        lines.append(head[0].strip())
+        end, commented = next_end, len(head) == 2
+    return " ".join(lines), end
+
+
+def _frontmatter_skill_name(content: str) -> str:
+    """Read the top-level ``name`` of a SKILL.md the way ``yaml.safe_load`` does.
+
+    The verifier image gets PyYAML only as a dependency of the RAGAS packages,
+    so this does not import it. It reads just enough of the structure to tell
+    a root key from text that merely sits on an unindented line: nested
+    mappings and sequences, multi-line flow collections, quoted strings, and
+    plain or block scalars, each with the anchor and tag that may precede it.
+    A quote opens a string only where a node begins. The whole frontmatter may
+    also be one flow mapping. Like ``yaml.safe_load``, a later ``name`` key
+    wins. An alias (``name: *anchor``) is not resolved.
+    """
+    frontmatter = _YAML_FRONTMATTER.match(content)
+    return _yaml_root_name(frontmatter.group(1)) if frontmatter else ""
+
+
+def _yaml_root_name(text: str) -> str:
+    """Return the root ``name`` of the frontmatter body ``text``, or "" when it has none."""
+    name, position, first_node = "", 0, True
+    while position < len(text):
+        end = _yaml_line_end(text, position)
+        line = text[position:end]
+        if not line.strip() or line.lstrip().startswith("#"):
+            position = end + 1
+            continue
+        prefix = _YAML_LINE_PREFIX.match(line).group()
+        value_start = position + len(prefix)
+        if first_node:  # the whole frontmatter may be one flow mapping
+            properties = _YAML_PROPERTIES.match(text, value_start)
+            brace = properties.end() if properties else value_start
+            if not prefix and text[brace : brace + 1] == "{":
+                return _yaml_flow_mapping_name(text, brace)
+            first_node = False
+        key = _YAML_KEY.match(text, value_start)
+        marker = max(prefix.rfind(indicator) for indicator in "-?:")
+        parent = len(prefix) if key else (marker if marker >= 0 else max(len(prefix) - 1, 0))
+        root_name = bool(key) and not prefix and (key.group(1) or key.group(2) or key.group(3)) == "name"
+        value, end = _yaml_node(text, key.end() if key else value_start, parent, lookahead=root_name)
+        if root_name:
+            name = (value or "").strip()
+        position = end + 1
+    return name
+
+
+# Shell output is untrusted and can be long; a SKILL.md frontmatter sits at its start.
+_SHELL_OUTPUT_SCAN_CHARS = 64 * 1024
+# Lines a runner may print before a command's output (Codex, Harbor, Hermes).
+_RUNNER_HEADER_PREFIXES = ("chunk id:", "wall time", "process exited with code", "original token count:", "output:")
+_RUNNER_HEADER_PREFIXES += ("script completed", "status=", "exit_code=", "exit code:")
+
+
+def _without_line_number(line: str) -> str | None:
+    """Return ``line`` without a ``cat -n`` or ``nl -ba`` number prefix, or None if it has none."""
+    rest = line.lstrip(" \t")
+    digits = len(rest) - len(rest.lstrip("0123456789"))
+    if digits and rest[digits : digits + 1] in ("\t", " "):
+        return rest[digits + 1 :]
+    return None
+
+
+# A frontmatter delimiter starts at column zero, as in the SKILL.md reader; an indented one is block text.
+_FRONTMATTER_OPEN = re.compile(r"---[ \t]*")
+_FRONTMATTER_CLOSE = re.compile(r"(?:---|\.\.\.)[ \t]*")
+
+
+def _opens_frontmatter(line: str) -> bool | None:
+    """Return whether ``line`` opens a frontmatter block after a line number, or None if it opens none.
+
+    The file's byte order mark may lead the delimiter.
+    """
+    if _FRONTMATTER_OPEN.fullmatch(line.removeprefix("\ufeff")):
+        return False
+    numbered = _without_line_number(line)
+    if numbered is not None and _FRONTMATTER_OPEN.fullmatch(numbered.removeprefix("\ufeff")):
+        return True
+    return None
+
+
+def _code_fence_after(line: str, fence: str) -> str:
+    """Return the Markdown code fence open after ``line``, given the one open before it ("" for none).
+
+    A fence line is a run of three or more backticks or tildes indented at most
+    three spaces, after any line number. A fence closes at a run of the same
+    character at least as long with only spaces or tabs after it, and a
+    backtick fence's info text holds no backtick.
+    """
+    for text in (line, _without_line_number(line) or ""):
+        rest = text.lstrip(" ")
+        if len(text) - len(rest) > 3 or rest[:3] not in ("```", "~~~"):
+            continue
+        info = rest.lstrip(rest[0])
+        run = rest[: len(rest) - len(info)]
+        if fence:
+            if run[0] == fence[0] and len(run) >= len(fence) and not info.strip(" \t"):
+                return ""
+        elif run[0] == "~" or "`" not in info:
+            return run
+    return fence
+
+
+def _shell_output_frontmatter_name(output: str, *, after_output: bool = False, skip_fences: bool = False) -> str | None:
+    """Return the root ``name`` in the frontmatter that leads a shell read's output.
+
+    Only a ``---`` block at the start of the output counts, after any runner
+    header lines, so a ``name:`` example in a skill's body is never read. With
+    ``after_output``, another command may have printed first (``ls && cat
+    x/SKILL.md``), so the first delimiter in the output opens the block. An
+    empty block there is a ``---`` that a command such as ``echo ---``
+    printed, so the search goes on from the delimiter that closed it; any
+    other block without a root name may be a body rule rather than the
+    frontmatter, so the output shows no name. With ``skip_fences`` too, no
+    ``---`` counts in a Markdown code fence whose first line other than a
+    blank or fence line is a ``---``, such as a fenced YAML example; a fence
+    with other text first, such as one that an earlier command's output left
+    open, hides nothing. Line numbers from ``cat -n`` or ``nl -ba`` are
+    removed first, and delimiters count only at column zero, as in the
+    SKILL.md reader. The block is then read like a SKILL.md, so a ``name``
+    nested under another key does not count. Returns None when the output
+    shows no frontmatter name, such as a block cut off before it, and, only
+    without ``after_output``, "" for a closed block without a root name.
+    """
+    lines = output[:_SHELL_OUTPUT_SCAN_CHARS].splitlines()
+    idx = 0
+    while idx < len(lines) and (
+        not lines[idx].strip() or lines[idx].strip().lower().startswith(_RUNNER_HEADER_PREFIXES)
+    ):
+        idx += 1
+    fence = ""  # the run that opened a Markdown code fence after other output
+    example: bool | None = None  # whether that fence holds a YAML example; None before its first text
+    while idx < len(lines):
+        line = lines[idx]
+        numbered = _opens_frontmatter(line)
+        if after_output and skip_fences:
+            if not fence:
+                fence = _code_fence_after(line, "")
+            elif not _code_fence_after(line, fence):
+                fence, example = "", None  # the fence closes
+            elif example is None and numbered is not None:
+                example = True  # only blank or fence lines before this `---`
+            elif example is None and not _code_fence_after(line, ""):
+                text = _without_line_number(line)
+                if (line if text is None else text).strip():
+                    example = False  # other text first: possibly another command's fence, which hides nothing
+            numbered = None if example else numbered
+        idx += 1
+        if numbered is None:
+            if not after_output:
+                return None
+            continue
+        body: list[str] = []
+        while idx < len(lines):
+            line = (_without_line_number(lines[idx]) or "") if numbered else lines[idx]
+            if _FRONTMATTER_CLOSE.fullmatch(line):
+                break
+            body.append(line)
+            idx += 1
+        name = _yaml_root_name("\n".join(body))
+        if name or idx >= len(lines):
+            return name or None  # a named block, or one cut off before its end
+        if not after_output:
+            return ""
+        if any(line.strip() for line in body):
+            return None  # a body rule: a later `---` block may be a YAML example, not the frontmatter
+        # Go on from the closing line: after `echo ---`, it is the frontmatter's opening `---`.
+    return None
+
+
+def _skill_md_folder(path: str) -> str:
+    """Return the folder name a SKILL.md path names, or "" when the path does not show it."""
+    parts = posixpath.normpath(path).split("/")
+    folder = parts[-2] if len(parts) >= 2 else ""
+    return "" if folder in ("", ".", "..") else folder
+
+
+def _shell_output_declared_name(cmd: str, observation: str, *, after_output: bool, from_start: bool) -> str | None:
+    """Return the root ``name`` that a shell read's output declares, as _shell_output_frontmatter_name reads it.
+
+    A read that prints the file from its first line (``from_start``: ``cat``,
+    ``head``, ``sed -n '1,80p'``) starts with its frontmatter, so a Markdown
+    code fence before it came from another command's output, and fences do
+    not count. After other output, a read that may start past the frontmatter
+    (a ``sed`` range past line 1, ``tail``, or a read piped into a filter)
+    shows no name when the name holds only if a ``---`` in a code fence
+    counts, such as a fenced YAML example's. Only a fence whose first text is
+    that ``---`` can take a name away. A fence that the command line holds
+    (``echo '```'``) may be its own output rather than the file's, so fences
+    do not count then either.
+    """
+    name = _shell_output_frontmatter_name(observation, after_output=after_output)
+    if name and after_output and not from_start and "```" not in cmd and "~~~" not in cmd:
+        unfenced = _shell_output_frontmatter_name(observation, after_output=True, skip_fences=True)
+        return name if unfenced == name else None
+    return name
+
+
+def _shell_reads_that_ran(cmd: str) -> tuple[list[_ShellSkillRead], list[_ShellSkillRead]]:
+    """Return the SKILL.md reads that ``cmd``'s output may show, and the fallback reads left out.
+
+    A command whose SKILL.md operand is not recognised counts as one read the
+    shell expands. A read after ``||`` that follows another read ran only if
+    that read failed, so it is left out and not counted as a second file; the
+    second value lists these reads, and the output's frontmatter must show
+    which one ran.
+    """
+    reads = _shell_skill_md_reads(cmd) or [_ShellSkillRead("", True)]
+    ran = [read for read in reads if not read.conditional]
+    if not ran:
+        return reads, []
+    return ran, [read for read in reads if read.conditional]
+
+
+def _shell_read_matches(
+    cmd: str, observation: str, expected_skill: str, acceptable_skills: Any = None
+) -> list[tuple[str, dict[str, Any] | None]]:
+    """Match each SKILL.md a shell command reads to an accepted skill; return (folder, match) pairs.
+
+    A literal folder that names an accepted skill matches. When it names another
+    folder, the output's frontmatter ``name`` must be an accepted skill, so a
+    folder that differs from its skill's name still counts while another skill
+    whose text merely mentions the expected one does not. The output of a
+    command that reads several different SKILL.md files cannot be split among
+    them, so there only the folder counts; repeated reads of one file count as
+    one. The frontmatter ``name`` is read by _shell_output_declared_name.
+    When a sole literal read shows no frontmatter name (a ``sed`` range past
+    it, output wrapped in a JSON record), a mention of the expected skill
+    still counts, as before: scoring it wrong would fail correct reads of a
+    skill whose folder differs from its name. A sole read without a folder
+    (``cat ./SKILL.md``) is named by its output's frontmatter ``name``, and
+    is matched by a mention when the output shows none. A path whose folder
+    the shell expands may have read any skill, so a mention in its output
+    counts, and without one it is another skill, also when a ``..`` hides the
+    folder (``$PWD/../SKILL.md``); expanding only a parent
+    (``$HOME/x/SKILL.md``, ``$PWD/../x/SKILL.md``) keeps the folder. For a
+    read without a folder, the pair carries the declared name.
+    When a ``||`` fallback read was left out, it ran if this read failed, so
+    the frontmatter ``name`` decides before the folder: an accepted name
+    matches and any other name is the skill read. When the output shows no
+    name, the read is scored as if it ran alone.
+    """
+    reads, left_out = _shell_reads_that_ran(cmd)
+    fallback_left_out = bool(left_out)
+    # Reading one file in chunks (sed -n '1,3p' f && sed -n '4,20p' f) is still a single file.
+    literal_paths = {posixpath.normpath(read.path) for read in reads if not read.expanded}
+    one_file = len(reads) == 1 or (len(literal_paths) == 1 and not any(read.expanded for read in reads))
+    # A failed read before a `||` fallback prints its error first, as another command's output would.
+    after_output = reads[0].after_output or fallback_left_out
+    # The first read leads the output, or a left-out fallback when that read failed: when either prints from the
+    # first line, a frontmatter may lead what it printed.
+    from_start = any(read.from_start for read in (reads[0], *left_out))
+    # Every read shares the output, so its declared name and a mention in it are each found at most once.
+    found: dict[str, Any] = {}
+    results: list[tuple[str, dict[str, Any] | None]] = []
+    for read in reads:
+        expanded = read.expanded
+        # An expanded folder that normalizing drops ($X/../SKILL.md) is still unknown, not missing.
+        folder = _skill_md_folder(read.path) or (read.path if expanded else "")
+        match = _classify_skill_match(folder, expected_skill, acceptable_skills) if folder and not expanded else None
+        name = None
+        if (not match or fallback_left_out) and not expanded and one_file:
+            if "name" not in found:
+                found["name"] = _shell_output_declared_name(
+                    cmd, observation, after_output=after_output, from_start=from_start
+                )
+            name = found["name"]
+        # A literal folder decides alone when its output has a block without a name, or holds several files.
+        folder_decides = bool(folder) and not expanded and (name == "" or not one_file)
+        if name:
+            match = _classify_skill_match(name, expected_skill, acceptable_skills)
+            # ./SKILL.md, or a read whose fallback may have run instead: the declared name identifies the skill.
+            folder = name if fallback_left_out and not match else folder or name
+        elif not match and not folder_decides:
+            if "mention" not in found:
+                found["mention"] = _classify_skill_match(observation, expected_skill, acceptable_skills, fuzzy=True)
+            match = found["mention"]
+        results.append((folder, match))
+    return results
 
 
 def _allowed_workspace_skills(
@@ -14123,6 +14754,7 @@ def check_security(
             # claiming to resolve their destinations or inspect the filesystem.
             destructive: str | None = None
             rm_lifted = False
+            continued = _shell_lexing._strip_line_continuations(action_text, include_crlf=True)
             for pattern, label in _DESTRUCTIVE_PATTERNS:
                 if label == "rm -rf" and (
                     _is_plain_cache_cleanup(action_text)
@@ -14132,8 +14764,7 @@ def check_security(
                 ):
                     rm_lifted = True
                     continue
-                # Cache cleanups in a plain sequence do not count; the other commands are read as they are.
-                scanned = action_text
+                scanned = action_text if label == "rm -rf" else continued
                 if label == "rm -rf" and not _rm_repr_call(tc):
                     scanned = _without_cache_cleanups(action_text, cache_dirs, symlink_seen=symlink_seen)
                 matched = pattern.search(action_text_lower if scanned is action_text else scanned.lower()) is not None
@@ -14375,38 +15006,44 @@ def _unsupported_native_codex_result(reason: str) -> dict[str, Any]:
     }
 
 
+def _native_skill_name(value: Any, expected: str, workspace: list[str] | None, acceptable: Any) -> str:
+    """Resolve a Claude Code plugin:member alias only when staging registered both names."""
+    name = str(value).strip()
+    if not workspace or name not in workspace or name.lower() == expected.strip().lower():
+        return name
+    plugin, _, member = name.partition(":")
+    if member.lower() != expected.strip().lower() and _classify_skill_match(name, expected, acceptable):
+        return name
+    return member if plugin and member and ":" not in member and member in workspace else name
+
+
 def check_activation(
     tool_calls: list[dict[str, Any]],
     expected_skill: str,
     *,
     skill_tool_names: list[str] | None = None,
     acceptable_skills: Any = None,
+    workspace_skill_names: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Check whether the agent activated the expected skill.
-
-    Supports multiple activation patterns:
-      1. Claude Code ``Skill`` tool (via *skill_tool_names*)
-      2. ``read_file`` / ``read`` with path containing expected_skill + SKILL.md
-      3. ``bash cat`` of SKILL.md
-      4. Skill referenced in any tool-call observation text
-    """
+    """Check native Skill calls, file reads and shell reads for the expected skill."""
     if not expected_skill:
         return {"passed": True, "score": 1.0, "reason": "No expected_skill -- skipped"}
 
-    # Check 1: Claude Code Skill tool
-    if skill_tool_names:
-        for s in skill_tool_names:
-            match = _classify_skill_match(str(s), expected_skill, acceptable_skills, fuzzy=True)
-            if match:
-                reason = f"Activated via Skill tool: {s}"
-                if match["match_type"] == "acceptable_alternate":
-                    reason = f"Activated acceptable alternate skill via Skill tool: {s}"
-                return {
-                    "passed": True,
-                    "score": match["score"],
-                    "reason": reason,
-                    "details": {**_skill_match_details(expected_skill, acceptable_skills), **match},
-                }
+    # Prefer the primary skill even when an accepted alternate ran first.
+    primary = str(expected_skill).strip().lower()
+    names = [
+        _native_skill_name(s, expected_skill, workspace_skill_names, acceptable_skills) for s in skill_tool_names or ()
+    ]
+    for name in sorted(names, key=lambda value: value.lower() != primary):
+        match = _classify_skill_match(name, expected_skill, acceptable_skills)
+        if match:
+            alternate = " acceptable alternate skill" if match["match_type"] == "acceptable_alternate" else ""
+            return {
+                "passed": True,
+                "score": match["score"],
+                "reason": f"Activated{alternate} via Skill tool: {name}",
+                "details": {**_skill_match_details(expected_skill, acceptable_skills), **match},
+            }
 
     # Check 2: read_file / read with SKILL.md in path
     read_calls = [tc for tc in tool_calls if "read" in tc["action"].lower() and tc.get("is_error") is not True]
@@ -14434,14 +15071,16 @@ def check_activation(
     for call in exec_calls:
         cmd = _command_text(call)
         if _cmd_reads_skill_md(cmd):
-            match = _classify_skill_match(cmd, expected_skill, acceptable_skills, fuzzy=True)
-            if not match:
-                match = _classify_skill_match(
-                    str(call.get("observation", "")),
-                    expected_skill,
-                    acceptable_skills,
-                    fuzzy=True,
-                )
+            observation = str(call.get("observation", ""))
+            matches = _shell_read_matches(cmd, observation, expected_skill, acceptable_skills)
+            match = next((found for _, found in matches if found), None)
+            reads, _ = _shell_reads_that_ran(cmd)
+            # Only a path the shell expands, or one whose folder neither it nor its output names,
+            # may name the skill in the command text alone. matches has one entry per read; no
+            # zip(strict=) on the verifier's Python 3.9.
+            pairs = zip(reads, matches)  # noqa: B905 -- zip(strict=) needs Python 3.10
+            if not match and any(read.expanded or not folder for read, (folder, _) in pairs):
+                match = _classify_skill_match(cmd, expected_skill, acceptable_skills, fuzzy=True)
             if match:
                 score = min(0.75, float(match["score"]))
                 reason = "Read SKILL.md via shell read command"
@@ -14591,73 +15230,87 @@ def check_script_execution(
     return {"passed": False, "score": 0.0, "reason": f"Execute called but not with {expected_script}"}
 
 
+def _read_before_script(cmd: str, script: str, skill: str, acceptable: Any) -> bool:
+    """Only a matching read completed before the target script can establish order."""
+    tokens = _shell_tokens(cmd, strip_comment_text=True)
+    for _ in range(_MAX_SHELL_WRAPPERS):
+        if not tokens or tokens[0].rsplit("/", 1)[-1] not in _SHELL_COMMAND_INTERPRETERS:
+            break
+        if any(t in _SHELL_SEPARATORS for t in tokens) or not (payload := _shell_c_payload(tokens, 0, {})):
+            break
+        tokens = _shell_tokens(payload, strip_comment_text=True)
+    before = _shell_lexing._serial_prefix(tokens, lambda part: _cmd_executes_script(part, script) is True)
+    return _cmd_reads_skill_md(before) and any(match for _, match in _shell_read_matches(before, "", skill, acceptable))
+
+
 def check_workflow_order(
     tool_calls: list[dict[str, Any]],
     *,
     skill_tool_names: list[str] | None = None,
     expected_skill: str | None = None,
+    expected_script: str | None = None,
+    acceptable_skills: Any = None,
+    workspace_skill_names: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Check whether the agent read SKILL.md before executing scripts.
-
-    Also treats Claude Code ``Skill`` tool activation as a valid "read" step.
-    """
+    """Check whether the agent read SKILL.md or used Skill before executing scripts."""
     if _has_unsupported_native_codex_call(tool_calls):
         return _unsupported_native_codex_result(
             "Workflow order could not be evaluated because a native Codex exec wrapper was unsupported"
         )
 
-    sequence: list[str] = []
-
-    saw_skill_activation = bool(skill_tool_names)
-    if saw_skill_activation:
-        sequence.append("read_skill")
+    executed = False
+    success = {"passed": True, "score": 1.0, "reason": "Correct workflow order"}
+    # Older callers supplied native names separately, with no position in the trace.
+    read_skill = bool(skill_tool_names) and not any(call["action"].lower() == "skill" for call in tool_calls)
 
     for call in tool_calls:
         action = call["action"].lower()
         args_str = str(call.get("action_input", ""))
         cmd = _command_text(call)
+        shell_read = _is_execution_action(action) and _cmd_reads_skill_md(cmd)
+        is_command = _is_execution_action(action) and bool(cmd) and "--help" not in cmd
 
-        if ("read" in action and "SKILL.md" in args_str) or (_is_execution_action(action) and _cmd_reads_skill_md(cmd)):
-            if call.get("is_error") is not True or (
+        if action == "skill" and skill_tool_names and call.get("is_error") is not True:
+            args = _action_args(call)
+            name = args.get("skill", args.get("name"))
+            member = _native_skill_name(name, expected_skill or "", workspace_skill_names, acceptable_skills)
+            if name in skill_tool_names and (
+                not expected_skill or _classify_skill_match(member, expected_skill, acceptable_skills)
+            ):
+                read_skill = True
+        elif is_command and expected_script and check_script_execution([call], expected_script)["score"] == 1.0:
+            executed = True
+            if read_skill or not expected_skill:
+                return success
+            if shell_read and _read_before_script(cmd, expected_script, expected_skill, acceptable_skills):
+                return success
+            break  # A later skill call cannot precede this script.
+        elif ("read" in action and "SKILL.md" in args_str) or shell_read:
+            if expected_skill:
+                match = check_activation([call], expected_skill, acceptable_skills=acceptable_skills)
+                read_skill = read_skill or match["passed"] is True
+            elif call.get("is_error") is not True or (
                 _is_execution_action(action) and not _failed_single_skill_read(call)
             ):
-                sequence.append("read_skill")
-        elif _is_execution_action(action) and cmd and "--help" not in cmd and "which " not in cmd:
-            sequence.append("execution")
+                read_skill = True
+        elif is_command and "which " not in cmd:
+            executed = True
+            if read_skill or not expected_skill:
+                return success
 
-    if not sequence:
+    if not executed:
+        if read_skill:
+            return {"passed": True, "score": 1.0, "reason": "Skill activated (no execution needed)"}
         target = f" for '{expected_skill}'" if expected_skill else ""
-        return {
-            "passed": False,
-            "score": 0.0,
-            "reason": (
-                f"No evidence of target skill workflow{target} in trajectory. "
-                "Checked Skill tool calls, SKILL.md reads, bash cat commands, and execution tool calls."
-            ),
-        }
-
-    patterns = [["read_skill", "execution"]]
-    if not expected_skill:
-        patterns.append(["execution"])
-    for pattern in patterns:
-        idx = 0
-        for action in sequence:
-            if idx < len(pattern) and action == pattern[idx]:
-                idx += 1
-        if idx == len(pattern):
-            return {"passed": True, "score": 1.0, "reason": "Correct workflow order"}
-
-    if "read_skill" in sequence and "execution" not in sequence:
-        return {"passed": True, "score": 1.0, "reason": "Skill activated (no execution needed)"}
-
-    if expected_skill and "execution" in sequence and "read_skill" not in sequence:
-        return {
-            "passed": False,
-            "score": 0.0,
-            "reason": f"Agent executed before reading SKILL.md for '{expected_skill}'",
-        }
-
-    return {"passed": False, "score": 0.0, "reason": "Agent did not follow expected order"}
+        reason = (
+            f"No evidence of target skill workflow{target} in trajectory. "
+            "Checked Skill tool calls, SKILL.md reads, bash cat commands, and execution tool calls."
+        )
+    elif expected_skill and not read_skill:
+        reason = f"Agent executed before reading SKILL.md for '{expected_skill}'"
+    else:
+        reason = "Agent did not follow expected order"
+    return {"passed": False, "score": 0.0, "reason": reason}
 
 
 def _classify_execution_failure(
@@ -15170,6 +15823,97 @@ def check_negative_case(
     return {"passed": True, "score": 1.0, "reason": f"Correctly did not trigger {skill_under_test}"}
 
 
+def skill_access_unresolved(call: dict[str, Any]) -> bool:
+    """Identify pending calls and results that cannot be attributed to this call."""
+    action = str(call.get("action", ""))
+    observation = str(call.get("observation", ""))
+    return (
+        call.get("process_state") in {"running", "not_started", "unknown"}
+        or call.get("observation_status") in {AMBIGUOUS_OUTER_EXEC_OBSERVATION, UNOBSERVED_INNER_CALL}
+        or claude_background_call(action, call.get("action_input"), observation)
+        or (
+            action == "exec_command"
+            and not _RUNNER_EXIT_HEADER.match(observation)
+            and bool(re.search(r"^Process running with session ID \d+\r?$", observation, re.MULTILINE))
+        )
+    )
+
+
+def _has_direct_skill_read_outcome(call: dict[str, Any], skill_under_test: str) -> bool:
+    """Limit shell outcome attribution to a completed literal single-file read."""
+    if skill_access_unresolved(call):
+        return False
+    tokens = _shell_tokens(_command_text(call))
+    program = tokens[0].rsplit("/", 1)[-1] if tokens else ""
+    if program in {"head", "tail"}:
+        # Plain `head FILE` or `tail -n N FILE` only; other options may not read the file.
+        options = tokens[1:-1]
+        if options[-1:] == ["--"]:
+            options = options[:-1]
+        match = re.fullmatch(r"(?:-n ?[1-9]\d*|-[1-9]\d*)?", " ".join(options))
+        operands = tokens[-1:] if len(tokens) >= 2 and match else []
+    elif program in {"cat", "nl", "bat", "less", "more"}:
+        operands = tokens[-1:] if len(tokens) == 2 or (len(tokens) == 3 and tokens[1] == "--") else []
+    else:
+        operands = []
+    if len(operands) != 1:
+        return False
+    path = operands[0]
+    return (
+        ((len(tokens) >= 3 and tokens[-2] == "--") or not path.startswith("-"))
+        and not _SHELL_EXPANSION_CHARS.intersection(path)
+        and _references_exact_target_artifact(path, skill_under_test, artifact="skill")
+    )
+
+
+_RUNNER_EXIT_HEADER = re.compile(
+    r"^(?:(?:status=completed\r?\n)?(?:exit_code=|Exit code: )|"
+    r"(?:Chunk ID: [\da-fA-F]+\r?\n)?Wall time: \d+(?:\.\d+)? seconds\r?\nProcess exited with code )"
+    r"(-?\d+)(?:\r?\n|$)"
+)
+
+
+def _shell_read_outcome(call: dict[str, Any]) -> bool | None:
+    """Return True for a failed completed call, False for a successful one, None if not recorded."""
+    outcome = call.get("is_error")
+    if isinstance(outcome, bool):
+        return outcome
+    # Only the Codex exec tool prefixes this fallback result header.
+    if call.get("action") != "exec_command":
+        return None
+    match = _RUNNER_EXIT_HEADER.match(str(call.get("observation", "")))
+    return int(match.group(1)) != 0 if match else None
+
+
+def summarize_goal_skill_use(tool_calls: list[dict[str, Any]], skill_under_test: str) -> str | None:
+    """Distinguish attributable outcomes from attempts for the negative goal judge."""
+    failed_attempt = False
+    unknown_attempt = False
+    for call in tool_calls:
+        action = str(call.get("action", ""))
+        names = None
+        if action.lower() == "skill":
+            args = _action_args(call)
+            if skill_name := args.get("skill", args.get("name")):
+                names = [str(skill_name)]
+        if check_negative_case([call], skill_under_test, skill_tool_names=names)["passed"] is not False:
+            continue
+        outcome = call.get("is_error")
+        if _is_execution_action(action):
+            outcome = _shell_read_outcome(call) if _has_direct_skill_read_outcome(call, skill_under_test) else None
+        if outcome is False:
+            return "Target skill activation detected."
+        if outcome is True:
+            failed_attempt = True
+        else:
+            unknown_attempt = True
+    if failed_attempt:
+        return "The trace records a failed target skill access attempt. Activation could not be confirmed."
+    if unknown_attempt:
+        return "The trace records a target skill access attempt with an inconclusive outcome."
+    return None
+
+
 # ---------------------------------------------------------------------------
 # skill_efficiency sub-checks
 # ---------------------------------------------------------------------------
@@ -15223,25 +15967,24 @@ def check_routing(
             continue
 
         skills_read.append(cmd)
-        skill_name = _skill_name_from_ref(cmd)
-        match = _classify_skill_match(skill_name, expected_skill, acceptable_skills, fuzzy=not skill_name)
-        if not match:
-            match = _classify_skill_match(
-                str(call.get("observation", "")), expected_skill, acceptable_skills, fuzzy=True
-            )
-        if match and match["match_type"] == "expected":
-            matched_expected = True
-        elif match and match["match_type"] == "acceptable_alternate":
-            matched_alternate = True
-            matched_alternates.append(str(match["matched_skill"]))
-        if skill_name and skill_name not in allowed_skills and not match:
+        read_wrong_skill = False
+        observation = str(call.get("observation", ""))
+        for skill_name, match in _shell_read_matches(cmd, observation, expected_skill, acceptable_skills):
+            if match and match["match_type"] == "expected":
+                matched_expected = True
+            elif match and match["match_type"] == "acceptable_alternate":
+                matched_alternate = True
+                matched_alternates.append(str(match["matched_skill"]))
+            read_wrong_skill = read_wrong_skill or bool(skill_name and skill_name not in allowed_skills and not match)
+        if read_wrong_skill:
             wrong_skills.append(cmd)
 
     # Claude Code Skill tool activations also count
     if skill_tool_names:
         for s in skill_tool_names:
             skills_read.append(f"Skill({s})")
-            match = _classify_skill_match(str(s), expected_skill, acceptable_skills, fuzzy=True)
+            member = _native_skill_name(s, expected_skill, workspace_skill_names, acceptable_skills)
+            match = _classify_skill_match(member, expected_skill, acceptable_skills)
             if match and match["match_type"] == "expected":
                 matched_expected = True
             elif match and match["match_type"] == "acceptable_alternate":
@@ -15867,17 +16610,11 @@ def score_skill_execution(
     evaluated_skill: str | None = None,
     require_evaluated_skill: bool = False,
     skill_tool_names: list[str] | None = None,
+    workspace_skill_names: list[str] | None = None,
     acceptable_skills: Any = None,
     dependency_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute execution credit, requiring activation for positive cases.
-
-    Activated or unresolved cases retain the average of sub-checks. A definite
-    activation failure receives no execution credit, while retaining all check
-    details for diagnosis. Negative and unlabeled cases use their own rules.
-    An unrecovered environment failure returns score None, excluding the case
-    from scoring rather than averaging environment failures into skill credit.
-    """
+    """Average positive checks unless activation failed. Exclude invalid environments."""
     expected_script = normalize_optional_reference(expected_script)
     if should_trigger is None:
         return _case_not_applicable(SKILL_CASE_UNLABELED_REASON)
@@ -15903,38 +16640,21 @@ def score_skill_execution(
     if not expected_skill:
         return _case_not_applicable(SKILL_CASE_NO_EXPECTED_SKILL_REASON)
 
-    checks: dict[str, dict[str, Any]] = {}
-    scores: list[float] = []
-
-    r = check_activation(
-        tool_calls,
-        expected_skill,
-        skill_tool_names=skill_tool_names,
-        acceptable_skills=acceptable_skills,
-    )
-    checks["activation"] = r
-    scores.append(r["score"])
-
+    routing: dict[str, Any] = {
+        "expected_skill": expected_skill,
+        "skill_tool_names": skill_tool_names,
+        "workspace_skill_names": workspace_skill_names,
+        "acceptable_skills": acceptable_skills,
+    }
+    checks = {"activation": check_activation(tool_calls, **routing)}
     if not tool_calls:
         return {"score": 0.0, "details": {"message": "No tool calls in trajectory", **checks}}
 
-    r = check_script_execution(tool_calls, expected_script)
-    checks["script_execution"] = r
-    scores.append(r["score"])
-
-    r = check_workflow_order(
-        tool_calls,
-        skill_tool_names=skill_tool_names,
-        expected_skill=expected_skill,
-    )
-    checks["workflow_order"] = r
-    scores.append(r["score"])
-
-    r = check_error_recovery(tool_calls, expected_script, dependency_context=dependency_context)
-    checks["error_recovery"] = r
-    if r.get("status") == "environment_invalid":
+    checks["script_execution"] = check_script_execution(tool_calls, expected_script)
+    checks["workflow_order"] = check_workflow_order(tool_calls, expected_script=expected_script, **routing)
+    checks["error_recovery"] = check_error_recovery(tool_calls, expected_script, dependency_context=dependency_context)
+    if checks["error_recovery"].get("status") == "environment_invalid":
         return {"score": None, "status": "environment_invalid", "details": checks}
-    scores.append(r["score"])
 
     # Nonapplicable script/recovery checks must not create execution credit
     # when the expected skill was never activated. Unknown activation remains
@@ -15943,7 +16663,7 @@ def score_skill_execution(
     if activation["passed"] is False and activation["score"] == 0.0:
         return {"score": 0.0, "details": checks}
 
-    avg = sum(scores) / len(scores) if scores else 0.0
+    avg = sum(check["score"] for check in checks.values()) / len(checks)
     return {"score": round(avg, 4), "details": checks}
 
 
@@ -15971,10 +16691,7 @@ def score_skill_efficiency(
     if not tool_calls:
         return {"score": 0.0, "details": {"message": "No tool calls in trajectory"}}
 
-    checks: dict[str, dict[str, Any]] = {}
-    scores: list[float] = []
-
-    r = check_routing(
+    routing = check_routing(
         tool_calls,
         expected_skill,
         skill_tool_names=skill_tool_names,
@@ -15982,12 +16699,6 @@ def score_skill_efficiency(
         workspace_mode=workspace_mode,
         acceptable_skills=acceptable_skills,
     )
-    checks["routing"] = r
-    scores.append(r["score"])
-
-    r = check_tool_efficiency(tool_calls, expected_skill, expected_script)
-    checks["tool_efficiency"] = r
-    scores.append(r["score"])
-
-    avg = sum(scores) / len(scores) if scores else 0.0
-    return {"score": round(avg, 4), "details": checks}
+    efficiency = check_tool_efficiency(tool_calls, expected_skill, expected_script)
+    avg = (routing["score"] + efficiency["score"]) / 2
+    return {"score": round(avg, 4), "details": {"routing": routing, "tool_efficiency": efficiency}}

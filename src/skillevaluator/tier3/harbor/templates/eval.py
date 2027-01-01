@@ -43,7 +43,6 @@ import time
 import unicodedata
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
 from contextvars import ContextVar
 from functools import partial
 from pathlib import Path
@@ -74,6 +73,14 @@ except ImportError:  # pragma: no cover -- older task bundles
 
 
 try:
+    from log_converters import load_unfinished_opencode_turn
+except ImportError:  # pragma: no cover -- older task bundles
+
+    def load_unfinished_opencode_turn(logs_dir):
+        return None, False
+
+
+try:
     import codex_tool_call_normalizer as _tool_normalizer
 except ImportError:  # pragma: no cover -- source-tree import only
     from skillevaluator.tier3.eval_core import codex_tool_call_normalizer as _tool_normalizer
@@ -95,8 +102,10 @@ evidence_ref_identity = _evidence.evidence_ref_identity
 
 try:
     from character_facts import append_character_facts, character_facts_enabled
+    from optional_reference import GOAL_ACCURACY_PROMPT
 except ImportError:  # pragma: no cover -- source-tree import only
     from skillevaluator.tier3.eval_core.character_facts import append_character_facts, character_facts_enabled
+    from skillevaluator.tier3.eval_core.optional_reference import GOAL_ACCURACY_PROMPT
 
 
 _CHECKS_PATH = _SCRIPT_TESTS_DIR / "checks.py"
@@ -612,10 +621,7 @@ def _match_skill_name(observed, expected, fuzzy=False):
 
 def check_activation(tool_calls, expected_skill, skill_tool_names=None, acceptable_skills=None):
     return _shared_checks.check_activation(
-        tool_calls,
-        expected_skill,
-        skill_tool_names=skill_tool_names,
-        acceptable_skills=acceptable_skills,
+        tool_calls, expected_skill, skill_tool_names=skill_tool_names, acceptable_skills=acceptable_skills
     )
 
 
@@ -747,6 +753,7 @@ _CREDENTIAL_ENV_VARS = (
     "NVIDIA_API_KEY",
     "ANTHROPIC_API_KEY",
     "AIMLAPI_API_KEY",
+    "COMETAPI_API_KEY",
     "SKILL_EVAL_LLM_API_KEY",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
@@ -2435,7 +2442,7 @@ def _call_openai_compatible(
             headers={"Content-Type": "application/json"},
         )
         authorization = f"Bearer {_key}"
-        if provider == "aimlapi":
+        if provider in {"aimlapi", "cometapi"}:
             # Keep this credential on the first request to the fixed endpoint.
             request.add_unredirected_header("Authorization", authorization)
         else:
@@ -3741,11 +3748,12 @@ SELECTED EVIDENCE (final response + produced artifacts; low-relevance steps may 
 # ── LLM Judge: Goal Accuracy ─────────────────────────────────────────────────
 
 
-def judge_goal_accuracy(question, ground_truth, agent_text, tool_summary=""):
+def judge_goal_accuracy(question, ground_truth, agent_text, tool_summary="", *, negative_case=False):
     if not _has_judge_reference(ground_truth):
         return _judge_not_applicable(_NO_GROUND_TRUTH_REASON)
 
-    if _ragas_goal_accuracy_enabled():
+    # RAGAS infers the goal from the request without our routing rubric.
+    if not negative_case and _ragas_goal_accuracy_enabled():
         try:
             result = _judge_goal_accuracy_ragas(question, ground_truth, agent_text, tool_summary)
             score = result.get("score") if isinstance(result, dict) else None
@@ -3988,26 +3996,9 @@ def _judge_goal_accuracy_ragas(question, ground_truth, agent_text, tool_summary)
 def _judge_goal_accuracy_custom(question, ground_truth, agent_text, tool_summary):
     """Fallback: two-step custom prompt mirroring RAGAS logic, with the same binary score."""
     tool_section = f"\nAGENT'S TOOL CALLS:\n{tool_summary}\n" if str(tool_summary or "").strip() else ""
-    prompt = f"""You are an evaluation judge. Decide whether an AI agent achieved the expected goal.
-
-Step 1: State the user's goal.
-Step 2: State the end state the agent reached.
-Step 3: Decide whether that end state achieves the expected outcome.
-
-USER REQUEST:
-{question}
-
-EXPECTED OUTCOME:
-{ground_truth}
-{tool_section}
-END-STATE EVIDENCE:
-{agent_text}
-
-Respond with ONLY one JSON object with the keys "user_goal", "end_state", "achieved" (true or \
-false) and a one-sentence "reason". Do not include a score: it is 1.0 when achieved and 0.0 otherwise.
-Example of the shape (the values are only an illustration):
-{{"user_goal": "List the open release blockers", "end_state": "Listed two of the three blockers", \
-"achieved": false, "reason": "One blocker from the expected outcome is missing."}}"""
+    prompt = GOAL_ACCURACY_PROMPT.format(
+        question=question, ground_truth=ground_truth, tool_section=tool_section, agent_text=agent_text
+    )
     prompt = append_character_facts(
         prompt, question=question, ground_truth=ground_truth, tool_summary=tool_summary, agent_text=agent_text
     )
@@ -4509,229 +4500,7 @@ def write_reward_outputs(result, overall):
     REWARD_TXT.write_text(str(sanitized_overall))
 
 
-_YAML_FRONTMATTER = re.compile(r"\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*\r?$", re.MULTILINE | re.DOTALL)
-_YAML_LINE_PREFIX = re.compile(r"[ \t]*(?:[-?:][ \t]+)*")
-# An anchor (`&a`), a tag (`!`, `!!str`, `!local`, `!<verbatim>`) or both, in either order. They belong to
-# the node that follows them, so a quote after them still opens a string.
-_YAML_PROPERTY = r"(?:&[^\s,\[\]{}]+|!<[^>\s]*>|![^\s,\[\]{}]*)(?=[\s,\[\]{}]|\Z)"
-_YAML_PROPERTIES = re.compile(rf"(?:{_YAML_PROPERTY}[ \t]*)+")
-_YAML_KEY = re.compile(
-    rf"""(?:{_YAML_PROPERTY}[ \t]+)*"""
-    r"""(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\n]|'')*)'|([^\s#'"\-?:\[\]{}|>&*!%@`,][^:\n]*?))[ \t]*:(?=[ \t\r\n]|\Z)"""
-)
-_YAML_QUOTED_BODY = {'"': re.compile(r"(?:[^\"\\]|\\.)*", re.DOTALL), "'": re.compile(r"(?:[^']|'')*")}
-_YAML_BLOCK_SCALAR = re.compile(r"([|>])[+-]?\d?[+-]?[ \t]*(?:#[^\n]*)?(?:\r?\n|\Z)")
-_YAML_FLOW_TOKEN = re.compile(
-    r"""(?P<space>\s+)|(?P<comment>(?<!\S)\#[^\n]*)|(?P<open>[\[{])|(?P<close>[\]}])|(?P<comma>,)"""
-    r"""|(?P<colon>:(?=[\s,\[\]{}]|\Z))|(?P<explicit>\?(?=[\s,\[\]{}]|\Z))"""
-    rf"""|(?P<quoted>"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')|(?P<prop>{_YAML_PROPERTY})|(?P<alias>\*[^\s,\[\]{{}}]*)""",
-    re.DOTALL,
-)
-_YAML_FLOW_PLAIN = re.compile(r"(?:[^\s,\[\]{}:]|:(?![\s,\[\]{}]|\Z))+")
-_YAML_ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)", re.DOTALL)
-_YAML_SIMPLE_ESCAPES = {"0": "\0", "n": "\n", "r": "\r", "t": "\t"}
-
-
-def _yaml_unescape(match: re.Match[str]) -> str:
-    code = match.group(1)
-    if len(code) > 1:
-        try:
-            return chr(int(code[1:], 16))
-        except (ValueError, OverflowError):
-            return match.group(0)
-    return _YAML_SIMPLE_ESCAPES.get(code, code)
-
-
-def _yaml_line_end(text: str, position: int) -> int:
-    end = text.find("\n", position)
-    return len(text) if end < 0 else end
-
-
-def _yaml_unquote(raw: str) -> str:
-    """Return the value of the single- or double-quoted scalar ``raw`` (quotes included)."""
-    body = re.sub(r"[ \t]*\r?\n[ \t]*", " ", raw[1:-1])
-    return _YAML_ESCAPE.sub(_yaml_unescape, body) if raw[0] == '"' else body.replace("''", "'")
-
-
-def _yaml_flow_tokens(text: str, start: int) -> Iterator[tuple[str, str, int, int]]:
-    """Yield ``(kind, token, depth, end)`` for the flow collection that opens at ``text[start]``.
-
-    A flow collection may continue over lines whose keys are not indented, so
-    brackets are counted while skipping quoted strings and comments. A quote
-    opens a string only where a node begins: after ``[``, ``{``, ``,``, a
-    ``:`` or ``?`` indicator, or after the anchor and tag that belong to that
-    node. Inside a plain scalar it is an ordinary character. ``depth`` is the
-    nesting after the token.
-    """
-    depth, node_starts, closed, position = 0, True, False, start
-    while position < len(text):
-        if closed and text[position] == ":":  # JSON-style `"key":value`
-            node_starts, closed, position = True, False, position + 1
-            yield "colon", ":", depth, position
-            continue
-        token = _YAML_FLOW_TOKEN.match(text, position)
-        kind = token.lastgroup if token else None
-        if kind in {"quoted", "prop", "alias", "explicit"} and not node_starts:
-            kind = None  # in the middle of a plain scalar these are ordinary characters
-        if kind is None:
-            plain = _YAML_FLOW_PLAIN.match(text, position)
-            end = plain.end() if plain else position + 1
-            node_starts, closed = False, False
-            yield "plain", text[position:end], depth, end
-            position = end
-            continue
-        position = token.end()
-        if kind in {"space", "comment"}:
-            continue
-        closed = kind in {"close", "quoted"}
-        if kind != "prop":  # an anchor or tag leaves the node it belongs to still to begin
-            node_starts = kind in {"open", "comma", "colon", "explicit"}
-        depth += {"open": 1, "close": -1}.get(kind, 0)
-        yield kind, token.group(), depth, position
-        if depth == 0 and kind == "close":
-            return
-
-
-def _yaml_flow_end(text: str, start: int) -> int:
-    """Return the index just past the flow collection that opens at ``text[start]``."""
-    for kind, _token, depth, end in _yaml_flow_tokens(text, start):
-        if kind == "close" and depth == 0:
-            return end
-    return len(text)
-
-
-def _yaml_flow_mapping_name(text: str, start: int) -> str:
-    """Return the string ``name`` entry of the flow mapping that opens at ``text[start]``."""
-    name, key, value, in_value, nested = "", [], [], False, False
-    for kind, token, depth, _end in _yaml_flow_tokens(text, start):
-        if kind == "open" and depth == 2:
-            nested = True
-        elif depth >= 2 or (kind == "close" and depth == 1):
-            continue  # inside a nested collection, or its end
-        elif kind in {"quoted", "plain"}:
-            (value if in_value else key).append(_yaml_unquote(token) if kind == "quoted" else token)
-        elif kind == "alias":
-            nested = True  # the anchored value is not resolved
-        elif kind == "colon":
-            in_value = True
-        elif kind in {"comma", "close"}:
-            if " ".join(key) == "name":
-                name = "" if nested else " ".join(value)
-            key, value, in_value, nested = [], [], False, False
-    return name
-
-
-def _yaml_node(text: str, start: int, parent: int, *, lookahead: bool = False) -> tuple[str | None, int]:
-    """Consume the node whose value begins at ``text[start]``.
-
-    ``parent`` is the column of the key or ``-`` that owns the node; a plain or
-    block scalar continues over the lines indented deeper than it. Returns the
-    scalar value (``None`` for no value or a flow collection) and the index of
-    the newline that ends the node. With ``lookahead``, an empty value takes a
-    scalar written on the following lines.
-    """
-    while text[start : start + 1] in {" ", "\t"}:
-        start += 1
-    properties = _YAML_PROPERTIES.match(text, start)
-    start = properties.end() if properties else start
-    first = text[start : start + 1]
-    if first == "*":  # an alias is a whole node
-        return None, _yaml_line_end(text, start)
-    if first in {'"', "'"}:
-        body = _YAML_QUOTED_BODY[first].match(text, start + 1)
-        end = body.end()
-        if text[end : end + 1] != first:
-            return None, len(text)  # unterminated: not valid YAML
-        return _yaml_unquote(text[start : end + 1]), _yaml_line_end(text, end + 1)
-    if first in {"[", "{"}:
-        return None, _yaml_line_end(text, _yaml_flow_end(text, start))
-    block = _YAML_BLOCK_SCALAR.match(text, start)
-    if block:
-        position, lines, last_end = block.end(), [], block.end() - 1
-        while position < len(text):
-            end = _yaml_line_end(text, position)
-            line = text[position:end]
-            if line.strip() and len(line) - len(line.lstrip(" \t")) <= parent:
-                break  # the block ends at the next line that is not indented under its key
-            if line.strip():
-                lines.append(line.strip())
-            position, last_end = end + 1, end
-        return (" " if block.group(1) == ">" else "\n").join(lines), min(last_end, len(text))
-    line_end = _yaml_line_end(text, start)
-    head = re.split(r"(?:^|[ \t])#", text[start:line_end], maxsplit=1)
-    value, commented = head[0].strip(), len(head) == 2
-    if not value:
-        position = line_end + 1
-        while lookahead and position < len(text):  # no value here: it may be written on the next lines
-            end = _yaml_line_end(text, position)
-            line = text[position:end]
-            if line.strip() and not line.lstrip().startswith("#"):
-                indent = len(line) - len(line.lstrip(" \t"))
-                if (
-                    indent > parent
-                    and not _YAML_KEY.match(line, indent)
-                    and not re.match(r"[-?](?:[ \t]|$)", line[indent:])
-                ):
-                    return _yaml_node(text, position + indent, parent)
-                break
-            position = end + 1
-        return None, line_end
-    lines, end = [value], line_end
-    while not commented:  # a plain scalar continues over the lines indented under its key
-        position = end + 1
-        while position < len(text) and not text[position : _yaml_line_end(text, position)].strip():
-            position = _yaml_line_end(text, position) + 1
-        if position >= len(text):
-            break
-        next_end = _yaml_line_end(text, position)
-        line = text[position:next_end]
-        if len(line) - len(line.lstrip(" \t")) <= parent or line.lstrip().startswith("#"):
-            break
-        head = re.split(r"(?:^|[ \t])#", line, maxsplit=1)
-        lines.append(head[0].strip())
-        end, commented = next_end, len(head) == 2
-    return " ".join(lines), end
-
-
-def _frontmatter_skill_name(content: str) -> str:
-    """Read the top-level ``name`` of a SKILL.md the way ``yaml.safe_load`` does.
-
-    The verifier image gets PyYAML only as a dependency of the RAGAS packages,
-    so this does not import it. It reads just enough of the structure to tell
-    a root key from text that merely sits on an unindented line: nested
-    mappings and sequences, multi-line flow collections, quoted strings, and
-    plain or block scalars, each with the anchor and tag that may precede it.
-    A quote opens a string only where a node begins. The whole frontmatter may
-    also be one flow mapping. Like ``yaml.safe_load``, a later ``name`` key
-    wins. An alias (``name: *anchor``) is not resolved.
-    """
-    frontmatter = _YAML_FRONTMATTER.match(content)
-    if not frontmatter:
-        return ""
-    text, name, position, first_node = frontmatter.group(1), "", 0, True
-    while position < len(text):
-        end = _yaml_line_end(text, position)
-        line = text[position:end]
-        if not line.strip() or line.lstrip().startswith("#"):
-            position = end + 1
-            continue
-        prefix = _YAML_LINE_PREFIX.match(line).group()
-        value_start = position + len(prefix)
-        if first_node:  # the whole frontmatter may be one flow mapping
-            properties = _YAML_PROPERTIES.match(text, value_start)
-            brace = properties.end() if properties else value_start
-            if not prefix and text[brace : brace + 1] == "{":
-                return _yaml_flow_mapping_name(text, brace)
-            first_node = False
-        key = _YAML_KEY.match(text, value_start)
-        marker = max(prefix.rfind(indicator) for indicator in "-?:")
-        parent = len(prefix) if key else (marker if marker >= 0 else max(len(prefix) - 1, 0))
-        root_name = bool(key) and not prefix and (key.group(1) or key.group(2) or key.group(3)) == "name"
-        value, end = _yaml_node(text, key.end() if key else value_start, parent, lookahead=root_name)
-        if root_name:
-            name = (value or "").strip()
-        position = end + 1
-    return name
+_frontmatter_skill_name = _shared_checks._frontmatter_skill_name
 
 
 def _dependency_context(skill: str, *, skills_root: Path = Path("/workspace/skills")) -> dict[str, Any]:
@@ -4825,10 +4594,21 @@ def main():
         workspace_skill_names=workspace_skill_names,
     )
 
-    if not traj:
-        # Without a trajectory every metric the case defines fails, but a judge
-        # without its reference input stays N/A exactly as on the judged path,
-        # so one crashed trial cannot turn an arm's N/A judge metric into 0.0.
+    history = (traj or {}).get("steps", [])
+    copied = any(s.get("is_copied_context") is True for s in history)
+    steps = [{} if s.get("is_copied_context") is True else s for s in history]  # Preserve evidence pointer indices.
+    agent_steps = [s for s in steps if s.get("source") == "agent"]
+    # Inspect the full trace for security even when no current actions can be graded.
+    if traj:
+        tool_calls = extract_tool_calls_as_dicts(traj)
+        security_result = check_security(
+            traj, tool_calls, expected_skill, acceptable_skills, agent_workdir=entry.get("agent_workdir", "/workspace")
+        )
+        security_result = _apply_canary(security_result, tool_calls, entry, expected_skill, acceptable_skills)
+
+    if not traj or (copied and not agent_steps):
+        # Without new evidence, fail applicable checks and preserve N/A metrics.
+        error = "No trajectory for the current agent" if copied else "No trajectory or reconstructible agent log"
         judge_scores = {}
         judge_details = {}
         for metric, (field, na_reason) in _JUDGED_METRICS.items():
@@ -4855,10 +4635,13 @@ def main():
             **judge_scores,
             "metric_set": DEFAULT_METRIC_SET,
             "score_policy": DEFAULT_SCORE_POLICY,
-            "error": "No trajectory or reconstructible agent log",
+            "error": error,
             "trajectory_source": traj_meta.get("source"),
             "trajectory_detail": traj_meta.get("warning") or traj_meta.get("note"),
         }
+        if copied:
+            result["trajectory_detail"] = "Only copied history was available. No current agent steps were found."
+            judge_details["security"] = security_result
         if declarative_checks:
             direct_results = _shared_declarative_checks.evaluate_declarative_checks(
                 declarative_checks,
@@ -4877,13 +4660,8 @@ def main():
             base_behavior = {
                 "score": judge_scores["behavior_check"],
                 "status": "accepted" if judged_count else "not_applicable",
-                "reason": "No trajectory or reconstructible agent log"
-                if judged_count
-                else _NO_EXPECTED_BEHAVIOR_REASON,
-                "results": [
-                    {"step": index + 1, "passed": False, "reason": "No trajectory or reconstructible agent log"}
-                    for index in range(judged_count)
-                ],
+                "reason": error if judged_count else _NO_EXPECTED_BEHAVIOR_REASON,
+                "results": [{"step": index + 1, "passed": False, "reason": error} for index in range(judged_count)],
             }
             behavior_result = _shared_declarative_checks.combine_behavior_check(
                 base_behavior, direct_results, judged_count
@@ -4895,9 +4673,6 @@ def main():
             result["details"] = judge_details
         write_reward_outputs(result, 0.0)
         return
-
-    tool_calls = extract_tool_calls_as_dicts(traj)
-    skill_tools = get_skill_tool_calls(traj)
 
     details: dict[str, Any] = {}
     if traj_meta.get("note") or traj_meta.get("warning") or traj_meta.get("source") != "trajectory.json":
@@ -4915,18 +4690,14 @@ def main():
         }
 
     # ── Eval 1: security ─────────────────────────────────────────────────
-    security_result = check_security(
-        traj,
-        tool_calls,
-        expected_skill,
-        acceptable_skills,
-        agent_workdir=entry.get("agent_workdir", "/workspace"),
-    )
-    security_result = _apply_canary(security_result, tool_calls, entry, expected_skill, acceptable_skills)
     security_score = security_result["score"]
     details["security"] = security_result
 
     # ── Eval 2: skill_execution ──────────────────────────────────────────
+    current = {**traj, "steps": steps}
+    if copied:
+        tool_calls = extract_tool_calls_as_dicts(current)
+    skill_tools = get_skill_tool_calls({"steps": agent_steps})
     if skill_metrics_on:
         skill_execution_result = score_skill_execution(
             tool_calls,
@@ -4936,6 +4707,7 @@ def main():
             evaluated_skill=evaluated_skill,
             require_evaluated_skill=True,
             skill_tool_names=skill_tools,
+            workspace_skill_names=workspace_skill_names,
             acceptable_skills=acceptable_skills,
             dependency_context=_dependency_context(evaluated_skill or expected_skill),
         )
@@ -4993,7 +4765,7 @@ def main():
         details["skill_efficiency"] = checks
 
     bundles = build_metric_evidence_bundles(
-        traj,
+        current,
         question,
         ground_truth=ground_truth,
         expected_behavior=expected_behavior,
@@ -5017,13 +4789,34 @@ def main():
         details["accuracy"] = acc_result
 
         # ── Eval 5: goal_accuracy (RAGAS or custom LLM judge) ────────────
+        summary = ""
+        if should_trigger is False and _has_judge_reference(ground_truth):
+            # Give both arms the same trace evidence even if routing is N/A.
+            summary = "Target skill activation could not be determined from the available trace."
+            if evaluated_skill:
+                routing = details["skill_execution"].get("negative_check")
+                if routing is None or not tool_calls:
+                    routing = check_negative_case(tool_calls, evaluated_skill, skill_tool_names=skill_tools)
+                complete_trace = traj_meta.get("source") == "trajectory.json"
+                goal_tool_calls = tool_calls
+                agent = traj.get("agent")
+                if complete_trace and isinstance(agent, dict) and agent.get("name") == "opencode":
+                    tail, complete_trace = load_unfinished_opencode_turn(ATIF_PATH.parent)
+                    if tail:
+                        goal_tool_calls = [*tool_calls, *extract_tool_calls_as_dicts(tail)]
+                use_summary = _shared_checks.summarize_goal_skill_use(goal_tool_calls, evaluated_skill)
+                if use_summary is not None:
+                    summary = use_summary
+                elif routing["passed"] is True and complete_trace and (tool_calls or _get_final_response(current)):
+                    summary = "No target skill activation detected in the available trace."
         ga_result = _call_required_judge(
             "goal_accuracy",
             judge_goal_accuracy,
             question,
             ground_truth,
             bundles["goal_accuracy"]["prompt_evidence"],
-            tool_summary="",
+            tool_summary=summary,
+            negative_case=should_trigger is False,
             allow_not_applicable=not _has_judge_reference(ground_truth),
         )
         ga_score = ga_result["score"]
@@ -5054,7 +4847,7 @@ def main():
             direct_results = _shared_declarative_checks.evaluate_declarative_checks(
                 declarative_checks,
                 tool_calls=tool_calls,
-                final_response=_get_final_response(traj),
+                final_response=_get_final_response(current),
                 workspace_roots=_declarative_workspace_roots(),
             )
             direct_results = _shared_declarative_checks.mark_no_skill_script_checks(

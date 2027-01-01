@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import os
 import re
 import tempfile
 import tomllib
@@ -28,6 +29,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
+from skillevaluator.constants import EXECUTABLE_SKILL_DIRS
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
 from skillevaluator.utils.tool_runner import Severity, ToolResult, Tools, cvss_to_severity, parse_json_output
 from skillevaluator.validators.base import Finding, ValidationResult, ValidatorBase, continue_on_failure_scope
@@ -89,6 +91,39 @@ class DependencyDeclaration:
 _DeclaredPins = Mapping[tuple[str, Version], DependencyDeclaration]
 # An advisory pip-audit reported: (PEP 503 name, version, advisory ID or alias).
 _AdvisoryKey = tuple[str, Version | str, str]
+
+
+def requirement_lines(text: str) -> list[tuple[int, str]]:
+    """Join backslash continuations into ``(first physical line, text)`` pairs.
+
+    Each backslash before a newline becomes a space, and the text is split
+    where ``str.splitlines`` splits it, as before. A comment line never
+    continues, as in pip's ``join_lines``: ``# note \\`` ends the
+    declaration, so the pin on the next line, which ``pip install -r``
+    installs, is audited too. The number is the line an editor or SARIF
+    viewer shows where the declaration starts: only ``\\n``, ``\\r\\n``
+    and ``\\r`` end a line, so a form feed or ``\\u2028`` does not shift
+    it, and a pip-compile pin followed by ``--hash`` lines keeps its own
+    line.
+    """
+    lines: list[tuple[int, str]] = []
+    pending = ""
+    start = line = 1
+    for physical in text.splitlines(keepends=True):
+        if not pending:
+            start = line
+        if physical.endswith(("\n", "\r")):
+            line += 1
+        for continuation in ("\\\n", "\\\r\n"):
+            if physical.endswith(continuation) and not _COMMENT_LINE.match(physical):
+                pending += physical[: -len(continuation)] + " "
+                break
+        else:
+            lines.append((start, pending + physical.splitlines()[0]))
+            pending = ""
+    if pending:
+        lines.append((start, pending))
+    return lines
 
 
 class DependencySecurityValidator(ValidatorBase):
@@ -158,16 +193,24 @@ class DependencySecurityValidator(ValidatorBase):
 
         # Find dependency files
         dep_files = self._find_dependency_files(skill_path)
-        if not dep_files["requirements"] and not dep_files["pyproject"]:
+        for folder in dep_files["linked_folders"]:
+            result.add_warning(
+                f"{folder}/ is a symlink and was not searched for requirements files; use a regular folder instead"
+            )
+            result.mark_scan_incomplete("pip-audit")
+        if not any(dep_files.values()):
             result.add_success(
                 check_name="dependency_file_discovery",
-                message="No dependency files found - vulnerability audit is not applicable",
+                message=(
+                    "No requirements*.txt in the skill folder, scripts/ or tools/, and no pyproject.toml - "
+                    "vulnerability audit is not applicable"
+                ),
             )
             return result
 
         # Audit requirements.txt files
         for req_file in dep_files["requirements"]:
-            result.merge(self._audit_requirements(req_file))
+            result.merge(self._audit_requirements(req_file, skill_path))
 
         # Audit pyproject.toml
         if dep_files["pyproject"]:
@@ -176,26 +219,45 @@ class DependencySecurityValidator(ValidatorBase):
         return result
 
     def _find_dependency_files(self, skill_path: Path) -> dict:
-        """Locate dependency files in skill directory."""
+        """Locate dependency files in the skill folder, ``scripts/`` and ``tools/``.
+
+        A linked folder is named, never listed, so no file name behind the link
+        reaches a report. A link to a requirements file that is already in the
+        list is left out, so its pins are audited once.
+        """
+        linked_folders = [
+            name
+            for name in EXECUTABLE_SKILL_DIRS
+            if (skill_path / name).is_symlink() or (skill_path / name).is_junction()
+        ]
+        searched = [skill_path, *(skill_path / name for name in EXECUTABLE_SKILL_DIRS if name not in linked_folders)]
+        # Sorted, so findings and SARIF results keep one order on every filesystem.
+        candidates = [req_file for directory in searched for req_file in sorted(directory.glob("requirements*.txt"))]
+        regular = {os.path.realpath(req_file) for req_file in candidates if not req_file.is_symlink()}
         return {
-            # Sorted, so findings and SARIF results keep one order on every filesystem.
-            "requirements": sorted(skill_path.glob("requirements*.txt")),
+            "requirements": [
+                req_file
+                for req_file in candidates
+                if not req_file.is_symlink() or os.path.realpath(req_file) not in regular
+            ],
+            "linked_folders": linked_folders,
             "pyproject": skill_path / "pyproject.toml"
             if (skill_path / "pyproject.toml").exists() or (skill_path / "pyproject.toml").is_symlink()
             else None,
         }
 
-    def _audit_requirements(self, req_file: Path) -> ValidationResult:
-        """Audit a requirements.txt file."""
+    def _audit_requirements(self, req_file: Path, skill_path: Path) -> ValidationResult:
+        """Audit a requirements.txt file and report it by its path inside the skill."""
         result = ValidationResult()
-        result.add_message(f"Auditing {req_file.name}")
+        result.add_message(f"Auditing {req_file.relative_to(skill_path).as_posix()}")
 
         declared: dict[tuple[str, Version], DependencyDeclaration] = {}
-        audit_result = self._run_pip_audit_on_file(req_file, declared=declared)
+        audit_result = self._run_pip_audit_on_file(req_file, declared=declared, root_dir=skill_path)
         result.merge(audit_result)
 
         if self.use_safety and not audit_result.is_incomplete and Tools.safety.is_available:
-            result.merge(self._run_safety(req_file, declared, reported=self._reported_advisories(audit_result)))
+            reported = self._reported_advisories(audit_result)
+            result.merge(self._run_safety(req_file, declared, reported=reported, root_dir=skill_path))
 
         return result
 
@@ -409,6 +471,7 @@ class DependencySecurityValidator(ValidatorBase):
         req_file: Path,
         *,
         declared: dict[tuple[str, Version], DependencyDeclaration] | None = None,
+        root_dir: Path | None = None,
     ) -> ValidationResult:
         """Audit only explicit pins, without installing packages or running build code.
 
@@ -417,26 +480,31 @@ class DependencySecurityValidator(ValidatorBase):
         declarations make coverage incomplete; valid pins are still audited.
         Each accepted pin is recorded in ``declared`` (a new mapping when none
         is given), so advisories can name the line that declared the version.
+        The file is read and reported by its path below ``root_dir``, its own
+        folder by default, so a linked folder on that path is not followed.
         """
         if declared is None:
             declared = {}
+        root_dir = root_dir or req_file.parent
+        relative = req_file.relative_to(root_dir)
+        source = relative.as_posix()
         result = ValidationResult()
-        result.add_message(f"{req_file.name}: auditing explicit pins only; dependencies are not resolved or installed")
+        result.add_message(f"{source}: auditing explicit pins only; dependencies are not resolved or installed")
         try:
-            with SecureRoot(req_file.parent) as root:
-                raw, _ = root.read_bytes(Path(req_file.name), 1024 * 1024)
-            text = raw.decode("utf-8")
+            with SecureRoot(root_dir) as root:
+                raw, _ = root.read_bytes(relative, 1024 * 1024)
+            text = raw.decode("utf-8-sig")
         except (OSError, SecurePathError, UnicodeError):
-            result.add_warning(f"{req_file.name}: cannot read a bounded regular requirements file")
+            result.add_warning(f"{source}: cannot read a bounded regular requirements file")
             result.mark_scan_incomplete("pip-audit")
             return result
 
         pins: set[str] = set()
         # Accept pip-compile's hash continuations, but pass only parsed package
         # names and versions to the scanner. Never forward arbitrary pip syntax.
-        declarations = self._requirement_lines(text)
+        declarations = requirement_lines(text)
         if len(declarations) > 4096:
-            result.add_warning(f"{req_file.name}: dependency declaration limit (4096) exceeded")
+            result.add_warning(f"{source}: dependency declaration limit (4096) exceeded")
             result.mark_scan_incomplete("pip-audit")
             return result
         role = self._role_from_name(req_file.stem)
@@ -456,9 +524,7 @@ class DependencySecurityValidator(ValidatorBase):
                 ):
                     raise InvalidRequirement("unsupported requirement")
                 if requirement.marker and not requirement.marker.evaluate({"extra": ""}):
-                    result.add_message(
-                        f"{req_file.name}: line {index} skipped (marker does not match scanner platform)"
-                    )
+                    result.add_message(f"{source}: line {index} skipped (marker does not match scanner platform)")
                     continue
                 name, version = canonicalize_name(requirement.name), Version(specifiers[0].version)
                 pins.add(f"{name}=={version}")
@@ -475,13 +541,13 @@ class DependencySecurityValidator(ValidatorBase):
             except (InvalidRequirement, KeyError, TypeError, ValueError, RecursionError):
                 # Do not leak URL credentials or arbitrary source text in diagnostics.
                 result.add_warning(
-                    f"{req_file.name}: line {index} requires an exact package version; "
+                    f"{source}: line {index} requires an exact package version; "
                     "URLs, local paths, includes and pip options are not audited"
                 )
                 result.mark_scan_incomplete("pip-audit")
         if not pins:
             if not result.is_incomplete:
-                result.add_success(check_name="pip_audit", message=f"{req_file.name}: no applicable pins to audit")
+                result.add_success(check_name="pip_audit", message=f"{source}: no applicable pins to audit")
             return result
         if not Tools.pip_audit.is_available:
             result.add_warning(f"pip-audit not installed. {Tools.pip_audit.get_install_hint()}")
@@ -495,7 +561,7 @@ class DependencySecurityValidator(ValidatorBase):
                 ["-r", str(sanitized), "--no-deps", "--disable-pip", "--format", "json", "--progress-spinner", "off"],
                 timeout=180,
             )
-        self._process_pip_audit_result(tool_result, result, req_file.name, declared=declared)
+        self._process_pip_audit_result(tool_result, result, source, declared=declared)
         inventory = self._validated_pip_audit_report(tool_result.stdout)
         try:
             returned = (
@@ -519,44 +585,11 @@ class DependencySecurityValidator(ValidatorBase):
             and missing_names == set(skipped)
         )
         if not accounted_for:
-            result.add_warning(f"{req_file.name}: pip-audit did not return evidence for every requested pin")
+            result.add_warning(f"{source}: pip-audit did not return evidence for every requested pin")
             result.mark_scan_incomplete("pip-audit")
             result.success_details = [detail for detail in result.success_details if detail.check_name != "pip_audit"]
 
         return result
-
-    @staticmethod
-    def _requirement_lines(text: str) -> list[tuple[int, str]]:
-        """Join backslash continuations into ``(first physical line, text)`` pairs.
-
-        Each backslash before a newline becomes a space, and the text is split
-        where ``str.splitlines`` splits it, as before. A comment line never
-        continues, as in pip's ``join_lines``: ``# note \\`` ends the
-        declaration, so the pin on the next line, which ``pip install -r``
-        installs, is audited too. The number is the line an editor or SARIF
-        viewer shows where the declaration starts: only ``\\n``, ``\\r\\n``
-        and ``\\r`` end a line, so a form feed or ``\\u2028`` does not shift
-        it, and a pip-compile pin followed by ``--hash`` lines keeps its own
-        line.
-        """
-        lines: list[tuple[int, str]] = []
-        pending = ""
-        start = line = 1
-        for physical in text.splitlines(keepends=True):
-            if not pending:
-                start = line
-            if physical.endswith(("\n", "\r")):
-                line += 1
-            for continuation in ("\\\n", "\\\r\n"):
-                if physical.endswith(continuation) and not _COMMENT_LINE.match(physical):
-                    pending += physical[: -len(continuation)] + " "
-                    break
-            else:
-                lines.append((start, pending + physical.splitlines()[0]))
-                pending = ""
-        if pending:
-            lines.append((start, pending))
-        return lines
 
     def _process_pip_audit_result(
         self,
@@ -739,6 +772,7 @@ class DependencySecurityValidator(ValidatorBase):
         declared: _DeclaredPins | None = None,
         *,
         reported: Collection[_AdvisoryKey] = (),
+        root_dir: Path | None = None,
     ) -> ValidationResult:
         """Run Safety check for supplementary coverage."""
         result = ValidationResult()
@@ -750,7 +784,8 @@ class DependencySecurityValidator(ValidatorBase):
 
         # Safety errors are non-critical (pip-audit is primary)
         if tool_result.success:
-            self._process_safety(tool_result.stdout, result, req_file.name, declared=declared, reported=reported)
+            source = req_file.relative_to(root_dir or req_file.parent).as_posix()
+            self._process_safety(tool_result.stdout, result, source, declared=declared, reported=reported)
 
         return result
 

@@ -14,6 +14,9 @@ from typing import Any
 import yaml
 
 from skillevaluator.tier3.case_ids import validate_case_ids
+from skillevaluator.tier3.dataset_utils import split_jsonl_records
+from skillevaluator.tier3.eval_core.optional_reference import normalize_optional_reference
+from skillevaluator.tier3.evals_spec import dataset_field_type_errors
 
 _ALIASES = {
     "question": "prompt",
@@ -54,11 +57,26 @@ def _yaml_mapping(loader: _MigrationLoader, node: yaml.MappingNode) -> dict[str,
 _MigrationLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _yaml_mapping)
 
 
+class _MigrationDumper(yaml.SafeDumper):
+    """Escape NEL (U+0085), which otherwise folds as a YAML line break."""
+
+
+def _yaml_text(dumper: _MigrationDumper, value: str) -> yaml.ScalarNode:
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style='"' if "\x85" in value else None)
+
+
+_MigrationDumper.add_representer(str, _yaml_text)
+
+
 def _read_source(source: Path) -> Any:
-    text = source.read_text(encoding="utf-8")
+    text = source.read_text(encoding="utf-8").removeprefix("\ufeff")
     try:
         if source.suffix.lower() == ".jsonl":
-            return [json.loads(line, object_pairs_hook=_unique_mapping) for line in text.splitlines() if line.strip()]
+            return [
+                json.loads(line, object_pairs_hook=_unique_mapping)
+                for line in split_jsonl_records(text)
+                if line.strip()
+            ]
         if source.suffix.lower() == ".json":
             return json.loads(text, object_pairs_hook=_unique_mapping)
         if source.suffix.lower() in {".yaml", ".yml"}:
@@ -98,15 +116,13 @@ def _identity(metadata: dict[str, Any], entries: list[Any], skill_name: str | No
         names = {
             entry.get("expected_skill")
             for entry in entries
-            if isinstance(entry.get("expected_skill"), str) and entry["expected_skill"]
+            if isinstance(entry.get("expected_skill"), str) and entry["expected_skill"].strip()
         }
         if len(names) > 1:
             raise ValueError("ambiguous target skill identity; supply --skill-name for the skill under evaluation")
         if not names:
             raise ValueError("Cannot infer target skill identity; supply --skill-name")
         identity = names.pop()
-        if not identity.strip():
-            raise ValueError("Inferred skill identity must be a non-empty string; supply --skill-name")
     return identity
 
 
@@ -122,16 +138,19 @@ def _convert_entry(entry: dict[str, Any], index: int, *, preferred: bool) -> dic
         ):
             raise ValueError(f"entry {index}: conflicting aliases {old} and {new}; choose one authored value")
         converted[new] = converted.pop(old)
-    if not isinstance(converted.get("prompt"), str) or not converted["prompt"].strip():
+
+    errors = dataset_field_type_errors(entry)
+    if errors:
+        raise ValueError(f"entry {index}: {' '.join(errors)}")
+    try:
+        normalize_optional_reference(entry.get("expected_script"))
+    except TypeError as exc:
+        raise ValueError(f"entry {index}: {exc}") from exc
+
+    if "prompt" not in converted:
         raise ValueError(f"entry {index}: prompt/question must be a non-empty string")
     if "expected_output" not in converted:
         raise ValueError(f"entry {index}: author expected_output/ground_truth before migration")
-    if (
-        "expected_skill" in converted
-        and converted["expected_skill"] is not None
-        and not isinstance(converted["expected_skill"], str)
-    ):
-        raise ValueError(f"entry {index}: expected_skill must be a string or null")
     if not preferred and "expected_skill" not in converted:
         if "should_trigger" not in converted:
             raise ValueError(
@@ -172,7 +191,7 @@ def migrate_dataset(source: Path, *, skill_name: str | None = None, destination:
         if suffix not in {".json", ".yaml", ".yml"}:
             raise ValueError("Object output requires .json, .yaml or .yml; JSONL is input-only for migration")
         if suffix != ".json":
-            rendered = yaml.safe_dump(dataset, allow_unicode=True, sort_keys=False)
+            rendered = yaml.dump(dataset, Dumper=_MigrationDumper, allow_unicode=True, sort_keys=False)
         try:
             with destination.open("x", encoding="utf-8") as output:
                 output.write(rendered)

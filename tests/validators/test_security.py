@@ -4,6 +4,7 @@
 """Tests for security validator."""
 
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -24,7 +25,12 @@ from click.testing import CliRunner
 from skillevaluator.cli import cli
 from skillevaluator.config import load_pii_patterns
 from skillevaluator.provider_config import CHAT_DEFAULT_MODELS
-from skillevaluator.reporting import CLIReporter, HTMLReporter, JSONReporter, MarkdownReporter
+from skillevaluator.reporting import CLIReporter, HTMLReporter, JSONReporter, MarkdownReporter, SARIFReporter
+from skillevaluator.skillspector_cli import (
+    CI_ENV_NAMES,
+    SKILLSPECTOR_CLI_PROVIDERS,
+    SKILLSPECTOR_PROCESS_ENV_NAMES,
+)
 from skillevaluator.skillspector_provenance import SKILLSPECTOR_CLI_PROVIDER_IDS, skillspector_provenance_records
 from skillevaluator.utils.secure_fs import stat_is_link_or_reparse
 from skillevaluator.utils.tool_runner import ToolResult, Tools
@@ -32,9 +38,6 @@ from skillevaluator.validators.base import Finding, Severity, ValidationResult
 from skillevaluator.validators.policy import ValidationPolicy, apply_policy
 from skillevaluator.validators.schema import SchemaValidator
 from skillevaluator.validators.security import (
-    _CI_ENV_NAMES,
-    _SKILLSPECTOR_CLI_PROVIDERS,
-    _SKILLSPECTOR_PROCESS_ENV_NAMES,
     SecurityValidator,
     _is_jpeg,
     _is_png,
@@ -138,6 +141,13 @@ def _jwt_fixture(*, include_type_header: bool = True) -> str:
             "".join(signature),
         )
     )
+
+
+# SkillSpector meta-review annotations used by the deduplication tests.
+_LLM_REVIEW_CONFIRMED = {"llm_review_outcome": "confirmed", "llm_review_confidence": 0.9}
+_LLM_REVIEW_DISAGREED = {"llm_review_outcome": "disagreed", "llm_review_confidence": 0.95}
+_LLM_REVIEW_LOW_CONFIDENCE = {"llm_review_outcome": "low-confidence", "llm_review_confidence": 0.4}
+_LLM_REVIEW_MISSING = {"llm_review_outcome": "missing"}
 
 
 def _skillspector_json_report(
@@ -1962,21 +1972,13 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
 
     @patch("skillevaluator.validators.security.Tools")
     def test_unexpected_skillspector_suppression_fails_closed(self, mock_tools, sample_skill_dir: Path):
-        mock_tools.skillspector.is_available = True
         payload = _skillspector_json_report()
         payload["suppressed_count"] = 2
         payload["suppressed"] = [{"id": "one"}, {"id": "two"}]
         payload["analysis_completeness"].update(
             {"findings_before_filtering": 2, "findings_after_filtering": 2}
         )
-        mock_tools.skillspector.run.return_value = ToolResult(
-            success=True,
-            stdout=json.dumps(payload),
-            stderr="",
-            exit_code=0,
-        )
-
-        result = SecurityValidator(use_llm=False).validate_security_only(sample_skill_dir)
+        result = _validate_skillspector_payload(mock_tools, sample_skill_dir, payload)
 
         assert result.status == "incomplete"
         assert any("unexpected suppressed findings" in error.lower() for error in result.errors)
@@ -2187,7 +2189,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         verdict = {"verdict": "false_positive", "confidence": "high", "rationale": "Example rationale."}
 
         with patch("skillevaluator.inference.FindingVerifier") as verifier_cls:
-            verifier_cls.return_value.verify.side_effect = lambda findings, _path: dict.fromkeys(
+            verifier_cls.return_value.verify.side_effect = lambda findings, _path, **_kwargs: dict.fromkeys(
                 range(len(findings)), verdict
             )
             result = _validate_skillspector_payload(
@@ -2272,6 +2274,9 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
             'version: 2\nrules:\n  - id: "PE5"\n    reason: "Fine"\n  - path: "*/*"\n    message: "*?*"\n'
             '    reason: "Too broad"\n',
             'version: 2\nrules:\n  - message: "[!a]*"\n    reason: "Too broad"\n',
+            'version: 3\nrules:\n  - detector_message: "*abc*"\n    reason: "Too broad"\n',
+            'version: 3\nrules:\n  - id: "PE5"\n',
+            'version: 2\nrules:\n  - detector_message: "*privileged*"\n    reason: "Wrong version"\n',
             # A single common letter or digit still matches nearly every finding.
             'version: 2\nrules:\n  - message: "*e*"\n    reason: "Too broad"\n',
             'version: 2\nrules:\n  - path: "*s*"\n    reason: "Too broad"\n',
@@ -2371,6 +2376,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
             {"file": "SKILL.md"},
             {"path": "*SKILL.md"},
             {"message": "*--privilege[d]*"},
+            {"detector_message": "*privileged*"},
             {"id": "*", "message": "*[t]elemetry*"},
         ],
     )
@@ -2378,7 +2384,8 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         from skillevaluator.validators.security import _inspect_skillspector_baseline
 
         baseline = tmp_path / "baseline.yaml"
-        baseline.write_text(json.dumps({"version": 2, "rules": [{**rule, "reason": "Reviewed"}]}), encoding="utf-8")
+        version = 3 if "detector_message" in rule else 2
+        baseline.write_text(json.dumps({"version": version, "rules": [{**rule, "reason": "Reviewed"}]}), encoding="utf-8")
 
         state, error = _inspect_skillspector_baseline(baseline)
 
@@ -2452,7 +2459,6 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
 
     @pytest.mark.parametrize("version", [None, 1])
     def test_legacy_rule_only_skillspector_baseline_needs_no_reason(self, version: int | None, tmp_path: Path) -> None:
-        """SkillSpector requires a reason only in version 2 baselines."""
         from skillevaluator.validators.security import _inspect_skillspector_baseline
 
         content: dict = {"rules": [{"id": "PE5"}]}
@@ -4330,28 +4336,39 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         assert result.status == "incomplete"
         assert any("metadata.skillspector_version" in error for error in result.errors)
 
+    @pytest.mark.parametrize(
+        ("version", "severity", "score", "band", "recommendation", "exit_code", "valid"),
+        [
+            ("2.10.0", "HIGH", 80, "HIGH", "DO_NOT_INSTALL", 1, True),
+            ("2.13.7", "CRITICAL", 50, "MEDIUM", "CAUTION", 0, True),
+            ("2.14.0", "CRITICAL", 50, "MEDIUM", "DO_NOT_INSTALL", 1, True),
+            ("2.14.0", "CRITICAL", 50, "MEDIUM", "CAUTION", 1, False),
+            ("2.14.0", "CRITICAL", 50, "MEDIUM", "DO_NOT_INSTALL", 0, False),
+            ("2.14.0", "HIGH", 25, "MEDIUM", "DO_NOT_INSTALL", 1, False),
+        ],
+    )
     @patch("skillevaluator.validators.security.Tools")
-    def test_skillspector_accepts_valid_findings_report(self, mock_tools, sample_skill_dir: Path) -> None:
+    def test_skillspector_findings_policy(
+        self, mock_tools, sample_skill_dir, version, severity, score, band, recommendation, exit_code, valid
+    ) -> None:
         issue = {
             "id": "PI-1",
             "category": "Prompt Injection",
             "pattern": "Instruction override",
-            "severity": "HIGH",
+            "severity": severity,
             "finding": "Ignore prior instructions",
             "location": {"file": "SKILL.md", "start_line": 8},
         }
-        mock_tools.skillspector.is_available = True
-        mock_tools.skillspector.run.return_value = ToolResult(
-            success=True,
-            stdout=json.dumps(_skillspector_json_report([issue])),
-            stderr="",
-            exit_code=1,
-        )
+        payload = _skillspector_json_report([issue])
+        payload["metadata"]["skillspector_version"] = version
+        if version != "2.10.0":
+            statuses = payload["analysis_completeness"]["analyzer_statuses"]
+            statuses.append({**statuses[0], "analyzer_id": "bundled_execution_surface"})
+        payload["risk_assessment"].update(score=score, severity=band, recommendation=recommendation)
+        result = _validate_skillspector_payload(mock_tools, sample_skill_dir, payload, exit_code=exit_code)
 
-        result = SecurityValidator(use_llm=False).validate_security_only(sample_skill_dir)
-
-        assert not result.passed
-        assert any(finding.check_name == "Instruction override (PI-1)" for finding in result.findings)
+        assert result.status == ("failed" if valid else "incomplete"), result.errors
+        assert any(f.check_name == "Instruction override (PI-1)" for f in result.findings) is valid
 
     @patch("skillevaluator.validators.security.Tools")
     def test_skillspector_accepts_post_filter_count_before_report_deduplication(
@@ -4749,15 +4766,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         payload["risk_assessment"] = {"score": 50, "severity": "MEDIUM", "recommendation": "CAUTION"}
         payload["components"] = [{"path": f"scripts/check_{index}.py", "executable": True} for index in range(5)]
         payload["metadata"]["has_executable_scripts"] = True
-        mock_tools.skillspector.is_available = True
-        mock_tools.skillspector.run.return_value = ToolResult(
-            success=True,
-            stdout=json.dumps(payload),
-            stderr="",
-            exit_code=0,
-        )
-
-        result = SecurityValidator(use_llm=False).validate_security_only(sample_skill_dir)
+        result = _validate_skillspector_payload(mock_tools, sample_skill_dir, payload)
 
         assert result.status == "incomplete"
         assert any("understates the reported issues" in error for error in result.errors)
@@ -6310,6 +6319,256 @@ print(json.dumps({
             ("Enrichment finding", "llm"),
         ]
 
+    @staticmethod
+    def _static_pe3_issue() -> dict:
+        return {
+            "id": "PE3",
+            "category": "Privilege Escalation",
+            "pattern": "Credential Access",
+            "severity": "HIGH",
+            "confidence": 0.85,
+            "finding": "cat ~/.ssh/id_rsa",
+            "location": {"file": "SKILL.md", "start_line": 4},
+        }
+
+    @pytest.mark.parametrize(
+        ("outcome", "review_confidence"),
+        [("confirmed", 0.94), ("disagreed", 0.96), ("low-confidence", 0.42)],
+    )
+    def test_llm_stage_preserves_llm_review_verdict_on_static_finding(
+        self, sample_skill_dir: Path, monkeypatch, outcome: str, review_confidence: float
+    ) -> None:
+        """Deduplication copies SkillSpector's LLM review verdict onto the static finding."""
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "openai")
+        monkeypatch.setenv("OPENAI_API_KEY", "provider-test-key")
+        static_issue = self._static_pe3_issue()
+        enriched_issue = {
+            **static_issue,
+            "confidence": max(0.85, review_confidence) if outcome == "confirmed" else 0.85,
+            "evidence": {"llm_review_outcome": outcome, "llm_review_confidence": review_confidence},
+        }
+        static = _skillspector_json_report([static_issue])
+        static["risk_assessment"] = {"score": 80, "severity": "HIGH", "recommendation": "DO_NOT_INSTALL"}
+        enriched = _skillspector_json_report([enriched_issue], llm_requested=True, llm_available=True)
+        enriched["risk_assessment"] = static["risk_assessment"]
+
+        result = self._scan_with_skillspector_reports(sample_skill_dir, [static, enriched], use_llm=True)
+
+        assert not result.is_incomplete and not result.passed and len(result.findings) == 1
+        meta = result.findings[0].metadata
+        assert (result.findings[0].severity, meta["skillspector_stage"], meta["skillspector_confidence"]) == (
+            Severity.HIGH,
+            "static",
+            0.85,
+        )
+        assert (meta["llm_review_outcome"], meta["llm_review_confidence"]) == (outcome, review_confidence)
+        row = json.loads(JSONReporter(include_timestamp=False).render_all([result]))["results"][0]
+        assert len(row["findings"]) == 1
+        assert row["findings"][0]["metadata"]["llm_review_outcome"] == outcome
+        assert row["findings"][0]["metadata"]["llm_review_confidence"] == review_confidence
+        sarif = json.loads(SARIFReporter(include_timestamp=False).render_all([result]))
+        (sarif_result,) = sarif["runs"][0]["results"]
+        sarif_metadata = sarif_result["properties"]["metadata"]
+        assert (sarif_metadata["llm_review_outcome"], sarif_metadata["llm_review_confidence"]) == (
+            outcome,
+            review_confidence,
+        )
+
+    @pytest.mark.parametrize(
+        ("llm_issue_patch", "expected_outcome", "expected_confidence"),
+        [
+            ({}, None, None),
+            ({"evidence": {}}, None, None),
+            ({"evidence": {"llm_review_outcome": "missing"}}, "missing", None),
+            ({"evidence": {"llm_review_confidence": 0.0}}, None, 0.0),
+            ({"llm_review_outcome": "disagreed", "llm_review_confidence": 0.91}, "disagreed", 0.91),
+            ({"evidence": {"llm_review_outcome": "bad\noutcome", "llm_review_confidence": True}}, None, None),
+            ({"evidence": {"llm_review_outcome": "", "llm_review_confidence": 1.5}}, None, None),
+        ],
+    )
+    def test_llm_stage_handles_missing_or_partial_llm_review_fields(
+        self,
+        sample_skill_dir: Path,
+        monkeypatch,
+        llm_issue_patch: dict,
+        expected_outcome: str | None,
+        expected_confidence: float | None,
+    ) -> None:
+        """Missing, partial, or invalid LLM review fields never pollute static finding metadata."""
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "openai")
+        monkeypatch.setenv("OPENAI_API_KEY", "provider-test-key")
+        static_issue = self._static_pe3_issue()
+        static = _skillspector_json_report([static_issue])
+        static["risk_assessment"] = {"score": 80, "severity": "HIGH", "recommendation": "DO_NOT_INSTALL"}
+        enriched = _skillspector_json_report(
+            [{**static_issue, **llm_issue_patch}], llm_requested=True, llm_available=True
+        )
+        enriched["risk_assessment"] = static["risk_assessment"]
+
+        result = self._scan_with_skillspector_reports(sample_skill_dir, [static, enriched], use_llm=True)
+
+        assert not result.is_incomplete and len(result.findings) == 1
+        metadata = result.findings[0].metadata
+        assert metadata["skillspector_stage"] == "static" and metadata["skillspector_confidence"] == 0.85
+        assert metadata.get("llm_review_outcome") == expected_outcome
+        assert metadata.get("llm_review_confidence") == expected_confidence
+        if expected_outcome is None:
+            assert "llm_review_outcome" not in metadata
+        if expected_confidence is None:
+            assert "llm_review_confidence" not in metadata
+
+    @pytest.mark.parametrize(
+        ("reviews", "expected"),
+        [
+            pytest.param(
+                [{"llm_review_outcome": "disagreed", "llm_review_confidence": 0.9}, _LLM_REVIEW_CONFIRMED],
+                _LLM_REVIEW_CONFIRMED,
+                id="confirmed-over-disagreed",
+            ),
+            pytest.param(
+                [_LLM_REVIEW_LOW_CONFIDENCE, _LLM_REVIEW_CONFIRMED],
+                _LLM_REVIEW_CONFIRMED,
+                id="confirmed-over-low-confidence",
+            ),
+            pytest.param(
+                [_LLM_REVIEW_MISSING, _LLM_REVIEW_CONFIRMED], _LLM_REVIEW_CONFIRMED, id="confirmed-over-missing"
+            ),
+            pytest.param(
+                [_LLM_REVIEW_MISSING, _LLM_REVIEW_LOW_CONFIDENCE],
+                _LLM_REVIEW_LOW_CONFIDENCE,
+                id="low-confidence-over-missing",
+            ),
+            pytest.param(
+                [_LLM_REVIEW_MISSING, _LLM_REVIEW_DISAGREED],
+                _LLM_REVIEW_MISSING,
+                id="missing-over-disagreed-without-its-confidence",
+            ),
+            pytest.param(
+                [_LLM_REVIEW_LOW_CONFIDENCE, _LLM_REVIEW_DISAGREED],
+                _LLM_REVIEW_LOW_CONFIDENCE,
+                id="low-confidence-over-disagreed",
+            ),
+            pytest.param(
+                [_LLM_REVIEW_DISAGREED, {"llm_review_outcome": "disagreed", "llm_review_confidence": 0.62}],
+                {"llm_review_outcome": "disagreed", "llm_review_confidence": 0.62},
+                id="least-confident-disagreement",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("reverse", [False, True], ids=["reported-order", "reversed-order"])
+    def test_llm_stage_same_line_copies_give_static_finding_one_preferred_llm_review(
+        self, sample_skill_dir: Path, monkeypatch, reviews: list[dict], expected: dict, reverse: bool
+    ) -> None:
+        """Two LLM-stage copies of one static finding yield one copy's verdict, in either report order."""
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "openai")
+        monkeypatch.setenv("OPENAI_API_KEY", "provider-test-key")
+        static_issue = self._static_pe3_issue()
+        llm_issues = [
+            {
+                **static_issue,
+                "location": {"file": "SKILL.md", "start_line": 4, "start_column": column},
+                "evidence": review,
+            }
+            for column, review in zip((1, 30), reviews, strict=True)
+        ]
+        if reverse:
+            llm_issues.reverse()
+        static = _skillspector_json_report([static_issue])
+        enriched = _skillspector_json_report(llm_issues, llm_requested=True, llm_available=True)
+        enriched["risk_assessment"] = static["risk_assessment"]
+
+        result = self._scan_with_skillspector_reports(sample_skill_dir, [static, enriched], use_llm=True)
+
+        assert not result.is_incomplete and not result.passed and len(result.findings) == 1
+        metadata = result.findings[0].metadata
+        assert (result.findings[0].severity, metadata["skillspector_stage"]) == (Severity.HIGH, "static")
+        assert {key: value for key, value in metadata.items() if key.startswith("llm_review_")} == expected
+
+    @pytest.mark.parametrize(
+        ("static_review", "llm_reviews", "expected"),
+        [
+            pytest.param({}, [_LLM_REVIEW_DISAGREED], _LLM_REVIEW_DISAGREED, id="static-copy-takes-llm-verdict"),
+            pytest.param(
+                _LLM_REVIEW_CONFIRMED,
+                [_LLM_REVIEW_DISAGREED],
+                _LLM_REVIEW_CONFIRMED,
+                id="kept-verdict-survives-weaker-copy",
+            ),
+            pytest.param(
+                _LLM_REVIEW_DISAGREED,
+                [_LLM_REVIEW_MISSING],
+                _LLM_REVIEW_MISSING,
+                id="stronger-copy-replaces-whole-pair",
+            ),
+            pytest.param(
+                _LLM_REVIEW_MISSING,
+                [
+                    _LLM_REVIEW_DISAGREED,
+                    {"llm_review_outcome": "confirmed", "llm_review_confidence": 0.7},
+                    _LLM_REVIEW_CONFIRMED,
+                ],
+                _LLM_REVIEW_CONFIRMED,
+                id="most-confident-confirmation",
+            ),
+            pytest.param(
+                {"llm_review_outcome": "failed"},
+                [_LLM_REVIEW_MISSING],
+                _LLM_REVIEW_MISSING,
+                id="equal-no-verdict-outcomes-break-ties-by-name",
+            ),
+            pytest.param(
+                {},
+                [_LLM_REVIEW_LOW_CONFIDENCE, _LLM_REVIEW_CONFIRMED],
+                _LLM_REVIEW_CONFIRMED,
+                id="confirmed-over-low-confidence",
+            ),
+            pytest.param(
+                {"llm_review_outcome": "failed"},
+                [_LLM_REVIEW_MISSING, _LLM_REVIEW_LOW_CONFIDENCE],
+                _LLM_REVIEW_LOW_CONFIDENCE,
+                id="low-confidence-over-no-verdict-outcomes",
+            ),
+            pytest.param(
+                {},
+                [{"llm_review_outcome": "confirmed"}, _LLM_REVIEW_CONFIRMED],
+                _LLM_REVIEW_CONFIRMED,
+                id="stated-confidence-over-none",
+            ),
+            pytest.param(
+                {},
+                [{"llm_review_outcome": "disagreed"}, _LLM_REVIEW_DISAGREED],
+                _LLM_REVIEW_DISAGREED,
+                id="stated-confidence-over-none-for-disagreement",
+            ),
+        ],
+    )
+    def test_deduplicate_skillspector_findings_keeps_one_llm_review_in_any_order(
+        self, static_review: dict, llm_reviews: list[dict], expected: dict
+    ) -> None:
+        """The kept finding gets one copy's outcome and confidence, whatever the order of the copies."""
+        base = {
+            "category": "SECURITY",
+            "severity": Severity.HIGH,
+            "check_name": "Credential Access (PE3)",
+            "message": "Privilege Escalation: cat ~/.ssh/id_rsa",
+            "file_path": "SKILL.md",
+            "line_number": 4,
+        }
+        copies = [{"skillspector_stage": "static", "skillspector_confidence": 0.85, **static_review}] + [
+            {"skillspector_stage": "llm", "skillspector_confidence": 0.85 + index / 100, **review}
+            for index, review in enumerate(llm_reviews, start=1)
+        ]
+        for ordered in itertools.permutations(copies):
+            result = ValidationResult()
+            for metadata in ordered:
+                result.add_structured_finding(Finding(**base, metadata=dict(metadata)), is_error=True)
+
+            SecurityValidator._deduplicate_skillspector_findings(result)
+
+            assert len(result.findings) == 1 and len(result.errors) == 1
+            kept = {key: value for key, value in ordered[0].items() if not key.startswith("llm_review_")}
+            assert result.findings[0].metadata == {**kept, **expected}
+
     def test_partial_llm_verdicts_are_reported_as_partial(self, tmp_path: Path) -> None:
         """A verifier response covering only some findings must not claim full confirmation."""
         result = ValidationResult()
@@ -7695,7 +7954,7 @@ class TestSkillspectorProviderOutage:
             mock_tools.skillspector.run.side_effect = [static, outage]
             outcome = CliRunner().invoke(cli, ["security-scan", str(sample_skill_dir), "--llm", "--report", "cli"])
 
-        assert outcome.exit_code == 1, outcome.output
+        assert outcome.exit_code == 3, outcome.output
         output = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", outcome.output).split())
         assert "INCOMPLETE" in output
         assert "retriable provider failure" in output
@@ -7723,7 +7982,7 @@ _AMBIENT_PROVIDER_CREDENTIALS = (
     "AWS_PROFILE",
     "GITHUB_TOKEN",
 )
-_CLI_PROVIDERS = sorted(_SKILLSPECTOR_CLI_PROVIDERS)
+_CLI_PROVIDERS = sorted(SKILLSPECTOR_CLI_PROVIDERS)
 
 
 def _agent_cli_installed(name: str, path: str | None = None) -> str:
@@ -7742,7 +8001,7 @@ class TestSkillspectorCliProviders:
     def _local_shell(self, monkeypatch) -> None:
         """A developer shell: no CI marker, no provider setting, every agent CLI installed."""
         for name in (
-            *_CI_ENV_NAMES,
+            *CI_ENV_NAMES,
             *_AMBIENT_PROVIDER_CREDENTIALS,
             "SKILL_EVAL_LLM_PROVIDER",
             "SKILL_EVAL_LLM_MODEL",
@@ -7775,7 +8034,7 @@ class TestSkillspectorCliProviders:
         return result, mock_run.call_args_list
 
     def test_cli_provider_ids_match_the_report_boundary(self) -> None:
-        assert frozenset(_SKILLSPECTOR_CLI_PROVIDERS) == SKILLSPECTOR_CLI_PROVIDER_IDS
+        assert frozenset(SKILLSPECTOR_CLI_PROVIDERS) == SKILLSPECTOR_CLI_PROVIDER_IDS
 
     @pytest.mark.parametrize("provider", _CLI_PROVIDERS)
     def test_explicit_cli_provider_is_passed_to_skillspector(self, monkeypatch, provider: str) -> None:
@@ -7804,8 +8063,8 @@ class TestSkillspectorCliProviders:
 
         child_env, provider_id = _skillspector_llm_env()
 
-        assert child_env.get("SKILLSPECTOR_PROVIDER") not in _SKILLSPECTOR_CLI_PROVIDERS
-        assert provider_id not in _SKILLSPECTOR_CLI_PROVIDERS
+        assert child_env.get("SKILLSPECTOR_PROVIDER") not in SKILLSPECTOR_CLI_PROVIDERS
+        assert provider_id not in SKILLSPECTOR_CLI_PROVIDERS
         assert "CLAUDE_CODE_OAUTH_TOKEN" not in child_env
 
     @pytest.mark.parametrize("provider", _CLI_PROVIDERS)
@@ -7830,8 +8089,8 @@ class TestSkillspectorCliProviders:
         assert llm_env["SKILLSPECTOR_PROVIDER"] == provider
         # Nothing beyond the process allowlist, the provider name and the CLI's login location.
         assert set(llm_env) <= (
-            _SKILLSPECTOR_PROCESS_ENV_NAMES
-            | _SKILLSPECTOR_CLI_PROVIDERS[provider].login_env
+            SKILLSPECTOR_PROCESS_ENV_NAMES
+            | SKILLSPECTOR_CLI_PROVIDERS[provider].login_env
             | {"SKILLSPECTOR_PROVIDER"}
         )
         assert "SKILLSPECTOR_PROVIDER" not in launches[0].kwargs["env"]
@@ -7858,13 +8117,13 @@ class TestSkillspectorCliProviders:
 
     @pytest.mark.parametrize("provider,forwarded", [("claude_cli", True), ("opencode_cli", True), ("openai", False)])
     def test_extra_node_ca_path_is_scoped_to_local_cli_providers(self, monkeypatch, tmp_path, provider, forwarded):
-        from skillevaluator.validators.security import _skillspector_absolute_path_env
+        from skillevaluator.skillspector_cli import skillspector_absolute_path_env
 
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
         monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "trust/company-ca.pem")
 
-        child_env = _skillspector_absolute_path_env(_skillspector_child_env())
+        child_env = skillspector_absolute_path_env(_skillspector_child_env())
 
         expected = str(Path.cwd() / "trust/company-ca.pem") if forwarded else None
         assert child_env.get("NODE_EXTRA_CA_CERTS") == expected
@@ -8086,9 +8345,9 @@ class TestSkillspectorCliProviders:
             lambda name, path=None: lookups.append((name, path)),
         )
 
-        from skillevaluator.validators.security import _skillspector_cli_provider_status
+        from skillevaluator.skillspector_cli import skillspector_cli_provider_status
 
-        status = _skillspector_cli_provider_status()
+        status = skillspector_cli_provider_status()
 
         assert lookups == [("claude", "/only/this/path")]
         assert status is not None and status.binary_path is None
@@ -8175,11 +8434,11 @@ class TestSkillspectorLlmStagePaths:
     """Path values handed to the LLM stage, which runs outside the caller's directory."""
 
     def test_aws_config_path_expansion_is_left_to_the_sdk(self, monkeypatch, tmp_path: Path) -> None:
-        from skillevaluator.validators.security import _skillspector_absolute_path_env
+        from skillevaluator.skillspector_cli import skillspector_absolute_path_env
 
         monkeypatch.chdir(tmp_path)
         absolute_certs = str(tmp_path / "system-certs")
-        resolved = _skillspector_absolute_path_env(
+        resolved = skillspector_absolute_path_env(
             {
                 "AWS_CONFIG_FILE": "~/.aws/config",
                 "AWS_SHARED_CREDENTIALS_FILE": "$HOME/.aws/credentials",
@@ -8234,7 +8493,7 @@ class TestSkillspectorCliBinaryResolution:
     @pytest.fixture(autouse=True)
     def _local_shell(self, monkeypatch) -> None:
         for name in (
-            *_CI_ENV_NAMES,
+            *CI_ENV_NAMES,
             *_AMBIENT_PROVIDER_CREDENTIALS,
             "SKILL_EVAL_LLM_PROVIDER",
             "SKILLSPECTOR_MODEL",
@@ -8278,7 +8537,7 @@ class TestSkillspectorCliBinaryResolution:
     def test_cli_at_an_absolute_path_outside_the_scan_is_used(
         self, monkeypatch, sample_skill_dir: Path, installed: Path
     ) -> None:
-        from skillevaluator.validators.security import _skillspector_cli_provider_status
+        from skillevaluator.skillspector_cli import skillspector_cli_provider_status
 
         self._search(monkeypatch, installed.parent)
 
@@ -8287,7 +8546,7 @@ class TestSkillspectorCliBinaryResolution:
         assert result.status != "incomplete"
         assert len(launches) == 2
         assert launches[1].kwargs["env"]["SKILLSPECTOR_PROVIDER"] == "claude_cli"
-        status = _skillspector_cli_provider_status(scanned_roots=[sample_skill_dir])
+        status = skillspector_cli_provider_status(scanned_roots=[sample_skill_dir])
         assert status is not None
         assert (status.binary_path, status.binary_issue) == (str(installed), None)
 
@@ -8426,7 +8685,7 @@ class TestSkillspectorLlmStageDirectory:
     @pytest.fixture(autouse=True)
     def _local_shell(self, monkeypatch) -> None:
         for name in (
-            *_CI_ENV_NAMES,
+            *CI_ENV_NAMES,
             *_AMBIENT_PROVIDER_CREDENTIALS,
             "SKILL_EVAL_LLM_PROVIDER",
             "SKILL_EVAL_LLM_MODEL",
@@ -8959,7 +9218,7 @@ class TestFalsePositivePrevention:
     def test_phone_scientific_notation_matrix_not_flagged(self, tmp_path: Path):
         """The exponent of a scientific-notation value is not an international phone prefix."""
         (tmp_path / "matrix.txt").write_text(
-            "1.000000e+00 0.000000e+00 0.000000e+00 1.234567e-01\n+1.000000e+00 -2.500000E+03\n",
+            "1.000000e+10 0.000000e+00 0.000000e+00 1.234567e-01\n+1.000000e+10 2.500000E+03\n",
             encoding="utf-8",
         )
 
@@ -8970,7 +9229,7 @@ class TestFalsePositivePrevention:
     def test_phone_after_scientific_notation_still_flagged(self, tmp_path: Path):
         """Dropping a candidate inside a scientific literal keeps a real phone later on the line."""
         (tmp_path / "notes.txt").write_text(
-            "scale 1.000000e+00 0.000000e+00, support +44 20 7946 0958\n",
+            "scale 1.000000e+10 0.000000e+00, support +44 20 7946 0958\n",
             encoding="utf-8",
         )
 
@@ -9755,6 +10014,41 @@ class TestSpdxAndIpFalsePositiveHardening:
     )
     def test_spdx_suppression_retains_directives(self, snippet: str) -> None:
         assert not SecurityValidator._is_spdx_only_hidden_instruction(self._hidden_instruction(snippet))
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'docs = "192.0.2.10"\n',
+            'docs = "198.51.100.42"\n',
+            'docs = "203.0.113.7"\n',
+            'netmask = "255.255.255.0"\n',
+            'netmask = "255.255.0.0"\n',
+            'broadcast = "255.255.255.255"\n',
+        ],
+    )
+    def test_documentation_addresses_and_netmasks_are_not_pii(self, tmp_path: Path, line: str) -> None:
+        skill_dir = tmp_path / "reserved-address-skill"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(line, encoding="utf-8")
+
+        result = SecurityValidator().validate_pii_only(skill_dir)
+
+        assert not any(finding.check_name == "ip_addresses" for finding in result.findings)
+
+    def test_documentation_exclusions_do_not_hide_public_addresses(self, tmp_path: Path) -> None:
+        skill_dir = tmp_path / "mixed-address-skill"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            'docs = "192.0.2.10"\npublic_dns = "8.8.8.8"\nmask = "255.255.255.0"\n',
+            encoding="utf-8",
+        )
+
+        result = SecurityValidator().validate_pii_only(skill_dir)
+
+        assert any(
+            finding.check_name == "ip_addresses" and finding.metadata.get("matched_value") == "8.8.8.8"
+            for finding in result.findings
+        )
 
     def test_four_component_release_versions_are_not_pii(self, tmp_path: Path) -> None:
         skill_dir = tmp_path / "release-version-skill"
@@ -13404,7 +13698,7 @@ class TestSkillspectorCompleteWithCaveats:
         verdict = {"verdict": "false_positive", "confidence": "high", "rationale": "Example rationale."}
 
         with patch("skillevaluator.inference.FindingVerifier") as verifier_cls:
-            verifier_cls.return_value.verify.side_effect = lambda findings, _path: dict.fromkeys(
+            verifier_cls.return_value.verify.side_effect = lambda findings, _path, **_kwargs: dict.fromkeys(
                 range(len(findings)), verdict
             )
             result = _validate_skillspector_payload(

@@ -54,6 +54,7 @@ __all__ = [
     "iter_scannable_files",
     "path_resolves_inside",
     "script_suffix",
+    "shebang_suffix",
 ]
 
 # When enabled (via ``run_validation`` honoring ``--continue-on-failure``),
@@ -103,21 +104,22 @@ def script_suffix(first_line: str) -> str:
     return ".sh" if name in {"sh", "bash", "zsh"} else ""
 
 
-def _is_shebang_script(path: Path) -> bool:
-    """True for a regular file without an extension whose first line is a Python or shell shebang.
+def shebang_suffix(path: Path) -> str:
+    """Return ``.py`` or ``.sh`` for a regular file without an extension whose first line is a Python or shell
+    shebang (see :func:`script_suffix`), else an empty string.
 
     Reads at most 256 bytes, and never opens a pipe, socket or device.
     """
     if path.suffix:
-        return False
+        return ""
     try:
         if not stat.S_ISREG(path.stat().st_mode):
-            return False
+            return ""
         with path.open("rb") as handle:
             first_line = handle.read(_SHEBANG_READ_BYTES).decode("utf-8", errors="ignore").split("\n", 1)[0]
     except OSError:
-        return False
-    return bool(script_suffix(first_line))
+        return ""
+    return script_suffix(first_line)
 
 
 def iter_scannable_files(
@@ -183,7 +185,7 @@ def iter_scannable_files(
         if matches_filesystem_name(root, excluded_basenames):
             return []
         by_extension = root.suffix in ext_set or root.suffix.lower() in any_case
-        return [root] if by_extension or (include_shebang_scripts and _is_shebang_script(root)) else []
+        return [root] if by_extension or (include_shebang_scripts and shebang_suffix(root)) else []
 
     # Prune excluded dirs during traversal instead of filtering rglob
     # output: a skill that has been through Tier 3 can hold tens of
@@ -206,7 +208,7 @@ def iter_scannable_files(
                 continue
             if _is_outside_link(candidate, root):
                 continue
-            if by_extension or _is_shebang_script(candidate):
+            if by_extension or shebang_suffix(candidate):
                 out.append(candidate)
     return out
 
@@ -375,10 +377,9 @@ class DelimitedColumns:
     ) -> list[re.Match[str]]:
         """Return the card or phone *matches* on line *line_number* that are not left out of the report.
 
-        Left out: a match whose fields all have approved headers, and a signed fraction such as ``+0.3741`` (no
-        country calling code starts with 0). In an attributed row a match that spans cells (the phone pattern reads
-        ``+14155550123``, a tab and ``42`` as one number) is replaced by what the pattern finds in each cell up to its
-        last one. A row without attribution keeps its matches whole.
+        Left out: a match whose fields all have approved headers. In an attributed row a match that spans cells (the
+        phone pattern reads ``+14155550123``, a tab and ``42`` as one number) is replaced by what the pattern finds in
+        each cell up to its last one. A row without attribution keeps its matches whole.
         """
         fields = self._fields_of(line_number)
         approved, other = fields or ("", "")
@@ -394,11 +395,7 @@ class DelimitedColumns:
                     start += len(cell) + len(self._delimiter)
             else:
                 found.append(match)
-        return [
-            m
-            for m in found
-            if not (re.fullmatch(r"\+0\.\d+", m.group()) or (m.group() in approved and m.group() not in other))
-        ]
+        return [m for m in found if m.group() not in approved or m.group() in other]
 
 
 def find_layout_folder(path: Path, general: str, team: str) -> int | None:

@@ -562,6 +562,8 @@ pandas
             "requests @ https://example.invalid/requests.whl#sha256=abc123",
             "requests @ https://example.invalid/requests.whl # owner@example.com",
             'requests @ https://example.invalid/requests.whl ; python_version < "3.13"',
+            "https://example.invalid/requests-2.31.0-py3-none-any.whl",
+            "git+https://example.invalid/requests.git",
         ],
     )
     def test_marker_handling_preserves_constrained_and_direct_requirements(self, tmp_path: Path, requirement: str):
@@ -684,6 +686,50 @@ class TestRequirementsAuditEdgeCases:
 
         assert result.errors == []
         assert result.warnings == ["requirements.txt:3 - Unpinned: requests"]
+
+    def test_requirements_continuations_keep_pins_and_warning_line_numbers(self, tmp_path: Path):
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_text(
+            "requests \\\n    ==2.32.5\n# Optional runtime tools \\\nidna\n",
+            encoding="utf-8",
+        )
+
+        result = HygieneValidator()._check_requirements_file(requirements)
+
+        assert result.errors == []
+        assert result.warnings == ["requirements.txt:4 - Unpinned: idna"]
+
+    @pytest.mark.parametrize(
+        ("text", "line_number"),
+        [
+            ("requests==2.32.5  # HTTP client \\\npycrypto==2.6.1\n", 2),
+            ("requests==2.32.5 \\\npycrypto==2.6.1\n", 2),
+            ("pycrypto \\\n    ==2.6.1\n", 1),
+            ("# HTTP\x0c# client\npycrypto==2.6.1\n", 2),
+        ],
+    )
+    def test_banned_package_is_found_on_its_physical_line(self, tmp_path: Path, text: str, line_number: int):
+        """uv installs a package on the line after a comment that ends in a backslash."""
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_text(text, encoding="utf-8")
+
+        result = HygieneValidator()._check_requirements_file(requirements)
+
+        assert result.errors == [f"requirements.txt:{line_number} - Banned package: pycrypto"]
+        assert result.warnings == []
+
+    @pytest.mark.parametrize("separator", [" ", " \\\n    "])
+    @pytest.mark.parametrize("option", ["--hash=sha256:abc123", '--config-settings="editable_mode=strict"'])
+    def test_requirement_options_do_not_count_as_a_pin(self, tmp_path: Path, separator: str, option: str):
+        """An equals sign in a per-requirement pip option does not constrain the package version."""
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_text(f"idna==3.10{separator}{option}\nrequests{separator}{option}\n", encoding="utf-8")
+
+        result = HygieneValidator()._check_requirements_file(requirements)
+
+        line_number = 2 + separator.count("\n")
+        assert result.errors == []
+        assert result.warnings == [f"requirements.txt:{line_number} - Unpinned: requests"]
 
     def test_dotted_package_name_is_not_truncated(self, tmp_path: Path):
         """PEP 508 dotted distribution names must be preserved in diagnostics."""

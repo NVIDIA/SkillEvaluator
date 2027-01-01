@@ -21,7 +21,7 @@ from skillevaluator.reporting.github_reporter import GitHubReporter
 from skillevaluator.reporting.sarif_reporter import SARIFReporter
 from skillevaluator.utils.tool_runner import Severity, ToolResult, Tools
 from skillevaluator.validators.base import ValidationResult
-from skillevaluator.validators.dependencies import DependencySecurityValidator
+from skillevaluator.validators.dependencies import DependencySecurityValidator, requirement_lines
 from skillevaluator.validators.policy import ValidationPolicy, apply_policy
 
 PYYAML_ADVISORY = {"id": "PYSEC-2020-176", "fix_versions": ["5.4"], "aliases": ["CVE-2020-14343"]}
@@ -32,6 +32,7 @@ def _skill(tmp_path: Path, files: dict[str, str], name: str = "demo-skill") -> P
     skill.mkdir()
     (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Demo\n---\n", encoding="utf-8")
     for filename, text in files.items():
+        (skill / filename).parent.mkdir(exist_ok=True)
         (skill / filename).write_text(text, encoding="utf-8")
     return skill
 
@@ -162,6 +163,8 @@ def test_package_names_use_pep_503_normalization(tmp_path, pip_audit):
         ("requirements-lint.txt", "dev"),
         ("requirements-latest.txt", "runtime"),
         ("requirements-docker.txt", "runtime"),
+        ("scripts/requirements.txt", "runtime"),
+        ("tools/requirements-dev.txt", "dev"),
     ],
 )
 def test_requirement_filename_sets_dependency_role(tmp_path, pip_audit, filename, role):
@@ -388,6 +391,53 @@ def test_policy_overlay_keeps_warnings_without_loading_the_reporting_package():
             "requirements.txt: line 2 requires an exact package version",
         ],
     }
+
+
+def test_link_to_a_listed_requirements_file_is_audited_once(tmp_path, pip_audit):
+    _, calls = pip_audit
+    skill = _skill(tmp_path, {"requirements.txt": "idna==3.10\n"})
+    (skill / "scripts").mkdir()
+    (skill / "scripts" / "requirements.txt").symlink_to("../requirements.txt")
+
+    result = DependencySecurityValidator(use_safety=False).validate(skill)
+
+    assert calls == [["idna==3.10"]]
+    assert result.passed and not result.is_incomplete
+
+
+def test_link_to_an_unlisted_requirements_file_stays_incomplete(tmp_path, pip_audit):
+    _, calls = pip_audit
+    skill = _skill(tmp_path, {"assets/requirements.txt": "idna==3.10\n"})
+    (skill / "scripts").mkdir()
+    (skill / "scripts" / "requirements.txt").symlink_to("../assets/requirements.txt")
+
+    result = DependencySecurityValidator(use_safety=False).validate(skill)
+
+    assert calls == [] and result.is_incomplete
+
+
+def test_folder_link_inside_the_skill_is_reported_and_the_rest_is_audited(tmp_path, pip_audit):
+    _, calls = pip_audit
+    skill = _skill(tmp_path, {"scripts/requirements.txt": "idna==3.10\n"})
+    (skill / "tools").symlink_to("scripts", target_is_directory=True)
+
+    result = DependencySecurityValidator(use_safety=False).validate(skill)
+
+    assert calls == [["idna==3.10"]]
+    assert result.is_incomplete
+    assert [warning for warning in result.warnings if "tools/ is a symlink" in warning]
+
+
+def test_safety_finding_names_the_requirements_file_by_its_path_in_the_skill(tmp_path, pip_audit, safety):
+    skill = _skill(tmp_path, {"scripts/requirements.txt": "pillow==9.0\n"})
+    safety["report"] = {
+        "vulnerabilities": [{"package_name": "pillow", "analyzed_version": "9.0", "vulnerability_id": "51457"}]
+    }
+
+    result = DependencySecurityValidator().validate(skill)
+
+    (finding,) = result.findings
+    assert (finding.check_name, finding.file_path) == ("SAFETY-51457", "scripts/requirements.txt")
 
 
 def test_safety_findings_use_the_common_applicability_metadata(tmp_path, pip_audit, safety):
@@ -764,7 +814,7 @@ def test_warnings_name_the_physical_line_after_hash_continuations(tmp_path, pip_
 )
 def test_continuation_join_matches_the_previous_text(text, numbers):
     """Without a comment line, the joined text is unchanged; only CR, LF and CRLF end a numbered line."""
-    lines = DependencySecurityValidator._requirement_lines(text)
+    lines = requirement_lines(text)
 
     assert [line for _number, line in lines] == re.sub(r"\\\r?\n", " ", text).splitlines()
     assert [number for number, _line in lines] == numbers
@@ -787,7 +837,7 @@ def test_continuation_join_matches_the_previous_text(text, numbers):
 )
 def test_a_comment_line_ending_in_a_backslash_ends_the_declaration(text, expected):
     """As in pip's ``join_lines``, a backslash at the end of a comment line does not continue it."""
-    assert DependencySecurityValidator._requirement_lines(text) == expected
+    assert requirement_lines(text) == expected
 
 
 def test_pin_after_a_commented_backslash_is_audited(tmp_path, pip_audit):
@@ -812,6 +862,53 @@ def test_finding_line_follows_editor_line_breaks(tmp_path, pip_audit):
     result = DependencySecurityValidator(use_safety=False).validate(skill)
 
     assert [(finding.file_path, finding.line_number) for finding in result.findings] == [("requirements.txt", 2)]
+
+
+@pytest.mark.parametrize(
+    ("content", "expected_pins", "expected_line", "with_advisory"),
+    [
+        ("idna==3.10\n", ["idna==3.10"], None, False),
+        ("pyyaml==5.3\nidna==3.10\n", ["idna==3.10", "pyyaml==5.3"], 1, True),
+        ("# runtime \\\npyyaml==5.3\n", ["pyyaml==5.3"], 2, True),
+        ("\npyyaml==5.3\n", ["pyyaml==5.3"], 2, True),
+    ],
+    ids=["clean-first-line", "advisory-first-line", "comment-continuation-first-line", "blank-first-line"],
+)
+def test_requirements_with_utf8_bom_are_audited_completely(
+    tmp_path, pip_audit, content, expected_pins, expected_line, with_advisory
+):
+    """A leading UTF-8 BOM does not drop line 1 or mark a valid requirements audit incomplete."""
+    advisories, calls = pip_audit
+    if with_advisory:
+        advisories["pyyaml"] = [PYYAML_ADVISORY]
+    skill = _skill(tmp_path, {})
+    (skill / "requirements.txt").write_bytes(b"\xef\xbb\xbf" + content.encode("utf-8"))
+
+    result = DependencySecurityValidator(use_safety=False).validate(skill)
+
+    assert calls == [expected_pins]
+    assert not result.is_incomplete
+    assert result.warnings == []
+    assert result.passed is (not with_advisory)
+    if with_advisory:
+        assert [(finding.file_path, finding.check_name, finding.line_number) for finding in result.findings] == [
+            ("requirements.txt", "PYSEC-2020-176", expected_line)
+        ]
+    else:
+        assert result.findings == []
+
+
+def test_mid_file_utf8_bom_keeps_requirements_audit_incomplete(tmp_path, pip_audit):
+    """Only a leading UTF-8 BOM is stripped; a mid-file BOM remains an unsupported declaration."""
+    _, calls = pip_audit
+    skill = _skill(tmp_path, {})
+    (skill / "requirements.txt").write_bytes(b"idna==3.10\n\xef\xbb\xbfpyyaml==5.3\n")
+
+    result = DependencySecurityValidator(use_safety=False).validate(skill)
+
+    assert calls == [["idna==3.10"]]
+    assert result.is_incomplete and not result.passed
+    assert any(warning.startswith("requirements.txt: line 2 requires an exact") for warning in result.warnings)
 
 
 def test_cli_report_keeps_the_incomplete_reason_next_to_an_advisory(tmp_path, pip_audit):

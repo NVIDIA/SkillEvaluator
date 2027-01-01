@@ -103,7 +103,7 @@ from skillevaluator.utils.helpers import resolve_git_root
 from skillevaluator.utils.json_output import json_needs_ascii
 from skillevaluator.utils.path_security import canonicalize_trusted_root_alias, resolve_repo_context_root
 from skillevaluator.utils.redaction import redact_printable_text
-from skillevaluator.utils.rich_markup import escape_markup, strip_terminal_controls
+from skillevaluator.utils.rich_markup import escape_markup, single_line_text, strip_terminal_controls
 from skillevaluator.utils.tier2_paths import (
     is_link_or_reparse,
     paths_refer_to_same_location,
@@ -1372,26 +1372,18 @@ def _ensure_autopilot_dataset(
         else:
             no_llm = False
             if evaluation_params is not None:
-                from skillevaluator.tier3.workflow import (
-                    _preflight_environment,
-                    _preflight_nemo_gym,
-                    _preflight_options,
-                    _source_snapshot,
-                )
+                from skillevaluator.tier3.workflow import _preflight_environment, _preflight_source, _source_snapshot
 
                 # Match the direct Tier 3 workflow before spending a generation
                 # request. Keep keyless deterministic starters available, and
                 # leave existing authored sources untouched above.
                 params = {**evaluation_params, "skill_path": skill_path}
                 with _source_snapshot(skill_path) as source_path:
-                    if params.get("backend") == "nemo-gym":
-                        _preflight_nemo_gym(source_path, params)
-                    else:
-                        environment_kwargs = _preflight_options(source_path, params)
-                if params.get("backend") != "nemo-gym":
+                    prerequisites = _preflight_source(source_path, params)
+                if prerequisites is not None:
                     if prepare_environment is not None:
                         prepare_environment()
-                    _preflight_environment(params, environment_kwargs=environment_kwargs)
+                    _preflight_environment(params, **prerequisites)
             from skillevaluator.tier3.generate_dataset import skill_md_truncation_notice
 
             # Read before the fallback below: an unusable budget setting is an error, not a reason for a template case.
@@ -2752,7 +2744,10 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     default=None,
     cls=GroupedOption,
     help_group=_TIER3_GROUP,
-    help="Run only the first N eval cases (default: every case); a partial run is not publication evidence.",
+    help=(
+        "Run at most N cases (default: every case). Bundles sample across skills and negative controls. "
+        "Single skills use the first N. A partial run is not publication evidence."
+    ),
 )
 @click.option(
     "--case",
@@ -3856,20 +3851,30 @@ def security_scan(
         _require_hook_review_target(target_path)
     target_path = target_path.resolve()
     output_dir = _resolve_file_report_output_location(target_path, output_dir, report_formats)
+    results = run_security_scan(
+        target_path,
+        use_llm=llm,
+        llm_verify=llm_verify,
+        skillspector_baseline=skillspector_baseline,
+        hook_waivers=hook_waivers,
+    )
     if not emit_reports(
-        run_security_scan(
-            target_path,
-            use_llm=llm,
-            llm_verify=llm_verify,
-            skillspector_baseline=skillspector_baseline,
-            hook_waivers=hook_waivers,
-        ),
+        results,
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("security"),
         json_target_path=str(target_path),
         **_report_roots(target_path),
     ):
+        has_finding_failure = any(
+            (not result.passed and not result.is_incomplete)
+            or bool(result.gate_failures)
+            or any(finding.severity.is_error() for finding in result.findings)
+            for result in results
+        )
+        if not has_finding_failure and any(result.is_incomplete for result in results):
+            click.echo("Error: security scan incomplete", err=True)
+            raise SystemExit(3)
         raise click.ClickException("security scan failed")
 
 
@@ -4516,7 +4521,10 @@ def _tier2_workflow(
     "--max-cases",
     type=click.IntRange(min=1),
     default=None,
-    help="Run only the first N eval cases (default: every case); a partial run is not publication evidence.",
+    help=(
+        "Run at most N cases (default: every case). Bundles sample across skills and negative controls. "
+        "Single skills use the first N. A partial run is not publication evidence."
+    ),
 )
 @click.option(
     "--case",
@@ -4659,13 +4667,8 @@ def evaluate(
     from skillevaluator.tier3.harbor.progress import create_progress_reporter
 
     _reject_conflicting_case_selection(case_ids, rerun_failed, max_cases)
-    if skip_baseline and skip_with_skill:
-        # Reject before --autopilot can spend a generation call on a run that cannot start.
-        raise click.UsageError("--skip-baseline and --skip-with-skill are mutually exclusive (no arm would run)")
-    if reuse_baseline and (skip_baseline or skip_with_skill):
-        raise click.UsageError("--reuse-baseline is mutually exclusive with --skip-baseline and --skip-with-skill")
-    if compare_to and skip_with_skill:
-        raise click.UsageError("--compare-to is mutually exclusive with --skip-with-skill")
+    if conflict := arm_conflict(skip_baseline, skip_with_skill, reuse_baseline, compare_to):
+        raise click.UsageError(conflict)
     from skillevaluator.tier3.evals_config import EvalsConfigError, load_evals_config
 
     evaluation_root = skill_path
@@ -4751,6 +4754,12 @@ def evaluate(
             require_valid_tier3_source(skill_path)
         if backend == "harbor" and env_mode == "local":
             if not local_runtime_offered:
+                # Report a bad harbor.runtime_env setting before offering to install an agent CLI.
+                from skillevaluator.tier3.harbor.runner import _resolve_runtime_env
+
+                _, runtime_errors = _resolve_runtime_env(harbor_config.get("runtime_env"), env_mode=env_mode)
+                if runtime_errors:
+                    raise click.ClickException("; ".join(runtime_errors))
                 prepare_local_runtime()
             from rich.panel import Panel
             from rich.text import Text
@@ -4922,15 +4931,11 @@ def init_custom_grader(skill_path: Path, mode: str, language: str, force: bool, 
     """Create a BYOG custom grader starter under evals/."""
     from skillevaluator.tier3.commands import init_custom_grader as tier3_init_custom_grader
 
-    raise SystemExit(
-        tier3_init_custom_grader(
-            skill_path,
-            mode=mode,
-            language=language,
-            force=force,
-            no_config=no_config,
-        )
-    )
+    try:
+        exit_code = tier3_init_custom_grader(skill_path, mode=mode, language=language, force=force, no_config=no_config)
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(single_line_text(str(exc))) from exc
+    raise SystemExit(exit_code)
 
 
 @cli.command("init-harbor-task")
@@ -4956,16 +4961,13 @@ def init_harbor_task(
     """Create a BYOT Harbor starter template under evals/harbor/."""
     from skillevaluator.tier3.commands import init_harbor_task as tier3_init_harbor_task
 
-    raise SystemExit(
-        tier3_init_harbor_task(
-            skill_path,
-            force=force,
-            case_id=case_id,
-            mode=mode,
-            language=language,
-            with_config=with_config,
+    try:
+        exit_code = tier3_init_harbor_task(
+            skill_path, force=force, case_id=case_id, mode=mode, language=language, with_config=with_config
         )
-    )
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(single_line_text(str(exc))) from exc
+    raise SystemExit(exit_code)
 
 
 @cli.command()
@@ -5358,20 +5360,46 @@ def tier3_validate(skill_path: Path, as_json: bool, strict: bool, harbor_contrac
 @click.option("--prior", required=True, metavar="RUN", help="Prior retained run id or latest different revision.")
 @click.option("--results-dir", type=click.Path(file_okay=False, path_type=Path), default=None)
 @click.option("--json", "as_json", is_flag=True, help="Print the comparison as JSON.")
+@click.option(
+    "--fail-on-regression",
+    is_flag=True,
+    default=False,
+    help=(
+        "After printing output, exit 1 when any agent's overall score dropped (overall score only, any drop), "
+        "the comparison is unavailable, --current and --prior resolve to the same run, or --current latest "
+        "skipped a newer unfinished run. The reason goes to stderr."
+    ),
+)
 def compare_versions_command(
-    skill_path: Path, current: str, prior: str, results_dir: Path | None, as_json: bool
+    skill_path: Path,
+    current: str,
+    prior: str,
+    results_dir: Path | None,
+    as_json: bool,
+    fail_on_regression: bool,
 ) -> None:
-    """Compare two retained skill versions without execution or writes."""
-    from skillevaluator.tier3.results_location import resolve_results_root
-    from skillevaluator.tier3.version_comparison import compare_retained_runs, version_comparison_lines
+    """Compare two retained skill versions without execution or writes.
 
-    comparison = compare_retained_runs(resolve_results_root(skill_path, results_dir), current, prior)
+    Exits 1 when the comparison is unavailable, or when --fail-on-regression
+    is set and its gate fails.
+    """
+    from skillevaluator.tier3.results_location import resolve_results_root
+    from skillevaluator.tier3.version_comparison import (
+        compare_retained_runs,
+        regression_gate_failures,
+        version_comparison_lines,
+    )
+
+    root = resolve_results_root(skill_path, results_dir)
+    comparison = compare_retained_runs(root, current, prior)
     if as_json:
         click.echo(json.dumps(comparison, indent=2))
     else:
         from rich.table import Table
         from rich.text import Text
 
+        if comparison.get("current_run_id"):
+            console.print(Text(f"Current run: {comparison['current_run_id']}"))
         for line in version_comparison_lines(comparison):
             console.print(Text(line))
         if comparison.get("status") == "available":
@@ -5385,7 +5413,10 @@ def compare_versions_command(
                     str(values["regression"]),
                 )
             console.print(table)
-    if comparison.get("status") != "available":
+    gate_failures = regression_gate_failures(root, comparison, current=current) if fail_on_regression else []
+    for failure in gate_failures:
+        click.echo(failure, err=True)
+    if comparison.get("status") != "available" or gate_failures:
         raise click.exceptions.Exit(1)
 
 
@@ -5512,7 +5543,12 @@ from skillevaluator.tier3.interaction_commands import interact_command
 
 tier3.add_command(interact_command, "interact")
 
-from skillevaluator.tier3.workflow import build_tier3_workflow, evaluate_with_snapshot_check, require_valid_tier3_source
+from skillevaluator.tier3.workflow import (
+    arm_conflict,
+    build_tier3_workflow,
+    evaluate_with_snapshot_check,
+    require_valid_tier3_source,
+)
 
 tier3.workflow = build_tier3_workflow(evaluate)
 cli.add_command(harbor_view, "harbor-view")

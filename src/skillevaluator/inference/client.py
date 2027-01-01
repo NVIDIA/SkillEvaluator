@@ -36,7 +36,7 @@ from skillevaluator.inference.diagnostics import llm_failure_diagnostic
 from skillevaluator.inference.json_span import (
     MAX_JSON_NESTING,
     STRICT_JSON_DECODE_HOOKS,
-    balanced_json_container_end,
+    iter_json_spans,
     json_nesting_within_limit,
 )
 from skillevaluator.inference.retry import RetryConfig, resolve_retry_config, retry_call_with_backoff
@@ -571,9 +571,6 @@ def _extract_choice_content(response: Any) -> str:
     )
 
 
-_JSON_CONTAINER_START = re.compile(r"[{\[]")
-
-
 def _embedded_json_objects(text: str) -> list[dict[str, Any]]:
     """Return the complete top-level JSON objects embedded in prose.
 
@@ -586,21 +583,7 @@ def _embedded_json_objects(text: str) -> list[dict[str, Any]]:
     extent is unknown. Spans never overlap, so the work stays linear in the
     reply length.
     """
-    objects: list[dict[str, Any]] = []
-    cursor = 0
-    while (match := _JSON_CONTAINER_START.search(text, cursor)) is not None:
-        start = match.start()
-        end = balanced_json_container_end(text, start)
-        if end is None:
-            break
-        try:
-            value = json.loads(text[start:end], **STRICT_JSON_DECODE_HOOKS)
-        except (RecursionError, ValueError):
-            value = None
-        if isinstance(value, dict):
-            objects.append(value)
-        cursor = end
-    return objects
+    return [value for _start, _end, value in iter_json_spans(text) if isinstance(value, dict)]
 
 
 class LLMClient:
@@ -861,6 +844,10 @@ class LLMClient:
             from skillevaluator.utils.aimlapi_client import AIMLAPIOpenAI
 
             client = AIMLAPIOpenAI(**client_kwargs)
+        elif config.provider == "cometapi":
+            from skillevaluator.utils.cometapi_client import CometAPIOpenAI
+
+            client = CometAPIOpenAI(**client_kwargs)
         else:
             client = OpenAI(**client_kwargs)
         if (

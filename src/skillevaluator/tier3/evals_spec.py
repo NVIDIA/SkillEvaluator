@@ -242,7 +242,7 @@ grading:
         formats=["Dockerfile"],
         validation_notes=[
             "Must be <= 20KB.",
-            "First non-comment line must start with FROM.",
+            "The first instruction must be FROM; ARG instructions may come before it, each on one line.",
             "If absent, auto-generated from scripts/requirements.txt + scripts/apt-packages.txt.",
             "Build context is environment/ — COPY paths must be relative to it "
             "(e.g. COPY skills/ not COPY environment/skills/).",
@@ -1045,15 +1045,24 @@ def _skill_identity_names(skill_path: Path) -> tuple[str, ...]:
     return tuple(names)
 
 
-def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
+def should_trigger_type_error(entry: Mapping[str, Any]) -> str | None:
+    """Return the message for a non-boolean ``should_trigger``, or None when omitted or boolean."""
+    if "should_trigger" in entry and not isinstance(entry["should_trigger"], bool):
+        return f"should_trigger must be true or false, got {type(entry['should_trigger']).__name__}."
+    return None
+
+
+def dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
     """Report invalid authored field types before runtime normalization.
 
     ``expected_skill`` decides whether a case is positive, so a number, list or
     whitespace-only value would be scored as a case it was never meant to be.
+    ``should_trigger`` overrides it, and a string such as ``"false"`` is truthy,
+    so it must be a boolean when present; ``null`` would silently mean false.
     ``expected_behavior`` and ``assertions`` are judged item by item, so a
-    string would be judged character by character. An omitted field, ``null``,
-    an empty ``expected_skill`` (a negative case) and an empty list (a case
-    graded by ``checks`` alone) stay valid. A blank ``prompt`` or ``question``
+    string would be judged character by character. An omitted field, ``null``
+    (except for ``should_trigger``), an empty ``expected_skill`` (a negative
+    case) and an empty list (a case graded by ``checks`` alone) stay valid. A blank ``prompt`` or ``question``
     gives the agent no task. Messages name types, never values.
     """
     errors: list[str] = [
@@ -1070,6 +1079,9 @@ def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
         )
     elif expected_skill and not expected_skill.strip():
         errors.append("expected_skill contains only whitespace. Name the skill, or use null for a negative case.")
+    trigger_error = should_trigger_type_error(entry)
+    if trigger_error is not None:
+        errors.append(trigger_error)
 
     for field_name in ("assertions", "expected_behavior"):
         value = entry.get(field_name)
@@ -1185,7 +1197,7 @@ def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_
     authored_type_errors: list[list[str]] = []
 
     def inspect_authored_entry(entry: dict[str, Any]) -> None:
-        authored_type_errors.append(_dataset_field_type_errors(entry) + _dataset_alias_conflict_errors(entry))
+        authored_type_errors.append(dataset_field_type_errors(entry) + _dataset_alias_conflict_errors(entry))
 
     try:
         entries, dataset_format = load_dataset_entries_with_format(path, inspect_authored_entry=inspect_authored_entry)
@@ -1299,6 +1311,34 @@ def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_
             pass
 
 
+_DOCKERFILE_ESCAPE_DIRECTIVE_RE = re.compile(r"^\s*#\s*escape\s*=\s*([`\\])\s*$", re.IGNORECASE)
+
+
+def dockerfile_escape_char(content: str) -> str:
+    """Return the escape character selected by a Dockerfile's ``# escape=`` directive (backslash by default)."""
+    for raw_line in content.splitlines():
+        directive = _DOCKERFILE_ESCAPE_DIRECTIVE_RE.match(raw_line)
+        if directive:
+            return directive.group(1)
+        if raw_line.strip() and not raw_line.lstrip().startswith("#"):
+            break
+    return "\\"
+
+
+def dockerfile_first_instruction_error(content: str) -> str | None:
+    """Return why the first instruction is not FROM; complete one-line ARG instructions may come before it."""
+    complete_arg = re.compile(rf"(?i)ARG\s(?!.*<<).*[^{re.escape(dockerfile_escape_char(content))}]$")
+    for line in (raw_line.strip() for raw_line in content.splitlines()):
+        if not line or line.startswith("#") or complete_arg.match(line):
+            continue
+        if re.match(r"(?i)ARG\s", line):
+            return "Dockerfile ARG instructions before FROM must each be on one line, without a heredoc"
+        if line.upper().startswith("FROM"):
+            return None
+        break
+    return "Dockerfile must start with a FROM instruction"
+
+
 def _run_file_checks(target: Path, spec: EntrySpec, results: list[CheckResult]) -> None:
     """Run spec-specific validation on an existing file."""
     if spec.rel_path in ("evals/grader.py", "evals/grader.sh"):
@@ -1316,15 +1356,9 @@ def _run_file_checks(target: Path, spec: EntrySpec, results: list[CheckResult]) 
             )
         else:
             content = target.read_text(encoding="utf-8")
-            lines = [ln.strip() for ln in content.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-            if not lines or not lines[0].upper().startswith("FROM"):
-                results.append(
-                    CheckResult(
-                        spec.rel_path,
-                        "error",
-                        "Dockerfile must start with a FROM instruction.",
-                    )
-                )
+            first_instruction_error = dockerfile_first_instruction_error(content)
+            if first_instruction_error:
+                results.append(CheckResult(spec.rel_path, "error", f"{first_instruction_error}."))
             for i, ln in enumerate(content.splitlines(), 1):
                 upper = ln.strip().upper()
                 if upper.startswith("COPY") and "environment/" in ln:

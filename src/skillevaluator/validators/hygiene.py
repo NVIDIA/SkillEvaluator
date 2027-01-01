@@ -21,12 +21,14 @@ from skillevaluator.validators.base import (
     iter_scannable_files,
     path_resolves_inside,
 )
+from skillevaluator.validators.dependencies import requirement_lines
 from skillevaluator.validators.markdown import markdown_link_targets, normalized_local_destination
 
 logger = get_logger(__name__)
 
 _TEST_FILE_PATTERNS = ("test_*.py", "*_test.py")
 _CLAUDE_PLUGIN_ROOT = "${CLAUDE_PLUGIN_ROOT}"
+_CLAUDE_SKILL_DIR = "${CLAUDE_SKILL_DIR}"
 
 
 def _link_display(value: str) -> str:
@@ -134,7 +136,7 @@ class HygieneValidator(ValidatorBase):
                 result.add_warning(f"Could not read {md_file}: {e}")
                 continue
 
-            seen_targets: set[tuple[str, bool]] = set()
+            seen_targets: set[tuple[str, bool, bool]] = set()
             seen_invalid: set[str] = set()
             for link_href in markdown_link_targets(content, include_images=True):
                 try:
@@ -144,6 +146,9 @@ class HygieneValidator(ValidatorBase):
                         reject_anchors=True,
                         root_prefix=_CLAUDE_PLUGIN_ROOT if plugin_root is not None else None,
                     )
+                    skill_rel, skill_rooted = normalized_local_destination(
+                        link_href, allow_directory=True, reject_anchors=True, root_prefix=_CLAUDE_SKILL_DIR
+                    )
                 except ValueError:
                     if link_href in seen_invalid:
                         continue
@@ -152,9 +157,32 @@ class HygieneValidator(ValidatorBase):
                         result, md_file, link_href, skill_path, plugin_root, invalid="absolute or drive-relative path"
                     )
                     continue
-                if local_path is None or (local_path, rooted) in seen_targets:
+                if local_path is None or (local_path, rooted, skill_rooted) in seen_targets:
                     continue
-                seen_targets.add((local_path, rooted))
+                seen_targets.add((local_path, rooted, skill_rooted))
+                if skill_rooted:
+                    # ${CLAUDE_SKILL_DIR} is the folder of the skill that holds the document.
+                    if skill_rel is None or skill_rel.startswith(("/", "../")) or skill_rel == "..":
+                        self._record_link_error(
+                            result,
+                            md_file,
+                            link_href,
+                            skill_path,
+                            plugin_root,
+                            invalid="unsafe path relative to the skill folder",
+                        )
+                        continue
+                    try:
+                        # The deepest folder with a manifest wins; the scan scope is the fallback.
+                        scope = skill_path if skill_path.is_dir() else skill_path.parent
+                        folder = next((f for f in md_file.parents if f == scope or self._is_skill_directory(f)), scope)
+                        target = folder / skill_rel
+                        found = target.exists() and path_resolves_inside(target, folder)
+                    except (OSError, ValueError):
+                        found = False
+                    if not found:
+                        self._record_link_error(result, md_file, link_href, skill_path, plugin_root)
+                    continue
                 try:
                     if rooted and root_reader is not None:
                         # The marker already anchors the path. Preserve literal names such as ~overview.md.
@@ -254,7 +282,7 @@ class HygieneValidator(ValidatorBase):
         result = ValidationResult()
 
         try:
-            lines = req_file.read_text(encoding="utf-8-sig").splitlines()
+            text = req_file.read_text(encoding="utf-8-sig")
         except Exception as e:
             result.add_warning(f"Could not read {req_file}: {e}")
             return result
@@ -264,15 +292,33 @@ class HygieneValidator(ValidatorBase):
             message=f"Auditing {req_file.name}",
         )
         pkg_pattern = re.compile(r"^([a-zA-Z0-9][a-zA-Z0-9._-]*)")
+        # A bare archive or VCS URL is a direct reference without a package name.
+        bare_url_pattern = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
         banned_normalized = {re.sub(r"[-_.]+", "-", p.lower()) for p in BANNED_PACKAGES}
 
-        for line_num, line in enumerate(lines, 1):
+        # Each physical line counts for a banned package: pip drops the line after
+        # an inline comment that ends in a backslash, but uv installs it. Lines are
+        # numbered as in requirement_lines, so a form feed does not shift them.
+        next_line = 1
+        for physical in text.splitlines(keepends=True):
+            line_num = next_line
+            next_line += physical.endswith(("\n", "\r"))
+            line = physical.strip()
+            match = pkg_pattern.match(line)
+            if not match or bare_url_pattern.match(line):
+                continue
+
+            pkg_name = match.group(1).lower()
+            if re.sub(r"[-_.]+", "-", pkg_name) in banned_normalized:
+                result.fail_gate(f"{req_file.name}:{line_num} - Banned package: {pkg_name}")
+
+        for line_num, line in requirement_lines(text):
             line = line.strip()
             if not line or line.startswith(("#", "-")):
                 continue
 
             match = pkg_pattern.match(line)
-            if not match:
+            if not match or bare_url_pattern.match(line):
                 continue
 
             pkg_name = match.group(1).lower()
@@ -286,14 +332,16 @@ class HygieneValidator(ValidatorBase):
 
             # Marker comparisons do not constrain the package version. Detect
             # direct references before the marker so an "@" inside a marker
-            # value cannot hide an otherwise unpinned requirement.
-            requirement_part = logical_line.partition(";")[0]
+            # value cannot hide an otherwise unpinned requirement. As in pip,
+            # options such as ``--hash=sha256:...`` start at the first token
+            # with a leading "-" and do not constrain the version either.
+            requirement_part = re.split(r"\s+-", logical_line.partition(";")[0], maxsplit=1)[0]
             _, direct_reference_separator, direct_reference_target = requirement_part.partition("@")
             is_direct_reference = bool(direct_reference_separator and direct_reference_target.strip())
 
-            if pkg_normalized in banned_normalized:
-                result.fail_gate(f"{req_file.name}:{line_num} - Banned package: {pkg_name}")
-            elif not is_direct_reference and not re.search(r"[=<>!]", requirement_part):
+            if is_direct_reference or pkg_normalized in banned_normalized:
+                continue
+            if not re.search(r"[=<>!]", requirement_part):
                 result.add_warning(f"{req_file.name}:{line_num} - Unpinned: {pkg_name}")
 
         if not result.errors and not result.warnings:

@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from skillevaluator.tier3.evals_config import load_evals_config
-from skillevaluator.tier3.harbor import runner, runtime_preflight, setup_check
+from skillevaluator.tier3.harbor import DEFAULT_AGENT_TIMEOUT_SEC, runner, runtime_preflight, setup_check
 
 
 @pytest.fixture
@@ -48,6 +48,7 @@ def test_stage_selected_setup(skill, tmp_path):
     cfg = tomllib.loads((task / "task.toml").read_text())
     assert cfg["metadata"]["entry_id"] == "second"
     assert "python --version" in cfg["environment"]["healthcheck"]["command"]
+    assert cfg["environment"]["healthcheck"]["timeout_sec"] == 120
     assert cfg["environment"]["env"]["EXAMPLE_SETTING"] == "${EXAMPLE_SETTING}"
 
 
@@ -248,6 +249,31 @@ def _native_task(skill: Path, body: str) -> Path:
     return native
 
 
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize(
+    ("multiplier", "seconds"),
+    [(2, 240), (0.5, 60), (1.001, 121), (0.001, 1), (4.15, 498), (4.150001, 499)],
+)
+def test_setup_timeout_scales_only_the_injected_healthcheck(skill, tmp_path, native, multiplier, seconds):
+    if native:
+        (skill / "evals/evals.json").unlink()
+        source = _native_task(skill, "[environment]\n")
+    (skill / "evals/config.yml").write_text(
+        f"schema_version: 1\nharbor:\n  timeout_multiplier: {multiplier}\n"
+        "  pre_agent_setup: ['echo ready']\n"
+        + ("  custom_dockerfile_mode: preserve\ngrading:\n  mode: custom_only\n" if native else "")
+    )
+    with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
+        config, _ = load_evals_config(snapshot)
+        staged = setup_check._stage_setup_task(skill, snapshot, tmp_path / "staged", config, {})
+    task = tomllib.loads((staged / "task.toml").read_text())
+    assert task["environment"]["healthcheck"]["timeout_sec"] == seconds
+    if native:
+        assert "healthcheck" not in (source / "task.toml").read_text()
+    else:
+        assert task["agent"]["timeout_sec"] == DEFAULT_AGENT_TIMEOUT_SEC  # Harbor scales this separately.
+
+
 def test_first_selected_case_is_staged(skill, tmp_path):
     (skill / "evals/config.yml").write_text("schema_version: 1\nharbor:\n  setup_commands: ['python --version']\n")
     with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
@@ -282,14 +308,15 @@ def test_unsupported_workspaces_are_rejected_before_staging(skill, tmp_path, wor
 
 def test_native_source_is_found_without_evals_json(skill, tmp_path):
     (skill / "evals/evals.json").unlink()
-    native = _native_task(skill, '[environment]\n[environment.healthcheck]\ncommand = "true"\n')
+    native = _native_task(skill, '[environment]\n[environment.healthcheck]\ncommand = "true"\ntimeout_sec = 37.0\n')
     (skill / "evals/config.yml").write_text(
-        "schema_version: 1\nharbor:\n  custom_dockerfile_mode: preserve\ngrading:\n  mode: custom_only\n"
+        "schema_version: 1\nharbor:\n  timeout_multiplier: 2\n  custom_dockerfile_mode: preserve\ngrading:\n  mode: custom_only\n"
     )
     with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
         config, _ = load_evals_config(snapshot)
         task = setup_check._stage_setup_task(skill, snapshot, tmp_path / "staged", config, {})
     assert task.name == native.name
+    assert tomllib.loads((task / "task.toml").read_text())["environment"]["healthcheck"]["timeout_sec"] == 37
 
 
 def test_native_verifier_may_read_a_declared_runtime_variable(skill, tmp_path):
@@ -357,16 +384,17 @@ def test_relative_skill_path_is_checked(skill, monkeypatch):
 @pytest.mark.parametrize("grace", [None, 30.0])
 def test_cleanup_grace_lets_a_stopped_process_finish(tmp_path, grace):
     marker = tmp_path / "cleaned"
-    # Stand in for Harbor removing its containers after SIGTERM. The output overrun stops the process
-    # only once its handler is installed, so the outcome does not depend on how fast it starts.
+    limit = 16
+    # Trigger the overrun after installing the handler, in one write smaller than PIPE_BUF.
+    # The reader closes the pipe on overrun, so a second write can fail before SIGTERM arrives.
     script = (
-        "import pathlib, signal, sys, time\n"
+        "import os, pathlib, signal, sys, time\n"
         "def stop(*_):\n"
         "    time.sleep(1)\n"
         f"    pathlib.Path({str(marker)!r}).write_text('done')\n"
         "    sys.exit(0)\n"
         "signal.signal(signal.SIGTERM, stop)\n"
-        "print('x' * 4096, flush=True)\n"
+        f"os.write(1, b'x' * {limit + 1})\n"
         "time.sleep(60)\n"
     )
     result = runner._run_bounded_harbor_process(
@@ -375,12 +403,13 @@ def test_cleanup_grace_lets_a_stopped_process_finish(tmp_path, grace):
         cwd=tmp_path,
         stdin_text=None,
         timeout_seconds=60,
-        max_output_bytes=16,
+        max_output_bytes=limit,
         diagnostic_tail_chars=16,
         secret_values=set(),
         **({} if grace is None else {"cleanup_grace_seconds": grace}),
     )
     assert result.output_exceeded
+    assert result.returncode == (0 if grace is not None else -signal.SIGKILL)
     assert marker.exists() == (grace is not None)
 
 

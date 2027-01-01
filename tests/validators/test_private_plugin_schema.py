@@ -30,6 +30,7 @@ from skillevaluator.validators.private_plugin_schema import validate_inventory_s
         (CLAUDE, "name", 12),
         (CLAUDE, "commands", [12]),
         (CLAUDE, "author", {"name": 12}),
+        (CLAUDE, "author", {"name": "Demo", "url": 12}),
         (CLAUDE, "lspServers", {"x": {"command": 12}}),
         (CLAUDE, "monitors", [{"name": "x", "command": 12}]),
         (CODEX, "name", "bad name"),
@@ -54,6 +55,17 @@ def test_private_format_field_rules(kind, field, value):
 
 def test_valid_claude_name_remains_accepted():
     assert not [i for i in validate_manifest_fields(CLAUDE, {"name": "Demo_name"}) if i.level == "error"]
+
+
+def test_claude_author_url_passes_plugin_preflight(tmp_path: Path):
+    manifest = tmp_path / ".claude-plugin" / "plugin.json"
+    manifest.parent.mkdir()
+    manifest.write_text(json.dumps({"name": "demo", "author": {"name": "Demo", "url": "https://example.com"}}))
+    inventory = plugin_inventory_for_root(tmp_path)
+    assert inventory is not None
+    result = validate_inventory_schema(inventory)
+    assert result.passed, result.errors
+    assert not any(f.metadata.get("field") == "author.url" for f in result.findings)
 
 
 def test_unknown_fields_are_bounded():

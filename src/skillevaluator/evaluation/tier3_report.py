@@ -2683,7 +2683,7 @@ def _build_agent(
         "cases": _cases(info),
         **{
             field: info[field]
-            for field in RUN_STATISTICS_FIELDS
+            for field in (*RUN_STATISTICS_FIELDS, "partial_comparison")
             if isinstance(info.get(field), dict) or (field in info and info[field] is None)
         },
     }
@@ -2942,10 +2942,10 @@ def _deterministic_reasoning(
 ) -> tuple[list[str], str]:
     """Build deterministic reasoning bullets for a dimension (SkillEvaluator parity).
 
-    Reuses the ported dimension-judge helper so the Reasoning column reads
+    Reuses the ported dimension-judge helpers so the Reasoning column reads
     identically to SkillEvaluator when no LLM explanation is available.
     """
-    from skillevaluator.evaluation.dimension_judge import _human_reasoning_bullets
+    from skillevaluator.evaluation.dimension_judge import _human_reasoning_bullets, _unscored_reasoning_bullets
 
     parts: list[str] = []
     for signal in signals:
@@ -2955,13 +2955,7 @@ def _deterministic_reasoning(
     numeric_with_skill = _finite_float(ws)
     numeric_baseline = _finite_float(bl)
     if numeric_with_skill is None:
-        bullets = ["With-skill score unavailable; no verdict was computed."]
-        if numeric_baseline is not None:
-            bullets.append(
-                f"Baseline score {numeric_baseline:.2f}; lift cannot be computed without a with-skill score."
-            )
-        else:
-            bullets.append("No baseline run available; lift cannot be computed.")
+        bullets = _unscored_reasoning_bullets(numeric_baseline)
         return bullets, " ".join(bullets)
     bullets = _human_reasoning_bullets(
         with_skill=numeric_with_skill,
@@ -4732,17 +4726,22 @@ def _agent_quality_verdict(agent: dict[str, Any]) -> str:
         return VERDICT_NEUTRAL
     if _never_activated(agent):
         return VERDICT_INCONCLUSIVE
-    from skillevaluator.tier3.attempt_verdict import required_check_failure_reason
-
     required_checks = agent.get("required_checks")
     required_check_arm = required_checks.get("with_skill") if isinstance(required_checks, dict) else None
-    if required_check_failure_reason(required_check_arm):
-        return VERDICT_FAIL
     dimensions = {
         str(dimension.get("id")): dimension
         for dimension in agent.get("dimensions") or []
         if isinstance(dimension, dict)
     }
+    return scored_quality_verdict(dimensions, required_check_arm)
+
+
+def scored_quality_verdict(dimensions: dict[str, Any], required_checks: dict[str, Any] | None) -> str:
+    """Apply the same quality rule to complete runs and explicitly scoped case comparisons."""
+    from skillevaluator.tier3.attempt_verdict import required_check_failure_reason
+
+    if required_check_failure_reason(required_checks):
+        return VERDICT_FAIL
     scores: list[float] = []
     incomplete = False
     for dimension_id in _DIMENSION_IDS:

@@ -832,7 +832,66 @@ def run_nemo_gym_eval(
     copy_repo: bool = False,
     tolerate_baseline_timeouts: bool | None = None,
 ) -> dict[str, Any]:
-    """Run the selected arms on NeMo Gym and return the shared results mapping."""
+    """Run the selected arms on NeMo Gym and return the shared results mapping.
+
+    As on Harbor, the run reads ``evals/`` only from its own private snapshot, which ``tier3 evaluate`` checks first.
+    """
+    options = dict(locals())
+    from skillevaluator.publication_identity import publication_target_from_path
+    from skillevaluator.tier3.harbor.runner import _MISSING_EVALS_DATASET_ERROR
+    from skillevaluator.tier3.workflow import checked_run_snapshot
+
+    # Taken before the snapshot and compared right after it, so the run is published only under the source it copied.
+    publication_target = publication_target_from_path(skill_path)
+    with contextlib.ExitStack() as snapshot_stack:
+        try:
+            if not os.path.lexists(skill_path / "evals"):
+                raise FileNotFoundError(_MISSING_EVALS_DATASET_ERROR)
+            evaluator_skill_path = snapshot_stack.enter_context(checked_run_snapshot(skill_path))
+            if publication_target_from_path(skill_path) != publication_target:
+                raise ValueError("Publication source changed while its private evaluator snapshot was created")
+        except (OSError, ValueError) as exc:
+            reporter = progress_reporter or NullProgressReporter()
+            reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=str(exc)))
+            return {"error": [str(exc)]}
+        return _run_on_snapshot(
+            **options, evaluator_skill_path=evaluator_skill_path, publication_target=publication_target
+        )
+
+
+def _run_on_snapshot(
+    *,
+    skill_path: Path,
+    agents: list[str],
+    skip_baseline: bool,
+    n_attempts: int | None,
+    pass_threshold: float | None,
+    n_concurrent: int | None,
+    model: str | None,
+    agent_models: dict[str, str] | None,
+    skill_workspace_mode: str | None,
+    include_skills: list[Path] | None,
+    grading_mode: str | None,
+    output_dir: Path,
+    env_mode: str,
+    timeout_multiplier: float | None,
+    evaluated_source: dict[str, str] | None,
+    override_cpus: int | None,
+    override_memory_mb: int | None,
+    repo_context_exclude_paths: tuple[Path, ...],
+    progress_reporter: ProgressReporter | None,
+    skip_with_skill: bool,
+    max_cases: int | None,
+    max_agents: int | None,
+    stop_on_pass: bool | None,
+    agent_runtime_preflight: bool | None,
+    custom_dockerfile_mode: str | None,
+    copy_repo: bool,
+    tolerate_baseline_timeouts: bool | None,
+    evaluator_skill_path: Path,
+    publication_target: dict[str, str] | None,
+) -> dict[str, Any]:
+    """Run the arms with ``evals/`` read from ``evaluator_skill_path`` and the rest from ``skill_path``."""
     from skillevaluator.evaluation.tier3_report import render_agent_eval_html_report
     from skillevaluator.provider_config import ProviderConfigurationError, resolve_llm_provider
     from skillevaluator.publication_identity import publication_target_from_path
@@ -840,6 +899,7 @@ def run_nemo_gym_eval(
     from skillevaluator.tier3.case_ids import validate_case_ids
     from skillevaluator.tier3.evals_config import EvalsConfigError, load_evals_config
     from skillevaluator.tier3.harbor.adapter import (
+        TaskLimit,
         build_eval_base_image,
         find_evals_file,
         generate_harbor_tasks,
@@ -880,7 +940,6 @@ def run_nemo_gym_eval(
     from skillevaluator.tier3.runtime_projection import workspace_only_task_skills
 
     started_at = time.monotonic()
-    publication_target = publication_target_from_path(skill_path)
     reporter = progress_reporter or NullProgressReporter()
 
     def _config_failure(detail: str) -> dict[str, Any]:
@@ -899,7 +958,7 @@ def run_nemo_gym_eval(
         return _config_failure(cli_error)
     try:
         provider = resolve_llm_provider()
-        config, config_path = load_evals_config(skill_path)
+        config, config_path = load_evals_config(evaluator_skill_path)
     except (ProviderConfigurationError, EvalsConfigError) as exc:
         return _config_failure(str(exc))
 
@@ -954,17 +1013,24 @@ def run_nemo_gym_eval(
     configured_task_source = harbor_config.get("task_source", "auto")
     if configured_task_source not in ("auto", "evals_json", "native_harbor"):
         errors.append("harbor.task_source must be auto, evals_json, or native_harbor")
-    task_source = "native_harbor" if uses_native_harbor_tasks(skill_path, configured_task_source) else "evals_json"
-    if task_source == "native_harbor" and not (skill_path / "evals" / "harbor").is_dir():
+    task_source = (
+        "native_harbor" if uses_native_harbor_tasks(evaluator_skill_path, configured_task_source) else "evals_json"
+    )
+    if task_source == "native_harbor" and not (evaluator_skill_path / "evals" / "harbor").is_dir():
         errors.append("No native Harbor task source found at evals/harbor.")
-    if task_source == "evals_json" and find_evals_file(skill_path) is None:
+    if task_source == "evals_json" and find_evals_file(evaluator_skill_path) is None:
         errors.append(_MISSING_EVALS_DATASET_ERROR)
     if setting_error := task_mcp_setting_error():
         errors.append(setting_error)
     pre_agent_setup = list(harbor_config.get("pre_agent_setup") or [])
     errors.extend(
         task_mcp_config_errors(
-            skill_path, agents, task_source, max_cases, grading_mode=effective_grading, pre_agent_setup=pre_agent_setup
+            evaluator_skill_path,
+            agents,
+            task_source,
+            max_cases,
+            grading_mode=effective_grading,
+            pre_agent_setup=pre_agent_setup,
         )
     )
     if pre_agent_setup and not skip_baseline:
@@ -1061,7 +1127,7 @@ def run_nemo_gym_eval(
     # Gym environment server resolves from its own process environment. Resolved before the
     # run folder is reserved, so a bad harbor.runtime_env leaves nothing behind, as on Harbor.
     try:
-        judge_verifier_env, judge_process_env = verifier_judge_env(skill_path, effective_grading, env_mode)
+        judge_verifier_env, judge_process_env = verifier_judge_env(evaluator_skill_path, effective_grading, env_mode)
     except ValueError as exc:
         return _config_failure(str(exc))
     # harbor.runtime_env reaches the agent as ${NAME} templates, resolved from Gym's environment.
@@ -1127,6 +1193,7 @@ def run_nemo_gym_eval(
                 skill_path.resolve(),
                 None,
                 workspace_skill_paths=workspace_source_paths,
+                evaluator_skill_path=evaluator_skill_path,
                 excluded_roots=repo_context_exclude_paths,
                 force_rebuild=base_image_mode == "rebuild",
             )
@@ -1146,6 +1213,7 @@ def run_nemo_gym_eval(
             else contextlib.nullcontext([])
         ) as frozen_decoys:
             staged_workspace_skills = [*workspace_skills, *frozen_decoys]
+            task_limit = TaskLimit(max_cases) if max_cases is not None else None
             for agent in agents:
                 # Hermes and Pi discover skills only through Gym's per-session registration.
                 # Scope staging to this agent so a mixed run preserves other agents' defaults.
@@ -1160,6 +1228,7 @@ def run_nemo_gym_eval(
                         arm_dir,
                         with_skill=with_skill,
                         workspace_skill_paths=staged_workspace_skills,
+                        evaluator_skill_path=evaluator_skill_path,
                         workspace_mode=workspace_mode,
                         grading_mode=effective_grading,
                         verifier_env=judge_verifier_env or None,
@@ -1167,21 +1236,24 @@ def run_nemo_gym_eval(
                         task_resources=task_resources or None,
                         runtime_env=agent_runtime_env or None,
                         arm_suffix=f"-{arm}-skill" if len(arms) == 2 else "",
+                        task_limit=task_limit,
                         pre_agent_setup=pre_agent_setup or None,
+                        setup_timeout_multiplier=effective_timeout,
                         agent_workdir=agent_workdir,
                         copy_repo=copy_repo,
                         base_image=base_image,
                         custom_dockerfile_mode=custom_dockerfile_mode
                         or harbor_config.get("custom_dockerfile_mode", "rebase"),
                     )
-                    if max_cases is not None:
+                    if task_limit is not None:
                         selectors = validate_case_ids(task.name for task in task_paths)
                         selector_case_ids = validate_case_ids(_native_entry_id(task) for task in task_paths)
                         case_selection = _limit_staged_cases(
                             selectors,
                             dict(zip(selectors, selector_case_ids, strict=True)),
                             task_paths,
-                            max_cases=max_cases,
+                            max_cases=task_limit.limit,
+                            total=task_limit.total,
                         )
                     if task_source == "evals_json" and reward_key:
                         # The generated manifest is fresh per arm. A native verifier may only emit reward.txt,
@@ -1387,7 +1459,7 @@ def run_nemo_gym_eval(
 
         # The same completion contract as a Harbor run, so result discovery (`view`, compare) finds Gym runs.
         try:
-            config_file = str(config_path.relative_to(skill_path)) if config_path else "none"
+            config_file = str(config_path.relative_to(evaluator_skill_path)) if config_path else "none"
         except ValueError:
             config_file = config_path.name if config_path else "none"
         run_config: dict[str, Any] = {

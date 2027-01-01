@@ -177,13 +177,15 @@ metadata object onto the case would change the effective route. Use
 `--strict` to fail validation on warnings.
 
 `expected_skill` must be a skill name or `null` (use `null` for a negative case,
-not `false`), and `assertions` (legacy `expected_behavior`) must be a list of
-strings. `tier3 validate`, the Tier 3 step of `validate` and CI's strict dataset
-preflight report anything else, and a whitespace-only `expected_skill`, as an
-error before the run. An empty string is accepted and counts as a negative
-case, as `null` does. Without the check, a nonzero number or a non-empty list
-in `expected_skill` fails late with a `TypeError` while tasks are generated, and
-a whitespace-only name is scored as a positive case that never matches.
+not `false`), `should_trigger`, when present, must be `true` or `false` (not a
+quoted string, `0`, `1` or `null`), and `assertions` (legacy
+`expected_behavior`) must be a list of strings. `tier3 validate`, the Tier 3
+step of `validate` and CI's strict dataset preflight report anything else, and a
+whitespace-only `expected_skill`, as an error before the run. An empty
+`expected_skill` is accepted and counts as a negative case, as `null` does.
+Without the check, a nonzero number or a non-empty list in `expected_skill`
+fails late with a `TypeError` while tasks are generated, and a whitespace-only
+name is scored as a positive case that never matches.
 
 `prompt` (legacy `question`) must be a non-empty string. The same checks, and
 `tier3 accept-traces` before it writes the dataset, report an empty,
@@ -202,7 +204,12 @@ whitespace-only values are treated as `null`; exact matching keeps real script
 names such as `none.sh` intact.
 
 The dataset file can be named `evals.json`, `evals.jsonl`, `evals.yaml`, or
-`evals.yml` — `tier3 evaluate` accepts all four. A YAML dataset is read within the
+`evals.yml` — `tier3 evaluate` accepts all four. For JSONL, single-skill loading,
+dataset migration and bundle preparation accept LF, CRLF and CR record endings
+and skip blank lines. Unicode separators U+2028, U+2029 and U+0085 inside JSON
+strings are preserved.
+
+A YAML dataset is read within the
 [structure limits](/skills/skillevaluator/tier2-reference#defaults-and-safety-limits):
 at most 1,024 items in one list or mapping, 20,000 values in all, and 65,536
 characters in one value, and in total 4,194,304 characters or four times the length of the
@@ -230,8 +237,16 @@ checked and are excluded from its mean.
 ```
 
 `script_invoked` checks command evidence in the trajectory. `command_succeeded`
-also requires recorded success; an invocation without an exit result is not
-checked. `file_exists` inspects the post-run workspace, not a path merely
+requires a recorded exit code attributable to the script. In the unreleased
+checkout, a zero exit code cannot prove success if `||` could have skipped
+the script. When `!` negates the script's pipeline, the check does not use
+the shell exit code to judge that run. For example, if
+`cd /workspace && ! python scripts/x.py bad.json` exits 1, the directory
+change may have failed or the script may have succeeded. The check is
+reported as not checked unless another invocation proves success. An
+invocation without a recorded exit code is also not checked.
+
+`file_exists` inspects the post-run workspace, not a path merely
 mentioned in the response. `output_matches` uses a regular expression and
 `output_contains` uses a literal substring; both inspect the final response.
 Unknown check types and invalid fields are dataset-validation errors. On a
@@ -329,7 +344,7 @@ surrounding spaces.
 ```
 
 Without at least one such case among the cases the run will use (`--case` or `harbor.cases`,
-the failed cases from `--rerun-failed`, or the first `--max-cases` or `harbor.max_cases` cases,
+the failed cases from `--rerun-failed`, or the [bundle sample](/skills/skillevaluator/bundle-evaluation#sample-a-bundle) selected by `--max-cases` or `harbor.max_cases`,
 when one of those selectors is set), `--lift-mode integration` is refused and `both`
 and `ladder` fall back to effectiveness (see
 [Dataset readiness](/skills/skillevaluator/bundle-evaluation#dataset-readiness)).
@@ -402,7 +417,12 @@ alternate skills, `files` selectors, extension fields, and generation/check
 metadata. It renames only the aliases in the table above. Re-converting a preferred
 object preserves its content. Conflicting aliases, duplicate keys, invalid or
 colliding IDs, malformed cases, and ambiguous target identities stop conversion
-before writing. `--skill-name` may be omitted when the object declares its identity
+before writing. Both preview and write check the original field values. Use a
+boolean for `should_trigger` (for example, `false`, not `"false"`) and an array of
+strings for `expected_behavior` or `assertions`. A whitespace-only `expected_skill`
+or a numeric script reference such as `expected_script: 42` also stops migration.
+
+`--skill-name` may be omitted when the object declares its identity
 or legacy cases identify exactly one expected skill. A conflicting object identity
 must be resolved in the source.
 
@@ -774,7 +794,7 @@ grading:
 | `harbor.stop_on_pass` | boolean | Stop a case's remaining attempts after the first pass. Requires `n_attempts` > 1. |
 | `harbor.n_concurrent` | integer ≥ 1 | Concurrent trials. |
 | `harbor.max_agents` | integer ≥ 1 | Cap on how many agents run side by side. Every selected agent is still evaluated; the cap only makes the rest wait for a slot. Default: all selected agents at once. |
-| `harbor.max_cases` | integer ≥ 1 | Run only the first N cases in staged order (eval dataset order, or task-directory name order for native Harbor tasks). Unset runs every case. A run that skips cases is not publication evidence. Any of `--max-cases`, `--case`, or `--rerun-failed` overrides this value. Mutually exclusive with `harbor.cases`. |
+| `harbor.max_cases` | integer ≥ 1 | Prepare at most N cases. Bundles [sample across skills and controls](/skills/skillevaluator/bundle-evaluation#sample-a-bundle). Skills use dataset order or task-directory name order for native Harbor tasks. Unset runs every case. A run that skips cases is not publication evidence. Any of `--max-cases`, `--case`, or `--rerun-failed` overrides this value. Mutually exclusive with `harbor.cases`. |
 | `harbor.cases` | list of strings or integers | Run only case ids matching these patterns (exact ids or shell-style globs such as `api-*`), in dataset order. An unknown pattern stops the run and lists the known ids. A run that skips cases is not publication evidence. Any of `--case`, `--rerun-failed`, or `--max-cases` overrides this value. Mutually exclusive with `harbor.max_cases`. Harbor backend only. For a plugin bundle, case ids are the ids the wrapper stages and the reports show: `{member}-{id}` for a member dataset case and `case-NNN` for a case without an id. |
 | `harbor.max_agent_tokens` | integer ≥ 0 | Maximum observed agent-model tokens across the run. |
 | `harbor.max_judge_calls` | integer ≥ 0 | Maximum recorded non-salvage judge attempts; excludes transport retries and RAGAS-internal requests. |
@@ -795,6 +815,7 @@ grading:
 | `skill_workspace.decoy_manifest` | path | Optional frozen selection from `tier3 select-decoys`; requires `group` mode. Relative paths resolve against the target skill's parent directory, as with `include`. Selected runtime-content hashes are checked before evaluation; evaluator-only files do not affect them. See [Workspace modes](/skills/skillevaluator/agents-and-sandboxes#select-a-reproducible-decoy-set). |
 | `grading.mode` | `default`, `default_plus_custom`, `custom_only` | Grading pipeline — see [Custom Graders & Tasks](/skills/skillevaluator/custom-graders). Legacy spellings `aces_default` and `aces_plus_custom` are accepted and normalized to `default` and `default_plus_custom`. |
 | `plugin.load` | `wrapper`, `native`, `auto` | Bundle runs only. How the with-bundle arm receives the bundle: the generated wrapper skill, each agent harness's own loader (refused before any trial for an agent or environment that cannot load natively), or native loading where supported and the wrapper otherwise. Default: `wrapper`. `--plugin-load` on `tier3 evaluate-plugin` and `validate` overrides this value. A mode other than `wrapper` is announced before the first agent starts, with the option or the config as its source. See [How agents load the bundle](/skills/skillevaluator/bundle-evaluation#how-agents-load-the-bundle). |
+| `plugin.skip_skill_deps` | boolean | Bundle runs only. Set to `true` to [skip automatic pip and apt installs](/skills/skillevaluator/bundle-evaluation#skip-automatic-dependency-installation) from staged skills. Defaults to `false`. Override with `--skip-skill-deps` or `--install-skill-deps`. |
 | `plugin.lift_mode` | `effectiveness`, `integration`, `both`, `ladder` | Bundle runs only. What each agent's arms compare: the full bundle with a baseline, with its member skills (no baseline arm), both, or both plus the bundle's loose parts (measured only for Claude Code with native loading). Every extra arm repeats every case and attempt. `integration` needs a [cross-component case](#bundle-cases) and is refused without one; `both` and `ladder` fall back to `effectiveness`. `both` and `ladder` cannot be combined with `--skip-baseline`. Default: `effectiveness`. `--lift-mode` on `tier3 evaluate-plugin` and `validate` overrides this value. See [Measure what the bundle adds](/skills/skillevaluator/bundle-evaluation#measure-what-the-bundle-adds). |
 
 The `plugin` block and `harbor.trial_retries` belong to a bundle run (`tier3 evaluate-plugin`, or
@@ -867,7 +888,7 @@ documents. An eval entry's `files` string or list selects only those paths
 
 | File | Rules |
 | --- | --- |
-| `Dockerfile` | At most 20 KB; the first non-comment line must be `FROM`. The build context is `environment/` itself, so `COPY` paths are relative to it (`COPY skills/`, not `COPY environment/skills/`). If absent, an image is auto-generated from `scripts/requirements.txt` and `scripts/apt-packages.txt` on a `python:3.12-slim` base. |
+| `Dockerfile` | At most 20 KB; the first instruction must be `FROM`; `ARG` instructions may come before it, each on one line. The build context is `environment/` itself, so `COPY` paths are relative to it (`COPY skills/`, not `COPY environment/skills/`). If absent, an image is auto-generated from `scripts/requirements.txt` and `scripts/apt-packages.txt` on a `python:3.12-slim` base. |
 | `docker-compose.yaml` | Sidecar services only (databases, APIs, mock servers) launched alongside the agent container. Not supported with `--env-mode kata`, where services cannot resolve each other by name, or with `--env-mode mosaic`, which runs one VM per trial. A strict allowlist applies: host port mappings are removed, and host mounts, privileged access, and unrecognized keys are rejected. Also accepted as `docker-compose.yml`. |
 | `mcp_servers.toml` | MCP servers injected into the container. TOML array-of-tables `[[mcp_servers]]`; each entry needs `name` plus `url` or `command`. Command-based servers use `transport = "stdio"` (auto-inferred); URL-based servers default to `sse`. |
 | Subdirectories | Copied into the container environment (config files, seed data for sidecars). Any name except `__pycache__` and `.git`. |
@@ -944,6 +965,12 @@ field normalization and trigger resolution as evaluation. Gaps name missing
 negative or positive examples and missing judge references: without an expected
 output, accuracy and goal_accuracy are N/A; without assertions, expected
 behaviors or valid nonempty declarative checks, behavior_check is N/A.
+
+When `evals/config.yml` selects `custom_only`, negative cases still count
+toward dataset size. The coverage block flags that the standard check for
+unwanted skill activation is skipped. A correct output alone cannot tell
+you whether the agent loaded the skill. Use `default_plus_custom` to run
+the standard checks alongside your grader.
 
 A single-case dataset gets a starter label in the coverage block. Review task
 diversity, failure modes, and outcomes alongside the counts and gaps.

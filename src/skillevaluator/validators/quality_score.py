@@ -21,6 +21,7 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Iterable
+from decimal import Decimal
 from pathlib import Path
 from unicodedata import normalize
 from urllib.parse import unquote, urlsplit
@@ -42,7 +43,6 @@ from skillevaluator.models.skill import XML_TAG_RE
 from skillevaluator.quality_config import (
     CodeErrorHandlingRule,
     TermsRule,
-    load_quality_config,
     load_quality_config_with_provenance,
 )
 from skillevaluator.utils.structured_data import (
@@ -103,6 +103,15 @@ _ARGUMENT_CHOICE_RE = re.compile(r"\S+|\"[^\"]*\"|'[^']*'")
 # space-delimited ``->``, ``=>`` or ``>=`` (``<old> -> <new>``, ``<n> >= <m>``), or ``>``
 # or ``>=`` before a number after a space or bracket (``<n> > 0``, ``<count> (>0)``).
 _ARGUMENT_ARROW_OR_COMPARISON_RE = re.compile(r"(?<!\S)(?:->|=>|>=)(?!\S)|(?<![^\s(\[])>=? ?\d+(?:\.\d+)?(?![^\s)\],])")
+# A straight quote after a digit is an inch mark, not the start of a quotation. A curly,
+# guillemet or corner quotation may hold others of its own kind that hold none themselves
+# (``«a «b» c»``). An opening mark that is never closed hides nothing, and the scan stays linear.
+# A ``«`` opens a quotation only at the start, after a space or after ``(`` or ``[``. After a
+# word or punctuation it closes a ``»…«`` quotation (Danish, German), as in ``»why?« and I``,
+# and the text up to the next ``»`` is not a quotation.
+_QUOTED_TEXT_RE = re.compile(
+    r'(?<!\d)"[^"]*"|“(?:[^“”]|“[^“”]*”)*”|(?<![^\s(\[])«(?:[^«»]|«[^«»]*»)*»|「(?:[^「」]|「[^「」]*」)*」'
+)
 _URL_EDGE_C0_OR_SPACE_RE = re.compile(r"^[\x00-\x20]+|[\x00-\x20]+$")
 
 
@@ -222,6 +231,11 @@ def _contains_any_term(text: str, terms: Iterable[str], *, flexible_spacing: boo
     return re.search("|".join(patterns), normalize("NFC", text), re.IGNORECASE) is not None
 
 
+def _without_quoted_text(text: str) -> str:
+    """Empty each quotation, such as the user request in ``Use when the user says "fix my build"``."""
+    return _QUOTED_TEXT_RE.sub('""', text)
+
+
 def _terms_regex(terms: Iterable[str]) -> re.Pattern[str]:
     """Compile a word list into one pattern that matches any of its terms (whole word or phrase, any case).
 
@@ -313,8 +327,6 @@ class QualityScoreValidator(ValidatorBase):
     def __init__(self, min_score: int = QUALITY_DEFAULT_MIN_SCORE, quality_config: Path | None = None) -> None:
         self.min_score = min_score
         self.quality_config, self.quality_config_provenance = load_quality_config_with_provenance(quality_config)
-        packaged_config = load_quality_config() if quality_config is not None else self.quality_config
-        self._list_format_headings = packaged_config["efficiency"]["action_verbs"]["headings"]
 
     @property
     def name(self) -> str:
@@ -534,8 +546,11 @@ class QualityScoreValidator(ValidatorBase):
 
         instruction_headings = self.quality_config["efficiency"]["action_verbs"]["headings"]
         example_headings = self.quality_config["correctness"]["examples"]["headings"]
+        list_format = self.quality_config["efficiency"]["list_format"]
+        # Parse the list-format headings even when the rule is off, so the sections the other
+        # rules see do not depend on its points.
         sections, literal_sections = markdown_atx_sections(
-            content, (*instruction_headings, *self._list_format_headings, *example_headings)
+            content, (*instruction_headings, *list_format["headings"], *example_headings)
         )
         qs.has_instructions = any(heading in sections for heading in instruction_headings)
 
@@ -560,7 +575,7 @@ class QualityScoreValidator(ValidatorBase):
             return "", False
 
         instructions, _ = first_instruction_section(instruction_headings)
-        list_section = first_instruction_section(self._list_format_headings)
+        list_section = first_instruction_section(list_format["headings"]) if list_format["points"] else ("", False)
         self._check_correctness(qs, content, skill_path, frontmatter_data, sections)
         self._check_discoverability(qs, content, frontmatter_data)
         self._check_reliability(qs, content, skill_path)
@@ -588,18 +603,21 @@ class QualityScoreValidator(ValidatorBase):
                 )
             )
 
-        # Determine pass/fail based on min_score
-        if qs.overall_score < self.min_score:
-            result.fail_gate(
-                f"Quality score {qs.overall_score:.1f}/100 is below the required {self.min_score}/100 in {manifest}"
-            )
+        score = qs.overall_score
+        if score < self.min_score:
+            # A failing score can round up to the minimum shown in the report.
+            shown = round(score, 1)
+            if shown == self.min_score:
+                shown = round(score, 6)
+            detail = f"{shown}/100" if shown < self.min_score else "before rounding"
+            result.fail_gate(f"Quality score {detail} is below the required {self.min_score}/100 in {manifest}")
 
         result.metadata["quality_scores"] = qs.to_dict()
 
         result.add_success(
             check_name="quality_score",
-            message=f"Score: {qs.overall_score:.1f}/100 (Grade: {qs.grade})",
-            overall_score=round(qs.overall_score, 1),
+            message=f"Score: {score:.1f}/100 (Grade: {qs.grade})",
+            overall_score=round(score, 1),
             grade=qs.grade,
             skill_type=qs.skill_type,
         )
@@ -666,22 +684,9 @@ class QualityScoreValidator(ValidatorBase):
                 "Use forward slashes for cross-platform compatibility",
             )
 
-        # README.md is an allowed, human-facing supporting file per SkillEvaluator
-        # HOW_TO_CONTRIBUTE_SKILLS.md ("Optional Supporting Directories") and is
-        # listed as a valid optional file in docs/TIER1.md. Under progressive
-        # disclosure, agents only load a supporting file when SKILL.md references
-        # it, so an unreferenced README.md costs zero agent context and must not
-        # be penalized. The only genuine risk (Anthropic H2 / Codex skill-creator
-        # guidance) is when SKILL.md links to README.md, which pulls human-facing
-        # docs into the agent context window — flag just that case.
-        if (skill_path / "README.md").exists() and self._references_readme(content):
-            dim.deduct(
-                5,
-                "warning",
-                "SKILL.md references README.md (pulls human-facing docs into agent context)",
-                "Keep README.md human-facing and unreferenced; move any agent-facing "
-                "content into SKILL.md or a references/ file",
-            )
+        readme_link = self.quality_config["correctness"]["readme_link"]
+        if readme_link["points"] and (skill_path / "README.md").exists() and self._references_readme(content):
+            dim.deduct(readme_link["points"], "warning", readme_link["message"], readme_link["suggestion"])
 
     @staticmethod
     def _references_readme(content: str) -> bool:
@@ -874,7 +879,9 @@ class QualityScoreValidator(ValidatorBase):
             rules = self.quality_config["discoverability"]
             self._deduct_unless_any_term(dim, desc, rules["trigger_words"], "info")
             self._deduct_if_any_term(dim, desc, rules["vague_words"], "warning")
-            self._deduct_if_any_term(dim, desc, rules["person_phrases"], "warning", flexible_spacing=False)
+            self._deduct_if_any_term(
+                dim, _without_quoted_text(desc), rules["person_phrases"], "warning", flexible_spacing=False
+            )
 
             # Broad description without negative triggers (M1)
             broad = rules["broad_description"]
@@ -894,13 +901,9 @@ class QualityScoreValidator(ValidatorBase):
         name_short = self.quality_config["discoverability"]["name_too_short"]
         if name_short["points"] and len(sn) < name_short["min_chars"]:
             dim.deduct(name_short["points"], "warning", f"{name_short['message']}: '{sn}'", name_short["suggestion"])
-        if not re.match(r"^[a-z][a-z0-9_-]*$", sn):
-            dim.deduct(
-                10,
-                "warning",
-                f"Skill name not following convention: '{sn}'",
-                "Use lowercase with hyphens: my-skill-name",
-            )
+        convention = self.quality_config["discoverability"]["name_convention"]
+        if convention["points"] and not re.match(r"^[a-z][a-z0-9_-]*$", sn):
+            dim.deduct(convention["points"], "warning", f"{convention['message']}: '{sn}'", convention["suggestion"])
 
     # -----------------------------------------------------------------
     # Reliability dimension (weight: 0.25)
@@ -922,7 +925,8 @@ class QualityScoreValidator(ValidatorBase):
 
         # Type-aware code quality
         if qs.skill_type in ("script-based", "hybrid"):
-            scripts = self._executable_files(skill_path, patterns=PYTHON_SCRIPT_PATTERNS)
+            python_files = self._executable_files(skill_path, patterns=PYTHON_SCRIPT_PATTERNS)
+            scripts = [py for py in python_files if py.name != "__init__.py"]
             self._check_code_error_handling(dim, scripts, error_handling["scripts"])
         elif qs.skill_type == "lib-based":
             lib_dir = QualityScoreValidator.find_lib_module(skill_path)
@@ -1019,21 +1023,30 @@ class QualityScoreValidator(ValidatorBase):
             )
 
         # Repetition (compare against non-empty lines to avoid false positives from blank lines)
+        repetition = self.quality_config["efficiency"]["line_repetition"]
         non_empty = [ln for ln in lines if ln.strip()]
         stripped = {ln.strip() for ln in non_empty}
-        if stripped and len(stripped) < len(non_empty) * 0.7:
+        ratio = repetition["min_unique_ratio"]
+        # Compare the share itself: multiplying the line count by the ratio can round a file
+        # that sits exactly at the minimum (7 of 25 at 0.28) below it.
+        if repetition["points"] and stripped and len(stripped) / len(non_empty) < ratio:
+            # Round the measured share down and print the minimum from its shortest decimal form,
+            # so a finding never prints a share equal to the minimum.
+            unique_percent = 100 * len(stripped) // len(non_empty)
+            minimum_percent = format((Decimal(repr(ratio)) * 100).normalize(), "f")
             dim.deduct(
-                10,
+                repetition["points"],
                 "info",
-                "High line repetition detected",
-                "Remove duplicate instructions or use references",
+                f"{repetition['message']}: {unique_percent}% unique lines, minimum {minimum_percent}%",
+                repetition["suggestion"],
             )
 
         # Instruction clarity
         action_verbs = self.quality_config["efficiency"]["action_verbs"]
         if instructions:
             self._deduct_unless_any_term(dim, instructions, action_verbs, "warning")
-        # The fixed list-format check uses the packaged headings independently of action verbs.
+        # The list-format rule reads its own headings, independently of action verbs.
+        list_format = self.quality_config["efficiency"]["list_format"]
         list_instructions, is_markdown_section = list_section
         if list_instructions:
             uses_list = (
@@ -1042,12 +1055,7 @@ class QualityScoreValidator(ValidatorBase):
                 else any(marker in list_instructions for marker in ("- ", "1.", "* "))
             )
             if not uses_list:
-                dim.deduct(
-                    5,
-                    "info",
-                    "Instructions not in list format",
-                    "Use bullet points or numbered steps for clarity",
-                )
+                dim.deduct(list_format["points"], "info", list_format["message"], list_format["suggestion"])
 
         # Corporate buzzwords
         self._deduct_if_any_term(dim, content, self.quality_config["efficiency"]["buzzwords"], "info")
@@ -1074,32 +1082,31 @@ class QualityScoreValidator(ValidatorBase):
                         )
                         break
 
-            # Deeply nested references
-            for ref in refs_dir.glob("*.md"):
-                try:
-                    rc = ref.read_text(encoding="utf-8")
-                    if _has_nested_markdown_reference(rc):
+            # Deeply nested references. Files are read in name order, so the file named in the
+            # message (and with it the finding_id) does not depend on the directory listing order.
+            nested = self.quality_config["efficiency"]["nested_references"]
+            if nested["points"]:
+                for ref in sorted(refs_dir.glob("*.md"), key=lambda path: path.name):
+                    try:
+                        rc = ref.read_text(encoding="utf-8")
+                        if _has_nested_markdown_reference(rc):
+                            dim.deduct(
+                                nested["points"], "warning", f"{nested['message']} in {ref.name}", nested["suggestion"]
+                            )
+                            break
+                    except Exception:
+                        pass
+
+            # Non-doc files in references/, in name order like the nested-reference check
+            non_doc = self.quality_config["efficiency"]["non_doc_reference"]
+            if non_doc["points"]:
+                suffixes = set(non_doc["suffixes"])
+                for ref in sorted(refs_dir.iterdir(), key=lambda path: path.name):
+                    if ref.is_file() and ref.suffix in suffixes:
                         dim.deduct(
-                            10,
-                            "warning",
-                            f"Deeply nested references in {ref.name}",
-                            "Keep references one level deep from SKILL.md",
+                            non_doc["points"], "info", f"{non_doc['message']}: {ref.name}", non_doc["suggestion"]
                         )
                         break
-                except Exception:
-                    pass
-
-            # Non-doc files in references/
-            non_doc = {".py", ".sh", ".json", ".csv", ".yaml", ".yml", ".toml"}
-            for ref in refs_dir.iterdir():
-                if ref.is_file() and ref.suffix in non_doc:
-                    dim.deduct(
-                        5,
-                        "info",
-                        f"Non-doc file in references/: {ref.name}",
-                        "Code belongs in scripts/, data in assets/. references/ is for .md docs.",
-                    )
-                    break
 
     # -----------------------------------------------------------------
     # SKILL_SPEC field checks (adds to correctness)

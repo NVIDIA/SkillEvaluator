@@ -64,9 +64,23 @@ skill-evaluation:
     - if: '$CI_PIPELINE_SOURCE == "web"'
 ```
 
+To upgrade, copy the include commit and `SKILL_EVAL_IMAGE` together from one
+newer release bundle. Its `verification-receipt.json` covers only that commit
+and image; other commits have no verification receipt.
+
 A compatible runner must be able to pull the image and run Linux containers.
 If it requires tags, add them to `skill-evaluation`. Static scanning needs no
 model key, but dependency vulnerability checks may contact external services.
+
+<Accordion title="Instance or shell runners with a project adapter">
+  The [source template](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/gitlab/skill-evaluation.yml)
+  also supports runners that execute scripts directly. This option requires
+  a project adapter and hash-locked dependencies. It supports independent
+  workers, protected scheduled scans and a report job with JUnit artifacts.
+  See the [instance runner setup](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/gitlab/README.md)
+  for the job definitions and security requirements. Pin a reviewed source
+  commit containing the instance jobs. The 1.5.0 bundle predates this option.
+</Accordion>
 
 ## Follow the latest stable release
 

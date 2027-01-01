@@ -337,6 +337,33 @@ def test_localized_examples_script_documentation_and_instruction_options(
         ("当前版本生成按阶段汇总的详细构建耗时报告。", "Description doesn't mention WHEN to use this skill", None),
         ("当排查东西向网络流量丢包时，按租户生成连接追踪报告。", None, "Description contains vague words"),
         ("Use when You  can map kernels for the build.", None, "Description uses first/second person"),
+        ('Use when the user says "configure my build".', None, "Description uses first/second person"),
+        ("Use when the user says “why is my build slow”.", None, "Description uses first/second person"),
+        ("Используй, когда спрашивают «где я могу найти отчёт».", None, "Description uses first/second person"),
+        ("当用户说「你可以检查构建吗」时使用。", None, "Description uses first/second person"),
+        ("Use when “I can map kernels for “the build”.", "Description uses first/second person", None),
+        ("Используй, когда «я могу найти «отчёт».", "Description uses first/second person", None),
+        ("当「你可以检查「构建」时使用。", "Description uses first/second person", None),
+        ("Используй, когда пишут «я могу открыть «Отчёт» сам».", None, "Description uses first/second person"),
+        ("Use when asked («can I see my build») for logs.", None, "Description uses first/second person"),
+        (
+            "Use when the user says »fix the build« and I can run »make test« for the project.",
+            "Description uses first/second person",
+            None,
+        ),
+        (
+            "Use when the user asks »why is it slow?« and I can run »make test« for the project.",
+            "Description uses first/second person",
+            None,
+        ),
+        (
+            'Use when "map kernels" is requested for your build, not "list kernels".',
+            "Description uses first/second person",
+            None,
+        ),
+        ('Fits a 5" panel on your desk and a 7" panel.', "Description uses first/second person", None),
+        ("Use when the user says 'fix my build'.", "Description uses first/second person", None),
+        ("Use when the user says ‘fix my build’.", "Description uses first/second person", None),
     ],
 )
 def test_multilingual_trigger_and_description_boundaries(tmp_path, description, expected, excluded):

@@ -13,7 +13,7 @@ from typing import Any
 
 from skillevaluator.source_identity import evaluated_source_revision
 from skillevaluator.tier3.baseline_store import comparison_identity, condition_eligibility, load_condition_rows
-from skillevaluator.tier3.results_location import ordered_run_directories, run_directory_sort_key
+from skillevaluator.tier3.results_location import _run_timestamp, ordered_run_directories, run_directory_sort_key
 
 
 def retained_run(root: Path, requested: str) -> Path:
@@ -50,6 +50,19 @@ def _same_skill_revision(current: dict[str, Any], prior: dict[str, Any]) -> bool
     if current_digest and prior_digest:
         return current_digest == prior_digest
     return current_revision == prior_revision
+
+
+def _revision_evidence(skill: dict[str, Any]) -> tuple[Any, Any, Any]:
+    source = skill.get("evaluated_source") if isinstance(skill.get("evaluated_source"), dict) else {}
+    return _skill_revision(skill)[1], source.get("commit"), source.get("content_digest")
+
+
+def _latest_rejection(current: dict[str, Any], prior: dict[str, Any]) -> str | None:
+    # Compare the strongest evidence recorded by both runs, keeping commits and content digests distinct.
+    for left, right in zip(_revision_evidence(current), _revision_evidence(prior), strict=True):
+        if left and right:
+            return "skill identity is unchanged" if left == right else None
+    return "no shared revision evidence: each revision field is unrecorded in at least one run"
 
 
 def _eligible(
@@ -116,10 +129,10 @@ def select_prior_version(
             continue
         reasons, result = _eligible(candidate, identity)
         provenance = _provenance(identity, result, candidate)
-        if requested == "latest" and (
-            provenance["identical_skill"] or not any(_skill_revision(identity.get("skill", {})))
-        ):
-            reasons.append("skill identity is unchanged or unrecorded; not a different skill revision")
+        if requested == "latest":
+            reason = _latest_rejection(provenance["current_skill_identity"], provenance["source_skill_identity"])
+            if reason:
+                reasons.append(reason)
         if reasons:
             if requested != "latest":
                 raise ValueError(f"Cannot compare to {requested}: " + "; ".join(reasons))
@@ -224,22 +237,93 @@ def compare_versions(
 
 
 def compare_retained_runs(root: Path, current: str, prior: str) -> dict[str, Any]:
-    """Resolve read-only command selectors and use the live comparison path."""
+    """Resolve read-only command selectors and use the live comparison path.
+
+    The result names the resolved current run as ``current_run_id`` when that
+    run directory exists. With ``--prior latest`` it also keeps the candidates
+    the selection skipped.
+    """
+    current_run: dict[str, Any] = {}
     try:
         current_dir = retained_run(root, current)
+        if current_dir.is_dir():
+            current_run["current_run_id"] = current_dir.name
         current_result = _read_result(current_dir)
         if prior == "latest":
             selection = select_prior_version(
                 root, prior, current_result["comparison_identity"], current_run_dir=current_dir
             )
             if selection["status"] != "available":
-                return selection
-            prior_dir = Path(selection["source_run_dir"])
-        else:
-            prior_dir = retained_run(root, prior)
-        return compare_versions(current_dir, prior_dir)
+                return {**selection, **current_run}
+            comparison = compare_versions(current_dir, Path(selection["source_run_dir"]))
+            return {**comparison, "rejected_candidates": selection["rejected_candidates"], **current_run}
+        return {**compare_versions(current_dir, retained_run(root, prior)), **current_run}
     except (OSError, ValueError, TypeError, KeyError) as exc:
-        return {"status": "unavailable", "reasons": [str(exc)], "agents": {}}
+        return {"status": "unavailable", "reasons": [str(exc)], "agents": {}, **current_run}
+
+
+def unfinished_runs_since(root: Path, run_dir: Path) -> list[str]:
+    """Name run directories at least as new as ``run_dir`` that have no completed result.
+
+    ``latest`` only considers completed runs, so an interrupted or still-running
+    evaluation is invisible to it and ``latest`` lands on an older run.
+    """
+    started = _run_timestamp(run_dir.name)
+    if started is None:
+        return []
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return []
+    unfinished = []
+    for child in children:
+        if child.name == run_dir.name or child.name.startswith((".", "_")) or child.name == "latest":
+            continue
+        child_started = _run_timestamp(child.name)
+        if child_started is None or child_started < started or child.is_symlink() or not child.is_dir():
+            continue
+        if run_directory_sort_key(child, require_completed_result=True) is None:
+            unfinished.append(child.name)
+    return unfinished
+
+
+def _same_directory(first: Path, second: Path) -> bool:
+    try:
+        return first.samefile(second)
+    except OSError:
+        return first.resolve() == second.resolve()
+
+
+def regression_gate_failures(root: Path, comparison: dict[str, Any], *, current: str) -> list[str]:
+    """Return why ``--fail-on-regression`` exits 1, one line each; empty when the gate passes.
+
+    The gate fails on an unavailable comparison, on two selectors that resolve
+    to the same run, on ``--current latest`` when a newer run never finished,
+    and on any agent whose overall score delta is negative.
+    """
+    if comparison.get("status") != "available":
+        return ["Regression gate failed: comparison unavailable"]
+    failures = []
+    current_run_id = comparison.get("current_run_id")
+    prior_run_dir = comparison.get("source_run_dir")
+    if current_run_id and prior_run_dir and _same_directory(root / current_run_id, Path(prior_run_dir)):
+        failures.append(
+            f"Regression gate failed: --current and --prior both resolve to run {current_run_id}; nothing was compared"
+        )
+    if current == "latest" and current_run_id and (unfinished := unfinished_runs_since(root, root / current_run_id)):
+        failures.append(
+            f"Regression gate failed: --current latest resolved to run {current_run_id}, but a newer run has no "
+            f"completed result ({', '.join(unfinished[:4])}); pass the id of the run to check as --current"
+        )
+    agents = comparison.get("agents") if isinstance(comparison.get("agents"), dict) else {}
+    regressed = [
+        f"{agent} {values['delta']:+.4f}"
+        for agent, values in agents.items()
+        if isinstance(values, dict) and values.get("regression") is True
+    ]
+    if comparison.get("regression") is True:
+        failures.append("Regression: " + (", ".join(regressed) or "reported"))
+    return failures
 
 
 def version_comparison_lines(comparison: dict[str, Any]) -> list[str]:

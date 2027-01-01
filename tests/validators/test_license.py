@@ -3,10 +3,12 @@
 
 """Tests for license compliance validator."""
 
+import re
 from pathlib import Path
 
 import pytest
 
+from skillevaluator.config import load_license_config
 from skillevaluator.validators.license import LicenseDetection, LicenseValidator
 
 GPL_V3_LICENSE_TEXT = """
@@ -42,6 +44,92 @@ furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
+"""
+
+# The license template has no title, so the word "BSD" is nowhere in it
+UNTITLED_BSD_LICENSE_TEXT = """{notice}
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+{last_clause}
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+"""
+
+MIT_0_LICENSE_TEXT = """MIT No Attribution
+
+Copyright 2026 Example
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to deal in the Software
+without restriction, including without limitation the rights to use, copy, modify,
+merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE
+OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+"""
+
+# The entries without a version are words such as "Proprietary"
+BLOCKED_LICENSE_NAMES = [name for name in load_license_config()["blocked_licenses"] if re.search(r"\d", name)] + [
+    *("GNU Affero GPL v3", "GNU General Public v3", "MPLv2", "CC BY-NC-SA 4.0"),
+    *("Creative Commons Attribution-NonCommercial 4.0", "Attribution-NoDerivatives 4.0 International"),
+]
+BSD_NAME_CLAUSE = """{marker} Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software without
+   specific prior written permission.
+"""
+
+ZERO_CLAUSE_BSD_LICENSE_TEXT = """Zero-Clause BSD
+=============
+
+Permission to use, copy, modify, and/or distribute this software for
+any purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE
+FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY
+DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
+OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+"""
+
+ZLIB_LICENSE_TEXT = """(C) 2026 Example
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
 """
 
 # The parts of the Creative Commons texts that identify the license
@@ -442,6 +530,36 @@ license: MIT
         assert result.metadata.get("license") == "MIT"
         assert result.metadata.get("license_status") == "allowed"
 
+    @pytest.mark.parametrize(
+        "empty_value",
+        ["", "~", '""', '"  "', "[]", "{}"],
+        ids=["blank", "null", "empty-string", "whitespace", "empty-list", "empty-mapping"],
+    )
+    @pytest.mark.parametrize(
+        ("filename", "text", "license_id", "passed"),
+        [
+            ("LICENSE", MIT_LICENSE_TEXT, "MIT", True),
+            ("run.py", "# SPDX-License-Identifier: GPL-3.0-only\n", "GPL-3.0-only", False),
+        ],
+        ids=["license-file", "blocked-spdx-header"],
+    )
+    def test_empty_frontmatter_license_does_not_hide_other_evidence(
+        self, tmp_path: Path, empty_value: str, filename: str, text: str, license_id: str, passed: bool
+    ):
+        """An empty ``license:`` field declares nothing, as if the field were left out."""
+        skill_dir = tmp_path / "empty-license-field"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: empty-license-field\ndescription: Empty license field\nlicense: {empty_value}\n---\n"
+        )
+        (skill_dir / filename).write_text(text)
+
+        result = LicenseValidator(strict_mode=True).validate(skill_dir)
+
+        assert result.passed is passed
+        assert result.metadata.get("license") == license_id
+        assert result.metadata.get("license_status") == ("allowed" if passed else "blocked")
+
     def test_gpl_license_file_without_frontmatter_is_blocked(self, skill_with_gpl_license: Path):
         """LICENSE-only GPL remains blocked when frontmatter has no license field."""
         result = LicenseValidator().validate(skill_with_gpl_license)
@@ -466,13 +584,18 @@ license: MIT
         assert any(f.check_name == "blocked_license" for f in result.findings)
         assert result.metadata.get("license_status") != "allowed"
 
-    def test_conflicting_allowed_licenses_fail_closed(self, tmp_path: Path):
-        """MIT frontmatter vs Apache LICENSE must not silently pick either side."""
+    @pytest.mark.parametrize(
+        ("license_id", "license_text"),
+        [("Apache-2.0", APACHE_2_LICENSE_TEXT), ("MIT-0", MIT_0_LICENSE_TEXT)],
+        ids=["Apache-2.0", "MIT-0"],
+    )
+    def test_conflicting_allowed_licenses_fail_closed(self, tmp_path: Path, license_id: str, license_text: str):
+        """MIT frontmatter vs another allowed LICENSE must not silently pick either side."""
         skill_dir = create_skill_with_declared_license_and_file(
             tmp_path,
-            "mit-vs-apache-body",
+            "mit-vs-other-body",
             "MIT",
-            APACHE_2_LICENSE_TEXT,
+            license_text,
         )
 
         result = LicenseValidator().validate(skill_dir)
@@ -481,6 +604,7 @@ license: MIT
         error_text = " ".join(result.errors).lower()
         assert any(token in error_text for token in ("conflict", "mismatch", "differ"))
         assert any(f.check_name == "frontmatter_license_mismatch" for f in result.findings)
+        assert result.metadata["license"] == f"MIT vs {license_id}"
         assert result.metadata.get("license_status") == "conflict"
         assert not any("ALLOWED - permissive" in message for message in result.messages)
 
@@ -897,6 +1021,91 @@ this software without specific prior written permission.
         assert result.passed
         assert "BSD-3-Clause" in result.metadata.get("license", "")
 
+    @pytest.mark.parametrize(
+        "notice",
+        ["Copyright 2026 Example", "© 2018 Example\n(c) 2026 Example. All rights reserved.\n\nAll rights reserved."],
+    )
+    @pytest.mark.parametrize(
+        ("last_clause", "license_id"),
+        [
+            ("", "BSD-2-Clause"),
+            (BSD_NAME_CLAUSE.format(marker="3."), "BSD-3-Clause"),
+            (BSD_NAME_CLAUSE.format(marker="*"), "BSD-3-Clause"),
+        ],
+        ids=["2-clause", "3-clause", "3-clause-bullet"],
+    )
+    def test_detects_bsd_license_file_without_title(
+        self, tmp_path: Path, notice: str, last_clause: str, license_id: str
+    ):
+        """The BSD terms identify the license when the file never says BSD."""
+        (tmp_path / "SKILL.md").write_text("---\nname: bsd-skill\ndescription: A skill\n---\n")
+        (tmp_path / "LICENSE").write_text(
+            UNTITLED_BSD_LICENSE_TEXT.format(notice=notice, last_clause=last_clause), encoding="utf-8"
+        )
+
+        result = LicenseValidator().validate(tmp_path)
+
+        assert result.passed
+        assert result.metadata["license"] == license_id
+        assert result.metadata["license_status"] == "allowed"
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ("binary forms, with", "binary forms for non-commercial purposes, with"),
+            ("permitted provided", "permitted for non-commercial purposes provided"),
+            ("1. Redistributions", "0. Military use is prohibited.\n1. Redistributions"),
+            ("2. Redistributions", "Military use is prohibited.\n2. Redistributions"),
+            ("3. Neither", "3. All advertising materials must credit us.\n4. Neither"),
+            ("THIS SOFTWARE", "4. Military use is prohibited.\nTHIS SOFTWARE"),
+            (BSD_NAME_CLAUSE.format(marker="3."), "3. All advertising materials must credit us.\n"),
+            ("may be used to", "may be used for commercial purposes. It may not be sold. Names may be used to"),
+            ("All rights reserved.", "All rights reserved. This software is proprietary and confidential."),
+            ("All rights reserved.", "Copyright 2026 Example. All rights reserved. Do not copy."),
+            ("All rights reserved.", "All rights reserved.\n\n(c) Military use is prohibited."),
+            ("All rights reserved.", "© 2026 Example. SPDX-License-Identifier: GPL-3.0-only\nAll rights reserved."),
+            ("ARE\nDISCLAIMED.", "ARE\nDISCLAIMED. MILITARY USE IS PROHIBITED."),
+            ("SUCH DAMAGE.", "SUCH DAMAGE.\n\nMilitary use is prohibited."),
+            *(
+                ("All rights reserved.", f"Copyright (c) 2026 Example. {name}\nAll rights reserved.")
+                for name in BLOCKED_LICENSE_NAMES
+            ),
+        ],
+    )
+    def test_untitled_license_file_with_other_terms_is_not_bsd(self, tmp_path: Path, old: str, new: str):
+        """BSD wording with another condition stays blocked."""
+        text = UNTITLED_BSD_LICENSE_TEXT.format(
+            notice="All rights reserved.", last_clause=BSD_NAME_CLAUSE.format(marker="3.")
+        )
+        assert old in text
+        (tmp_path / "SKILL.md").write_text("---\nname: bsd-skill\ndescription: A skill\n---\n")
+        (tmp_path / "LICENSE").write_text(text.replace(old, new), encoding="utf-8")
+
+        result = LicenseValidator().validate(tmp_path)
+
+        assert not result.passed
+        assert result.metadata["license"] == "Proprietary"
+
+    @pytest.mark.parametrize(
+        ("other_text", "license_id"),
+        [(MIT_LICENSE_TEXT, "MIT"), ("Icons in assets/ are CC0, public domain.\n\n", "CC0-1.0")],
+        ids=["mit", "cc0-mention"],
+    )
+    def test_untitled_bsd_text_beside_another_license_keeps_that_license(
+        self, tmp_path: Path, other_text: str, license_id: str
+    ):
+        """A file that adds a BSD notice to another license keeps that license."""
+        (tmp_path / "SKILL.md").write_text("---\nname: bsd-skill\ndescription: A skill\n---\n")
+        bsd_text = UNTITLED_BSD_LICENSE_TEXT.format(
+            notice="Copyright (c) 2026 Example. All rights reserved.", last_clause=BSD_NAME_CLAUSE.format(marker="3.")
+        )
+        (tmp_path / "LICENSE").write_text(other_text + bsd_text, encoding="utf-8")
+
+        result = LicenseValidator().validate(tmp_path)
+
+        assert result.passed
+        assert result.metadata["license"] == license_id
+
     @pytest.mark.parametrize("text", [CC_4_LEGAL_CODE_TEXT, CC_4_SUMMARY_TEXT], ids=["legal-code", "summary"])
     @pytest.mark.parametrize(
         ("title", "license_id", "status"),
@@ -993,6 +1202,81 @@ this software without specific prior written permission.
         assert not result.passed
         assert result.metadata["license"] == "MIT vs CC0-1.0"
         assert result.metadata["license_status"] == "conflict"
+
+    @pytest.mark.parametrize("declared", [True, False], ids=["frontmatter", "file-only"])
+    @pytest.mark.parametrize(
+        ("license_id", "license_text"),
+        [
+            ("MIT-0", MIT_0_LICENSE_TEXT),
+            ("0BSD", ZERO_CLAUSE_BSD_LICENSE_TEXT),
+            ("Zlib", ZLIB_LICENSE_TEXT),
+            ("CC0-1.0", "Copyright 2026 Example. CC0 1.0, public domain.\n\n" + ZERO_CLAUSE_BSD_LICENSE_TEXT),
+        ],
+        ids=["MIT-0", "0BSD", "Zlib", "0BSD-below-CC0-line"],
+    )
+    def test_detects_short_permissive_license_file(
+        self, tmp_path: Path, license_id: str, license_text: str, declared: bool
+    ):
+        """The text of an allowed license passes, with or without the id in SKILL.md."""
+        license_field = f"license: {license_id}\n" if declared else ""
+        (tmp_path / "SKILL.md").write_text(f"---\nname: test\ndescription: A skill\n{license_field}---\n")
+        (tmp_path / "LICENSE").write_text(license_text)
+
+        result = LicenseValidator().validate(tmp_path)
+
+        assert result.passed, [finding.message for finding in result.findings]
+        assert result.metadata["license"] == license_id
+
+    @pytest.mark.parametrize(
+        "license_text",
+        [
+            ZERO_CLAUSE_BSD_LICENSE_TEXT.replace("granted.", "granted for non-commercial use."),
+            ZLIB_LICENSE_TEXT + "4. Commercial use needs a paid license.\n",
+            "Commercial use needs a paid license.\n\n" + ZLIB_LICENSE_TEXT,
+            "(c) Commercial use needs a paid license.\n\n" + ZLIB_LICENSE_TEXT,
+            "Acme Commercial License\n\nAll rights reserved.\n\nThird-party notices\n\n" + ZLIB_LICENSE_TEXT,
+            "Copyright (C) 2026 Example. Licensed under the GNU General Public License, Version 3.\n\n"
+            + ZERO_CLAUSE_BSD_LICENSE_TEXT,
+            "Copyright 2026 Example. SPDX-License-Identifier: GPL-3.0-only\n\n" + ZERO_CLAUSE_BSD_LICENSE_TEXT,
+            "Copyright 2026 Example. Attribution-NonCommercial 4.0 International: you are free to share it.\n\n"
+            + ZERO_CLAUSE_BSD_LICENSE_TEXT,
+            *(f"Copyright 2026 Example. {name}\n\n{ZERO_CLAUSE_BSD_LICENSE_TEXT}" for name in BLOCKED_LICENSE_NAMES),
+        ],
+        ids=[
+            "inside",
+            "after",
+            "before",
+            "clause-before",
+            "proprietary-with-notice",
+            "gpl-line",
+            "spdx-line",
+            "cc-by-nc-line",
+            *BLOCKED_LICENSE_NAMES,
+        ],
+    )
+    def test_short_permissive_text_with_other_terms_fails(self, tmp_path: Path, license_text: str):
+        """Terms added to a standard text, or a notice inside other terms, do not pass."""
+        (tmp_path / "SKILL.md").write_text("---\nname: test\ndescription: A skill\n---\n")
+        (tmp_path / "LICENSE").write_text(license_text)
+
+        result = LicenseValidator().validate(tmp_path)
+
+        assert not result.passed
+
+    @pytest.mark.parametrize(
+        "notice",
+        [MIT_0_LICENSE_TEXT, ZERO_CLAUSE_BSD_LICENSE_TEXT, ZLIB_LICENSE_TEXT],
+        ids=["MIT-0", "0BSD", "Zlib"],
+    )
+    def test_bundled_short_permissive_notice_does_not_conflict(self, tmp_path: Path, notice: str):
+        """The notice of bundled code does not compete with the license of the skill."""
+        (tmp_path / "SKILL.md").write_text("---\nname: test\ndescription: A skill\nlicense: MIT\n---\n")
+        (tmp_path / "LICENSE").write_text(f"{MIT_LICENSE_TEXT}\nBundled code:\n\n{notice}")
+
+        result = LicenseValidator().validate(tmp_path)
+
+        assert result.passed, [finding.message for finding in result.findings]
+        assert result.metadata["license"] == "MIT"
 
 
 # =============================================================================

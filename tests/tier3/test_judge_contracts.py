@@ -1932,14 +1932,16 @@ def test_credential_across_the_cut_of_a_long_tool_result_is_not_saved(tmp_path: 
     assert goal_prompt.count("exit status 0.") == len(results)
 
 
-def _judge_prompts_for_tool_results(verifier: Any, results: list[str]) -> tuple[str, str, str]:
+def _judge_prompts_for_tool_results(
+    verifier: Any, results: list[str], final: str = "I completed the task."
+) -> tuple[str, str, str]:
     """Run the verifier on one tool call per result. Return the accuracy prompt, the goal prompt and the saved file."""
     steps: list[dict[str, Any]] = []
     for index, result in enumerate(results):
         call = {"tool_call_id": f"run-{index}", "function_name": "bash", "arguments": {"command": f"./step-{index}.sh"}}
         observation = {"results": [{"source_call_id": f"run-{index}", "content": result}]}
         steps.append({"source": "agent", "tool_calls": [call], "observation": observation})
-    steps.append({"source": "agent", "message": "I completed the task."})
+    steps.append({"source": "agent", "message": final})
     verifier.ATIF_PATH.write_text(json.dumps({"steps": steps}), encoding="utf-8")
     prompts: list[str] = []
     route = _routed(prompts, accuracy=_ACCURACY_RESPONSE, goal=_GOAL_RESPONSE, behavior=_BEHAVIOR_RESPONSE)
@@ -2026,6 +2028,95 @@ def test_cut_off_key_in_short_lines_does_not_reach_the_judges(tmp_path: Path) ->
     for text in (accuracy_prompt, goal_prompt, saved_text):
         assert not any(line in text for line in key_lines)
         assert verifier._PRIVATE_KEY_CLOSING_LINE not in text
+
+
+@pytest.mark.parametrize("failing", [False, True], ids=["suite-passes", "suite-fails"])
+@pytest.mark.parametrize("reads", [7, 2], ids=["seven-long-reads", "two-short-reads"])
+def test_goal_judge_sees_the_suite_run_after_long_tool_results(tmp_path: Path, reads: int, failing: bool) -> None:
+    # The goal judge decides the attempt. Seven long file reads and the suite
+    # run do not all fit its budget, and it got none of them, only the claim
+    # that the suite passes. A judge that wants to see the suite pass failed
+    # the correct attempt, and one that trusts the claim passed the failing one.
+    entry = {"id": "case-1", "question": "Fix the sync and run the suite.", "ground_truth": "The suite passes."}
+    verifier = _stage_verifier(tmp_path, entry)
+    outcome = "1 failed, 59 passed in 2.31s" if failing else "60 passed in 2.27s"
+    source = "\n".join(f"def helper_{line}(items):\n    return [i for i in items if i != {line}]" for line in range(40))
+    tests = [f"tests/test_sync.py::test_case_{case:02d} PASSED" for case in range(60)]
+    results = [source if reads == 7 else source[:300]] * reads + ["\n".join(["collected 60 items", *tests, outcome])]
+    commands = [f"cat sync/part_{index}.py" for index in range(reads)] + ["pytest -v"]
+    steps: list[dict[str, Any]] = []
+    for index, (command, result) in enumerate(zip(commands, results, strict=True)):
+        call = {"tool_call_id": f"call-{index}", "function_name": "bash", "arguments": {"command": command}}
+        observation = {"results": [{"source_call_id": f"call-{index}", "content": result}]}
+        steps.append({"source": "agent", "tool_calls": [call], "observation": observation})
+    steps.append({"source": "agent", "message": "Fixed the sync. I ran the suite and all 60 tests pass."})
+    verifier.ATIF_PATH.write_text(json.dumps({"steps": steps}), encoding="utf-8")
+    goal_prompts: list[str] = []
+
+    def goal(prompt: str, **_kwargs: Any):
+        goal_prompts.append(prompt)
+        evidence = prompt.split("END-STATE EVIDENCE:", 1)[1]
+        if failing:  # A judge that trusts the claim unless it sees a failure.
+            achieved = " failed" not in evidence
+        else:  # A judge that credits only a passing suite run it can see.
+            achieved = " passed in " in evidence and " failed" not in evidence
+        return json.dumps({"user_goal": "g", "end_state": "s", "achieved": achieved, "reason": "r"}), None, {}
+
+    verifier.call_public_llm = lambda _prompt, **_kwargs: (_ACCURACY_RESPONSE, None)
+    verifier._call_public_llm_with_provenance = goal
+
+    verifier.main()
+
+    rich = json.loads(verifier.SKILL_EVALUATOR_REWARD_JSON.read_text(encoding="utf-8"))
+    assert rich["goal_accuracy"] == (0.0 if failing else 1.0)
+    assert outcome in goal_prompts[0]
+    assert rich["details"]["goal_accuracy"]["omitted"]["truncated"] is (reads == 7)
+    # The judge and the saved record both say when older results were left out.
+    assert ("RECENT TOOL RESULTS (newest first), older ones left out\n" in goal_prompts[0]) is (reads == 7)
+    assert rich["details"]["goal_accuracy"]["omitted"]["tool_results_included"] == (7 if reads == 7 else 3)
+
+
+def test_tool_results_kept_beside_dropped_ones_are_masked_before_they_are_cut(tmp_path: Path) -> None:
+    # Eight long results do not all fit, so the goal judge gets the newest
+    # seven and the accuracy judge the newest five, each cut to its beginning
+    # and its end. A value that a cut goes through is masked while it is
+    # whole, as it is when every result fits.
+    verifier = _stage_verifier(tmp_path)
+    password, flag_value = "pass-" + "Zx9" * 12, "flag-" + "Jv4" * 12
+    head_end = _cut_point(atif_helpers._BUNDLE_ITEM_CHARS)
+    tail_start = 3000 - (atif_helpers._BUNDLE_ITEM_CHARS - len("\n...[truncated]...\n") - head_end)
+    results = [_tool_result_with(f"step {index} done", at=500) for index in range(6)]
+    results += [
+        _tool_result_with(f"mysql --password {flag_value} --host db", at=tail_start),
+        _tool_result_with(f"export DB_PASSWORD={password}", at=head_end),
+    ]
+
+    accuracy_prompt, goal_prompt, saved_text = _judge_prompts_for_tool_results(verifier, results)
+
+    assert goal_prompt.count("exit status 0.") == 7
+    assert accuracy_prompt.count("exit status 0.") == 5
+    for text in (accuracy_prompt, goal_prompt, saved_text):
+        for value in (password, flag_value):
+            assert value[:8] not in text
+            assert value[-8:] not in text
+
+
+def test_verified_facts_come_out_of_the_accuracy_and_goal_budgets(tmp_path: Path) -> None:
+    # Five and eight of these results leave 26 and 9 characters of the default
+    # budgets, and the verified fact with its blank line takes 55. The fact
+    # goes in first, so each judge gets one result fewer and what it reads
+    # stays inside its budget.
+    entry = {"id": "case-1", "question": "Run the steps.", "ground_truth": "The last step prints `zeta`."}
+    verifier = _stage_verifier(tmp_path, entry)
+    results = [f"step {index:02d}\n" + "log line\n" * 146 + "ok 1/1" for index in range(12)]
+
+    prompts = _judge_prompts_for_tool_results(verifier, results, final="I completed the task. " * 58 + "Done")[:2]
+
+    budgets = verifier._bundle_budgets()
+    for prompt, metric, kept in zip(prompts, ("accuracy", "goal_accuracy"), (4, 7), strict=True):
+        evidence = prompt[prompt.index("VERIFIED FACTS (deterministic):") :].split("\n\nRespond with ONLY", 1)[0]
+        assert evidence.count("ok 1/1") == kept
+        assert len(evidence) <= budgets[metric]
 
 
 @pytest.mark.parametrize(
@@ -2179,6 +2270,100 @@ def test_tool_result_masking_ends_an_open_key_block_where_its_data_ends(result: 
     # Saved evidence keeps reading an open block to the end of the text.
     if forms["end"] not in result:
         assert eval_template._redact_judge_evidence(result).endswith("<redacted private key>")
+
+
+def test_credential_across_the_cut_of_a_long_write_body_is_not_saved(tmp_path: Path, monkeypatch) -> None:
+    # The judges get the beginning and the end of a long write body, and of a
+    # long result of a write. A credential that a cut goes through must be
+    # masked while it is whole. A key block that the cut leaves without its
+    # header must leave no line, and one that it leaves without its END line
+    # must not take the rest of the saved prompt with it.
+    for name in ("SKILL_EVAL_ACCURACY_BUDGET", "SKILL_EVAL_GOAL_ACCURACY_BUDGET", "SKILL_EVAL_BEHAVIOR_CHECK_BUDGET"):
+        monkeypatch.setenv(name, "100000")
+    verifier = _stage_verifier(tmp_path)
+    configured = "configured-" + "Hn5" * 10
+    monkeypatch.setenv("ANTHROPIC_API_KEY", configured)
+    password, token, teed_value = "pass-" + "Qm8" * 12, "ghp_" + "Tr4Ys2" * 6, "teed-" + "Rb6" * 12
+    rng = random.Random(1003)
+    key_lines = ["".join(rng.choices(string.ascii_letters + string.digits, k=64)) for _ in range(12)]
+    private_key = "PRIVATE " + "KEY"
+    key_block = "\n".join([f"-----BEGIN {private_key}-----", *key_lines, f"-----END {private_key}-----"])
+    # A body is "content:" and a line break, then the 3,000 characters written.
+    marker = "\n...[truncated]...\n"
+    head_end = _cut_point(1800) - len("content:\n")
+    tail_start = 3000 - (1800 - len(marker) - _cut_point(1800))
+
+    def written(at_head: str, at_tail: str) -> str:
+        content = _tool_result_with(at_tail, at=tail_start)
+        start = head_end - len(at_head) // 2
+        return content[: start - 1] + "\n" + at_head + "\n" + content[start + len(at_head) + 1 :]
+
+    contents = [
+        written(configured, key_block),
+        _tool_result_with(f"DB_PASSWORD={password}", at=tail_start),
+        _tool_result_with(token, at=tail_start),
+        _tool_result_with(key_block, at=head_end),
+    ]
+    steps: list[dict[str, Any]] = []
+    for index, content in enumerate(contents):
+        arguments = {"file_path": f"/workspace/output/file-{index}.txt", "content": content}
+        call = {"tool_call_id": f"write-{index}", "function_name": "Write", "arguments": arguments}
+        observation = {"results": [{"source_call_id": f"write-{index}", "content": "File written."}]}
+        steps.append({"source": "agent", "tool_calls": [call], "observation": observation})
+    result = _tool_result_with(f"export API_TOKEN={teed_value}", at=3000 - (500 - len(marker) - _cut_point(500)))
+    call = {"tool_call_id": "tee-0", "function_name": "bash", "arguments": {"command": "tee .env < staged.env"}}
+    observation = {"results": [{"source_call_id": "tee-0", "content": result}]}
+    steps.insert(-1, {"source": "agent", "tool_calls": [call], "observation": observation})
+    steps.append({"source": "agent", "message": "I completed the task."})
+    verifier.ATIF_PATH.write_text(json.dumps({"steps": steps}), encoding="utf-8")
+    prompts: list[str] = []
+    route = _routed(prompts, accuracy=_ACCURACY_RESPONSE, goal=_GOAL_RESPONSE, behavior=_BEHAVIOR_RESPONSE)
+    verifier.call_public_llm = route
+    verifier._call_public_llm_with_provenance = lambda prompt, **kwargs: (*route(prompt, **kwargs), {})
+
+    verifier.main()
+
+    saved_text = (verifier.VERIFIER_DIR / "judge_attempts.json").read_text(encoding="utf-8")
+    assert len(prompts) == 3
+    for text in (saved_text, *prompts):
+        for value in (password, token, configured, teed_value):
+            assert value[:8] not in text
+            assert value[-8:] not in text
+        assert not any(line in text for line in key_lines)
+    for prompt in prompts:
+        assert prompt.count("exit status 0.") >= len(contents)
+    assert all("I completed the task." in attempt["prompt"] for attempt in _attempts(verifier.VERIFIER_DIR))
+
+
+def test_credential_across_the_behavior_budget_cut_is_not_saved(tmp_path: Path) -> None:
+    # Each write is under its own allowance, so none is masked or cut by
+    # itself. Together they are over the behavior budget, which cuts the file
+    # changes and the tool history a second time, and that cut can start in
+    # the middle of a name or a value. Both sections must be masked before it.
+    verifier = _stage_verifier(tmp_path)
+    steps: list[dict[str, Any]] = []
+    for index in range(30):
+        rows = [f"DB_PASSWORD_{index:02d}_{row:02d}=pass-{index:02d}{row:02d}-" + "Qm8" * 10 for row in range(20)]
+        arguments = {"file_path": f"/workspace/output/env-{index}.txt", "content": "\n".join(rows)}
+        call = {"tool_call_id": f"write-{index}", "function_name": "Write", "arguments": arguments}
+        observation = {"results": [{"source_call_id": f"write-{index}", "content": "File written."}]}
+        steps.append({"source": "agent", "tool_calls": [call], "observation": observation})
+    steps.append({"source": "agent", "message": "I completed the task."})
+    verifier.ATIF_PATH.write_text(json.dumps({"steps": steps}), encoding="utf-8")
+    prompts: list[str] = []
+    route = _routed(prompts, accuracy=_ACCURACY_RESPONSE, goal=_GOAL_RESPONSE, behavior=_BEHAVIOR_RESPONSE)
+    verifier.call_public_llm = route
+    verifier._call_public_llm_with_provenance = lambda prompt, **kwargs: (*route(prompt, **kwargs), {})
+
+    verifier.main()
+
+    saved_text = (verifier.VERIFIER_DIR / "judge_attempts.json").read_text(encoding="utf-8")
+    behavior_prompt = next(prompt for prompt in prompts if "EXPECTED BEHAVIORS" in prompt)
+    assert "...[truncated]..." in behavior_prompt
+    assert "DB_PASSWORD_00_00=<redacted>" in behavior_prompt
+    for text in (saved_text, behavior_prompt):
+        assert "Qm8Qm8" not in text
+    assert all("I completed the task." in attempt["prompt"] for attempt in _attempts(verifier.VERIFIER_DIR))
 
 
 def test_judge_evidence_write_failure_never_changes_the_score(tmp_path: Path, monkeypatch) -> None:

@@ -2614,6 +2614,7 @@
         {% set t3_dim_hints = tier3.dimension_hints or {} %}
         {% set t3_attempt_policy = tier3.attempt_policy or {} %}
         {% set t3_max_attempts = (t3_attempt_policy.max_attempts or 1) | int %}
+        {% set t3_pass_threshold = t3_attempt_policy.pass_threshold if t3_attempt_policy.pass_threshold is not none else 0.5 %}
         {% set t3_dataset = tier3.dataset or [] %}
         {% set t3_provenance = tier3.provenance or {} %}
         {% set t3_budget = tier3.budget or {} %}
@@ -2698,7 +2699,7 @@
                 </span><a class="trial-coverage" href="#tier3-page-agents">Coverage: {% if overview_coverage.known %}{{ overview_coverage.scored }} of {{ overview_coverage.expected }} scored{% if overview_coverage.expected > overview_coverage.scored %} · {{ overview_coverage.expected - overview_coverage.scored }} unscored{% endif %}{% else %}{{ hero_trials }}{% endif %}</a>
                 {% if t3_coverage_messages %}<a href="#tier3-coverage-notices">Coverage details</a>{% endif %}
                 </div>
-                {% if hero_score is none %}<p id="tier3-quality-unavailable">Quality measurements unavailable.{% if t3_best_name %} Recorded best agent: {{ t3_best_name }}; review scoped evidence in Agent Details.{% endif %}</p>{% endif %}
+                {% if hero_score is none %}<p id="tier3-quality-unavailable">{% if t3_agents.values() | selectattr('partial_comparison_message') | list %}Full-run quality is unavailable. Agent Scorecards show results for the cases scored in both arms.{% else %}Quality measurements unavailable.{% endif %}{% if t3_best_name %} Recorded best agent: {{ t3_best_name }}; review scoped evidence in Agent Details.{% endif %}</p>{% endif %}
                 {% for tolerated in tolerated_baselines or [] %}
                 <span class="tolerated-baseline">Baseline incomplete for <strong>{{ tolerated.name }}</strong>{% if tolerated.scored_attempts is not none and tolerated.expected_attempts is not none %} ({{ tolerated.scored_attempts }} of {{ tolerated.expected_attempts }} attempts scored){% endif %}: baseline timeouts were tolerated by <code>--tolerate-baseline-timeouts</code>; baseline and uplift unavailable.</span>
                 {% endfor %}
@@ -2955,8 +2956,12 @@
                              onkeydown="tier3MaybeActivateAgentLink(event, '{{ t3_agent_anchor_ids[name] }}')"
                              aria-label="Open Agent Details for {{ name }}" title="Open Agent Details for {{ name }}">
                             <div class="t3-agent-name">{{ name }}</div>
+                            {% if agent.partial_comparison_message %}
+                            <div class="t3-dim-hint">{{ agent.partial_comparison_message }}</div>
+                            {% else %}
                             <div class="t3-agent-score" style="color:{{ score_color }};">{{ "%.2f" | format(agent.with_skill) if agent.with_skill is not none else 'N/A' }}</div>
                             <div class="t3-dim-hint">{% if agent.lift is not none and agent.get('skill_activation', {}).get('status') != 'never_activated' %}{{ "%+.2f" | format(agent.lift) }} lift{% else %}{{ unavailable_lift(agent.with_skill, agent.baseline, agent.get('skill_activation', {})) }}{% endif %}</div>
+                            {% endif %}
                             <div class="t3-dim-hint">{{ agent.num_trials or 0 }} trials{% if agent.num_trials_baseline %} · {{ agent.num_trials_baseline }} baseline{% endif %}{% if agent.execution_status %} · {{ agent.execution_status | title }}{% endif %}</div>
                             {% set card_coverage = presentation.coverage.agents.get(name, {}) %}
                             {% if card_coverage %}<div class="t3-dim-hint">{% for condition, label in [('with_skill', 'With skill'), ('without_skill', 'Baseline')] %}{% set arm = card_coverage.get(condition) %}{% if arm %}{{ ' · ' if not loop.first else '' }}{{ label | reword }} {{ arm.scored if arm.scored is not none else '?' }}/{{ arm.expected if arm.expected is not none else '?' }} scored{% endif %}{% endfor %}</div>{% endif %}
@@ -3057,7 +3062,7 @@
                 <summary>Pass@{{ t3_max_attempts }} (supporting reliability)</summary>
                 <div class="t3-details-body">
                 <p style="color:var(--text-secondary);font-size:0.85rem;margin:0 0 0.75rem;">
-                    Pass@{{ t3_max_attempts }} is the share of cases with a passing attempt; an attempt passes at {% if t3_attempt_policy.pass_threshold is not none %}Overall ≥ {{ "%.2f" | format(t3_attempt_policy.pass_threshold) }}{% else %}the configured Overall threshold{% endif %} when no required goal or security check fails. This is supporting reliability; a positive pass-rate difference shows better observed repeatability on these evaluated cases.
+                    Pass@{{ t3_max_attempts }} is the share of cases with a passing attempt; an attempt passes at {% if t3_attempt_policy.pass_threshold is not none %}Overall ≥ {{ t3_pass_threshold | format_pass_threshold }}{% else %}the configured Overall threshold{% endif %} when no required goal or security check fails. This is supporting reliability; a positive pass-rate difference shows better observed repeatability on these evaluated cases.
                 </p>
                 <div class="table-scroll" tabindex="0" role="region" aria-label="Pass at K summary table">
                 {% macro t3_attempts_passed(branch) %}
@@ -3077,7 +3082,7 @@
                     </tr></thead>
                     <tbody>
                     {% for name, agent in t3_agents.items() %}
-                        {% set pak = agent.pass_at_k or {} %}
+                        {% set pak = agent.partial_comparison.pass_at_k if agent.partial_comparison_message else (agent.pass_at_k or {}) %}
                         {% set wp = pak.with_skill or {} %}
                         {% set bp = pak.without_skill or {} %}
                         {% set lf = pak.lift or {} %}
@@ -3089,7 +3094,7 @@
                         {% set arm_delta = wp_rate - bp_rate if wp_rate is number and bp_rate is number else none %}
                         {% if wp %}
                         <tr>
-                            <td><strong>{{ name }}</strong></td>
+                            <td><strong>{{ name }}</strong>{% if agent.partial_comparison_message %}<div>Partial · {{ agent.partial_comparison.paired_cases }} of {{ agent.partial_comparison.expected_cases }} paired cases</div>{% endif %}</td>
                             <td>{{ 'With skill' | reword }}</td>
                             <td>{% if wp_rate is number and wp_rate is not boolean %}{{ "%.0f%%" | format(wp_rate * 100) }}{% else %}N/A{% endif %}</td>
                             <td>{% if wi %}{{ wi | adaptive_interval_percent }}{% else %}—{% endif %}</td>
@@ -3288,7 +3293,6 @@
             {% endif %}
 
             {# ----- Attempt Details: SkillEvaluator-style per-case attempt-score breakdown ----- #}
-            {% set t3_pass_threshold = (t3_attempt_policy.pass_threshold if t3_attempt_policy.pass_threshold is not none else 0.5) | float %}
             {% set t3_verdict_policy = tier3.get('verdict_policy') or {} %}
             {% set t3_attempt_rows = [] %}
             {% if t3_agents %}
@@ -3327,7 +3331,7 @@
                 <p class="t3-section-hint">
                     Each row is one eval case for one agent under one condition. Attempt Scores
                     lists the scored attempts {% if t3_recovered_rows.any %}and any recovered {{ 'failed attempts' if t3_recovered_rows.transient else 'timeouts' }}{% else %}only{% endif %}; a score at or above
-                    {{ "%.2f" | format(t3_pass_threshold) }} counts as passed for Pass@{{ t3_max_attempts }}
+                    {{ t3_pass_threshold | format_pass_threshold }} counts as passed for Pass@{{ t3_max_attempts }}
                     when scored goal accuracy is at least
                     {{ "%.2f" | format(t3_verdict_policy.get('goal_accuracy_pass_threshold', 1.0)) }}
                     and scored security is at least
@@ -3406,7 +3410,7 @@
                                         {% else %}
                                             {% set chip_cls = 'pass' if attempt_passed else ('warn' if sc >= 0.4 else 'fail') %}
                                             {% set chip_label = 'PASS' if attempt_passed else 'FAIL' %}
-                                            <span class="t3-attempt-chip {{ chip_cls }}" title="{{ attempt_reason or '' }}">A{{ att_idx }}: {{ "%.2f" | format(sc) }} {{ chip_label }}</span>
+                                            <span class="t3-attempt-chip {{ chip_cls }}" title="{{ attempt_reason or '' }}">A{{ att_idx }}: {{ sc | format_attempt_score(t3_pass_threshold) }} {{ chip_label }}</span>
                                         {% endif %}
                                     {% endfor %}
                                     {% for ordinal in pending_recovered.ordinals %}
@@ -3434,7 +3438,7 @@
                                 {% if best_score is not none %}
                                     {% set bg = 'rgba(34,197,94,0.18)' if best_score >= t3_pass_threshold else ('rgba(234,179,8,0.18)' if best_score >= 0.4 else 'rgba(239,68,68,0.18)') %}
                                     {% set fg = 'var(--success-color)' if best_score >= t3_pass_threshold else ('var(--warning-color)' if best_score >= 0.4 else 'var(--danger-color)') %}
-                                    <span style="background:{{ bg }};color:{{ fg }};font-weight:700;padding:0.18rem 0.5rem;border-radius:4px;font-variant-numeric:tabular-nums;">{{ "%.2f" | format(best_score) }}</span>
+                                    <span style="background:{{ bg }};color:{{ fg }};font-weight:700;padding:0.18rem 0.5rem;border-radius:4px;font-variant-numeric:tabular-nums;">{{ best_score | format_attempt_score(t3_pass_threshold) }}</span>
                                 {% else %}
                                     <span style="color:var(--text-secondary);">—</span>
                                 {% endif %}
@@ -4155,7 +4159,7 @@
             {% if tier3.attempt_policy and (t3_max_attempts > 1 or t3_attempt_policy.stop_on_pass) %}
             <div class="t3-section t3-collapsed" id="tier3-attempt-policy">
                 <strong>Attempt Policy:</strong> max attempts {{ t3_max_attempts }},
-                pass threshold &ge; {{ "%.2f" | format(t3_attempt_policy.pass_threshold or 0.5) }},
+                pass threshold &ge; {{ t3_pass_threshold | format_pass_threshold }},
                 stop-on-pass {{ 'enabled' if t3_attempt_policy.stop_on_pass else 'disabled' }}.
             </div>
             {% endif %}

@@ -16,6 +16,7 @@ from tests.yaml_alias_fixtures import (
     scalar_alias_fan_yaml,
 )
 
+from skillevaluator.constants import LICENSE_FILE_NAMES
 from skillevaluator.models.result import Severity
 from skillevaluator.models.skill import SkillMetadata
 from skillevaluator.validators.schema import SchemaValidator
@@ -881,16 +882,24 @@ run-tool --help
             f"## Usage should satisfy the Instructions nudge. Findings: {instructions_findings}"
         )
 
-    def test_allowed_tools_field_accepted(self, tmp_path: Path):
-        """Test that the optional 'allowed-tools' field is accepted per agentskills.io spec."""
+    @pytest.mark.parametrize(
+        ("tools", "expected", "error"),
+        [
+            pytest.param("Bash(git:*) Bash(jq:*) Read", "Bash(git:*) Bash(jq:*) Read", "", id="string"),
+            pytest.param("\n  - Bash(git:*)\n  - Read", "Bash(git:*) Read", "", id="list"),
+            pytest.param("\n  - Read\n  - 1", None, "must be a string or a list of strings", id="non-string-entry"),
+            pytest.param("\n  Read: true", None, "Input should be a valid string", id="mapping"),
+        ],
+    )
+    def test_allowed_tools_field_accepted(self, tmp_path: Path, tools: str, expected: str | None, error: str):
+        """Test that the optional 'allowed-tools' field is accepted as a string or a list of strings."""
         skill_dir = tmp_path / "with-tools"
         skill_dir.mkdir()
-
         skill_md = skill_dir / "SKILL.md"
-        skill_md.write_text("""---
+        skill_md.write_text(f"""---
 name: with-tools
 description: A skill that declares allowed tools per agentskills.io spec
-allowed-tools: Bash(git:*) Bash(jq:*) Read
+allowed-tools: {tools}
 metadata:
   author: Tool User <tooluser@example.com>
 ---
@@ -900,20 +909,12 @@ metadata:
 ## Instructions
 
 1. Use git commands
-2. Use jq for JSON processing
-
-## Examples
-
-```bash
-git status
-jq '.name' package.json
-```
 """)
 
-        validator = SchemaValidator()
-        result = validator.validate(skill_dir)
-
-        assert result.passed, f"Skill with allowed-tools should pass. Errors: {result.errors}"
+        result = SchemaValidator().validate(skill_dir)
+        assert result.passed is (expected is not None), f"Unexpected result for allowed-tools. Errors: {result.errors}"
+        assert error in str(result.errors)
+        assert getattr(result.metadata.get("frontmatter"), "allowed_tools", None) == expected
 
     def test_all_required_sections_present_passes(self, tmp_path: Path):
         """Test validation passes when all body requirements are met."""
@@ -975,14 +976,19 @@ Example usage.
         assert result.passed, f"BOM-only difference should still pass schema. Errors: {result.errors}"
         assert all(f.check_name != "frontmatter_format" for f in result.findings)
 
-    def test_canonical_support_dirs_accepted(self, tmp_path: Path):
-        """Canonical public skill support directories must not be flagged.
+    def test_license_name_case_follows_the_filesystem(self, tmp_path: Path):
+        (tmp_path / "SKILL.md").write_text("---\nname: case-skill\ndescription: Case test.\n---\n\n# Case\n")
+        (tmp_path / "license.txt").write_text("MIT License\n")
+        findings = SchemaValidator().validate(tmp_path).findings
+        flagged = any(f.check_name == "unexpected_file" and "license.txt" in f.message for f in findings)
+        assert flagged is not (tmp_path / "LICENSE.txt").exists()
 
-        Skills may carry agent metadata, local verification, executable helpers,
-        and runtime configuration without producing an ``unexpected_file`` finding.
-        """
+    def test_canonical_support_dirs_accepted(self, tmp_path: Path):
+        """Canonical support directories and license files must not be flagged."""
         skill_dir = tmp_path / "spec-layout-skill"
         skill_dir.mkdir()
+        for name in LICENSE_FILE_NAMES:
+            (skill_dir / name).write_text("MIT License\n")
         (skill_dir / "tools").mkdir()
         (skill_dir / "tools" / "run.py").write_text("print('hi')\n")
         (skill_dir / "config").mkdir()
@@ -998,20 +1004,14 @@ description: A skill using the agentskills.io tools/ layout plus a config/ dir.
 metadata:
   author: Spec User <specuser@example.com>
 ---
-
 # Spec Layout Skill
-
 ## Instructions
-
 1. Use the tools/ directory for executables.
-
 ## Examples
-
 Example usage.
 """)
 
         result = SchemaValidator().validate(skill_dir)
-
         unexpected = [f.message for f in result.findings if f.check_name == "unexpected_file"]
         assert not unexpected, f"Canonical support directories should be allowed, got: {unexpected}"
 

@@ -24,6 +24,7 @@ from skillevaluator.reporting.declarative_coverage import render_declarative_cov
 from skillevaluator.reporting.harbor_viewer import harbor_job_links, normalize_harbor_viewer_for_display
 from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION
 from skillevaluator.reporting.terminal_styles import AMBER, FAINT, GREEN, RED, TEXT, lift_style
+from skillevaluator.reporting.tier3_coverage import partial_comparison_message
 from skillevaluator.subject_wording import bundle_run_wording, is_bundle_result, reword
 from skillevaluator.tier3.attempt_verdict import required_check_failure_reason
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
@@ -429,9 +430,16 @@ def _concise_trial_reason(reason: str) -> str:
     return reason
 
 
-def _render_incomplete_execution(*, result: Mapping[str, Any], console: Console, safe: Any) -> set[str]:
+def _render_incomplete_execution(
+    *, result: Mapping[str, Any], console: Console, safe: Any, has_partial: bool
+) -> set[str]:
     """Show execution evidence once, without implying an unscored skill failed."""
-    body = Text(reword("Evaluation did not complete; skill lift was not measured.") + "\n")
+    agents = result.get("agents")
+    body = Text(
+        "Evaluation did not complete.\n"
+        if has_partial
+        else reword("Evaluation did not complete; skill lift was not measured.") + "\n"
+    )
     coverage = _attempt_coverage(result)
     if coverage:
         body.append(f"Scored attempts: {coverage}\n", style="bold")
@@ -447,7 +455,6 @@ def _render_incomplete_execution(*, result: Mapping[str, Any], console: Console,
             body.append(f"\n{safe(scope)}: " if scope else "\n", style="bold")
             body.append(safe(message) + "\n")
 
-    agents = result.get("agents")
     for agent, raw in agents.items() if isinstance(agents, Mapping) else []:
         if not isinstance(raw, Mapping):
             continue
@@ -524,6 +531,10 @@ def _render_incomplete_execution(*, result: Mapping[str, Any], console: Console,
         )
     if any("judge" in reason.casefold() and "timed out" in reason.casefold() for reason in reasons):
         body.append("  • Check the judge provider's availability and retry after resolving the request timeout.\n")
+    from skillevaluator.tier3.next_steps import judge_budget_steps
+
+    for step in judge_budget_steps(covered):
+        body.append(f"  • {step}\n")
     if result.get("result_path") or result.get("run_dir") or result.get("output_dir"):
         body.append("  • Inspect result.json and the trial artifacts for the full execution diagnostics.\n")
     else:
@@ -1270,8 +1281,15 @@ def _render_evaluation_result(
         if isinstance(raw, Mapping)
         for variant in ("with_skill", "without_skill")
     )
+    has_partial = False
+    for name, data in agents.items() if isinstance(agents, Mapping) else []:
+        if isinstance(data, Mapping) and (comparison := partial_comparison_message(data)):
+            console.print(Text(f"{safe(name)} — {comparison}", style="bold yellow"))
+            has_partial = True
     if incomplete:
-        rendered_feedback_messages = _render_incomplete_execution(result=result, console=console, safe=safe)
+        rendered_feedback_messages = _render_incomplete_execution(
+            result=result, console=console, safe=safe, has_partial=has_partial
+        )
     has_cases = False
     if isinstance(agents, Mapping) and agents and not incomplete:
         if len(agents) > 1 and not budget_reason:
@@ -1447,6 +1465,9 @@ def _render_evaluation_result(
                     padding=(1, 1),
                 )
             )
+        from skillevaluator.tier3.next_steps import render_judge_budget_steps
+
+        render_judge_budget_steps(rendered_errors, console=console)
 
     # Keep payload-only insights while filtering exact items already printed by
     # the detailed per-evaluator report.

@@ -33,6 +33,11 @@ def pin_repo(release, tmp_path, monkeypatch):
         lambda *args: "[[]]" if "--paginate" in args else '{"id":765,"login":"release-bot[bot]"}',
     )
     monkeypatch.chdir(repo)
+    if release_pin_pr.product_release.has_all_tier_pins(candidate):
+        for tier in (2, 3):
+            monkeypatch.setenv(
+                f"RELEASE_TIER{tier}_IMAGE", f"ghcr.io/nvidia/skillevaluator-tier{tier}@sha256:" + str(tier) * 64
+            )
     return repo, candidate, tmp_path / "generated"
 
 
@@ -196,3 +201,17 @@ def test_open_stale_pr_on_later_page_prevents_replacement(pin_repo, monkeypatch)
     with pytest.raises(ValueError, match=r"Close.*?/pull/12"):
         release_pin_pr.open_pull(VERSION, candidate, IMAGE, generated)
     assert not git(repo, "ls-remote", "--refs", "origin", f"refs/heads/{BRANCH}*")
+
+
+@pytest.mark.parametrize("release", [True], indirect=True)
+@pytest.mark.parametrize("tier", [2, 3])
+def test_rejects_stale_build_outputs_for_the_same_candidate(pin_repo, monkeypatch, tier):
+    repo, candidate, _ = pin_repo
+    head = git(repo, "rev-parse", "HEAD")
+    release_pin_pr.verify_bundle_commit(VERSION, candidate, IMAGE, head)
+    monkeypatch.setenv(f"RELEASE_TIER{tier}_IMAGE", f"ghcr.io/nvidia/skillevaluator-tier{tier}@sha256:" + "d" * 64)
+    with pytest.raises(ValueError, match="selected image candidate"):
+        release_pin_pr.verify_bundle_commit(VERSION, candidate, IMAGE, head)
+    monkeypatch.delenv(f"RELEASE_TIER{tier}_IMAGE")
+    with pytest.raises(ValueError, match="selected image candidate"):
+        release_pin_pr.verify_bundle_commit(VERSION, candidate, IMAGE, head)

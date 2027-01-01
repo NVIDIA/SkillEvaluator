@@ -96,6 +96,15 @@ class TokenBudgetRule(TypedDict):
     max_tokens: int
 
 
+class LineRepetitionRule(TypedDict):
+    """Deduction when fewer than min_unique_ratio of the non-empty SKILL.md lines are unique."""
+
+    points: int | float
+    message: str
+    suggestion: str
+    min_unique_ratio: int | float
+
+
 class TermsRule(TypedDict):
     """Deduction decided by whether the text contains any of the terms (whole word or phrase, any case)."""
 
@@ -138,13 +147,34 @@ class BroadDescriptionRule(TypedDict):
     longer_than: int
 
 
+class NestedReferencesRule(TypedDict):
+    """Deduction when a reference document links to another local Markdown document."""
+
+    points: int | float
+    message: str
+    suggestion: str
+
+
+class NonDocReferenceRule(TypedDict):
+    """Deduction when a file in references/ ends in one of the suffixes (case-sensitive)."""
+
+    points: int | float
+    message: str
+    suggestion: str
+    suffixes: list[str]
+
+
 class EfficiencyConfig(TypedDict):
     """Efficiency rules; a rule with points 0 is skipped."""
 
     token_budget: TokenBudgetRule
+    line_repetition: LineRepetitionRule
     action_verbs: SectionTermsRule
+    list_format: HeadingsRule
     buzzwords: TermsRule
     reference_names: ReferenceNameRule
+    nested_references: NestedReferencesRule
+    non_doc_reference: NonDocReferenceRule
 
 
 class DescriptionTooShortRule(TypedDict):
@@ -174,6 +204,14 @@ class NameTooShortRule(TypedDict):
     min_chars: int
 
 
+class FixedCheckRule(TypedDict):
+    """Deduction for a check whose trigger is fixed in code."""
+
+    points: int | float
+    message: str
+    suggestion: str
+
+
 class DiscoverabilityConfig(TypedDict):
     """Discoverability rules; a rule with points 0 is skipped."""
 
@@ -185,6 +223,7 @@ class DiscoverabilityConfig(TypedDict):
     broad_description: BroadDescriptionRule
     purpose_heading: HeadingsRule
     name_too_short: NameTooShortRule
+    name_convention: FixedCheckRule
 
 
 class ReservedNameRule(TypedDict):
@@ -200,6 +239,7 @@ class CorrectnessConfig(TypedDict):
     """Correctness rules; a rule with points 0 is skipped."""
 
     reserved_name: ReservedNameRule
+    readme_link: FixedCheckRule
     resource_docs: TermsRule
     lib_resource_docs: TermsRule
     examples: MarkedSectionRule
@@ -341,6 +381,30 @@ def _validate_positive_int(value: object, source: str, location: str) -> int:
     return value
 
 
+def _validate_ratio(value: object, source: str, location: str) -> int | float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 1:
+        raise QualityConfigError(f"{source}: {location} must be a number above 0 and at most 1")
+    return value
+
+
+def _validate_suffixes(value: object, source: str, location: str) -> list[str]:
+    """Validate file suffixes, compared case-sensitively with the last suffix of a file name."""
+    suffixes = _validate_entries(value, source, location, matching="literal")
+    for index, suffix in enumerate(suffixes):
+        # Values that no file's last suffix can equal are rejected, so a typo is not silently inert.
+        if (
+            not suffix.startswith(".")
+            or len(suffix) < 2
+            or "." in suffix[1:]
+            or any(char.isspace() or char in "/\\" for char in suffix)
+        ):
+            raise QualityConfigError(
+                f"{source}: {location}[{index}] '{suffix}' must be one file suffix such as '.py': "
+                "a dot followed by at least one character, with no other dot, whitespace or path separator"
+            )
+    return suffixes
+
+
 # Sections made of named rules. Every rule takes points, message and suggestion, plus the
 # rule-specific keys listed here, each with the function that validates it.
 _RuleSettings = dict[str, Callable[[object, str, str], object]]
@@ -360,13 +424,17 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
     },
     "efficiency": {
         "token_budget": {"max_tokens": _validate_positive_int},
+        "line_repetition": {"min_unique_ratio": _validate_ratio},
         "action_verbs": {**_TERMS, "headings": _validate_headings},
+        "list_format": {"headings": _validate_headings},
         "buzzwords": _TERMS,
         "reference_names": {
             "terms": partial(_validate_entries, matching="casefold"),
             "min_chars": _validate_positive_int,
             "min_unspaced_chars": _validate_positive_int,
         },
+        "nested_references": {},
+        "non_doc_reference": {"suffixes": _validate_suffixes},
     },
     "discoverability": {
         "description_too_short": {"min_chars": _validate_positive_int},
@@ -381,9 +449,11 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
         },
         "purpose_heading": {"headings": _validate_headings},
         "name_too_short": {"min_chars": _validate_positive_int},
+        "name_convention": {},
     },
     "correctness": {
         "reserved_name": {"terms": _validate_reserved_terms},
+        "readme_link": {},
         "resource_docs": _TERMS,
         "lib_resource_docs": _TERMS,
         "examples": {**_MARKERS, "headings": _validate_headings},

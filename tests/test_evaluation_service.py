@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -40,7 +41,9 @@ def test_service_preserves_dataset_generation_failure_without_printing(
     invalid_skill = tmp_path / "not-a-skill"
     invalid_skill.mkdir()
 
-    with pytest.raises(evaluation.DatasetGenerationError, match=rf"{invalid_skill} does not contain a SKILL\.md"):
+    with pytest.raises(
+        evaluation.DatasetGenerationError, match=rf"{re.escape(str(invalid_skill))} does not contain a SKILL\.md"
+    ):
         EvaluationService().create_dataset(DatasetOptions(skill_path=invalid_skill, no_llm=True))
     assert capsys.readouterr() == ("", "")
 
@@ -637,6 +640,33 @@ def test_local_autopilot_offers_missing_runtime_before_environment_check(
     else:
         assert result.exit_code == 0, result.output
         assert calls == ["offer-install", "generate", "evaluate"]
+
+
+@pytest.mark.parametrize("command", ["evaluate", "tier3 evaluate", "tier3"])
+@pytest.mark.parametrize("autopilot", [False, True])
+def test_local_evaluate_reports_runtime_env_before_offering_runtime_install(monkeypatch, tmp_path, command, autopilot):
+    from skillevaluator import cli as cli_module
+
+    skill = _autopilot_skill(tmp_path)
+    _write_one_case(skill)
+    (skill / "evals" / "config.yml").write_text(
+        "schema_version: 1\nharbor:\n  runtime_env:\n    LABEL: '${MISSING_LABEL_SOURCE}'\n", encoding="utf-8"
+    )
+    monkeypatch.delenv("MISSING_LABEL_SOURCE", raising=False)
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "nv_build")
+    monkeypatch.setenv("NVIDIA_API_KEY", "test-key-never-sent")
+    calls = []
+    monkeypatch.setattr(cli_module, "_offer_local_runtime_install", lambda _agents: calls.append("offer-install"))
+    monkeypatch.setattr(EvaluationService, "evaluate", lambda *_a, **_kw: calls.append("evaluate"))
+
+    args = [*command.split(), str(skill), "--agents", "opencode", "--env-mode", "local", "--progress", "off"]
+    if autopilot:
+        args.append("--autopilot")
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code != 0
+    assert "harbor.runtime_env.LABEL references an unset environment variable" in result.output
+    assert calls == []
 
 
 @pytest.mark.parametrize("setup_field", ["pre_agent_setup", "setup_commands"])

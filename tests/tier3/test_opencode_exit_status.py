@@ -63,6 +63,7 @@ def test_native_bash_exit_is_attributable(agent_class, exit_code, native_events,
     assert native_events == original
     assert len(calls) == 1
     assert f"Exit code: {exit_code}\n" in calls[0]["observation"]
+    assert calls[0]["is_error"] is (exit_code != 0)
     result = _succeeded(calls)
     assert result["passed"] is (exit_code == 0)
     if exit_code:
@@ -75,6 +76,7 @@ def test_native_bash_exit_is_attributable(agent_class, exit_code, native_events,
 def test_unavailable_exit_stays_not_checked(metadata, native_events, tmp_path):
     native_events[1]["part"]["state"]["metadata"] = metadata
     calls = _convert(SkillEvaluatorOpenCode, native_events, tmp_path)
+    assert "is_error" not in calls[0]
     assert _succeeded(calls)["passed"] is None
     assert "exit status was not recorded" in _succeeded(calls)["reason"]
 
@@ -85,6 +87,23 @@ def test_only_finished_bash_calls_gain_exit_evidence(tool, status, native_events
     native_events[1]["part"]["state"]["status"] = status
     calls = _convert(SkillEvaluatorOpenCode, native_events, tmp_path)
     assert "Exit code:" not in calls[0]["observation"]
+
+
+@pytest.mark.parametrize("status,is_error", [("completed", False), ("error", True)])
+def test_skill_tool_status_attributed_in_native_and_recovered_turn(status, is_error, native_events, tmp_path):
+    part = native_events[1]["part"]
+    part["tool"] = "skill"
+    part["state"] = {"status": status, "input": {"name": "demo"}, "output": ""}
+
+    native = _convert(SkillEvaluatorOpenCode, native_events, tmp_path)
+    raw = "\n".join(json.dumps(event) for event in native_events[:-1])
+    recovered = extract_tool_calls_as_dicts(synthetic_trajectory_from_opencode_json(raw))
+
+    for result in (native, recovered):
+        assert len(result) == 1
+        assert result[0]["action"] == "skill"
+        assert result[0]["action_input"] == {"name": "demo"}
+        assert result[0]["is_error"] is is_error
 
 
 def test_empty_events_remain_empty(tmp_path):

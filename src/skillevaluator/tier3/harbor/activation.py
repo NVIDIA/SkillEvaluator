@@ -9,6 +9,8 @@ import math
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from skillevaluator.tier3.eval_core.checks import _shell_read_outcome, check_negative_case, skill_access_unresolved
+from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import _EXEC_OUTPUT_RE, MAPPED_OUTER_EXEC_OBSERVATION
 from skillevaluator.tier3.harbor.metrics import (
     DEFAULT_METRIC_SET,
     LEGACY_METRIC_SET,
@@ -16,6 +18,45 @@ from skillevaluator.tier3.harbor.metrics import (
     metric_set_for_reward,
     metric_value,
 )
+
+
+def observed_skill_invocation(tool_calls: Iterable[dict[str, Any]], skill_name: str) -> bool | None:
+    """A failed attempt can violate a negative control without proving activation."""
+    unknown = False
+    for call in tool_calls:
+        action, args = call["action"], call["action_input"]
+        names = None
+        if action == "skill_view":
+            # Hermes converts confirmed manifest loads to reads. A remaining
+            # target lookup is inconclusive, and auxiliary files do not count.
+            name = args.get("name")
+            if (args.get("file_path") or "SKILL.md") in ("SKILL.md", "./SKILL.md") and (
+                not isinstance(name, str) or name.rsplit("/", 1)[-1].strip().casefold() == skill_name.strip().casefold()
+            ):
+                unknown = True
+            continue
+        if action.lower() == "skill":
+            name = args.get("skill", args.get("name"))
+            if not isinstance(name, str) or not name.strip():
+                unknown = True
+                continue
+            names = [name]
+        avoided = check_negative_case([call], skill_name, skill_tool_names=names)["passed"]
+        if avoided is True:
+            continue
+        outcome = _shell_read_outcome(call)
+        # A mapped command with a recorded exit has its own result. An intact
+        # wrapper header only establishes that the outer script finished.
+        unresolved_record = (
+            action == "exec_command"
+            and call.get("observation_status") == MAPPED_OUTER_EXEC_OBSERVATION
+            and (outcome is None or _EXEC_OUTPUT_RE.match(call.get("observation", "")) is not None)
+        )
+        if avoided is None or skill_access_unresolved(call) or outcome is True or unresolved_record:
+            unknown = True
+            continue
+        return True
+    return None if unknown else False
 
 
 def _activation_state(reward: Mapping[str, Any]) -> str:

@@ -497,6 +497,8 @@ All formats from one run share the same basename. Existing
 
 `-r junit` writes one XML file for CI test-report consumers such as GitLab
 merge-request test reports, Jenkins, Azure Pipelines, CircleCI, and Buildkite.
+Repeated case names within a classname receive numeric suffixes across all
+check groups in the same document. A new report starts a fresh set of names.
 
 | JUnit element | SkillEvaluator source |
 | --- | --- |
@@ -1007,7 +1009,8 @@ completed run directly:
   `incomplete_sections`, `required_complete` and `required_missing` say which
   evidence did not reach the judge whole. For `accuracy` and `goal_accuracy`,
   `incomplete_sections` names the sections that did not reach the judge
-  whole. A `behavior_check` whose required
+  whole and `tool_results_included` counts the tool results that did. A
+  `behavior_check` whose required
   evidence is incomplete is reported as an evaluation error with no score,
   which also leaves the trial's `overall_score` null; see
   [evidence budgets](/skills/skillevaluator/tier3-grading#evidence-budgets).
@@ -1233,7 +1236,7 @@ score, not its rounded terminal display.
 | Advisory finding severity | Per-metric `ok` ≥ 0.80, `warning` ≥ 0.40 and below 0.80, `critical` below 0.40 |
 | [Dimension bands](#the-five-dimensions) | PASS ≥ 0.50, NEUTRAL ≥ 0.40 and below 0.50, FAIL below 0.40 |
 | Terminal score colors | Green ≥ 0.80, amber ≥ 0.60, red below 0.60 |
-| [Attempt pass threshold](#passk) | Overall attempt score ≥ 0.50 by default; configurable with `--pass-threshold` |
+| [Attempt pass threshold](#passk) | Overall attempt score ≥ `--pass-threshold` (default 0.50). Reports preserve the exact threshold, including zero. The terminal Cases table, Failed cases in `BENCHMARK.md`, and HTML Attempt Details show extra digits when a score and the threshold round to the same two decimals. |
 | [Overall verdict](#skill-lift) | Combines the five dimensions across successful agents, not finding labels |
 | [Skill Lift bands](#skill-lift) | Diagnostic difference between arms, not an absolute metric score |
 
@@ -1438,7 +1441,10 @@ evidence for any selected agent makes the whole comparison unavailable, with
 no regression flag. Reports show this
 comparison next to, never folded into, no-skill Skill Lift. The read-only
 `tier3 compare-versions` command recomputes the same comparison from retained
-rows without changing either run.
+rows without changing either run. Pass `--fail-on-regression` to exit with
+status 1 after printing output when the top-level `regression` flag is true;
+the gate also fails when the comparison is unavailable or nothing new was
+compared (see [`tier3 compare-versions`](/skills/skillevaluator/cli-reference#tier3-compare-versions)).
 
 ### Lift history and retention
 
@@ -1597,6 +1603,19 @@ type it recorded, in words such as `agent timeout error`. When the agent is
 marked failed, the entry also says that the agent and the Tier 3 run are
 marked failed. The Tier 3 row of the tier status table names the agent and
 arm.
+
+If only agent timeouts prevented a complete comparison, look for
+`agents.<agent>.partial_comparison` in `result.json`. It gives the paired and
+expected case counts, quality verdict, pass rates for each arm and overall
+lift. A case needs all required attempts scored in both arms to contribute.
+If different cases time out in each arm, the comparison excludes both.
+The usual activation and comparable-score checks still apply.
+The run keeps its failed execution status and remains ineligible for
+publication. The partial comparison does not rank the agent.
+When rebuilding a report, SkillEvaluator checks the comparison’s
+`evidence_digest` against its values and both saved arm summaries. If a
+summary is missing or the files no longer match, the report omits the
+partial comparison and keeps the execution failures visible.
 
 The canonical JSON payload lists the same facts in `coverage_notices`, one
 entry per failed arm:

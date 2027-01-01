@@ -170,7 +170,7 @@ def load_evals_config(skill_path: Path) -> tuple[dict[str, Any], Path | None]:
     if config_path is None:
         return {}, None
 
-    raw = _parse_config_text(_read_config_text(config_path), config_path)
+    raw = read_config_data(config_path)
 
     if raw is None:
         raise EvalsConfigError(f"{config_path}: config must not be empty")
@@ -178,6 +178,11 @@ def load_evals_config(skill_path: Path) -> tuple[dict[str, Any], Path | None]:
         raise EvalsConfigError(f"{config_path}: top-level config must be a mapping")
 
     return _validate_config(raw, config_path), config_path
+
+
+def read_config_data(config_path: Path) -> Any:
+    """Read and parse a config file as ``load_evals_config`` does, without checking its keys."""
+    return _parse_config_text(_read_config_text(config_path), config_path)
 
 
 def _read_config_text(config_path: Path) -> str:
@@ -258,10 +263,12 @@ def _validate_config(raw: dict[str, Any], config_path: Path) -> dict[str, Any]:
         plugin_raw = raw["plugin"]
         if not isinstance(plugin_raw, dict):
             raise EvalsConfigError(f"{config_path}: plugin must be a mapping")
-        unknown = _unknown_keys(plugin_raw, {"load", "lift_mode"}, config_path, "plugin")
+        unknown = _unknown_keys(plugin_raw, {"load", "lift_mode", "skip_skill_deps"}, config_path, "plugin")
         if unknown:
             raise EvalsConfigError(f"{config_path}: unknown plugin key(s): {', '.join(sorted(unknown))}")
-        plugin = {}
+        plugin: dict[str, Any] = {}
+        if "skip_skill_deps" in plugin_raw:
+            plugin["skip_skill_deps"] = _bool(plugin_raw["skip_skill_deps"], config_path, "plugin.skip_skill_deps")
         for key, choices in (
             ("load", {"wrapper", "native", "auto"}),
             ("lift_mode", {"effectiveness", "integration", "both", "ladder"}),

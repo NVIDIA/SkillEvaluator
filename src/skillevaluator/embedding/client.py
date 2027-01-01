@@ -122,10 +122,7 @@ class EmbeddingClient:
         self._model = model
         self._base_url = base_url
         self._api_key = api_key
-        # None keeps the SDK defaults. The SDK ignores an http_client's own
-        # timeout when it equals httpx's 5-second default, so readiness probes
-        # pass their bound explicitly.
-        self._max_retries = max_retries
+        self._max_retries = 1 if max_retries is None else max_retries
         self._http_client = http_client
         self._timeout = timeout
         self._client: Any = None
@@ -173,23 +170,32 @@ class EmbeddingClient:
             raise SimilarityConfigError(f"No embedding API key or base URL resolved for {config.provider}.")
 
         try:
-            from openai import OpenAI
+            from openai import DEFAULT_TIMEOUT, OpenAI, Timeout
         except ImportError as exc:
             raise SimilarityConfigError(
                 "The 'openai' package is required for similarity checks. Install it with: pip install openai"
             ) from exc
 
-        client_kwargs: dict[str, Any] = {"api_key": config.api_key, "base_url": config.base_url}
-        if self._max_retries is not None:
-            client_kwargs["max_retries"] = self._max_retries
+        client_kwargs: dict[str, Any] = {
+            "api_key": config.api_key,
+            "base_url": config.base_url,
+            "max_retries": self._max_retries,
+        }
         if self._http_client is not None:
             client_kwargs["http_client"] = self._http_client
         if self._timeout is not None:
             client_kwargs["timeout"] = self._timeout
+        elif self._http_client is None:
+            # Bound each batch attempt while retaining the SDK's shorter connect timeout.
+            client_kwargs["timeout"] = Timeout(30.0, connect=DEFAULT_TIMEOUT.connect)
         if config.provider == "aimlapi":
             from skillevaluator.utils.aimlapi_client import AIMLAPIOpenAI
 
             self._client = AIMLAPIOpenAI(**client_kwargs)
+        elif config.provider == "cometapi":
+            from skillevaluator.utils.cometapi_client import CometAPIOpenAI
+
+            self._client = CometAPIOpenAI(**client_kwargs)
         else:
             self._client = OpenAI(**client_kwargs)
         return self._client
@@ -207,7 +213,7 @@ class EmbeddingClient:
             return []
 
         client = self._get_client()
-        from openai import APIConnectionError, APIStatusError
+        from openai import APIConnectionError, APIStatusError, APITimeoutError
 
         config = self._resolved_config()
         model = self.model
@@ -241,6 +247,8 @@ class EmbeddingClient:
             else:
                 action = "Check the embedding provider's availability and model configuration before retrying."
             raise SimilarityConfigError(f"Embedding request failed (HTTP {status}). {action}") from exc
+        except APITimeoutError as exc:
+            raise SimilarityConfigError("Embedding request timed out. Check provider availability and retry.") from exc
         except APIConnectionError as exc:
             raise SimilarityConfigError(
                 "Embedding connection failed. Check the configured endpoint and network, then retry."

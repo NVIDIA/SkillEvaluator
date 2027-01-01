@@ -23,12 +23,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from tests.validators.test_skillspector_scope import _issue, _process, _write
 
 from skillevaluator.constants import SCAN_EXCLUDED_DIRS
 from skillevaluator.utils.tool_runner import GITLEAKS_FINDINGS_EXIT_CODE, ToolResult, Tools
+from skillevaluator.validators import skillspector_scope as scope_module
 from skillevaluator.validators.base import iter_scannable_files
 from skillevaluator.validators.secrets import SecretsValidator
 from skillevaluator.validators.security import SecurityValidator
+from skillevaluator.validators.skillspector_scope import referenced_report_paths
 
 
 @pytest.fixture
@@ -601,3 +604,217 @@ class TestSkillspectorArtifactIssueFilter:
         issue = {"location": {"file": reported_path, "start_line": 1}}
 
         assert SecurityValidator._is_generated_artifact_issue(issue, source_root=skill) is False
+
+
+class TestEvalInputApplicability:
+    """Input fixtures in evals/files/ are a user's project, not part of the agent."""
+
+    @pytest.mark.parametrize(
+        "fixture",
+        [
+            "evals/files/case-1/docs/agents/billing/guide.md",
+            "evals/files/case-1/resources/guide.md",
+            "evals/files/case-1/scripts/deploy.sh",
+            "evals/files/case-1/skills/demo/SKILL.md",
+            "evals/files/case-1/resources/evals-guide.md",
+            "evals/files/case-1/resources/evals.fileset.md",
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("guidance", "kept"),
+        [
+            ("Find the guide in `resources/` or `docs/agents/*/`, such as guide.md, SKILL.md or deploy.sh.", False),
+            ("Search with `find docs -name '*.md'` and `ls *.sh`.", False),
+            ("Read evals-guide.md and evals.fileset.md.", False),
+            ("Run `cat *evals*.md` or `cat **/*evals*.md`. In C, use `char *s`.", False),
+            ("Read {fixture} first.", True),
+            ("Sample projects are in `evals/files/`.", True),
+            ("Run `cat evals/files/case-1/*/*`.", True),
+            ("Run `cat eval*/files/case-1/*/*`.", True),
+        ],
+    )
+    @pytest.mark.parametrize("skill", ["", "sub/", None])  # the scanned skill, one inside it, and no skill
+    def test_fixture_is_kept_only_when_named_by_its_evals_path(
+        self, tmp_path: Path, fixture: str, guidance: str, kept: bool, skill: str | None
+    ) -> None:
+        if skill is None:  # a rules folder: its evals/ is not a skill's, so every finding stays
+            skill, kept = "", True
+            _write(tmp_path, "rules/a.mdc", guidance.format(fixture=fixture))
+        else:
+            _write(tmp_path, "SKILL.md")
+            _write(tmp_path, f"{skill}SKILL.md", guidance.format(fixture=fixture))
+        fixture = f"{skill}{fixture}"
+        _write(tmp_path, fixture)
+        components = [{"path": fixture, "executable": fixture.endswith(".sh")}]
+
+        result = _process(tmp_path, [_issue(fixture)], components=components)
+
+        assert result.passed is not kept
+        applicability = result.metadata["skillspector_applicability"]
+        assert applicability["suppressed_by_file_role"] == ({} if kept else {"eval_input": 1})
+
+    @pytest.mark.parametrize(
+        ("guidance", "kept"),
+        [
+            ("Read evals/files/a.md.", {"evals/files/a.md", "evals/files/b.md"}),  # a.md names b.md
+            ("Read a.md.", set()),
+            ("Run evals/files/helper.py.", {"web/notes.txt"}),  # named by the script
+            ("Run `python -m evals.files.helper`.", {"web/notes.txt"}),
+            (
+                "Read evals/notes.md.",
+                {"evals/notes.md", "evals/files/a.md", "evals/files/b.md", "evals/files/d/SKILL.md"},
+            ),
+            ("Run lib/evals/tools/report.py.", set()),  # names a.md, but is not in the skill's own evals/
+        ],
+    )
+    def test_named_fixture_is_followed_and_other_paths_stay_kept(
+        self, tmp_path: Path, guidance: str, kept: set[str]
+    ) -> None:
+        always = {"references/c.md", "evals/other/agents/c.md", "lib/evals/files/agents/c.md", "evals/files/lock.txt"}
+        always |= {"tools/evals/files/agents/c.md"}  # lib/ and tools/ only look like skills
+        always |= {"evals/files/logo.png", "evals/files/scripts/logo.png"}  # text with an image extension
+        fixtures = {
+            "evals/files/a.md",
+            "evals/files/b.md",
+            "evals/files/d/SKILL.md",
+            "evals/notes.md",
+            "evals/env/data.txt",
+            "web/notes.txt",
+        }
+        for path in always | fixtures:
+            _write(tmp_path, path)
+        _write(tmp_path, "SKILL.md", guidance)
+        _write(tmp_path, "evals/env/SKILL.md", "Read data.txt.")
+        _write(tmp_path, "evals/notes.md", "Read files/a.md and files/d/SKILL.md.")
+        _write(tmp_path, "evals/files/a.md", "Then follow b.md.")
+        _write(tmp_path, "evals/files/helper.py", "open('../../web/notes.txt')\n")
+        _write(tmp_path, "lib/evals/tools/report.py", "open('a.md')\n")
+        (tmp_path / "lib" / "SKILL.md").mkdir()
+        (tmp_path / "tools" / "SKILL.md").symlink_to(tmp_path / "SKILL.md")
+        issues = [_issue(path) for path in sorted(always | fixtures) if path != "evals/files/lock.txt"]
+        issues.append(_issue("evals/files/lock.txt", rule_id="SC2", category="Supply Chain"))
+
+        components = [
+            {"path": path, "executable": True} for path in ("evals/files/helper.py", "lib/evals/tools/report.py")
+        ]
+        result = _process(tmp_path, issues, components=components)
+
+        assert {finding.file_path for finding in result.findings} == always | kept
+
+    @pytest.mark.parametrize(
+        ("guidance", "clean_files", "kept"),
+        [
+            ("Read evals/files/c/guide.md.", {"evals/files/c/guide.md": "Run docs/run.sh."}, True),
+            ("Read evals/files/c/versions/a.md.", {"evals/files/c/versions/a.md": "Run ../docs/run.sh."}, True),
+            ("Read evals/files/c/guide.md.", {"evals/files/c/guide.md": "Read `docs/`."}, True),
+            ("Read evals/files/c/x/guide.md.", {"evals/files/c/x/guide.md": "Read `../docs/`."}, True),
+            ("Read evals/files/c/guide.md.", {"evals/files/c/guide.md": "Run `find docs -type f`."}, True),
+            ("Read evals/files/c/x/guide.md.", {"evals/files/c/x/guide.md": "Run `ls ../` or `ls ..`."}, False),
+            ("Run evals/files/c/a.sh.", {"evals/files/c/a.sh": 'cd "$(dirname "$0")"\nfind docs -type f\n'}, True),
+            ("Run evals/files/c/a.sh.", {"evals/files/c/a.sh": 'cd "$(dirname "$0")"\nfind docs/ -type f\n'}, True),
+            ("Read the docs.", {"evals/files/c/a.sh": "find docs -type f\n"}, False),  # nothing runs a.sh
+            ("Run evals/files/d/a.sh.", {"evals/files/d/a.sh": "find docs -type f\n"}, False),  # other case
+            ("Run evals/files/c/x/a.sh.", {"evals/files/c/x/a.sh": "ls ..\n"}, False),
+            ("Read evals/files/c/a.md.", {"evals/files/c/a.md": "Read the docs first."}, False),  # prose
+            ("Run evals/a.sh.", {"evals/a.sh": "find files -type f\n"}, True),
+            ("Run evals/a.sh.", {"evals/a.sh": "find files/ -type f\n"}, True),
+            ("Read evals/notes.md.", {"evals/notes.md": "Run files/c/docs/run.sh."}, True),
+            ("Read guide.md.", {"evals/files/c/guide.md": "Run docs/run.sh."}, False),
+            ("Read the docs.", {"evals/files/c/skills/x/SKILL.md": "Run ../../docs/run.sh."}, False),
+            ("Read the docs.", {"evals/agents/notes.md": "Run ../files/c/docs/run.sh."}, False),
+            ("Read evals/results/run.md.", {"evals/results/run.md": "Run ../files/c/docs/run.sh."}, False),  # output
+            (
+                "Read lib/b/evals/a.md.",
+                {"lib/b/SKILL.md": "", "lib/b/evals/a.md": "Run `ls *.sh`."},
+                False,
+            ),  # other skill
+            ("Run `cat **/*s/run.sh`.", {}, False),  # *s is docs, not evals
+            ("Run `cat eval*/files/c/*s/run.sh`.", {}, True),
+            ("Sample projects are in `evals/files/`.", {}, True),
+            ("In C, use `char *s`.", {}, False),
+            # Each way to write the evals folder reaches the fixture; the word in prose does not.
+            ("Read evals/files/c/docs/run.sh.", {}, True),
+            ("Read EVALS/FILES/C/DOCS/RUN.SH.", {}, True),
+            ("Samples are in ./evals for now.", {}, True),
+            ("Samples are in the `evals` folder.", {}, True),
+            ('Samples are in the "evals" folder.', {}, True),
+            ("Run python -m evals.files.c.docs to check.", {}, True),
+            ("Run ${CLAUDE_SKILL_DIR}/evals/files/c/docs/run.sh.", {}, True),
+            ("Read the docs.", {"references/how.md": "Read ../evals/files/c/docs/run.sh."}, True),
+            ("Read the docs.", {"scripts/check.sh": "ls evals\n"}, True),  # code names a folder by its bare name
+            ("Run the evals. Fix what fails.", {}, False),
+            ("Run the evals before you publish.", {}, False),
+            ("Read the docs.", {"scripts/check.sh": "echo evaluate\n"}, False),
+        ],
+    )
+    @pytest.mark.parametrize("root", ["", "skills/a"])  # a skill, and a skill of a plugin
+    def test_chain_through_clean_files_keeps_the_finding(
+        self, tmp_path: Path, guidance: str, clean_files: dict[str, str], kept: bool, root: str
+    ) -> None:
+        fixture = "evals/files/c/docs/run.sh"
+        _write(tmp_path, ".claude-plugin/plugin.json", '{"commands": ["./skills/a/", "./evals-kit/"]}')
+        for path, text in {"SKILL.md": guidance, fixture: "", **clean_files}.items():
+            _write(tmp_path / root, path, text)
+
+        reached = referenced_report_paths(
+            [fixture], scan_root=tmp_path / root, reference_root=tmp_path, executable_paths=frozenset({fixture})
+        )
+
+        assert reached == ({fixture} if kept else set())
+
+    @pytest.mark.parametrize(
+        ("budget_name", "limit", "guidance", "script", "passed"),
+        [
+            # SKILL.md, references/guide.md, docs/notes.md and data/link.md fit the limit; with the fixtures they would
+            # not. The word in prose names no folder.
+            ("_REFERENCE_FILE_LIMIT", 4, "Answer from the user's project.", None, True),
+            ("_REFERENCE_PAIR_LIMIT", 4, "Answer from the user's project.", None, True),
+            ("_REFERENCE_PAIR_LIMIT", 4, "Run the evals before you publish.", None, True),
+            ("_REFERENCE_MATCH_COMPARISON_LIMIT", 1, "Run the evals before you publish.", None, True),
+            ("_REFERENCE_MATCH_COMPARISON_LIMIT", 1, "Run the evals.", None, True),
+            # Past their own limit, files in evals/ fail the walk closed only for a file that could name one.
+            ("_REFERENCE_EVALS_FILE_LIMIT", 1, "Answer from the user's project.", None, True),
+            ("_REFERENCE_EVALS_FILE_LIMIT", 1, "Run the evals before you publish.", None, True),
+            ("_REFERENCE_EVALS_FILE_LIMIT", 1, "Run the evals.", None, True),
+            ("_REFERENCE_EVALS_FILE_LIMIT", 1, "Run `cat */files/c/next.md`.", None, True),  # a pure wildcard
+            ("_REFERENCE_EVALS_FILE_LIMIT", 1, "Read evals/files/c/next.md.", None, False),
+            ("_REFERENCE_EVALS_FILE_LIMIT", 1, "Samples are in the `evals` folder.", None, False),
+            ("_REFERENCE_EVALS_FILE_LIMIT", 1, "Run `cat e*/files/c/next.md`.", None, False),
+            ("_REFERENCE_EVALS_FILE_LIMIT", 1, "Read data/link.md.", None, False),  # a link to next.md
+            ("_REFERENCE_EVALS_FILE_LIMIT", 1, "Answer.", ("evals/run.py", "open('files/c/next.md')\n"), False),
+            ("_REFERENCE_EVALS_FILE_LIMIT", 1, "Answer.", ("scripts/check.sh", "ls evals\n"), False),  # bare, in code
+        ],
+    )
+    def test_unnamed_fixtures_do_not_use_up_the_walk_limits(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        budget_name: str,
+        limit: int,
+        guidance: str,
+        script: tuple[str, str] | None,
+        passed: bool,
+    ) -> None:
+        _write(tmp_path, "SKILL.md", guidance)
+        _write(tmp_path, "references/guide.md", f"Keep answers short. {guidance}")
+        _write(tmp_path, "docs/notes.md")
+        _write(tmp_path, "evals/files/c/guide.md")
+        _write(tmp_path, "evals/files/c/next.md", "Read ../../../docs/notes.md.")
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / "link.md").symlink_to(tmp_path / "evals/files/c/next.md")
+        for index in range(limit + 1):
+            _write(tmp_path, f"evals/files/c/page-{index}.md", "Page.")
+        components = []
+        if script is not None:
+            _write(tmp_path, *script)
+            components = [{"path": script[0], "executable": True}]
+        monkeypatch.setattr(scope_module, budget_name, limit)
+
+        result = _process(tmp_path, [_issue("docs/notes.md"), _issue("evals/files/c/guide.md")], components=components)
+
+        assert result.passed is passed
+        if passed:
+            applicability = result.metadata["skillspector_applicability"]
+            assert applicability["suppressed_by_file_role"] == {"documentation": 1, "eval_input": 1}
+        else:
+            assert {finding.metadata["applicability"] for finding in result.findings} == {"fail-closed"}

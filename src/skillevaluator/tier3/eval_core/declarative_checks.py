@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from math import isfinite
@@ -27,6 +28,8 @@ else:
     from checks import _command_text, _exit_status, _is_execution_action, _tool_call_shell
 
 _cmd_executes_script = _script_invocation._cmd_executes_script
+_QUOTED_SYNTAX_MARK = _script_invocation._QUOTED_SYNTAX_MARK
+_REDIRECTION_WORD_RE = _script_invocation._REDIRECTION_WORD_RE
 _SHELL_SEPARATORS = _script_invocation._SHELL_SEPARATORS
 
 SUPPORTED_CHECK_TYPES = (
@@ -258,33 +261,59 @@ def _script_exit_status(call: dict[str, Any], script: str) -> int | None:
             segments[-1].append(token)
     if not segments[-1]:
         return None
-    if len(segments) == 1:
-        # A negated shell pipeline records the inverse of the script status.
-        words = segments[0]
-        start = 0
-        if words[0] == "time":
-            start = 1
-            # Newer Bash also accepts ``--`` to end the options of ``time``.
-            while start < len(words) and words[start] in {"-p", "--"}:
-                start += 1
-        if start < len(words) and words[start] == "!":
-            return None
-        # Joining decoded tokens would lose quoted argument boundaries.
-        return status if _cmd_executes_script(command, script, _shell=shell) is True else None
-    invocations = [
-        index
-        for index, segment in enumerate(segments)
-        if _cmd_executes_script(" ".join(segment), script, _shell=shell) is True
-    ]
-    if not invocations:
-        return None
-    last_invocation = invocations[-1]
-    following = separators[last_invocation:]
-    if any(separator != "&&" for separator in following):
-        return None
-    if last_invocation < len(segments) - 1 and status != 0:
-        return None
-    return status
+
+    # Trace the recorded status backwards through the shell list.
+    index = len(segments) - 1
+    while True:
+        # Keep the original quoting for a single command.
+        candidate = command if len(segments) == 1 else _reconstruct_segment(segments[index])
+        if _cmd_executes_script(candidate, script, _shell=shell) is not True:
+            # Only a successful && chain proves that earlier commands succeeded.
+            if status != 0 or index == 0 or separators[index - 1] != "&&":
+                return None
+            index -= 1
+            continue
+
+        # Short-circuiting and negation apply to the whole pipeline.
+        while index > 0 and separators[index - 1] in {"|", "|&"}:
+            index -= 1
+        if _pipeline_is_negated(segments[index]):
+            # Skip the negated run, but check for an earlier success in the && chain.
+            if status != 0 or index == 0 or separators[index - 1] != "&&":
+                return None
+            index -= 1
+            continue
+        if status != 0 or index == 0 or separators[index - 1] != "||":
+            return status
+        # The script may have been skipped. The left side must also prove success.
+        index -= 1
+
+
+def _reconstruct_segment(tokens: list[str]) -> str:
+    """Re-quote tokenized segment words while keeping unquoted redirections and negation."""
+    parts: list[str] = []
+    for token in tokens:
+        if token.startswith(_QUOTED_SYNTAX_MARK) and not token.startswith(_QUOTED_SYNTAX_MARK * 2):
+            raw = token[1:].replace(_QUOTED_SYNTAX_MARK * 2, _QUOTED_SYNTAX_MARK)
+            quoted = shlex.quote(raw)
+            parts.append(f"'{raw}'" if quoted == raw else quoted)
+            continue
+        raw = token.replace(_QUOTED_SYNTAX_MARK * 2, _QUOTED_SYNTAX_MARK)
+        if token == "!" or _REDIRECTION_WORD_RE.fullmatch(token):
+            parts.append(token)
+        else:
+            parts.append(shlex.quote(raw))
+    return " ".join(parts)
+
+
+def _pipeline_is_negated(words: list[str]) -> bool:
+    start = 0
+    if words[0] == "time":
+        start = 1
+        # Newer Bash also accepts ``--`` to end the options of ``time``.
+        while start < len(words) and words[start] in {"-p", "--"}:
+            start += 1
+    return start < len(words) and words[start] == "!"
 
 
 def _file_exists(path: str, roots: list[Path]) -> bool | None:

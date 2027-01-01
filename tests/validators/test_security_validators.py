@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from skillevaluator.reporting.presentation import success_is_not_applicable
 from skillevaluator.utils.tool_runner import Severity, ToolResult, Tools
 from skillevaluator.validators.base import ValidationResult
 from skillevaluator.validators.code_risk import BANDIT_INI_PATH, CodeRiskValidator
@@ -169,8 +170,9 @@ class TestDependencySecurityValidator:
         result = validator.validate(sample_skill_dir)
 
         assert result.passed
-        assert any("No dependency files found" in m for m in result.messages)
-        assert any(detail.check_name == "dependency_file_discovery" for detail in result.success_details)
+        assert any("No requirements*.txt in the skill folder, scripts/ or tools/" in m for m in result.messages)
+        (detail,) = [d for d in result.success_details if d.check_name == "dependency_file_discovery"]
+        assert success_is_not_applicable(detail.check_name, detail.message, detail.metadata)
 
     def test_validate_with_requirements(self, tmp_path: Path, mock_tool_available):
         """Test validation with requirements.txt."""
@@ -1293,6 +1295,111 @@ class TestStructuredFindings:
 
 class TestPIIValidatorStructuredFindings:
     """Tests for PII validator creating structured findings."""
+
+    @pytest.mark.parametrize(
+        ("line", "reported"),
+        [
+            ("git clone git@github.com:acme/repo.git", None),
+            ('return f"git@github.com:{owner}/{repo}.git"', None),
+            ("git clone GIT@GitHub.com:acme/repo.git", None),
+            ("Run `ssh -T git@github.com`.", None),
+            ("Test the key with ssh -T git@gitlab.com.", None),
+            ("ssh -T -p 443 git@ssh.github.com", None),
+            ("ssh -T git@github.com-work", None),
+            ("git clone git@github.com-<account>:acme/repo.git", None),
+            ("git clone git@git.company.com:team/repo.git", None),
+            ("git clone git@git.company.com:~/repo.git", None),
+            ("git clone git@git.company.com:/srv/git/repo.git", None),
+            ("git clone git@git.company.com:./team/repo.git", None),
+            ("git clone git@git.company.com:../team/repo.git", None),
+            ("git clone git@git.company.com:.dotfiles.git", None),
+            ("git clone git@git.company.com:$TEAM/repo.git", None),
+            ('return f"git@git.company.com:{team}/repo.git"', None),
+            ("git clone git@git.company.com:<team>/repo.git", None),
+            # An address that can be a person's, and other logins, stay reported.
+            ("Contact git@janedoe.dev.", "git@janedoe.dev"),
+            ("git config user.email git@janedoe.dev", "git@janedoe.dev"),
+            ("Write to git@janedoe.dev: we reply daily", "git@janedoe.dev"),
+            ("ssh -T git@github.com.company.com", "git@github.com.company.com"),
+            ("ssh -T git@github.com-work.company.com", "git@github.com-work.company.com"),
+            ("Contact git@notgithub.com", "git@notgithub.com"),
+            ("Contact jane.git@github.com", "jane.git@github.com"),
+            ("scp build.zip jane@host.company.com:/srv", "jane@host.company.com"),
+            # A remote no longer hides the address after it on the line.
+            ("git clone git@github.com:acme/repo.git # ask jane@company.com", "jane@company.com"),
+        ],
+    )
+    def test_git_ssh_login_is_not_an_email(self, tmp_path: Path, line: str, reported: str | None):
+        from skillevaluator.validators.security import SecurityValidator
+
+        document = tmp_path / "guide.md"
+        document.write_text(f"{line}\n", encoding="utf-8")
+
+        result = SecurityValidator(use_llm=False).validate_pii_only(document)
+
+        assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
+        assert result.passed is (reported is None)
+
+    @pytest.mark.parametrize(
+        ("line", "reported"),
+        [
+            ("--member=serviceAccount:my-sa@my-project.iam.gserviceaccount.com", None),
+            ("service-PROJECT_NUMBER@gcp-sa-aiplatform.iam.gserviceaccount.com", None),
+            ("Grant it to PROJECT_NUMBER-compute@developer.gserviceaccount.com.", None),
+            ("my-project@appspot.gserviceaccount.com", None),
+            ("my-sa@my-project.company.com.iam.gserviceaccount.com", None),
+            ("**My-SA@My-Project.IAM.GServiceAccount.com**", None),
+            ("_my-sa@my-project.iam.gserviceaccount.com_", None),
+            ("projects/-/serviceAccounts/my-sa@my-project.iam.gserviceaccount.com/keys/1", None),
+            # Another domain that contains the name stays reported.
+            ("jane@gserviceaccount.com.company.com", "jane@gserviceaccount.com.company.com"),
+            ("jane@notgserviceaccount.com", "jane@notgserviceaccount.com"),
+            ("jane@my-gserviceaccount.com", "jane@my-gserviceaccount.com"),
+            ("jane@gserviceaccount.company.com", "jane@gserviceaccount.company.com"),
+            # A service account no longer hides the address after it on the line.
+            ("ci@my-project.iam.gserviceaccount.com, owner jane@company.com", "jane@company.com"),
+        ],
+    )
+    def test_google_service_account_is_not_an_email(self, tmp_path: Path, line: str, reported: str | None):
+        from skillevaluator.validators.security import SecurityValidator
+
+        document = tmp_path / "guide.md"
+        document.write_text(f"{line}\n", encoding="utf-8")
+
+        result = SecurityValidator(use_llm=False).validate_pii_only(document)
+
+        assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
+        assert result.passed is (reported is None)
+
+    @pytest.mark.parametrize(
+        ("line", "reported"),
+        [
+            ("Co-Authored-By: Claude <noreply@anthropic.com>", None),
+            ("Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>", None),
+            ('git commit --author "Copilot <no-reply@github.com>"', None),
+            ("Mail is sent from do-not-reply@company.com.", None),
+            ("mailto:donotreply@company.com", None),
+            ("**No_Reply@Company.com**", None),
+            ("_noreply@company.com_", None),
+            # A longer name may be a person's, and so may any name on another domain.
+            ("jane-noreply@company.com", "jane-noreply@company.com"),
+            ("noreply.jane@company.com", "noreply.jane@company.com"),
+            ("jane@noreply.company.com", "jane@noreply.company.com"),
+            ("jane@users.noreply.github.com.company.com", "jane@users.noreply.github.com.company.com"),
+            # A no-reply address no longer hides the address after it on the line.
+            ("Claude <noreply@anthropic.com>, Jane <jane@company.com>", "jane@company.com"),
+        ],
+    )
+    def test_no_reply_address_is_not_an_email(self, tmp_path: Path, line: str, reported: str | None):
+        from skillevaluator.validators.security import SecurityValidator
+
+        document = tmp_path / "guide.md"
+        document.write_text(f"{line}\n", encoding="utf-8")
+
+        result = SecurityValidator(use_llm=False).validate_pii_only(document)
+
+        assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
+        assert result.passed is (reported is None)
 
     def test_pii_scan_creates_structured_findings(self, tmp_path: Path):
         """Test that PII scan creates Finding objects with full context."""

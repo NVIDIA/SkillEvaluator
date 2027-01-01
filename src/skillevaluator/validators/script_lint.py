@@ -18,6 +18,8 @@ Checks performed per .py file in scripts/ or tools/:
 from __future__ import annotations
 
 import ast
+import io
+import tokenize
 from pathlib import Path
 
 from skillevaluator.constants import (
@@ -38,14 +40,17 @@ _NESTING_NODES = (
     ast.For,
     ast.While,
     ast.Try,
+    ast.TryStar,
     ast.With,
+    ast.Match,
     ast.AsyncFor,
     ast.AsyncWith,
 )
 
 
-def _calculate_nesting_depth(tree: ast.AST) -> int:
-    """Calculate maximum nesting depth of control flow statements."""
+def _calculate_nesting_depth(tree: ast.AST, source: str) -> int:
+    """Calculate maximum nesting depth of control flow statements in *tree*, parsed from *source*."""
+    elif_starts = _elif_starts(source)
     max_depth = 0
     pending = [(tree, 0)]
     while pending:
@@ -54,17 +59,98 @@ def _calculate_nesting_depth(tree: ast.AST) -> int:
             depth += 1
             max_depth = max(max_depth, depth)
         # Expression depth can exceed Python's call stack even when control flow is shallow.
-        pending.extend((child, depth) for child in ast.iter_child_nodes(node))
+        pending.extend(
+            (child, depth - 1 if _is_elif(node, child, elif_starts) else depth) for child in ast.iter_child_nodes(node)
+        )
     return max_depth
 
 
+def _elif_starts(source: str) -> set[tuple[int, int]]:
+    """Return the (line, column) of every ``elif`` keyword in *source*.
+
+    Only whitespace can precede the keyword on its line, so the column equals the AST's UTF-8 byte offset.
+    """
+    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+    return {token.start for token in tokens if token.type == tokenize.NAME and token.string == "elif"}
+
+
+def _is_elif(node: ast.AST, child: ast.AST, elif_starts: set[tuple[int, int]]) -> bool:
+    """Python stores ``elif`` and an ``if`` alone inside ``else:`` the same way; only the keyword tells them apart."""
+    return (
+        isinstance(node, ast.If)
+        and isinstance(child, ast.If)
+        and node.orelse == [child]
+        and (child.lineno, child.col_offset) in elif_starts
+    )
+
+
+def _nested_bodies(stmt: ast.stmt) -> list[list[ast.stmt]]:
+    """Return the statement blocks inside a class or a compound statement, never a function's body."""
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    blocks = [getattr(stmt, field, None) for field in ("body", "orelse", "finalbody")]
+    blocks += [handler.body for handler in getattr(stmt, "handlers", [])]
+    blocks += [case.body for case in getattr(stmt, "cases", [])]
+    return [block for block in blocks if isinstance(block, list)]
+
+
+# Nodes a constant expression is built from: literals, arithmetic and literal containers.
+_CONSTANT_EXPRESSION_NODES = (
+    ast.Constant,
+    ast.UnaryOp,
+    ast.BinOp,
+    ast.Tuple,
+    ast.List,
+    ast.Set,
+    ast.Dict,
+    ast.operator,
+    ast.unaryop,
+    ast.expr_context,
+)
+
+
+def _is_upper_target(target: ast.expr) -> bool:
+    """Whether *target* is an UPPER_CASE name, or a tuple or list of them (``WIDTH, HEIGHT = 800, 600``)."""
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return bool(target.elts) and all(_is_upper_target(element) for element in target.elts)
+    return isinstance(target, ast.Name) and target.id.isupper()
+
+
+def _named_constant_values(tree: ast.AST) -> set[int]:
+    """Return the ids of numbers assigned to UPPER_CASE names at module or class level.
+
+    The value may be a constant expression such as ``24 * 60 * 60`` or ``(1, 2, 4)``; a value
+    with a name, call or other expression in it does not count. Assignments under ``if``,
+    ``try``, ``with`` or loop blocks at that level count too; function bodies do not.
+    """
+    named: set[int] = set()
+    bodies = [tree.body] if isinstance(tree, ast.Module) else []
+    while bodies:
+        for stmt in bodies.pop():
+            bodies.extend(_nested_bodies(stmt))
+            if isinstance(stmt, ast.Assign):
+                targets, value = stmt.targets, stmt.value
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                targets, value = [stmt.target], stmt.value
+            else:
+                continue
+            if not all(_is_upper_target(t) for t in targets):
+                continue
+            nodes = list(ast.walk(value))
+            if all(isinstance(node, _CONSTANT_EXPRESSION_NODES) for node in nodes):
+                named.update(id(node) for node in nodes if isinstance(node, ast.Constant))
+    return named
+
+
 def _has_magic_numbers(tree: ast.AST) -> bool:
-    """Check if the AST contains magic number constants."""
+    """Check if the AST contains magic number constants outside named constants."""
+    named = _named_constant_values(tree)
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Constant)
             and isinstance(node.value, (int, float))
             and node.value not in SCRIPT_LINT_SAFE_CONSTANTS
+            and id(node) not in named
         ):
             return True
     return False
@@ -157,15 +243,32 @@ class ScriptLintValidator(ValidatorBase):
                 result.add_success(check_name="lint", message=f"No Python scripts found in scripts/ or tools/{suffix}")
             return result
 
-        for script in py_files:
-            self._lint_script(script, result)
+        unparsed = [script for script in py_files if not self._lint_script(script, result)]
+        unparsed_paths = ", ".join(script.relative_to(skill_path).as_posix() for script in unparsed)
 
         if not result.findings:
-            result.add_success(check_name="lint", message=f"All {len(py_files)} script(s) passed lint checks{suffix}")
-        elif node_files:
-            # The findings carry the verdict. Keep the Node note as an informational finding:
-            # unlike a message it survives folder aggregation and the JSON report, and it does
-            # not count as another completed check.
+            checked = len(py_files) - len(unparsed)
+            message = (
+                f"Checked {checked} script(s); skipped {len(unparsed)} due to syntax errors: {unparsed_paths}"
+                if unparsed
+                else f"All {checked} script(s) passed lint checks"
+            )
+            result.add_success(check_name="lint", message=f"{message}{suffix}")
+            return result
+
+        # Informational findings survive folder aggregation and the JSON report
+        # without adding another completed check.
+        if unparsed:
+            result.add_finding(
+                Finding(
+                    category="SCRIPT_LINT",
+                    severity=Severity.INFO,
+                    check_name="python_scripts_not_parsed",
+                    message=f"{len(unparsed)} Python script(s) not linted due to syntax errors: {unparsed_paths}",
+                    file_path=str(unparsed[0]),
+                )
+            )
+        if node_files:
             result.add_finding(
                 Finding(
                     category="SCRIPT_LINT",
@@ -177,8 +280,8 @@ class ScriptLintValidator(ValidatorBase):
             )
         return result
 
-    def _lint_script(self, script: Path, result: ValidationResult) -> None:
-        """Run all lint checks on a single Python script."""
+    def _lint_script(self, script: Path, result: ValidationResult) -> bool:
+        """Run lint checks and return False only for a syntax error."""
         try:
             content = script.read_text(encoding="utf-8")
         except Exception as e:
@@ -191,12 +294,13 @@ class ScriptLintValidator(ValidatorBase):
                     file_path=str(script),
                 )
             )
-            return
+            return True
 
+        source = content.removeprefix("\ufeff")
         try:
-            tree = ast.parse(content.removeprefix("\ufeff"), filename=script.name)
+            tree = ast.parse(source, filename=script.name)
         except SyntaxError:
-            return
+            return False
         except RecursionError:
             result.add_finding(
                 Finding(
@@ -208,11 +312,13 @@ class ScriptLintValidator(ValidatorBase):
                     suggestion="Split complex expressions into smaller intermediate values",
                 )
             )
-            return
+            return True
 
         fname = script.name
+        # A package's __init__.py is imported, not run, so the command-line checks do not apply.
+        is_package_init = fname == "__init__.py"
 
-        if _count_functions(tree) == 0:
+        if not is_package_init and _count_functions(tree) == 0:
             result.add_finding(
                 Finding(
                     category="SCRIPT_LINT",
@@ -224,7 +330,7 @@ class ScriptLintValidator(ValidatorBase):
                 )
             )
 
-        depth = _calculate_nesting_depth(tree)
+        depth = _calculate_nesting_depth(tree, source)
         if depth > SCRIPT_LINT_MAX_NESTING:
             result.add_finding(
                 Finding(
@@ -258,7 +364,7 @@ class ScriptLintValidator(ValidatorBase):
         elif not content.startswith("#!"):
             shebang_warning = (f"{fname} missing shebang line", "Add: #!/usr/bin/env python3")
 
-        if shebang_warning:
+        if shebang_warning and not is_package_init:
             result.add_finding(
                 Finding(
                     category="SCRIPT_LINT",
@@ -270,7 +376,7 @@ class ScriptLintValidator(ValidatorBase):
                 )
             )
 
-        if not _has_input_validation(content):
+        if not is_package_init and not _has_input_validation(content):
             result.add_finding(
                 Finding(
                     category="SCRIPT_LINT",
@@ -281,3 +387,4 @@ class ScriptLintValidator(ValidatorBase):
                     suggestion="Add argument checks and raise descriptive errors",
                 )
             )
+        return True

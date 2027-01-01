@@ -13,6 +13,7 @@ via ``Read({file_path: ...})``.
 from __future__ import annotations
 
 import pytest
+from tests.tier3.test_security_finding_evidence import _grows_linearly, _masking_seconds
 
 from skillevaluator.tier3.eval_core.checks import (
     _extract_path,
@@ -190,21 +191,55 @@ def test_check_routing_detects_wrong_skill_via_file_path():
     assert "wrong skill" in result["reason"].lower()
 
 
-def test_check_routing_accepts_alternate_skill_with_partial_credit():
-    tool_calls = [
-        {
-            "action": "Read",
-            "action_input": {"file_path": "/workspace/skills/http-client/SKILL.md"},
-            "observation": "...",
-        }
-    ]
-
-    result = check_routing(tool_calls, "api-caller", acceptable_skills=["http-client"])
+@pytest.mark.parametrize(
+    ("expected", "alternate", "call"),
+    (
+        (
+            "api-caller",
+            "http-client",
+            {"action": "Read", "action_input": {"file_path": "/workspace/skills/http-client/SKILL.md"}},
+        ),
+        # Expanding only the parent keeps the literal folder, so the expected name inside it is not a match.
+        # A literal folder after a `..` is still the folder.
+        *(
+            (
+                "pdf-tools",
+                "pdf-tools-legacy",
+                {
+                    "action": "exec_command",
+                    "action_input": {"cmd": f"{prefix}cat {parent}/pdf-tools-legacy/SKILL.md"},
+                    "observation": "---\nname: pdf-tools-legacy\n---\n",
+                },
+            )
+            for prefix, parent in (
+                ("", "$HOME"),
+                ("", "/root"),
+                ("", "$PWD/.."),
+                ("", "$HOME/.."),
+                ("", "$PWD/a/.."),
+                ("cd $SKILLS/a && ", ".."),
+            )
+        ),
+        # A read from the file's first line starts with its frontmatter, which a fence left open before it does not
+        # hide, so the mention of the expected skill in its text does not count.
+        (
+            "pdf-tools",
+            "pdf-tools-legacy",
+            {
+                "action": "exec_command",
+                "action_input": {"cmd": "head -n 2 README.md && cat /workspace/skills/legacy/SKILL.md"},
+                "observation": "```bash\n---\nname: pdf-tools-legacy\n---\nSuperseded by pdf-tools.\n",
+            },
+        ),
+    ),
+)
+def test_check_routing_accepts_alternate_skill_with_partial_credit(expected: str, alternate: str, call: dict):
+    result = check_routing([{"observation": "...", **call}], expected, acceptable_skills=[alternate])
 
     assert result["passed"] is True
     assert result["score"] == 0.75
     assert "acceptable alternate" in result["reason"]
-    assert result["details"]["matched_alternates"] == ["http-client"]
+    assert result["details"]["matched_alternates"] == [alternate]
 
 
 def test_check_routing_still_fails_unlisted_alternate_skill():
@@ -223,16 +258,34 @@ def test_check_routing_still_fails_unlisted_alternate_skill():
     assert "wrong skill" in result["reason"].lower()
 
 
-def test_check_routing_detects_multiple_reads_one_correct_one_wrong():
-    tool_calls = [
-        {
-            "action": "Read",
-            "action_input": {"file_path": "/workspace/skills/api-caller/SKILL.md"},
-            "observation": "...",
-        },
+@pytest.mark.parametrize(
+    "wrong_read",
+    (
         {
             "action": "Read",
             "action_input": {"file_path": "/workspace/skills/calculator/SKILL.md"},
+            "observation": "...",
+        },
+        # A read without a folder is named by the frontmatter its output declares.
+        {
+            "action": "exec_command",
+            "action_input": {"cmd": "cat ./SKILL.md"},
+            "observation": "---\nname: calculator\n---\n",
+        },
+        # A byte order mark before the frontmatter does not hide its name.
+        {
+            "action": "exec_command",
+            "action_input": {"cmd": "cat ./SKILL.md"},
+            "observation": "\ufeff---\nname: calculator\n---\nUse api-caller for HTTP calls.\n",
+        },
+    ),
+)
+def test_check_routing_detects_multiple_reads_one_correct_one_wrong(wrong_read: dict):
+    tool_calls = [
+        wrong_read,
+        {
+            "action": "Read",
+            "action_input": {"file_path": "/workspace/skills/api-caller/SKILL.md"},
             "observation": "...",
         },
     ]
@@ -283,20 +336,149 @@ def test_check_routing_ignores_non_skill_md_reads():
     assert result["passed"] is True
 
 
-def test_check_routing_recognizes_codex_exec_command_cat_skill_md_with_frontmatter_name():
-    tool_calls = [
-        {
-            "action": "exec_command",
-            "action_input": {"cmd": "cat /tmp/agent-home/.agents/skills/sandbox-smoke-skill/SKILL.md"},
-            "observation": "---\nname: sandbox-smoke\n---\n# Sandbox Smoke Skill\n",
-        }
-    ]
+_SMOKE_DIR = "/tmp/agent-home/.agents/skills/sandbox-smoke-skill"
+_TWO_SKILLS_OBS = "---\nname: other-skill\n---\n# Other\n---\nname: sandbox-smoke\n---\n"
+_SMOKE_OBS = "---\nname: sandbox-smoke\n---\n# Sandbox Smoke Skill\n"
+# A body rule, then a YAML example of a new skill: a `sed` range past the frontmatter.
+_RULE_THEN_EXAMPLE = (
+    "Run the sandbox-smoke checks.\n\n---\n\nStart a new skill with:\n```yaml\n---\nname: my-new-skill\n---\n```\n"
+)
+# A `sed` range past the frontmatter whose first `---` is in a fenced YAML example; a shorter or other fence
+# run inside the fence does not close it, and a blank line may come before the `---`.
+_FENCED_EXAMPLE = "Run the sandbox-smoke checks.\n\nStart a new skill with:\n{}\n---\nname: my-new-skill\n---\n{}\n"
+_FENCES = (("```yaml", "```"), ("~~~ yaml\n```", "~~~"), ("````markdown\n```", "```\n````"), ("```yaml\n", "```"))
+# A filter after a read: what it prints may start past the frontmatter, so code fences count for the read.
+_FILTER = " | cut -c1-200"
+
+
+@pytest.mark.parametrize(
+    ("cmd", "observation"),
+    (
+        (f"cat {_SMOKE_DIR}/SKILL.md", "---\nname: sandbox-smoke\n---\n# Sandbox Smoke Skill\n"),
+        # The folder differs from the frontmatter name: an inline comment and line numbers are not part of it.
+        (f"cat {_SMOKE_DIR}/SKILL.md", "---\nname: sandbox-smoke # canonical\n---\n"),
+        (f"cat -n {_SMOKE_DIR}/SKILL.md", "     1\t---\n     2\tname: sandbox-smoke\n     3\t---\n"),
+        ("cat -n ./SKILL.md", "     1\t\ufeff---\n     2\tname: sandbox-smoke\n     3\t---\n"),
+        (f"nl -ba {_SMOKE_DIR}/SKILL.md", "     1\t---\n     2\tname: 'sandbox-smoke'\n     3\t---\n"),
+        # A quoted key is still the root name; output cut off inside the block still shows it.
+        (f"cat {_SMOKE_DIR}/SKILL.md", '---\n"name": sandbox-smoke\ndescription: Smoke checks\n---\n'),
+        (f"sed -n '1,2p' {_SMOKE_DIR}/SKILL.md", "---\nname: sandbox-smoke\n"),
+        # Without a folder, the frontmatter name identifies the skill, and a mention counts when none shows.
+        ("cat ./SKILL.md", "---\nname: sandbox-smoke\n---\n"),
+        ("sed -n '6,40p' SKILL.md", "Run the sandbox-smoke checks.\n"),
+        # One file read in chunks is still one file, also when spelled with "./".
+        (
+            f"sed -n '1,3p' {_SMOKE_DIR}/SKILL.md && sed -n '4,20p' {_SMOKE_DIR}/SKILL.md",
+            "---\nname: sandbox-smoke\n---\n",
+        ),
+        ("sed -n '1,3p' smoke/SKILL.md && sed -n '4,20p' ./smoke/SKILL.md", "---\nname: sandbox-smoke\n---\n"),
+        # Output without frontmatter is matched by mention, as before.
+        (f"sed -n '6,40p' {_SMOKE_DIR}/SKILL.md", "# Sandbox Smoke Skill\nRun the sandbox-smoke checks.\n"),
+        # A path the shell expands may have read any skill, so a mention in the output counts.
+        ("sed -n '5,40p' /workspace/skills/*/SKILL.md", "Run the sandbox-smoke checks.\n"),
+        ("sed -n '1,40p' /workspace/skills/*/SKILL.md", _TWO_SKILLS_OBS),
+        ("cat $SKILL_DIR/SKILL.md", _TWO_SKILLS_OBS),
+        ("cat $HOME/sandbox-*/SKILL.md", "---\nname: sandbox-smoke\n---\n"),
+        # A path in a shell comment is not read.
+        (f"cat {_SMOKE_DIR}/SKILL.md # compare with /workspace/skills/other-skill/SKILL.md", _SMOKE_OBS),
+        # A read after `||` runs only when the read before it failed; the frontmatter shows which one ran.
+        (f"cat {_SMOKE_DIR}/SKILL.md || cat /workspace/skills/other-skill/SKILL.md", _SMOKE_OBS),
+        (f"cat /workspace/skills/other-skill/SKILL.md 2>/dev/null || cat {_SMOKE_DIR}/SKILL.md", _SMOKE_OBS),
+        (
+            f"cat /workspace/skills/other-skill/SKILL.md || cat {_SMOKE_DIR}/SKILL.md",
+            f"cat: /workspace/skills/other-skill/SKILL.md: No such file or directory\n{_SMOKE_OBS}",
+        ),
+        ("cat /workspace/skills/sandbox-smoke/SKILL.md || cat /workspace/skills/other-skill/SKILL.md", _SMOKE_OBS),
+        # Delimiters count at column zero: an indented `---` in a block scalar does not end the frontmatter.
+        (f"cat {_SMOKE_DIR}/SKILL.md", "---\ndescription: |\n  Smoke.\n  ---\n  More.\nname: sandbox-smoke\n---\n"),
+        (
+            f"cat -n {_SMOKE_DIR}/SKILL.md",
+            "     1\t---\n     2\tdescription: |\n     3\t  ---\n     4\tname: sandbox-smoke\n",
+        ),
+        # Output an earlier command printed comes before the frontmatter; a body rule there names no skill.
+        (f"ls /workspace/skills && cat {_SMOKE_DIR}/SKILL.md", f"other-skill\nsandbox-smoke-skill\n{_SMOKE_OBS}"),
+        (
+            f"ls /workspace/skills && sed -n '10,80p' {_SMOKE_DIR}/SKILL.md",
+            "other-skill\nsandbox-smoke-skill\nRun the sandbox-smoke checks.\n---\nMore.\n---\n",
+        ),
+        (f"ls /workspace/skills && echo '---' && cat {_SMOKE_DIR}/SKILL.md", f"other-skill\n---\n{_SMOKE_OBS}"),
+        (f"echo --- && cat {_SMOKE_DIR}/SKILL.md", f"---\n{_SMOKE_OBS}"),
+        # Only an empty block, as `echo ---` prints, is passed over: a YAML example after a body rule is no name.
+        (
+            "sed -n '10,80p' sandbox-smoke/SKILL.md 2>/dev/null || sed -n '10,80p' other-skill/SKILL.md",
+            _RULE_THEN_EXAMPLE,
+        ),
+        (
+            f"ls /workspace/skills && sed -n '10,80p' {_SMOKE_DIR}/SKILL.md",
+            f"other-skill\nsandbox-smoke-skill\n{_RULE_THEN_EXAMPLE}",
+        ),
+        (
+            f"ls /workspace/skills && sed -n '10,80p' {_SMOKE_DIR}/SKILL.md",
+            "other-skill\nsandbox-smoke-skill\nRun the sandbox-smoke checks.\n---\nExample:\n---\nname: my-new-skill\n",
+        ),
+        # Nor is a `---` in a Markdown code fence: the range shows no name, and its mention counts.
+        *(
+            (cmd, f"{listing}{_FENCED_EXAMPLE.format(*fence)}")
+            for cmd, listing in (
+                ("sed -n '10,80p' sandbox-smoke/SKILL.md 2>/dev/null || sed -n '10,80p' other-skill/SKILL.md", ""),
+                (
+                    f"ls /workspace/skills && sed -n '10,80p' {_SMOKE_DIR}/SKILL.md",
+                    "other-skill\nsandbox-smoke-skill\n",
+                ),
+            )
+            for fence in _FENCES
+        ),
+        # The fence lines, and a blank line in the fence, may carry `cat -n` numbers.
+        *(
+            (
+                f"ls /workspace/skills && cat -n {_SMOKE_DIR}/SKILL.md | sed -n '10,80p'",
+                "other-skill\nsandbox-smoke-skill\n"
+                + "".join(
+                    f"{number:6}\t{text}\n"
+                    for number, text in enumerate(_FENCED_EXAMPLE.format(opening, "```").splitlines(), start=10)
+                ),
+            )
+            for opening in ("```yaml", "```yaml\n")
+        ),
+        # A pager's range, and a `sed` range after a substitution given with -e, show no name from the example either.
+        *(
+            (
+                f"ls /workspace/skills && {read} {_SMOKE_DIR}/SKILL.md",
+                f"other-skill\nsandbox-smoke-skill\n{_FENCED_EXAMPLE.format('```yaml', '```')}",
+            )
+            for read in ("bat -r 10:80", "bat --line-range=10:80", "more +10", "sed -n -e 's/\\r$//' -e '10,80p'")
+        ),
+        # An earlier command may leave a fence open. A read from the file's first line starts with its frontmatter,
+        # which no fence hides. For a read piped into a filter, a fence with other text in it first hides no
+        # frontmatter. Opened right before the frontmatter, it hides it, and the example that follows is still no
+        # name.
+        *(
+            (
+                f"head -n 2 README.md && cat {_SMOKE_DIR}/SKILL.md{pipe}",
+                f"{readme}{_SMOKE_OBS}{_FENCED_EXAMPLE.format('```', '```')}",
+            )
+            for pipe in ("", _FILTER)
+            for readme in ("```bash\npip install x\n", "```bash\n")
+        ),
+        # A code block that an earlier command prints whole does not change how the next fence is read.
+        (
+            f"head -n 3 README.md && sed -n '10,80p' {_SMOKE_DIR}/SKILL.md",
+            f"```bash\npip install x\n```\n{_FENCED_EXAMPLE.format('```yaml', '```')}",
+        ),
+        # A literal folder after a `..` is the folder; when a `..` hides it, a mention counts.
+        ("cat $PWD/../sandbox-smoke/SKILL.md", "Run the checks.\n"),
+        ("cat $PWD/../SKILL.md", "Run the sandbox-smoke checks.\n"),
+    ),
+)
+def test_check_routing_recognizes_codex_exec_command_cat_skill_md_with_frontmatter_name(cmd: str, observation: str):
+    tool_calls = [{"action": "exec_command", "action_input": {"cmd": cmd}, "observation": observation}]
 
     result = check_routing(tool_calls, "sandbox-smoke")
 
     assert result["passed"] is True
     assert result["score"] == 1.0
     assert "correctly routed" in result["reason"].lower()
+    assert check_activation(tool_calls, "sandbox-smoke")["score"] == 0.75
 
 
 def test_check_workflow_order_explains_checked_evidence_when_missing():
@@ -616,18 +798,304 @@ def test_routing_codex_var_path_read():
     assert result["passed"] is True
 
 
-def test_routing_rejects_wrong_skill_sed():
+_OTHER_SKILL = "/workspace/skills/other-skill/SKILL.md"
+_OTHER_OBS = "---\nname: other-skill\n---\n"
+_WRONG_SKILL_READS = (
+    f"sed -n '1,50p' {_OTHER_SKILL}",
+    f'cat "{_OTHER_SKILL}"',
+    f"cat {_OTHER_SKILL} | head -50",
+    f"cat {_OTHER_SKILL} 2>/dev/null",
+    f"cat {_OTHER_SKILL} && echo done",
+    "cd /workspace/skills/other-skill && cat SKILL.md",
+    f"ls /workspace/skills && cat {_OTHER_SKILL}",
+)
+_SKILLS_LISTING = "other-skill\nsandbox-smoke\n"
+# A README that shows the SKILL.md format in a code fence.
+_TEMPLATE_README = (
+    "# Skills\n\nEach folder holds one skill.\n\n```markdown\n---\nname: my-skill-name\n"
+    "description: What this skill does\n---\n\n# My Skill Name\n\nInstructions go here.\n```\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("cmd", "observation", "activation"),
+    (
+        *((cmd, _OTHER_OBS, 0.0) for cmd in _WRONG_SKILL_READS),
+        # A wrong skill that only mentions the expected one gets no credit.
+        *(
+            (cmd, f"{_OTHER_OBS}For smoke tests use the sandbox-smoke skill instead.\n", 0.0)
+            for cmd in _WRONG_SKILL_READS
+        ),
+        # Only the leading frontmatter names the skill, not a YAML example in the body.
+        (_WRONG_SKILL_READS[0], f"{_OTHER_OBS}Example:\n---\nname: sandbox-smoke\n---\n", 0.0),
+        # A name nested in a flow mapping is not the root name.
+        (_WRONG_SKILL_READS[1], "---\nmetadata: {\nname: sandbox-smoke\n}\nname: other-skill\n---\n", 0.0),
+        # Without a folder the declared name decides; a glob in the folder is decided by the output.
+        ("cat ./SKILL.md", _OTHER_OBS, 0.0),
+        ("cat /workspace/skills/other-*/SKILL.md", _OTHER_OBS, 0.0),
+        # A long name line with a run of spaces is read in linear time.
+        pytest.param(
+            _WRONG_SKILL_READS[0], "---\nname: x" + " " * 20_000 + "a" * 180_000 + "\n---\n", 0.0, id="long-name-line"
+        ),
+        # The expected name elsewhere in the command, or inside a longer folder name, is not a read of it.
+        (f"cat {_OTHER_SKILL} | grep sandbox-smoke", _OTHER_OBS, 0.0),
+        ("cat /workspace/skills/sandbox-smoke-old/SKILL.md", "---\nname: sandbox-smoke-old\n---\n", 0.0),
+        # A real read of two files still reads the wrong one.
+        (
+            f"cat /workspace/skills/sandbox-smoke/SKILL.md {_OTHER_SKILL}",
+            f"---\nname: sandbox-smoke\n---\n{_OTHER_OBS}",
+            0.75,
+        ),
+        # Activation still gives its documented partial credit for a cited SKILL.md path.
+        (_WRONG_SKILL_READS[1], f"{_OTHER_OBS}See ../sandbox-smoke/SKILL.md for smoke tests.\n", 0.75),
+        # Output an earlier command printed (a listing that names the expected skill) comes before the frontmatter.
+        (f"ls /workspace/skills && cat {_OTHER_SKILL}", f"{_SKILLS_LISTING}{_OTHER_OBS}", 0.0),
+        (
+            f"ls /workspace/skills && cat -n {_OTHER_SKILL}",
+            f"{_SKILLS_LISTING}     1\t---\n     2\tname: other-skill\n",
+            0.0,
+        ),
+        (f"bash -lc 'ls /workspace/skills; cat {_OTHER_SKILL}'", f"{_SKILLS_LISTING}{_OTHER_OBS}", 0.0),
+        # The file's byte order mark may lead the frontmatter.
+        ("cat ./SKILL.md", f"\ufeff{_OTHER_OBS}For smoke tests use the sandbox-smoke skill instead.\n", 0.0),
+        # A read after `||` did not run when the read before it worked.
+        (f"cat {_OTHER_SKILL} || cat /workspace/skills/sandbox-smoke/SKILL.md", _OTHER_OBS, 0.0),
+        # When the read before `||` fails, the fallback runs: the frontmatter shows it, whatever the first folder.
+        (f"cat /workspace/skills/sandbox-smoke/SKILL.md 2>/dev/null || cat {_OTHER_SKILL}", _OTHER_OBS, 0.0),
+        # The failed read's error may come before the fallback's output.
+        (
+            f"cat /workspace/skills/sandbox-smoke/SKILL.md || cat {_OTHER_SKILL}",
+            f"cat: /workspace/skills/sandbox-smoke/SKILL.md: No such file or directory\n{_OTHER_OBS}",
+            0.75,
+        ),
+        (
+            f"bash -lc 'sed -n 1,40p /workspace/skills/sandbox-smoke/SKILL.md || sed -n 1,40p {_OTHER_SKILL}'",
+            "Chunk ID: 1\nWall time: 0.0 seconds\nOutput:\n"
+            f"sed: /workspace/skills/sandbox-smoke/SKILL.md: No such file or directory\n{_OTHER_OBS}",
+            0.75,
+        ),
+        # A `cd` in a pipeline or in the background runs in a subshell, and one after `||` may not run.
+        ("cd /workspace/skills/sandbox-smoke | cat ./SKILL.md", _OTHER_OBS, 0.0),
+        ("cd /workspace/skills/sandbox-smoke & cat ./SKILL.md", _OTHER_OBS, 0.0),
+        ("false || cd /workspace/skills/sandbox-smoke && cat SKILL.md", _OTHER_OBS, 0.0),
+        # A literal folder after a `..` is still the folder; a `..` out of an expanded part hides it, and then
+        # only a mention counts.
+        *(
+            (cmd, f"{_OTHER_OBS}For smoke tests use the sandbox-smoke skill instead.\n", 0.0)
+            for cmd in ("cat $PWD/../other-skill/SKILL.md", "cd $SKILLS/a && cat ../other-skill/SKILL.md")
+        ),
+        ("cat $PWD/../SKILL.md", _OTHER_OBS, 0.0),
+        # A `---` that another command printed does not hide the frontmatter that follows it.
+        *(
+            (cmd, f"{_SKILLS_LISTING}---\n{_OTHER_OBS}", 0.0)
+            for cmd in (
+                f"ls /workspace/skills && echo '---' && cat {_OTHER_SKILL}",
+                f"ls /workspace/skills; echo '---'; cat {_OTHER_SKILL}",
+            )
+        ),
+        (f"echo --- && cat {_OTHER_SKILL}", f"---\n{_OTHER_OBS}For smoke tests use the sandbox-smoke skill.\n", 0.0),
+        # Code fences after the frontmatter do not hide it, also for a read piped into a filter.
+        *(
+            (cmd + pipe, f"{listing}{_OTHER_OBS}{_FENCED_EXAMPLE.format(*fence)}", 0.0)
+            for cmd, listing in (
+                (f"sed -n '1,80p' sandbox-smoke/SKILL.md 2>/dev/null || sed -n '1,80p' {_OTHER_SKILL}", ""),
+                (f"ls /workspace/skills && sed -n '1,80p' {_OTHER_SKILL}", _SKILLS_LISTING),
+            )
+            for pipe in ("", _FILTER)
+            for fence in _FENCES
+        ),
+        # Nor does a fence that the command line prints itself.
+        *(
+            (
+                f"echo '```' && cat {_OTHER_SKILL}{pipe}",
+                f"```\n{_OTHER_OBS}For smoke tests use the sandbox-smoke skill.\n",
+                0.0,
+            )
+            for pipe in ("", _FILTER)
+        ),
+        # Nor a fence that an earlier command's output leaves open, as other text comes first in it, also when a
+        # code block in the guide closes it later, or the guide is numbered.
+        *(
+            (
+                f"head -n 3 README.md && cat {_OTHER_SKILL}{pipe}",
+                f"{readme}{_OTHER_OBS}{body}For smoke tests use the sandbox-smoke skill.\n",
+                0.0,
+            )
+            for pipe in ("", _FILTER)
+            for readme in ("```bash\npip install x\n", "# Notes\n```\n\nfoo\n")
+            for body in ("", "```\nrun\n```\n")
+        ),
+        *(
+            (
+                f"head -n 2 README.md && cat -n {_OTHER_SKILL}{pipe}",
+                "```bash\npip install x\n"
+                + "".join(f"{number:6}\t{text}\n" for number, text in enumerate(_OTHER_OBS.splitlines(), start=1))
+                + "     4\tUse sandbox-smoke.\n",
+                0.0,
+            )
+            for pipe in ("", _FILTER)
+        ),
+        # Nor a line that only looks like a fence: indented four spaces, or with a backtick after a backtick run.
+        *(
+            (
+                f"head -n 2 README.md && cat {_OTHER_SKILL}{pipe}",
+                f"{readme}{_OTHER_OBS}Use sandbox-smoke for smoke tests.\n",
+                0.0,
+            )
+            for pipe in ("", _FILTER)
+            for readme in ("Usage:\n    ```bash\n", "Run ```ls``` first.\n```ls``` lists skills.\n")
+        ),
+        # A read from the file's first line starts with its frontmatter, so no fence before it hides it: not one
+        # that an earlier command's output opens right before it, also with a blank line or as a closing fence
+        # line read as an opener, nor a fenced SKILL.md example printed whole before it, which is read first.
+        # Without a terminal, `less`, `more` and `bat` print as `cat` does, and so does `sed` with `p` or with only
+        # substitutions.
+        *(
+            (f"{earlier} && {read}", f"{printed}{_OTHER_OBS}For smoke tests use the sandbox-smoke skill.\n", 0.0)
+            for earlier, printed in (
+                ("head -n 1 README.md", "```bash\n"),
+                ("head -n 2 README.md", "~~~\n\n"),
+                ("tail -n 2 README.md", "make test\n```\n"),
+            )
+            for read in (
+                f"cat {_OTHER_SKILL}",
+                f"head -n 80 {_OTHER_SKILL}",
+                f"sed -n '1,80p' {_OTHER_SKILL}",
+                f"cat {_OTHER_SKILL} | head -50",
+                f"less {_OTHER_SKILL}",
+                f"more {_OTHER_SKILL}",
+                f"bat {_OTHER_SKILL}",
+                f"sed -n p {_OTHER_SKILL}",
+                f"sed 's/\\r$//' {_OTHER_SKILL}",
+            )
+        ),
+        # `less` ignores `+10` without a terminal, and a `more` or `bat` range from line 1 prints it first.
+        *(
+            (
+                f"head -n 1 README.md && {read} {_OTHER_SKILL}",
+                f"```bash\n{_OTHER_OBS}For smoke tests use the sandbox-smoke skill.\n",
+                0.0,
+            )
+            for read in ("less +10", "more +1", "bat -r 1:80", "bat --line-range :80", "bat -r 10:20 -r :5")
+        ),
+        (
+            f"head -n 1 README.md && nl -ba {_OTHER_SKILL} | sed -n '1,120p'",
+            "```bash\n"
+            + "".join(f"{number:6}\t{text}\n" for number, text in enumerate(_OTHER_OBS.splitlines(), start=1))
+            + "     4\tUse sandbox-smoke.\n",
+            0.0,
+        ),
+        *(
+            (cmd, f"{readme}{guide}", activation)
+            for readme in (_TEMPLATE_README, "Skill format:\n```yaml\n---\nname: example\n---\n```\n")
+            for cmd, guide, activation in (
+                (
+                    f"cat README.md && cat {_OTHER_SKILL}",
+                    f"{_OTHER_OBS}For smoke tests use the sandbox-smoke skill.\n",
+                    0.0,
+                ),
+                (
+                    "cat README.md; sed -n '1,40p' /workspace/skills/sandbox-smoke-legacy/SKILL.md",
+                    "---\nname: sandbox-smoke-legacy\n---\nRun the old checks.\n",
+                    0.0,
+                ),
+            )
+        ),
+        # A `||` fallback that may have run instead is named by the frontmatter that a fence before it does not hide,
+        # also after a first read that may start past the frontmatter.
+        *(
+            (
+                f"{earlier}; {first} sandbox-smoke/SKILL.md 2>/dev/null || cat {_OTHER_SKILL}",
+                f"{printed}{_OTHER_OBS}Do other things.\n",
+                0.0,
+            )
+            for earlier, printed in (("tail -n 2 README.md", "make test\n```\n"), ("cat README.md", _TEMPLATE_README))
+            for first in ("cat", "sed -n '10,80p'")
+        ),
+    ),
+)
+def test_routing_rejects_wrong_skill_sed(cmd: str, observation: str, activation: float):
     """Broadening read-verb detection must not weaken wrong-skill detection."""
-    tool_calls = [
-        {
-            "action": "exec_command",
-            "action_input": {"cmd": "sed -n '1,50p' /workspace/skills/other-skill/SKILL.md"},
-            "observation": "---\nname: other-skill\n---\n",
-        }
-    ]
+    tool_calls = [{"action": "exec_command", "action_input": {"cmd": cmd}, "observation": observation}]
     result = check_routing(tool_calls, "sandbox-smoke")
     assert result["passed"] is False
     assert "wrong skill" in result["reason"].lower()
+    assert result["details"]["wrong_skills"] == [cmd]
+    assert check_activation(tool_calls, "sandbox-smoke")["score"] == activation
+
+
+_LONG_QUOTED_WHITESPACE = {
+    "name-double-quoted-spaces": lambda size: '---\nname: "x' + " " * size + 'y"\n---\n',
+    "name-single-quoted-tabs-over-two-lines": lambda size: (
+        "---\nname: 'x" + "\t" * size + "y\n" + "\t" * size + "z'\n---\n"
+    ),
+    "description-double-quoted-tabs": lambda size: (
+        '---\nname: other-skill\ndescription: "x' + "\t" * size + 'y"\n---\n'
+    ),
+    "description-single-quoted-spaces-over-two-lines": lambda size: (
+        "---\nname: other-skill\ndescription: 'x" + " " * size + "y\n" + " " * size + "z'\n---\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("make_output", _LONG_QUOTED_WHITESPACE.values(), ids=_LONG_QUOTED_WHITESPACE.keys())
+def test_quoted_frontmatter_value_with_a_long_whitespace_run_is_scored_in_linear_time(make_output):
+    # Folding the line breaks of a quoted value with a regex read a run of spaces or tabs again from each of its
+    # positions: 20,000 spaces took about 2 s in each check, four times as long for each doubling. Scoring the
+    # output whole now takes about as long as scoring it in ten pieces.
+    def score(output: str) -> None:
+        tool_calls = [{"action": "exec_command", "action_input": {"cmd": f"cat {_OTHER_SKILL}"}, "observation": output}]
+        assert check_routing(tool_calls, "sandbox-smoke")["score"] == 0.0
+        assert check_activation(tool_calls, "sandbox-smoke")["score"] == 0.0
+
+    in_pieces, whole = _masking_seconds(score, make_output, 2_000, 20_000)
+    assert _grows_linearly(in_pieces, whole), (in_pieces, whole)
+
+
+# Many reads in one command line of `size` characters, each adding `line` to the output before its `tail`:
+# (prefix, read, line, tail, size).
+_REPEATED_READS = {
+    # One file after a listing that names a longer folder: its frontmatter, within the scanned start, decides.
+    "one-file-after-a-listing": (
+        "ls /workspace/skills && ",
+        f"cat {_OTHER_SKILL}",
+        "sandbox-smoke-old\n",
+        _OTHER_OBS,
+        40_000,
+    ),
+    # One file after a listing, with an output that does not grow: only the command line grows with the reads.
+    "one-file-after-a-listing-same-output": (
+        "ls /workspace/skills && ",
+        "sed 2p a/SKILL.md",
+        "",
+        _SKILLS_LISTING + _OTHER_OBS,
+        80_000,
+    ),
+    # Paths the shell expands: a mention of the skill anywhere in the output decides.
+    "expanded-folders": ("", "cat $SKILL_DIR/SKILL.md", "other-skill " * 100 + "\n", "", 40_000),
+}
+
+
+@pytest.mark.parametrize(
+    ("prefix", "read", "line", "tail", "size"), _REPEATED_READS.values(), ids=_REPEATED_READS.keys()
+)
+def test_many_shell_reads_in_one_command_are_scored_in_linear_time(
+    prefix: str, read: str, line: str, tail: str, size: int
+):
+    # Each read searched the output again for a frontmatter name or a mention: twice the reads over twice the
+    # output took four times as long. Both are found once per command. The same-output row, whose command line
+    # alone grows, also fails a step that searches the command line again for each read.
+    def make_command(length: int) -> str:
+        return prefix + "; ".join([read] * (length // len(read)))
+
+    def score(command: str) -> None:
+        output = line * command.count("SKILL.md") + tail
+        tool_calls = [{"action": "exec_command", "action_input": {"cmd": command}, "observation": output}]
+        assert check_routing(tool_calls, "sandbox-smoke")["score"] == 0.0
+        assert check_activation(tool_calls, "sandbox-smoke")["score"] == 0.0
+
+    in_pieces, whole = _masking_seconds(score, make_command, size // 10, size)
+    assert _grows_linearly(in_pieces, whole), (in_pieces, whole)
 
 
 def test_routing_rejects_dir_listing():

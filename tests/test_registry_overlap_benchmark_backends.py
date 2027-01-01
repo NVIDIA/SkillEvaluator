@@ -81,6 +81,52 @@ def test_benchmark_reports_pgvector_setup_rejection(tmp_path, monkeypatch, capsy
     }
 
 
+@pytest.mark.parametrize(
+    ("best", "cutoff", "recall_without_best"),
+    [
+        (0.500002, 0.5, 1.0),  # The best score equals the rounded float32 upper bound.
+        (2e-15, -2e-6, 0.5),  # The float32 upper bound is zero, so the best score is required.
+    ],
+)
+def test_backend_recall_matches_the_float32_tie_boundary(best, cutoff, recall_without_best) -> None:
+    np = pytest.importorskip("numpy")
+    from scripts.benchmark_registry_overlap import _measure_recall, exact_workload
+
+    scores = np.array([1, best, cutoff, cutoff], dtype=np.float32)
+    vectors = np.column_stack((scores, np.sqrt(1 - scores**2)))
+    workload = exact_workload(vectors, [0], k=2)
+    backend = Mock()
+
+    backend.search.return_value = [1, 2]
+    assert _measure_recall(backend, vectors, workload)["mean"] == 1.0
+    backend.search.return_value = [2, 3]
+    assert _measure_recall(backend, vectors, workload)["mean"] == recall_without_best
+
+
+@pytest.mark.parametrize(("offset", "direction", "without_edge"), [(0, 1, 2 / 3), (1, -1, 1.0)])
+def test_recall_distinguishes_neighbors_on_either_side_of_the_tie_bounds(offset, direction, without_edge) -> None:
+    np = pytest.importorskip("numpy")
+    from scripts.benchmark_registry_overlap import TIE_TOLERANCE, exact_workload, recall_for_results
+
+    cutoff = np.float32(0.375)
+    upper, lower = cutoff + TIE_TOLERANCE, cutoff - TIE_TOLERANCE
+    ulp = np.spacing(cutoff)
+    # Each small product contributes a quarter ULP. Together they move the rounded score by one ULP.
+    vectors = np.zeros((7, 8), dtype=np.float32)
+    vectors[0, :4] = 0.5
+    vectors[1:, 0] = [1, 2 * (upper + offset * ulp), 2 * cutoff, 2 * cutoff, 2 * lower, 2 * lower]
+    vectors[2, 1:4] = direction * ulp / 2
+    vectors[5, 1:4] = -ulp / 2
+    vectors[:, -1] = np.sqrt(1 - np.sum(vectors**2, axis=1))
+    workload = exact_workload(vectors, [1, 0], k=3)
+
+    assert recall_for_results(vectors, workload, 1, [1, 2, 3]) == 1.0
+    assert recall_for_results(vectors, workload, 1, [1, 3, 4]) == without_edge
+    assert recall_for_results(vectors, workload, 1, [2, 3, 4]) == 2 / 3
+    assert recall_for_results(vectors, workload, 1, [1, 2, 5]) == 2 / 3
+    assert recall_for_results(vectors, workload, -1, [1, 2, 6]) == 1.0
+
+
 @pytest.fixture(params=["postgres", "qdrant"])
 def prepared_backend(request):
     if request.param == "postgres":

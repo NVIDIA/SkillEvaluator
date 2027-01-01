@@ -190,6 +190,11 @@ def _normalize_entry(
     return normalized
 
 
+def split_jsonl_records(text: str) -> list[str]:
+    """Split at LF, CRLF or CR, preserving Unicode separators inside JSON strings."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
 def parse_dataset_text(text: str, suffix: str) -> Any:
     """Parse the text of a ``.json``, ``.jsonl``, ``.yaml`` or ``.yml`` dataset.
 
@@ -200,12 +205,10 @@ def parse_dataset_text(text: str, suffix: str) -> Any:
     ``StructuredDataError``, which subclasses it.
     """
     suffix = suffix.casefold()
+    text = text.removeprefix("\ufeff")
     try:
         if suffix == ".jsonl":
-            # Records end at LF, CRLF or CR only, as when a file is read line by line. ``splitlines``
-            # would also split at U+2028, U+2029 and U+0085, which JSON allows inside a string.
-            lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-            return [json.loads(line) for raw_line in lines if (line := raw_line.strip())]
+            return [json.loads(line) for raw_line in split_jsonl_records(text) if (line := raw_line.strip())]
         if suffix in {".yaml", ".yml"}:
             try:
                 return load_bounded_yaml(text, last_key_wins=True)

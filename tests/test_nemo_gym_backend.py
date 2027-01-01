@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 import click
@@ -1117,12 +1118,12 @@ def test_fake_gym_run_stages_agent_workdir_and_pre_agent_setup(tmp_path: Path, m
         staged.extend(path.read_text() for path in sorted(arm_dir.glob("*/task.toml")))
 
     monkeypatch.setattr(gym_runner, "stage_for_gym", recording_stage)
-    result = _run_fake_gym(skill, tmp_path, skip_baseline=True)
+    result = _run_fake_gym(skill, tmp_path, skip_baseline=True, timeout_multiplier=2)
     assert result.get("execution_status") == "succeeded", result
     assert staged
     for text in staged:
         assert 'workdir = "/work"' in text
-        assert "[environment.healthcheck]" in text
+        assert tomllib.loads(text)["environment"]["healthcheck"]["timeout_sec"] == 240
         assert "touch /tmp/ready" in text
 
 
@@ -1296,8 +1297,6 @@ def test_fake_gym_run_stages_frozen_decoys_in_every_arm(tmp_path: Path, monkeypa
 
 
 def test_timeout_multiplier_scales_staged_task_timeouts(tmp_path: Path) -> None:
-    import tomllib
-
     from skillevaluator.tier3.nemo_gym.runner import stage_for_gym
 
     task = tmp_path / "case-1"
@@ -1364,7 +1363,7 @@ def test_timeout_multiplier_is_validated_and_recorded(
     result = _run_fake_gym(skill, tmp_path, timeout_multiplier=2.0, skip_baseline=True, max_cases=1)
     run_dir = Path(result["run_dir"])
     task_toml = next((run_dir / "_harbor-tasks" / "codex" / "with").glob("*/task.toml")).read_text()
-    assert tomllib.loads(task_toml)["agent"]["timeout_sec"] == 600.0
+    assert tomllib.loads(task_toml)["agent"]["timeout_sec"] == 1800.0
     run_config = json.loads((run_dir / "run_config.json").read_text())
     assert run_config["harbor"]["timeout_multiplier"] == 2.0
 
@@ -2050,6 +2049,22 @@ def test_tier3_doctor_aimlapi_requires_an_explicit_nemo_gym_agent(monkeypatch: p
         "Harbor agents",
         "fail",
         "No automatic NeMo Gym agent is configured for provider 'aimlapi'. Select one with --agents.",
+    ) in rows
+
+
+def test_tier3_doctor_cometapi_requires_an_explicit_nemo_gym_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from skillevaluator.tier3 import commands
+
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "cometapi")
+    monkeypatch.setenv("COMETAPI_API_KEY", "cometapi-test-key")
+    monkeypatch.setattr(commands, "_nemo_gym_doctor_rows", lambda *_args, **_kwargs: [])
+
+    rows = commands.readiness_rows(agents=None, env_mode="docker", backend="nemo-gym")
+
+    assert (
+        "Harbor agents",
+        "fail",
+        "No automatic NeMo Gym agent is configured for provider 'cometapi'. Select one with --agents.",
     ) in rows
 
 

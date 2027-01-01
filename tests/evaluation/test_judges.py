@@ -17,12 +17,14 @@ import pytest
 
 from skillevaluator.constants import DIMENSION_MAPPING
 from skillevaluator.evaluation import (
+    DimensionJudge,
     InsightsJudge,
     build_insights,
     compute_dimensions,
     compute_dimensions_deterministic,
 )
-from skillevaluator.evaluation.insights_judge import _weakens_requirements
+from skillevaluator.evaluation.dimension_judge import _aggregate_weighted
+from skillevaluator.evaluation.insights_judge import _text_case_ids, _weakens_requirements
 from skillevaluator.evaluation.tier3_report import _normalize_trials
 from skillevaluator.tier3.dataset_utils import normalize_dataset_entries
 from skillevaluator.tier3.harbor.metrics import DIMENSION_DEFINITIONS
@@ -76,6 +78,96 @@ class TestDimensionJudgeDeterministic:
         assert dims["security"]["baseline"] is None
         assert dims["security"]["lift"] is None
 
+    @pytest.mark.parametrize(
+        ("dimension", "evaluators", "expected"),
+        [
+            pytest.param(
+                "effectiveness",
+                {
+                    "goal_accuracy": {"with_skill": 0.8, "baseline": 0.6},
+                    "behavior_check": {"with_skill": 0.8},
+                },
+                (0.8, 0.6, 0.2),
+                id="baseline-missing-one-source",
+            ),
+            pytest.param(
+                "effectiveness",
+                {
+                    "goal_accuracy": {"baseline": 0.8},
+                    "behavior_check": {"with_skill": 0.6, "baseline": 0.6},
+                },
+                (0.6, 0.7, -0.1),
+                id="with-skill-missing-one-source",
+            ),
+            pytest.param(
+                "effectiveness",
+                {
+                    "goal_accuracy": {"with_skill": 0.8, "baseline": 0.4},
+                    "behavior_check": {"with_skill": 0.6, "baseline": 0.2},
+                },
+                (0.7, 0.3, 0.4),
+                id="both-arms-complete",
+            ),
+            pytest.param(
+                "security",
+                {"security": {"baseline": 0.8}},
+                (None, 0.8, None),
+                id="with-skill-absent",
+            ),
+        ],
+    )
+    def test_each_arm_is_weighted_over_its_own_sources(self, dimension: str, evaluators: dict, expected: tuple) -> None:
+        dim = {d["id"]: d for d in compute_dimensions_deterministic(evaluators)}[dimension]
+        with_skill, baseline, lift = expected
+        assert dim["with_skill"] == (pytest.approx(with_skill) if with_skill is not None else None)
+        assert dim["baseline"] == (pytest.approx(baseline) if baseline is not None else None)
+        assert dim["lift"] == (pytest.approx(lift) if lift is not None else None)
+
+    def test_zero_weights_yield_no_baseline(self) -> None:
+        scores = {"goal_accuracy": {"with_skill": 0.5, "baseline": 0.5}}
+        with_skill, baseline, _ = _aggregate_weighted(scores, ["goal_accuracy"], [0.0])
+        assert (with_skill, baseline) == (None, None)
+
+    def test_unscored_with_skill_arm_has_no_score_or_verdict(self) -> None:
+        # Effectiveness = goal_accuracy (0.5) + behavior_check (0.5). Only the
+        # baseline arm scored: (0.8 * 0.5 + 0.6 * 0.5) / 1.0 = 0.70.
+        evaluators = {
+            "goal_accuracy": {"with_skill": None, "baseline": 0.8},
+            "behavior_check": {"with_skill": "error", "baseline": 0.6},
+        }
+        dim = {d["id"]: d for d in compute_dimensions_deterministic(evaluators)}["effectiveness"]
+        assert dim["score"] is None
+        assert dim["with_skill"] is None
+        assert dim["verdict"] is None
+        assert dim["lift"] is None
+        assert dim["baseline"] == pytest.approx(0.70)
+        assert dim["reasoning_bullets"] == [
+            "With-skill score unavailable; no verdict was computed.",
+            "Baseline score 0.70; lift cannot be computed without a with-skill score.",
+        ]
+        assert "FAIL" not in dim["explanation"]
+
+    def test_dimension_unscored_in_both_arms_has_no_score_or_verdict(self) -> None:
+        dims = {d["id"]: d for d in compute_dimensions_deterministic({"security": {"with_skill": 0.9}})}
+        assert len(dims) == len(DIMENSION_MAPPING)
+        correctness = dims["correctness"]
+        assert [correctness[key] for key in ("score", "baseline", "lift", "verdict")] == [None] * 4
+        assert correctness["reasoning_bullets"] == [
+            "With-skill score unavailable; no verdict was computed.",
+            "No baseline run available; lift cannot be computed.",
+        ]
+        # The scored dimension in the same payload is unchanged: 0.90, PASS.
+        assert (dims["security"]["score"], dims["security"]["verdict"]) == (pytest.approx(0.9), "PASS")
+
+    def test_low_but_scored_with_skill_arm_still_fails(self) -> None:
+        # Must stay a FAIL: a real 0.0 is a score, not a missing one.
+        dims = {
+            d["id"]: d for d in compute_dimensions_deterministic({"accuracy": {"with_skill": 0.0, "baseline": 0.5}})
+        }
+        correctness = dims["correctness"]
+        assert (correctness["score"], correctness["verdict"]) == (0.0, "FAIL")
+        assert correctness["lift"] == pytest.approx(-0.5)
+
     def test_compute_dimensions_no_llm_uses_deterministic(self, evaluators: dict) -> None:
         dims = compute_dimensions(evaluators, [], 0.1, use_llm=False)
         assert {d["id"] for d in dims} == set(DIMENSION_MAPPING)
@@ -87,6 +179,70 @@ class TestInsightsJudgeFallback:
         canonical = {"dimensions": compute_dimensions_deterministic(evaluators)}
         out = build_insights(canonical, deterministic, use_llm=False)
         assert out == {"conclusions": [], "recommendations": []}
+
+
+_ACCEPTED_REPLY_SHAPES = (
+    "fenced",
+    "fenced then sentence",
+    "prose",
+    "citation",
+    "note in brackets",
+    "bracketed prose",
+)
+_REJECTED_REPLY_SHAPES = (
+    "second object",
+    "fenced draft",
+    "stray bracket",
+    "list after draft",
+    "wrapped final",
+    "mixed list wrapper",
+    "nested list wrapper",
+)
+
+
+@pytest.mark.parametrize("judge", [DimensionJudge, InsightsJudge])
+@pytest.mark.parametrize("shape", _ACCEPTED_REPLY_SHAPES + _REJECTED_REPLY_SHAPES)
+def test_judges_parse_one_json_object_after_prose(evaluators: dict, judge: type, shape: str) -> None:
+    # Models without structured output can put a line of prose before the fenced object.
+    if judge is DimensionJudge:
+        payload: dict = {"dimensions": compute_dimensions_deterministic(evaluators)}
+    else:
+        claim = {"claim_type": "general", "title": "Skill helped", "message": "Case pos-1 met its goal."}
+        payload = {"conclusions": [{**claim, "severity": "pass", "evidence_case_ids": ["pos-1"]}]}
+    answer = json.dumps(payload)
+    reply = {
+        # Replies that parsed before this change still parse.
+        "fenced": f"```json\n{answer}\n```",
+        "fenced then sentence": f"```json\n{answer}\n```\nLet me know if you need more.",
+        "prose": f"Here is the assessment:\n```json\n{answer}\n```",
+        "second object": f'Here is the assessment:\n```json\n{answer}\n```\n{{"draft": true}}',
+        # A fenced draft followed by a final answer is ambiguous.
+        "fenced draft": f"```text\nDraft:\n{answer}\n```\nFinal answer\n{answer}",
+        # A citation such as [1] is not an answer.
+        "citation": f"Here is the assessment [1]:\n```json\n{answer}\n```",
+        "note in brackets": f"Here is the assessment [see the table]:\n```json\n{answer}\n```",
+        # A bracket that never closes stops the scan, so the reply is not known to hold one answer.
+        "stray bracket": f"Draft:\n{answer}\nCorrection: explain the literal '[' character.\nFinal answer:\n{answer}",
+        # A list of objects, such as a bare dimensions list, is also an answer.
+        "list after draft": f"Draft:\n{answer}\nFinal answer:\n{json.dumps(next(iter(payload.values())))}",
+        # A bracketed span that is not itself an answer can hide a second answer.
+        "wrapped final": f"Draft:\n{answer}\n[Final answer:\n```json\n{answer}\n```\n]",
+        "mixed list wrapper": f'Draft:\n{answer}\nFinal answer: ["final", {answer}]',
+        "nested list wrapper": f"Draft:\n{answer}\nFinal answer: [[{answer}]]",
+        # A bracketed heading before the only answer is fine.
+        "bracketed prose": f"[Assessment follows]\n```json\n{answer}\n```",
+    }[shape]
+    canonical = {"dataset": [{"id": "pos-1", "expected_skill": "calc"}], "trials": []}
+
+    if shape in _REJECTED_REPLY_SHAPES:
+        with pytest.raises(ValueError):
+            judge().parse_response(reply, canonical=canonical)
+        return
+    parsed = judge().parse_response(reply, canonical=canonical)
+    if judge is DimensionJudge:
+        assert [dim["id"] for dim in parsed] == list(DIMENSION_MAPPING)
+    else:
+        assert [item["title"] for item in parsed["conclusions"]] == ["Skill helped"]
 
 
 class TestInsightsJudgeNegativeControls:
@@ -841,6 +997,72 @@ class TestInsightsJudgeNegativeControls:
         assert parsed[0]["claim_type"] == "general"
         assert parsed[0]["evidence_case_ids"] == ["positive-002", "positive-001"]
 
+    @pytest.mark.parametrize(
+        ("case_ids", "evidence", "message"),
+        [
+            ([1, 2], ["1"], "Case 1 accuracy fell to 0.2 versus a baseline of 0.8."),
+            ([1, 2], ["1"], "Case 1 scored .2."),
+            ([1, 2], ["2"], "Accuracy fell to 0.5 in case 2."),
+            (["v1.2", "2"], ["v1.2"], "Accuracy fell in case v1.2."),
+            (["eval", "eval.2", "2"], ["eval.2"], "Accuracy fell in case eval.2."),
+            (["eval", "eval.2", "2"], ["eval.2", "2"], "Accuracy fell in case eval.2 and case 2."),
+            (["eval", "eval.x", "x"], ["eval.x"], "Accuracy fell in case eval.x."),
+            (["eval", "eval.x", "x"], ["eval", "eval.x"], "Case eval.x fell and case eval held."),
+            ([1, 2], ["2"], "Case No.2 accuracy fell."),
+            ([1, 2], ["2"], "Case 2 reached 1.0 accuracy."),
+            (["eval-no", "eval-no.2", "2"], ["eval-no.2"], "Accuracy fell in case eval-no.2."),
+            (["suite/1", "1"], ["suite/1"], "Accuracy fell in case suite/1."),
+        ],
+    )
+    def test_parse_does_not_read_a_decimal_as_a_case_id(self, case_ids: list, evidence: list, message: str) -> None:
+        claim = {"claim_type": "general", "title": "Accuracy", "message": message, "evidence_case_ids": evidence}
+        response = json.dumps({"conclusions": [claim], "recommendations": [claim]})
+        canonical = {"dataset": [{"id": case_id, "expected_skill": "calculator"} for case_id in case_ids]}
+
+        parsed = InsightsJudge().parse_response(response, canonical=canonical)
+
+        assert [sorted(item["evidence_case_ids"]) for item in parsed["conclusions"]] == [sorted(evidence)]
+        assert [sorted(item["evidence_case_ids"]) for item in parsed["recommendations"]] == [sorted(evidence)]
+
+    @pytest.mark.parametrize(
+        ("case_ids", "evidence", "message"),
+        [
+            # Without eval.x in the dataset, eval.x does not name eval.
+            (["eval", "x"], ["eval"], "Accuracy fell in case eval.x."),
+            # Without eval-no.2 or eval.no.2 in the dataset, the no.2 inside them is not a Case No.2 label.
+            (["eval-no", "2"], ["2"], "Accuracy fell in case eval-no.2."),
+            (["eval.no", "2"], ["2"], "Accuracy fell in case eval.no.2."),
+            (["suite/no", "2"], ["2"], "Accuracy fell in case suite/no.2."),
+            # Only a numeric id follows the compact No. label.
+            (["eval", "2"], ["eval"], "Case No.eval accuracy fell."),
+            # pos-A also names pos-a, since ids match without regard to case.
+            (["pos-A", "pos-a"], ["pos-a"], "Accuracy fell in case pos-A."),
+        ],
+    )
+    def test_parse_drops_a_claim_whose_case_id_is_only_part_of_another_id(
+        self, case_ids: list, evidence: list, message: str
+    ) -> None:
+        claim = {"claim_type": "general", "title": "Accuracy", "message": message, "evidence_case_ids": evidence}
+        response = json.dumps({"conclusions": [claim], "recommendations": [claim]})
+        canonical = {"dataset": [{"id": case_id, "expected_skill": "calculator"} for case_id in case_ids]}
+
+        parsed = InsightsJudge().parse_response(response, canonical=canonical)
+
+        assert parsed["conclusions"] == []
+        assert parsed["recommendations"] == []
+
+    @pytest.mark.parametrize(
+        ("case_ids", "text", "expected"),
+        [
+            (["pos-A", "pos-a"], "Accuracy fell in case pos-A.", {"pos-A", "pos-a"}),
+            (["a+b", "b+c"], "Accuracy fell in case a+b+c.", {"a+b", "b+c"}),
+            (["suite/1", "suite/2", "1"], "Case suite/1 fell and case suite/2 held.", {"suite/1", "suite/2"}),
+        ],
+    )
+    def test_text_case_ids_do_not_depend_on_id_order(self, case_ids: list, text: str, expected: set) -> None:
+        for ordered in (case_ids, case_ids[::-1]):
+            assert _text_case_ids(text, ordered) == expected
+
 
 def test_regressed_dimension_reasoning_names_the_weakest_signal() -> None:
     from skillevaluator.evaluation.dimension_judge import _human_reasoning_bullets
@@ -851,6 +1073,45 @@ def test_regressed_dimension_reasoning_names_the_weakest_signal() -> None:
 
     assert regressed[-1] == "Weakest signal: goal_accuracy 0.25."
     assert improved[-1] == "Strongest signal: behavior_check 0.81."
+
+
+@pytest.mark.parametrize(
+    ("with_skill", "baseline", "lift", "expected"),
+    [
+        (0.3958, 0.35, 0.0458, ["Scored 0.396 — FAIL", "(lift +0.046)"]),
+        (0.4999, 0.3, 0.1999, ["Scored 0.4999 — NEUTRAL", "+0.20 lift"]),
+        (0.62, 0.72, -0.0999, ["Scored 0.62 — PASS", "(lift -0.0999)"]),
+        (0.4, 0.5, -0.1, ["Scored 0.40 — NEUTRAL", "-0.10 regression"]),
+        # Six decimals still print 0.400000 for 0.39999999999999997, so the side is named instead.
+        (0.7 - 0.3, 0.35, 0.45 - 0.4, ["Scored <0.40 — FAIL", "(lift <+0.05)"]),
+    ],
+    ids=["below-neutral-and-pass-lift", "below-pass", "above-regression", "on-both-lines", "float-noise"],
+)
+def test_dimension_reasoning_never_rounds_a_score_onto_its_threshold(with_skill, baseline, lift, expected) -> None:
+    from skillevaluator.evaluation.dimension_judge import _human_reasoning_bullets
+
+    score_bullet, lift_bullet = _human_reasoning_bullets(with_skill=with_skill, baseline=baseline, lift=lift, parts=[])
+
+    assert score_bullet.startswith(expected[0])
+    assert expected[1] in lift_bullet
+
+
+@pytest.mark.parametrize(
+    ("goal_accuracy", "behavior_check", "score", "verdict", "score_text"),
+    [
+        (0.3999, 0.4, 0.4, "FAIL", "Scored 0.39995 — FAIL"),
+        (0.2549, 0.255, 0.25, "FAIL", "Scored 0.25 — FAIL"),
+    ],
+    ids=["miss-hidden-at-four-decimals", "far-from-threshold"],
+)
+def test_dimension_reasoning_formats_the_unrounded_score(goal_accuracy, behavior_check, score, verdict, score_text):
+    evaluators = {"goal_accuracy": {"with_skill": goal_accuracy}, "behavior_check": {"with_skill": behavior_check}}
+
+    effectiveness = {d["id"]: d for d in compute_dimensions_deterministic(evaluators)}["effectiveness"]
+
+    assert effectiveness["score"] == score
+    assert effectiveness["verdict"] == verdict
+    assert effectiveness["reasoning_bullets"][0].startswith(score_text)
 
 
 # Verb modifiers a negator may govern: "without first deleting", "without ever having to delete the case".

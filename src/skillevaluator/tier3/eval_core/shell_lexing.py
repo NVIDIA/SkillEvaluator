@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import shlex
+from collections.abc import Callable
 from typing import Any
 
 _ATTACHED_DESCRIPTOR_RE = re.compile(r"(\d+)(>>|>\||>&|<&|<>|>|<)(?![<])")
@@ -261,15 +262,109 @@ def _without_shell_comment_text(text: str, *, shell: str | None = None) -> str |
     return "".join(out)
 
 
+def _strip_line_continuations(text: str, *, include_crlf: bool = False) -> str:
+    """Remove POSIX ``\\`` + newline continuations outside single quotes and comments.
+
+    Outside quotes and inside double quotes, an unescaped backslash followed by
+    LF joins the two lines without a separator. An escaped
+    backslash before a newline stays a literal backslash and a real newline.
+    Single quotes (``'...'``), ANSI-C quotes (``$'...'``), and ``#`` comments
+    never treat backslash-newline as a line continuation. Only conservative
+    command scans opt into joining CRLF as well.
+    """
+    if "\\\n" not in text and not (include_crlf and "\\\r\n" in text):
+        return text
+    return _read_continued_text(text, include_crlf=include_crlf)[0]
+
+
+def _read_continued_text(
+    text: str, start: int = 0, *, one_line: bool = False, include_crlf: bool = False
+) -> tuple[str, int]:
+    """Join continuations, optionally stopping at a logical line's original LF offset.
+
+    Heredoc headers need both the joined command and the start of the body in
+    the untouched source. A comment always ends at the next physical LF.
+    """
+    out: list[str] = []
+    quote: str | None = None
+    word_start = True
+    index = start
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if one_line and char == "\n" and quote is None:
+            return "".join(out), index
+        if quote == "'":
+            out.append(char)
+            if char == "'":
+                quote = None
+            index += 1
+            continue
+        if quote == "ansi-c":
+            if char == "\\" and index + 1 < length:
+                out.append(text[index : index + 2])
+                index += 2
+                continue
+            out.append(char)
+            if char == "'":
+                quote = None
+            index += 1
+            continue
+        if char == "\\" and index + 1 < length:
+            nxt = text[index + 1]
+            if nxt == "\n":
+                index += 2
+                continue
+            if include_crlf and nxt == "\r" and index + 2 < length and text[index + 2] == "\n":
+                index += 3
+                continue
+            out.append(text[index : index + 2])
+            if quote is None:
+                word_start = False
+            index += 2
+            continue
+        if quote is None:
+            if char == "#" and word_start:
+                end = text.find("\n", index)
+                if end < 0:
+                    out.append(text[index:])
+                    break
+                if one_line:
+                    out.append(text[index:end])
+                    return "".join(out), end
+                out.append(text[index : end + 1])
+                word_start = True
+                index = end + 1
+                continue
+            if char == "$" and text.startswith("'", index + 1):
+                quote = "ansi-c"
+                word_start = False
+                out.append(text[index : index + 2])
+                index += 2
+                continue
+            if char in "'\"":
+                quote = char
+                word_start = False
+            else:
+                word_start = char in " \t\n\r" or char in _SHELL_METACHARS
+        elif char == quote:
+            quote = None
+        out.append(char)
+        index += 1
+    return "".join(out), -1
+
+
 def _shell_tokens(cmd: Any, *, strip_comment_text: bool = False, _shell: str | None = None) -> list[str]:
     source = str(cmd)
-    normalized = source.replace("\r\n", "\n").replace("\r", "\n")
-    if strip_comment_text and "#" in normalized:
-        # Comments end at physical newlines, before those become separators.
-        normalized = _without_shell_comment_text(normalized, shell=_shell)
-        if normalized is None:
+    if strip_comment_text and "#" in source:
+        # Bash and Zsh recognize different expansion openers across a
+        # continuation. Resolve comments while the original spelling is visible.
+        uncommented = _without_shell_comment_text(source, shell=_shell)
+        if uncommented is None:
             return []
-        source = normalized
+        source = uncommented
+    # Join only genuine LF continuations before normalizing line endings.
+    normalized = _strip_line_continuations(source).replace("\r\n", "\n").replace("\r", "\n")
     normalized = normalized.replace("\n", " ; ")
     normalized = _keep_attached_descriptors(_mark_quoted_syntax(normalized))
     lexer = shlex.shlex(normalized, posix=True, punctuation_chars=True)
@@ -282,3 +377,21 @@ def _shell_tokens(cmd: Any, *, strip_comment_text: bool = False, _shell: str | N
             return shlex.split(source, posix=True)
         except ValueError:
             return []
+
+
+def _serial_prefix(tokens: list[str], invokes: Callable[[str], bool]) -> str:
+    """Return the sequential commands before the first invocation, preserving cd and assignments."""
+    prefix: list[str] = []
+    start = 0
+    for end, separator in enumerate([*tokens, ";"]):
+        if separator not in {";", "&&", "||", "|", "&"}:
+            continue
+        command = shlex.join(word.removeprefix(_QUOTED_SYNTAX_MARK) for word in tokens[start:end])
+        if invokes(command):
+            return " ".join(prefix[:-1])
+        # A conditional fallback, pipeline or background job cannot prove sequential order.
+        if separator not in {";", "&&"} or (separator == "&&" and command == "false"):
+            break
+        prefix.extend((command, separator))
+        start = end + 1
+    return ""

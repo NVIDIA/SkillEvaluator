@@ -138,11 +138,20 @@ clipped first:
 | `goal_accuracy` | Final response, end-state file changes, the twelve most recent tool results | `SKILL_EVAL_GOAL_ACCURACY_BUDGET` |
 | `behavior_check` | File changes, final response (capped by `SKILL_EVAL_BEHAVIOR_FINAL_RESPONSE_LIMIT`), the user request, and a compact tool history | `SKILL_EVAL_BEHAVIOR_CHECK_BUDGET` |
 
+The tool results of `accuracy` and `goal_accuracy` go in newest first. When
+they do not all fit, the judge gets the most recent ones that do, under a
+section title that says older ones were left out. A result longer than 1,500
+characters goes in as the excerpt described below, and the budget keeps each
+result or excerpt whole. A final response longer than the whole budget is
+clipped to leave room, up to half the budget, for the shorter of the other two
+sections. When that is the file changes, room is left for the newest tool
+result as well, if both fit in that half.
+
 When the case's expected output or assertions contain a backtick-quoted
 snippet of four or more characters, or an output path under
 `/workspace/output`, `/output`, or `/logs/agent`, every bundle starts with a
 short deterministic fact list marking each one observed or not observed in the
-agent's tool calls.
+agent's tool calls. The list takes its room from the bundle's budget.
 
 A judge can score only what its bundle contains. Evidence that was dropped or
 clipped cannot count, so on a long trajectory a behavior that appears only in
@@ -164,18 +173,20 @@ in [Judge evidence budgets](/skills/skillevaluator/environment-variables#judge-e
 Budgets are not the only limit on `accuracy` and `goal_accuracy`. A tool
 result longer than 1,500 characters keeps its beginning and its end and loses
 the middle, a long write body is shortened the same way, and each judge reads
-only its most recent tool results. A long tool result is masked for
-credentials before it is cut, and it is not cut when it fits once masked. A
-private key header with no END line is masked with the key data after it,
-and the lines after that data are kept. A result over 1,000,000 characters
-keeps only its beginning. Raising a budget lifts none of these limits, and
+only its most recent tool results. A long tool result or write body is masked
+for credentials before it is cut, and it is not cut when it fits once masked.
+A private key header with no END line is masked with the key data after it,
+and the lines after that data are kept. A result or body over 1,000,000
+characters keeps only its beginning. Raising a budget lifts none of these limits, and
 `truncated` stays `false` when they are the only cut. Both judges' `omitted`
 records therefore carry
 `incomplete_sections` as well, naming each section whose complete source did
 not reach the judge (`final response`, `file changes` or `tool results`).
 `tool results` means one of the results the judge reads was cut or dropped,
-and a run with more results than a judge reads lists `older tool results`. It
-is a diagnostic and never withholds a score.
+and a run with more results than a judge reads lists `older tool results`.
+`tool_results_included` counts the tool results that reached the judge, so it
+tells a judge that got none of them from one that got most. These keys are
+diagnostics and never withhold a score.
 
 `behavior_check`'s `omitted` record carries four further keys, because
 `truncated` alone cannot say whether the judge still had what it needed:
@@ -185,7 +196,12 @@ is a diagnostic and never withholds a score.
   `compact tool history`. Each is compared against its unclipped source, so
   `file changes` and `compact tool history` also appear when a single write
   body or tool result was longer than its own per-entry allowance, not only
-  when the overall budget was exceeded.
+  when the overall budget was exceeded. When the budget cuts `file changes`
+  or `compact tool history`, that section is masked for credentials before
+  the cut, and it is not listed when it fits once masked. A final answer
+  counts as reaching the judge when the masked tool history repeats it, or
+  when the masked history and the end of the `final response` section
+  together hold all of it.
 - `required_complete` and `required_missing` — whether the *required*
   evidence survived. Only `final response` is required: file changes and the
   tool history grow with the run, so any finite budget shortens them on a long
@@ -276,7 +292,9 @@ the case is judged and scored normally.
   that judge metric's Skill Lift and counted in `judge_mixed_cases` in
   `lift.json`. The arm scores keep all scored cases; the affected evaluator,
   dimension, and overall lift use the remaining eligible comparisons.
-- **RAGAS goal scorer.** With the `openai` provider on the canonical
+- **RAGAS goal scorer.** Negative routing cases use the prompt judge so it
+  can distinguish skill avoidance from a required task outcome. For other
+  cases, with the `openai` provider on the canonical
   `https://api.openai.com/v1` endpoint and a judge model that is not a GPT-5 or
   GPT-6 reasoning model, `goal_accuracy` first tries the RAGAS
   `AgentGoalAccuracyWithReference` scorer through its own client, without the

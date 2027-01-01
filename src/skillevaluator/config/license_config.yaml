@@ -11,6 +11,7 @@
 # - allowed_licenses: Permissive licenses that are safe to ingest
 # - blocked_licenses: Restrictive/proprietary licenses that should be rejected
 # - allowed_license_exceptions: SPDX exceptions allowed after WITH on an allowed license
+# - license_texts: Whole texts of short licenses, compared with LICENSE file content
 # - license_patterns: Regex patterns to detect licenses from LICENSE file content
 # - spdx_header_pattern: Pattern to match SPDX-License-Identifier headers in source files
 
@@ -105,6 +106,61 @@ blocked_licenses:
   - Confidential
 
 # =============================================================================
+# LICENSE TEXTS
+# =============================================================================
+# Short licenses that are often bundled as the notice of third-party code. A file
+# has one of them only when it is this text and nothing else, below lines that are
+# blank, start with a copyright notice or use only words of the title. Case and
+# punctuation are ignored. Checked before license_patterns.
+#
+# A copyright line with the word "license" or a blocked GPL, MPL, EPL or Creative Commons
+# name does not count. Other words on the skipped lines are matched only against
+# license_patterns, so an id those patterns lack (such as SSPL-1.0) or a word such as
+# Proprietary still passes.
+
+license_texts:
+  MIT-0:
+    title: "The MIT No Attribution License (MIT-0)"
+    text: >-
+      Permission is hereby granted, free of charge, to any person obtaining a copy of this
+      software and associated documentation files (the "Software"), to deal in the Software
+      without restriction, including without limitation the rights to use, copy, modify,
+      merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+      permit persons to whom the Software is furnished to do so. THE SOFTWARE IS PROVIDED
+      "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+      TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+      NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+      CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+      OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+      DEALINGS IN THE SOFTWARE.
+
+  0BSD:
+    title: "The BSD Zero Clause License (0BSD)"
+    text: >-
+      Permission to use, copy, modify, and/or distribute this software for any purpose with
+      or without fee is hereby granted. THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR
+      DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES
+      OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+      SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER
+      RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
+      NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+      PERFORMANCE OF THIS SOFTWARE.
+
+  Zlib:
+    title: "The zlib/libpng License"
+    text: >-
+      This software is provided 'as-is', without any express or implied warranty. In no
+      event will the authors be held liable for any damages arising from the use of this
+      software. Permission is granted to anyone to use this software for any purpose,
+      including commercial applications, and to alter it and redistribute it freely, subject
+      to the following restrictions: 1. The origin of this software must not be
+      misrepresented; you must not claim that you wrote the original software. If you use
+      this software in a product, an acknowledgment in the product documentation would be
+      appreciated but is not required. 2. Altered source versions must be plainly marked as
+      such, and must not be misrepresented as being the original software. 3. This notice
+      may not be removed or altered from any source distribution.
+
+# =============================================================================
 # LICENSE DETECTION PATTERNS
 # =============================================================================
 # Patterns to identify licenses from LICENSE file content.
@@ -128,9 +184,47 @@ license_patterns:
     confidence: high
 
   # BSD 3-Clause
+  # The license template has no title. A file without the word "BSD" has to be the whole
+  # license text and nothing else, below copyright lines; only the names in it can differ
   BSD-3-Clause:
     required:
-      - "BSD"
+      - &bsd_text |-
+        (?x) BSD | \A
+        (?: (?= [^\w\n©]* (?:
+          (?: copyright\b | © | \(c\)\W*\d{4} )
+          (?: (?! reserved\b | licen[cs] | \b(?:[al]?g|m|e)pl(?:v?\d|\b) | \baffero\b
+            | \b(?:general|mozilla|eclipse)\W+public\b | \bcc\W*by\b | \bby-n[cd]\b
+            | creative\W*commons | attribution\W*no[nd] ) [^\n] )*
+          (?: reserved [^\w\n]* )?
+          | all\W+rights\W+reserved [^\w\n]*
+        )? \n ) [^\n]* \n )* [^\w\n]*
+        Redistribution\W+and\W+use\W+in\W+source\W+and\W+binary\W+forms\W+with\W+or\W+without\W+
+        modification\W+are\W+permitted\W+provided\W+that\W+the\W+following\W+conditions\W+are\W+
+        met\W+
+        (?: \w+\W+ )?
+        Redistributions\W+of\W+source\W+code\W+must\W+retain\W+the\W+above\W+copyright\W+notice\W+
+        this\W+list\W+of\W+conditions\W+and\W+the\W+following\W+disclaimer\W+
+        (?: \w+\W+ )?
+        Redistributions\W+in\W+binary\W+form\W+must\W+reproduce\W+the\W+above\W+copyright\W+
+        notice\W+this\W+list\W+of\W+conditions\W+and\W+the\W+following\W+disclaimer\W+in\W+the\W+
+        documentation\W+and\W+or\W+other\W+materials\W+provided\W+with\W+the\W+distribution\W+
+        (?: (?: \w+\W+ )? Neither\W+the\W+names?\W+of\W+ (?: (?!may\b) \w+\W+ ){1,30}
+          may\W+be\W+used\W+to\W+endorse\W+or\W+promote\W+products\W+derived\W+from\W+this\W+
+          software\W+without\W+specific\W+prior\W+written\W+permission\W+
+        )?
+        THIS\W+SOFTWARE\W+IS\W+PROVIDED\W+BY\W+ (?: \w+\W+ ){1,20}?
+        AS\W+IS\W+AND\W+ANY\W+EXPRESS(?:ED)?\W+OR\W+IMPLIED\W+WARRANTIES\W+
+        INCLUDING\W+BUT\W+NOT\W+LIMITED\W+TO\W+THE\W+IMPLIED\W+WARRANTIES\W+OF\W+MERCHANTABILITY\W+
+        AND\W+FITNESS\W+FOR\W+A\W+PARTICULAR\W+PURPOSE\W+ARE\W+DISCLAIMED\W+
+        IN\W+NO\W+EVENT\W+SHALL\W+ (?: \w+\W+ ){1,20}?
+        BE\W+LIABLE\W+FOR\W+ANY\W+DIRECT\W+INDIRECT\W+INCIDENTAL\W+SPECIAL\W+EXEMPLARY\W+OR\W+
+        CONSEQUENTIAL\W+DAMAGES\W+INCLUDING\W+BUT\W+NOT\W+LIMITED\W+TO\W+PROCUREMENT\W+OF\W+
+        SUBSTITUTE\W+GOODS\W+OR\W+SERVICES\W+LOSS\W+OF\W+USE\W+DATA\W+OR\W+PROFITS\W+OR\W+
+        BUSINESS\W+INTERRUPTION\W+HOWEVER\W+CAUSED\W+AND\W+ON\W+ANY\W+THEORY\W+OF\W+LIABILITY\W+
+        WHETHER\W+IN\W+CONTRACT\W+STRICT\W+LIABILITY\W+OR\W+TORT\W+INCLUDING\W+NEGLIGENCE\W+OR\W+
+        OTHERWISE\W+ARISING\W+IN\W+ANY\W+WAY\W+OUT\W+OF\W+THE\W+USE\W+OF\W+THIS\W+SOFTWARE\W+EVEN\W+
+        IF\W+ADVISED\W+OF\W+THE\W+POSSIBILITY\W+OF\W+
+        SUCH\W+DAMAGES? \W* \Z
       - "Redistribution and use"
       - "Neither the name"
     confidence: high
@@ -138,7 +232,7 @@ license_patterns:
   # BSD 2-Clause (Simplified)
   BSD-2-Clause:
     required:
-      - "BSD"
+      - *bsd_text
       - "Redistribution and use"
     exclude:
       - "Neither the name"

@@ -218,8 +218,32 @@ def test_the_fields_are_checked_on_the_dataset_the_wrapper_stages(tmp_path, monk
     # The default mode is checked too: the fields are scored in every run.
     refused = _invoke(root)
     assert refused.exit_code == 1 and ENGINE_MARKER not in refused.output
-    assert "1 behavior-signal field problem. No agent was started." in refused.output
+    assert "1 field problem. No agent was started." in refused.output
     assert "evals/evals.json, case 'root': decoy_tools" in refused.output
+
+
+@pytest.mark.parametrize("selection", [["--case", "one"], ["--max-cases", "1"]], ids=["case", "max-cases"])
+def test_signal_fields_are_checked_on_selected_rows_and_should_trigger_on_all_rows(tmp_path, monkeypatch, selection):
+    seen = _engine(monkeypatch, tmp_path)
+    rows = [
+        {"id": "one", "prompt": "Root task."},
+        {"id": "two", "prompt": "Other task.", "expected_tools": "Read"},
+    ]
+    root = _bundle(tmp_path / "bundle", rows)
+    (root / "evals").mkdir(exist_ok=True)
+    (root / "evals/evals.json").write_text(json.dumps(rows), encoding="utf-8")
+
+    selected = _invoke(root, *selection)
+    assert selected.exit_code == 0, selected.output
+    assert ENGINE_MARKER in selected.output and len(seen) == 1
+
+    rows[1] = {"id": "two", "prompt": "Other task.", "should_trigger": "false"}
+    (root / "evals/evals.json").write_text(json.dumps(rows), encoding="utf-8")
+    _no_engine(monkeypatch)
+
+    refused = _invoke(root, *selection)
+    assert refused.exit_code == 1 and ENGINE_MARKER not in refused.output
+    assert "should_trigger must be true or false, got str." in " ".join(refused.output.split())
 
 
 # What the run found -------------------------------------------------------------------------------------

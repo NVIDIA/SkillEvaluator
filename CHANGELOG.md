@@ -160,6 +160,7 @@ All notable changes to SkillEvaluator are documented in this file.
   `response.incomplete` on Responses) instead of as a finished answer. An agent
   whose model keeps hitting the limit or the filter now stops with an error
   instead of finishing on a partial or empty reply.
+- Bundle validation and evaluation reject a non-boolean `should_trigger` in any dataset row before starting an agent, matching single-skill validation.
 - Multi-agent Tier 3 findings reports now rank agents that have validated
   not-applicable (`N/A`) metrics, such as `behavior_check` when a dataset omits
   assertions or `accuracy` and `goal_accuracy` when it omits `expected_output`,

@@ -727,10 +727,10 @@ the prior/current score table; the JSON names the current run as
 print reasons and exit nonzero. Available comparisons exit 0 unless
 `--fail-on-regression` is set.
 
-`--prior latest` picks the newest comparable completed run of a different
-skill revision that is older than the current run, which may not be the
-previous revision. With `--json`, `rejected_candidates` lists the runs it
-skipped and why.
+`--prior latest` picks the newest compatible completed run of a different
+skill revision older than the current run. It may skip the immediately
+preceding revision. The JSON field `rejected_candidates`
+lists skipped runs and the reasons for skipping them.
 
 `--fail-on-regression` makes the command a CI gate. It prints the same output,
 then exits 1 and writes one line per reason to stderr when:
@@ -756,6 +756,7 @@ job just produced as `--current` instead of `latest`.
 | `--prior RUN` | required | Prior retained run id, or `latest`: the newest comparable completed run of a different skill revision. |
 | `--results-dir DIRECTORY` | normal results-root resolution | External results root containing the per-skill directory. |
 | `--json` | off | Print the complete comparison block as JSON. |
+| `--expect-evidence CURRENT_SHA256 PRIOR_SHA256` | off | Check [independently saved evidence digests](/skills/skillevaluator/tier3-run-reference#check-a-comparison-against-an-independent-record), current first. A mismatch makes the comparison unavailable and exits 1. |
 | `--fail-on-regression` | off | After printing output, exit 1 when any agent's overall score dropped (overall score only, any drop), the comparison is unavailable, both selectors resolve to the same run, or `--current latest` skipped a newer unfinished run. The reason goes to stderr. |
 
 ## tier3 evaluate

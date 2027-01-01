@@ -39,6 +39,10 @@ _SECRET_ASSIGNMENT_RE = re.compile(
     r"(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"
 )
 _SECRET_ENV_NAME_RE = re.compile(r"(?i)(?:api[_-]?key|access[_-]?key|auth|credential|password|secret|token(?!s))")
+# LiteLLM sets this to a folder inside its own package when it is imported. The
+# name matches only because "tiktoken" contains "token"; masking parts of the
+# path would remove ordinary words such as "packages" from later text.
+_NON_SECRET_ENV_NAMES = frozenset({"TIKTOKEN_CACHE_DIR"})
 # Whole environment values shorter than this are never treated as exact secrets;
 # shorter credential fragments come only from URI userinfo.
 MIN_EXACT_SECRET_CHARS = 4
@@ -182,7 +186,11 @@ def secret_values_from_environment(environment: Mapping[str, str]) -> set[str]:
         rendered = str(value)
         # Short values of credential-named variables are flags such as "1" or
         # "true", not credentials; redacting them would erase counts in prose.
-        if _SECRET_ENV_NAME_RE.search(name) and len(rendered) >= MIN_EXACT_SECRET_CHARS:
+        if (
+            name.upper() not in _NON_SECRET_ENV_NAMES
+            and _SECRET_ENV_NAME_RE.search(name)
+            and len(rendered) >= MIN_EXACT_SECRET_CHARS
+        ):
             protected.add(rendered)
         if name.upper().endswith("_PROXY") or "://" in rendered:
             protected.update(

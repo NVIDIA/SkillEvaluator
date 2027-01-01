@@ -286,6 +286,10 @@ def test_error_text_in_a_skill_md_the_agent_read_is_not_a_sandbox_error(
 ) -> None:
     from skillevaluator.tier3.eval_core import llm_judge
 
+    # Importing LiteLLM leaves this set for the rest of the process.
+    monkeypatch.setenv(
+        "TIKTOKEN_CACHE_DIR", "/opt/venv/lib/python3.12/site-packages/litellm/litellm_core_utils/tokenizers"
+    )
     skill_md = _SKILL_MD.read_text(encoding="utf-8")
     assert "| `skillevaluator: command not found` |" in skill_md and "`No module named 'harbor'`" in skill_md
     _trial(tmp_path, "a", "t0", _reward(True, "the answer omitted the exit codes"), skill_md + command_output)

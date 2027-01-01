@@ -173,6 +173,10 @@ All notable changes to SkillEvaluator are documented in this file.
   values do: `openai-compatible` falls back to `SKILL_EVAL_LLM_API_KEY` and
   `SKILL_EVAL_LLM_BASE_URL`, `openai` falls back to `OPENAI_BASE_URL` or the
   default OpenAI endpoint, and surrounding spaces on real values are stripped.
+- `tier3 validate-grader` now checks category minima against cases with a
+  label for at least one required metric. If too few cases qualify, the
+  preflight stops before provider access or verifier attempts.
+
 - `tier3 validate` now explains that negative cases count toward dataset size
   even when `custom_only` skips the standard check for unwanted skill activation.
   This coverage note leaves `--strict` exit codes unchanged.

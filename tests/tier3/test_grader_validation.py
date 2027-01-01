@@ -1084,6 +1084,49 @@ def test_policy_insufficient_preflight_retains_not_run_receipt(monkeypatch, qual
     assert CliRunner().invoke(cli, args).exit_code == 2
 
 
+@pytest.mark.parametrize("offline", [True, False])
+def test_step_policy_cannot_cover_a_category_with_only_a_scalar_label(
+    monkeypatch, qualification_policy, tmp_path, offline
+):
+    monkeypatch.setattr(gv, "resolve_llm_provider", lambda: pytest.fail("provider accessed"))
+    monkeypatch.setattr(gv, "_attempt", lambda *_: pytest.fail("verifier started"))
+    value = json.loads(qualification_policy.read_text())
+    value.update(required_metrics=["behavior_steps"], min_category_cases={"unavailable_evidence": 1})
+    qualification_policy.write_text(json.dumps(value))
+    output = tmp_path / "preflight"
+    args = [
+        "tier3",
+        "validate-grader",
+        "--qualification-policy",
+        str(qualification_policy),
+        "--json",
+        "-o",
+        str(output),
+    ]
+    for case in ("arithmetic", "false-success", "missing"):
+        args.extend(["--case", case])
+    if offline:
+        args.append("--check-suite")
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 1, result.exception or result.output
+    receipt = json.loads(result.output)
+    decision = receipt["qualification"]
+    assert decision["phase"] == "preflight"
+    assert decision["status"] == "insufficient_evidence"
+    assert decision["metrics"]["behavior_steps"]["expected_class_counts"] == {"pass": 2, "fail": 1}
+    assert decision["categories"]["unavailable_evidence"]["expected_cases"] == 0
+    assert [r["code"] for r in decision["reasons"]] == ["expected_category_coverage"]
+    assert "selected cases with a label on a required metric" in decision["reasons"][0]["message"]
+    if offline:
+        assert receipt["status"] == "valid"
+        assert not output.exists()
+    else:
+        assert receipt["execution_status"] == "not_run"
+        assert receipt["attempts"] == []
+        assert receipt["coverage"]["categories"]["unavailable_evidence"] == 1
+        assert json.loads((output / "grader-validation.json").read_text()) == receipt
+
+
 def test_policy_human_coverage_reason(monkeypatch, qualification_policy, tmp_path):
     monkeypatch.setattr(gv, "resolve_llm_provider", lambda: pytest.fail("provider accessed"))
     result = CliRunner().invoke(

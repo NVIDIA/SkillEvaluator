@@ -1065,7 +1065,8 @@ A run credential has eight or more characters and is:
   `api_key`, `access_key`, `auth`, `credential`, `password` or `secret` (`-` or
   nothing may replace `_`; any case) or `token` not followed by `s`, or the
   user, the password, the `user:password` pair or all of a URL with credentials
-  that a value holds.
+  that a value holds. `TIKTOKEN_CACHE_DIR` names a cache folder, so its value
+  counts only when it holds such a URL.
 
 A variable is passed to Harbor when it is a `harbor.runtime_env` entry, carries
 the provider's credentials, or is a host variable that Harbor takes in every

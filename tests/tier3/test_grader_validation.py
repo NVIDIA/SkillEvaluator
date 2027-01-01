@@ -707,7 +707,7 @@ def test_real_template_cli(judge_server, tmp_path):
     report = json.loads(result.output)
     assert report["coverage"]["attempts"] == 6
     criteria = report["metrics"]["accuracy"]["criteria"]
-    assert criteria["unavailable_attempts"] == 2
+    assert criteria["unavailable_attempts"] == 0
     assert criteria["same_score_variability"] == gv.rate(0, 2)
     assert report["metrics"]["overall"]["expected_insufficient"]["correctly_abstained"] == 2
     assert report["metrics"]["skill_execution"]["confusion_matrix"]["not_applicable"]["not_applicable"] == 2
@@ -809,7 +809,7 @@ def test_accuracy_rubric_incomplete_attempt_is_visible(mutation):
     summary = gv.summarize(rows)
     assert summary["attempts"] == 2
     assert summary["criteria"] == {
-        "unavailable_attempts": 1,
+        "unavailable_attempts": 0 if "status" in detail else 1,
         "same_score_variability": gv.rate(0, 0),
         "by_judgment": {"a:accuracy": [{"failed": ["ACTION_CORRECT"], "count": 1}]},
     }
@@ -986,6 +986,39 @@ def test_verifier_provenance_rejects_files_outside_source_root(monkeypatch, tmp_
             {},
         )
     assert not (output / "grader-validation.json").exists()
+
+
+def test_empty_accuracy_split_has_zero_criteria(suite_dir, judge_server, tmp_path):
+    suite = gv.load_suite(suite_dir)
+    for case in suite["cases"]:
+        if case["split"] == "tuning":
+            case["expected"]["metrics"].pop("accuracy", None)
+    write_suite(suite_dir, suite)
+    args = [
+        "tier3",
+        "validate-grader",
+        str(suite_dir),
+        "--split",
+        "all",
+        "--case",
+        "arithmetic",
+        "--case",
+        "tuning-add",
+        "--repeats",
+        "1",
+        "-o",
+        str(tmp_path / "all"),
+        "--json",
+    ]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    splits = json.loads(result.output)["by_split"]
+    assert splits["tuning"]["accuracy"]["criteria"] == {
+        "unavailable_attempts": 0,
+        "same_score_variability": gv.rate(0, 0),
+        "by_judgment": {},
+    }
+    assert "criteria" not in splits["tuning"]["overall"]
 
 
 def test_split_separation_and_gates(judge_server, tmp_path):

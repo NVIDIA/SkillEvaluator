@@ -255,11 +255,13 @@ report. For `--split all`, read each split separately under `by_split`.
   at least two usable attempts at a common score. Each case counts once,
   even if several scores repeat. With no comparable judgments the rate is null.
 - `by_judgment` counts each distinct set of failed criteria for each labelled
-  case. An empty `failed` list means all five passed. The attempt's
-  `failed_criteria` field gives the set for that repeat.
-- `unavailable_attempts` counts attempts without a scored, complete five-criterion
-  result consistent with both recorded scores. They have `failed_criteria: null`
-  and remain in the original verdict summary.
+  case. An empty `failed` list means all five passed. The Accuracy row in
+  `attempts[].observations` carries `failed_criteria` for that repeat.
+- `unavailable_attempts` counts scored passes and failures whose five criteria
+  are incomplete or inconsistent with the recorded scores. Errors, abstentions
+  and N/A judgments remain in the verdict summary and do not increase this count.
+  A split with no Accuracy labels has zero unavailable attempts, a null
+  variability rate and an empty `by_judgment` map.
 
 Compare the same cases on fixed evidence. Check the answering model and fallback
 details before interpreting a change. Sampling alone can change which criteria

@@ -399,6 +399,8 @@ def _accuracy_criteria_summary(groups):
     for judgment, group in groups.items():
         by_score = defaultdict(Counter)
         for row in group:
+            if row["observed"] not in ("pass", "fail"):
+                continue
             if row.get("failed_criteria") is None:
                 unavailable += 1
             else:
@@ -417,7 +419,7 @@ def _accuracy_criteria_summary(groups):
     }
 
 
-def summarize(rows):
+def summarize(rows, *, metric=None):
     matrix = {expected: dict.fromkeys(VERDICTS, 0) for expected in VERDICTS if expected != "error"}
     groups = defaultdict(list)
     for row in rows:
@@ -458,7 +460,7 @@ def summarize(rows):
         "variability": rate(sum(len({r["observed"] for r in group}) > 1 for group in repeated), len(repeated)),
         "score_spread_by_judgment": spreads,
     }
-    if rows and rows[0].get("metric") == "accuracy":
+    if (metric or (rows and rows[0].get("metric"))) == "accuracy":
         summary["criteria"] = _accuracy_criteria_summary(groups)
     return summary
 
@@ -615,7 +617,7 @@ def qualify(
     for metric in (*METRICS, "behavior_steps", "overall"):
         subset = [row for row in rows if row["metric"] == metric]
         if subset:
-            summaries[metric] = summarize(subset) | {
+            summaries[metric] = summarize(subset, metric=metric) | {
                 "kind": "deterministic"
                 if metric in METRICS[:3]
                 else "model_judgment"
@@ -710,7 +712,8 @@ def qualify(
                         if attempt["case"] in {c["id"] for c in cases if c["split"] == name}
                         for row in attempt["observations"]
                         if row["metric"] == metric
-                    ]
+                    ],
+                    metric=metric,
                 )
                 | {"kind": summaries[metric]["kind"]}
                 for metric in summaries

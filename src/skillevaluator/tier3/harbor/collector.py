@@ -37,7 +37,7 @@ from skillevaluator.tier3.eval_core.checks import SECURITY_INSPECTION_INCOMPLETE
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text
 from skillevaluator.tier3.harbor import baseline_timeouts, codex_progress
 from skillevaluator.tier3.harbor.activation import observed_skill_invocation, summarize_skill_activation
-from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores, paired_custom_lift
+from skillevaluator.tier3.harbor.lift_basis import metric_lift, pair_metric_scores, paired_custom_lift
 from skillevaluator.tier3.harbor.metrics import (
     CUSTOM_ONLY_METRIC_SET,
     CUSTOM_SCORE_POLICY,
@@ -6115,13 +6115,7 @@ def _compute_lift(
     for metric in (m for m in DISPLAY_METRICS if m in with_scores and m in without_scores):
         w, wo = with_scores[metric], without_scores[metric]
         paired_scores[metric] = (w, wo)
-        delta = round(w - wo, 4)
-        lift[metric] = {
-            "with_skill": w,
-            "without_skill": wo,
-            "delta": delta,
-            "direction": "up" if delta > 0 else ("down" if delta < 0 else "flat"),
-        }
+        lift[metric] = metric_lift(w, wo, paired.case_deltas.get(metric) if paired else None)
     metrics = tuple(paired_scores)
     overall_with: float | None = None
     overall_without: float | None = None

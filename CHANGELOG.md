@@ -6,6 +6,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Tier 3 shows per-attempt and per-case lift for standard metrics when
+  uneven attempt counts change the delta. The CLI and `lift.json` flag
+  opposite directions without changing the published scores or verdict.
+
 - Configure the Tier 1 `metadata.author` and `metadata.tags` warnings with
   `correctness.metadata_author` and `correctness.metadata_tags` in
   `--quality-config`. The default five-point deduction, messages, suggestions

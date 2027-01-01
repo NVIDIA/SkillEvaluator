@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from skillevaluator.reporting.presentation import success_is_not_applicable
 from skillevaluator.utils.tool_runner import Severity, ToolResult, Tools
 from skillevaluator.validators.base import ValidationResult
 from skillevaluator.validators.code_risk import BANDIT_INI_PATH, CodeRiskValidator
@@ -169,8 +170,9 @@ class TestDependencySecurityValidator:
         result = validator.validate(sample_skill_dir)
 
         assert result.passed
-        assert any("No dependency files found" in m for m in result.messages)
-        assert any(detail.check_name == "dependency_file_discovery" for detail in result.success_details)
+        assert any("No requirements*.txt in the skill folder, scripts/ or tools/" in m for m in result.messages)
+        (detail,) = [d for d in result.success_details if d.check_name == "dependency_file_discovery"]
+        assert success_is_not_applicable(detail.check_name, detail.message, detail.metadata)
 
     def test_validate_with_requirements(self, tmp_path: Path, mock_tool_available):
         """Test validation with requirements.txt."""

@@ -827,14 +827,10 @@ class QualityScoreValidator(ValidatorBase):
                 dim.deduct(rule["points"], "warning", rule["message"], rule["suggestion"])
 
         elif skill_type == "guide-only":
+            guide = self.quality_config["correctness"]["guide_length"]
             body_lines = len([ln for ln in content.split("\n") if ln.strip()])
-            if body_lines < 20:
-                dim.deduct(
-                    15,
-                    "warning",
-                    f"Guide-only skill has very little content ({body_lines} lines)",
-                    "Guide skills should have detailed instructions since they have no code",
-                )
+            if guide["points"] and body_lines < guide["min_lines"]:
+                dim.deduct(guide["points"], "warning", f"{guide['message']} ({body_lines} lines)", guide["suggestion"])
 
     # -----------------------------------------------------------------
     # Discoverability dimension (weight: 0.25)

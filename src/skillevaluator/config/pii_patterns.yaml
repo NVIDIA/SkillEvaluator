@@ -171,22 +171,25 @@ database_credentials:
         | (?:(?!jdbc:).){0,500}?
           (?:
             [?&;][\w.]{0,40}(?:passw(?:or)?d|pwd|token|secret)=                # jdbc:...?password=...
-          | (?<![,\s])\s{1,9}[\w.-]{0,40}(?:passw(?:or)?d|pwd|token)=["']?     # -password=..., DB_PASSWORD=...
-          | \s--?password\s{1,9}(?:["']|(?=[^\s-]\S*(?:["'`]|\s*$|\s+[-\\|&;>])))  # --password ... --table t
+          | (?<![,\s])\s{1,9}(?:--[\w-]{1,40}=)?[\w.-]{0,40}(?:passw(?:or)?d|pwd|token)=["']?  # -password=..., DB_PASSWORD=...
+          | ["'][\w.-]{0,40}(?:passw(?:or)?d|pwd|token)=(?=[^\s"'`]{1,200}["'])  # "DB_PASSWORD=..."
+          | \s--?[\w-]{0,40}password\s{1,9}                                  # --password ... --table t
+            (?:["']|(?=[^\s-]\S*(?:["'`]|\s*$|\s+[-\\|&;>]))|(?=[^\s-]\S{0,200}\d))
           | (?<![?&;\w.-])[\w.-]{0,40}(?:passw(?:or)?d|pwd)["']?\s{0,9}[=:]\s{0,9}["']  # "password": "..."
           | (?:\(["']|["']--?)(?:passw(?:or)?d|pwd)["'],\s{0,9}["'](?!-)        # .option("password", "...")
           )
         )
-      | getConnection\(\s{0,9}["']jdbc:[^"']{0,500}["'],\s{0,9}["'][^"']{0,500}["'],\s{0,9}["']
+      | (?:getConnection|dataSource|newInstance|dbConnect)\((?:\s{0,9}\w{1,40},)?\s{0,9}["']jdbc:[^"']{0,500}["'],\s{0,9}["'][^"']{0,500}["'],\s{0,9}["']
       )
       (?!
         \$\(|\.{3}                                                   # $(cat /run/secrets/db), ...
       | (?:
           \$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32})
-        | \$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["']\w+["']\]|\((?:[\w.]+|["'](?-i:[A-Z][A-Z0-9_]*)["'])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}
+        | [$#]?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["']\w+["']\]|\((?:[\w.]+|["'](?-i:[A-Z][A-Z0-9_]*)["'])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}
         | %\(\w+\)s|<[\w\ -]+>|\[[\w\ -]+\]
-        | \$\{\w+:?(?:-|\?[^}]*)?\}|\$env:\w+|%\w+%                  # ${DB_PASSWORD:?}, $env:DB_PASSWORD
-        | true|false|yes|no|on|off                                   # passcodeInPassword=on
+        | \$\{\w+:?(?:-|\?[^}]{0,200})?\}|\$env:\w+|%\w+%|\$\d            # ${DB_PASSWORD:?}, $env:DB_PASSWORD, $1
+        | \$\{(?:env|file):(?:[\w./-]{1,200}:)?\w[\w.-]*\}                # ${env:DB_PASSWORD}, ${file:/etc/db:password}
+        | true|false|yes|no|on|off|or|and                            # passcodeInPassword=on, "--password or --token"
         )
         [^\w\s&;,"'`]*(?:[\s&;,"'`]|$)
       )

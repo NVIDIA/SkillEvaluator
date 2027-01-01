@@ -237,6 +237,16 @@ class TestPiiGroupingByValue:
             "spark-submit --options url=jdbc:mysql://db.internal/app,user=svc,password=hunter2",
             'read.option("url", "jdbc:mysql://db.internal/app").option("password", "hunter2")',
             'url = "jdbc:mysql://" + host + "/app?user=svc&password=hunter2"',
+            'docker run -e "DB_URL=jdbc:postgresql://db.internal:5432/app" -e "DB_PASSWORD=hunter2" app',
+            '["DB_URL=jdbc:postgresql://db.internal:5432/app", "DB_PASSWORD=hunter2"]',
+            "kubectl create secret generic db --from-literal=url=jdbc:postgresql://db.internal:5432/app --from-literal=password=hunter2",
+            "tool --url jdbc:postgresql://db.internal:5432/app --db-password hunter2",
+            "liquibase --url jdbc:postgresql://db.internal:5432/app --username svc --password hunter2 update",
+            'dataSource("jdbc:postgresql://db.internal:5432/app", "svc", "hunter2")',
+            'Sql.newInstance("jdbc:postgresql://db.internal:5432/app", "svc", "hunter2", "org.postgresql.Driver")',
+            'dbConnect(drv, "jdbc:postgresql://db.internal:5432/app", "svc", "hunter2")',
+            # A default is a literal.
+            "jdbc:postgresql://db.internal/app?password=${env:DB_PASSWORD:-hunter2}",
         ],
     )
     def test_database_url_with_a_password_is_reported(self, tmp_path, url):
@@ -284,6 +294,8 @@ class TestPiiGroupingByValue:
             "Connect to jdbc:postgresql://db.internal/app, user: svc, password: see Vault.",
             "Connect to `jdbc:postgresql://db.internal/app`, user: `DB_USER`, password: `DB_PASSWORD`.",
             "Use jdbc:postgresql://db.internal/app with --user and --password to log in.",
+            "Use jdbc:postgresql://db.internal/app with --password and --user, or --password or --token.",
+            'Set "url=jdbc:postgresql://db.internal/app" and "password=the one from Vault".',
             # A call or list whose third string is something else.
             'spark.read.jdbc("jdbc:postgresql://db.internal/app", "public.orders", "id", 0, 100, 4, props)',
             'df.write.jdbc("jdbc:postgresql://db.internal/app", "public.orders", "append", props)',
@@ -301,6 +313,10 @@ class TestPiiGroupingByValue:
             "flyway -url=jdbc:postgresql://db.internal/app -password=$env:DB_PASSWORD migrate",
             "flyway -url=jdbc:postgresql://db.internal/app -password=%DB_PASSWORD% migrate",
             "sqoop import --connect jdbc:mysql://db.internal/app --username svc --password-file /user/svc/pw",
+            'flyway -url=jdbc:postgresql://db.internal/app -password="$3" migrate',
+            'tool --url jdbc:postgresql://db.internal/app --password "${env:DB_PASSWORD}"',
+            '{"url": "jdbc:postgresql://db.internal/app", "password": "${file:/etc/kafka/db.properties:password}"}',
+            'connect("jdbc:postgresql://db.internal/app", password: "#{password}")',
             "jdbc:snowflake://acme.snowflakecomputing.com/?user=svc&passcodeInPassword=on",
             # A placeholder.
             "jdbc:postgresql://db.internal/app?user=svc&password=[YOUR-PASSWORD]",

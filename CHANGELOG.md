@@ -195,6 +195,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 shared and per-task builds now join continued Python requirements and ignore inline comments while preserving URL fragments.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
+- Tier 3 withholds shared-metric pass@k differences and the exact McNemar
+  test when rescoring removes an early pass and leaves retries unobserved.
+  Each arm keeps its original pass rate.
 - Tier 3 Harbor compares named custom metrics on equally weighted shared
   cases in live runs and version comparisons. Reports leave lift unavailable
   when the two arms score the metric on disjoint cases.

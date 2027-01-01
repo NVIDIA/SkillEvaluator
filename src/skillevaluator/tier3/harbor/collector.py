@@ -5457,29 +5457,24 @@ def _paired_pass_comparison(
 
     with_expected = {str(case_id): case for case_id, case in with_cases.items() if not case.get("extra_case")}
     without_expected = {str(case_id): case for case_id, case in without_cases.items() if not case.get("extra_case")}
-    common_ids = sorted(set(with_expected) & set(without_expected))
+    # A pass settles pass@k immediately. A failure needs all k scored attempts.
+    common_ids = {
+        key
+        for key in with_expected.keys() & without_expected.keys()
+        if all(
+            row.get("passed") or not row.get("attempts_missing") for row in (with_expected[key], without_expected[key])
+        )
+    }
     with_only_ids = sorted(set(with_expected) - set(without_expected))
     without_only_ids = sorted(set(without_expected) - set(with_expected))
 
     with_total = int(with_skill.get("total_cases", 0) or 0)
     without_total = int(without_skill.get("total_cases", 0) or 0)
-    unidentified_with = max(0, with_total - len(with_expected))
-    unidentified_without = max(0, without_total - len(without_expected))
-    complete = (
-        bool(common_ids)
-        and not with_only_ids
-        and not without_only_ids
-        and unidentified_with == 0
-        and unidentified_without == 0
-        and len(common_ids) == with_total == without_total
+    complete = bool(common_ids) and (
+        len(common_ids) == with_total == without_total == len(with_expected) == len(without_expected)
     )
 
-    outcomes = {
-        "both_pass": 0,
-        "with_skill_only_pass": 0,
-        "without_skill_only_pass": 0,
-        "neither_pass": 0,
-    }
+    outcomes = dict.fromkeys(("both_pass", "with_skill_only_pass", "without_skill_only_pass", "neither_pass"), 0)
     for case_id in common_ids:
         with_passed = bool(with_expected[case_id].get("passed"))
         without_passed = bool(without_expected[case_id].get("passed"))
@@ -5507,8 +5502,8 @@ def _paired_pass_comparison(
         "without_skill_unpaired_case_ids": without_only_ids[:_MAX_UNPAIRED_CASE_ID_SAMPLE],
         "with_skill_unpaired_case_ids_truncated": len(with_only_ids) > _MAX_UNPAIRED_CASE_ID_SAMPLE,
         "without_skill_unpaired_case_ids_truncated": len(without_only_ids) > _MAX_UNPAIRED_CASE_ID_SAMPLE,
-        "with_skill_unidentified_cases": unidentified_with,
-        "without_skill_unidentified_cases": unidentified_without,
+        "with_skill_unidentified_cases": max(0, with_total - len(with_expected)),
+        "without_skill_unidentified_cases": max(0, without_total - len(without_expected)),
         **outcomes,
         "discordant_cases": outcomes["with_skill_only_pass"] + outcomes["without_skill_only_pass"],
         "paired_rate_delta": paired_delta,
@@ -5609,6 +5604,8 @@ def _pass_summary(
     scored_security = 0
     for reward in _logical_attempt_rewards(rewards):
         entry_id = _entry_id(reward, expected_id_set)
+        if shared_metrics_by_case is not None:
+            grouped.setdefault(entry_id, [])  # Keep cases even if no attempts can be rescored.
         applicable_metrics = shared_metrics_by_case.get(entry_id) if shared_metrics_by_case is not None else None
         verdict = attempt_verdict(None, pass_threshold, reward=reward, applicable_metrics=applicable_metrics)
         if expected_id_set is None or entry_id in expected_id_set:
@@ -5880,13 +5877,9 @@ def _shared_metric_pass_lift(
 ) -> dict[str, Any]:
     """Compare two arms' pass@k on the metrics both arms scored.
 
-    An arm without the skill under test records ``skill_execution`` and
-    ``skill_efficiency`` as not applicable. Its own pass flags leave them out,
-    while the skill arm's include them, so comparing each arm's own pass rate
-    credits skill activation alone. Here each case is scored on the metrics both
-    arms scored for it (a case only one arm has uses the metrics both arms
-    scored anywhere), so the delta, the paired counts and McNemar compare the
-    same metrics. Each arm's own pass@k is unchanged.
+    Use each case's common metrics (the arms' intersection for unpaired cases).
+    Rescoring can erase the pass that stopped retries. In that case the remaining
+    attempts are unknown, so keep the original arm rates but withhold shared lift.
     """
     expected_ids = _validated_expected_case_ids(expected_case_ids)
     expected_id_set = set(expected_ids) if expected_ids else None
@@ -5904,7 +5897,7 @@ def _shared_metric_pass_lift(
     }
     excluded_metrics = set(judge_mixed).union(*(treatment_scored[case] ^ control_scored[case] for case in paired_cases))
     scorer = _shared_metric_scorer(shared_by_case, fallback, expected_id_set)
-    summaries = [
+    treatment, control = (
         _pass_summary(
             rewards,
             n_attempts=n_attempts,
@@ -5916,14 +5909,19 @@ def _shared_metric_pass_lift(
             shared_metrics_by_case=shared_metrics_by_case,
         )
         for rewards in (treatment_rewards, control_rewards)
-    ]
-    treatment, control = summaries
+    )
+    unresolved = {
+        arm: summary["failed_cases"] - summary["_resolved_failed_cases"]
+        for arm, summary in (("with_skill", treatment), ("without_skill", control))
+    }
+    complete = not any(unresolved.values())
     return {
-        "with_skill": treatment.get("rate", 0.0),
-        "without_skill": control.get("rate", 0.0),
-        "delta": _pass_rate_delta(treatment, control),
-        "count_derived_delta": _count_derived_pass_rate_delta(treatment, control),
-        "passed_cases_delta": int(treatment.get("passed_cases", 0)) - int(control.get("passed_cases", 0)),
+        **({} if complete else {"unresolved_cases": unresolved}),
+        "with_skill": None if unresolved["with_skill"] else treatment["rate"],
+        "without_skill": None if unresolved["without_skill"] else control["rate"],
+        "delta": _pass_rate_delta(treatment, control) if complete else None,
+        "count_derived_delta": _count_derived_pass_rate_delta(treatment, control) if complete else None,
+        "passed_cases_delta": treatment["passed_cases"] - control["passed_cases"] if complete else None,
         "paired_comparison": _paired_pass_comparison(treatment, control),
         "basis": PASS_LIFT_BASIS_SHARED_METRICS,
         # Metrics one arm did not score, or whose judge models differed on some cases.
@@ -5932,9 +5930,9 @@ def _shared_metric_pass_lift(
             *sorted(excluded_metrics - set(DISPLAY_METRICS)),
         ],
         **({"judge_mixed_cases": {metric: len(cases) for metric, cases in judge_mixed.items()}} if judge_mixed else {}),
-        "with_skill_passed_cases": int(treatment.get("passed_cases", 0)),
-        "without_skill_passed_cases": int(control.get("passed_cases", 0)),
-        "total_cases": int(treatment.get("total_cases", 0)),
+        "with_skill_passed_cases": treatment["passed_cases"],
+        "without_skill_passed_cases": control["passed_cases"],
+        "total_cases": treatment["total_cases"],
     }
 
 

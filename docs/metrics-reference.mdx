@@ -406,7 +406,14 @@ margin = z * sqrt((p(1-p) + z^2 / 4n) / n) / (1 + z^2 / n)
 interval = [center - margin, center + margin]     clamped to [0, 1]
 ```
 
-When both arms contain the same identified cases, `pass_at_k_lift.json` also
+A shared-metric comparison rescores attempts on the metrics both arms can
+compare. With `--stop-on-pass`, the pass that stopped a run may disappear
+after rescoring. For example, if the first attempt passed at 0.80 but scores
+0.67 on shared metrics at a 0.70 threshold, an unrun second attempt leaves
+pass@2 unresolved. A single observed pass settles the case. A failure requires
+all planned attempts to have scored and failed on the shared metrics.
+
+When both arms have resolved outcomes for the same identified cases, `pass_at_k_lift.json` also
 records the paired outcome counts (skill-only passes, baseline-only passes,
 both, neither) and a two-sided exact McNemar probability over the discordant
 pairs. With five or fewer discordant pairs no two-sided exact result can fall
@@ -702,9 +709,12 @@ excluded. The case ids themselves are not in `judge_mixed_cases`; they appear in
 `summary.json` under `pass_at_k`: `passed_cases`, `total_cases`, `rate`,
 `rate_interval` (the Wilson bounds), `pass_threshold`, `k`, and the per-case
 `cases` map with each attempt's score and verdict. In `pass_at_k_lift.json`,
-`delta` and `count_derived_delta` are differences of the two arms' `rate`
-values, so they are fractions from −1.0 to +1.0, not percentage points —
-multiply by 100 to get the figure the HTML and CLI print.
+`delta` uses rounded shared-metric rates and `count_derived_delta` uses counts.
+Both are fractions from −1.0 to +1.0. If either arm has unresolved outcomes,
+`unresolved_cases` gives the count per arm. The affected shared rate and
+full comparison deltas are `null`. The original arm rates stay available.
+`paired_comparison` counts only resolved pairs and omits the exact test for
+partial or unavailable pairing.
 
 **Run statistics** — `<run>/<agent>/statistics.json`:
 `lift_uncertainty.effectiveness` (`estimate`, `ci_low`, `ci_high`, `n_cases`,

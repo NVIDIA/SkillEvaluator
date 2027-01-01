@@ -246,13 +246,19 @@ def compare_versions(
                     if key != "overall" and isinstance(value, dict) and "delta" in value
                 }
 
+            custom_deltas = deltas(custom_lift)
             agents[agent] = {
                 "current_overall": overall["with_skill"],
                 "prior_overall": overall["without_skill"],
                 "delta": overall["delta"],
                 "regression": overall["delta"] < 0,
                 "metrics": deltas(lift),
-                "custom_metrics": deltas(custom_lift),
+                # Keep a metric with no shared cases: it has a count but no delta.
+                "custom_metrics": {
+                    name: {**custom_deltas.get(name, {}), "paired_cases": value["paired_cases"]}
+                    for name, value in custom_lift.items()
+                    if name != "overall"
+                },
                 "pairing": lift.get("basis", {}).get("pairing"),
             }
         if not agents:

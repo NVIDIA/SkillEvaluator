@@ -3001,26 +3001,27 @@ def test_root_dataset_sufficiency_uses_best_agent_selected_by_report(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    def collect(**_kwargs):
+    def collect(*, n_attempts, pass_threshold, stop_on_pass, **_kwargs):
+        policy = {"pass_threshold": pass_threshold, "stop_on_pass": stop_on_pass}
+        agents = {
+            "codex": _dataset_sufficiency_agent_result(score=0.7, paired_cases=1),
+            "opencode": _dataset_sufficiency_agent_result(score=0.9, paired_cases=7),
+        }
+        for agent in agents.values():
+            for arm in ("with_skill", "without_skill"):
+                agent["pass_at_k"][arm].update(policy, k=n_attempts)
         return {
             "execution_status": "succeeded",
             "execution_errors": [],
             "metrics": [],
-            "agents": {
-                "codex": _dataset_sufficiency_agent_result(score=0.7, paired_cases=1),
-                "opencode": _dataset_sufficiency_agent_result(score=0.9, paired_cases=7),
-            },
+            "attempt_policy": {**policy, "max_attempts": n_attempts},
+            "agents": agents,
         }
 
     runner, skill = _stub_runner(monkeypatch, tmp_path, collect=collect)
-
     result = runner.run_harbor_eval(
-        skill,
-        ["codex", "opencode"],
-        output_dir=tmp_path / "results",
-        agent_runtime_preflight=False,
+        skill, ["codex", "opencode"], output_dir=tmp_path / "results", agent_runtime_preflight=False
     )
-
     assert "error" not in result
     assert result["dataset_sufficiency"] == result["agents"]["opencode"]["dataset_sufficiency"]
     assert result["dataset_sufficiency"]["checks"][2]["observed"]["paired_cases"] == 7
@@ -3122,13 +3123,18 @@ def test_skipped_with_skill_agents_rank_root_dataset_sufficiency_by_baseline(
     assert "Dataset size:" in render_result(result)
 
 
+@pytest.mark.parametrize("resolved", [0, 8, 13])
 def test_runner_keeps_recorded_negative_count_when_unclassified_cases_remain(
+    resolved,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     entries = [{"id": f"positive-{index}", "prompt": "Question", "expected_skill": "demo"} for index in range(10)]
     entries.extend({"id": f"negative-{index}", "prompt": "Question", "expected_skill": None} for index in range(2))
     entries.append({"id": "unclassified", "prompt": "Question"})
+    agent = _dataset_sufficiency_agent_result(paired_cases=resolved)
+    if resolved < 13:
+        agent["pass_at_k"]["lift"]["paired_comparison"]["identified_cases"] = 13
     runner, skill = _stub_runner(
         monkeypatch,
         tmp_path,
@@ -3136,7 +3142,7 @@ def test_runner_keeps_recorded_negative_count_when_unclassified_cases_remain(
             "execution_status": "succeeded",
             "execution_errors": [],
             "metrics": [],
-            "agents": {"codex": _dataset_sufficiency_agent_result()},
+            "agents": {"codex": agent},
         },
     )
     from skillevaluator.tier3.harbor.report_data import build_dataset_snapshot

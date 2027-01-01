@@ -32,6 +32,19 @@ def format_attempt_score(score: float, threshold: float) -> str:
     return shown
 
 
+def unresolved_pass_note(lift: Mapping) -> str:
+    """Explain missing shared pass rates without counting the same case twice."""
+    counts = lift.get("unresolved_cases")
+    if not isinstance(counts, Mapping):
+        return ""
+    parts = []
+    for arm in ("with_skill", "without_skill"):
+        n = counts.get(arm)
+        if type(n) is int and 0 < n <= 2**63 - 1:
+            parts.append(f"{n} case{'s' if n != 1 else ''} unresolved on shared metrics {arm.replace('_', ' ')}")
+    return ". ".join(parts) + "." if parts else ""
+
+
 def pass_at_k_summary(pass_at_k: object, attempt_policy: object = None) -> str | None:
     if not isinstance(pass_at_k, Mapping):
         return None
@@ -85,6 +98,8 @@ def pass_at_k_summary(pass_at_k: object, attempt_policy: object = None) -> str |
             )
         else:
             shared_clause = " Shared-metric pass-rate difference N/A."
+            if note := unresolved_pass_note(lift):
+                shared_clause += f" {note}"
 
     return reword(
         f"Pass@{k} (supporting reliability: share of cases with a passing attempt, "

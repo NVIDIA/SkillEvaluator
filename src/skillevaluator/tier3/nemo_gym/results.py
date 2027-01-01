@@ -26,7 +26,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from skillevaluator.tier3.attempt_verdict import attempt_verdict
+from skillevaluator.tier3.attempt_verdict import attempt_verdict, pass_at_k_score
 from skillevaluator.tier3.harbor.metrics import finite_number
 from skillevaluator.tier3.harbor.progress import redact_progress_detail
 
@@ -154,7 +154,7 @@ def rollout_verdict(row: dict[str, Any], task_name: str, case_id: str, pass_thre
     attempts = _logical_attempt_rewards(rewards)
     if not attempts:
         return None
-    return attempt_verdict(_overall_score(attempts[0]), pass_threshold, reward=attempts[0]).passed
+    return attempt_verdict(pass_at_k_score(_overall_score(attempts[0])), pass_threshold, reward=attempts[0]).passed
 
 
 def _failure_text(row: dict[str, Any]) -> str:

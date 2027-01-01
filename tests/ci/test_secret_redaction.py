@@ -548,6 +548,51 @@ def test_preflight_collects_credential_types_in_source_without_exposing_them(tmp
         pytest.fail(f"Credential preflight did not identify the {category} example.")
 
 
+@pytest.mark.parametrize(
+    ("category", "value"),
+    [
+        ("github_tokens", "gh" + "o_" + "Zv8" * 12),
+        ("github_tokens", "gh" + "u_" + "Zv8" * 12),
+        ("github_tokens", "gh" + "r_" + "Zv8" * 25 + "Z"),
+        ("github_tokens", "gh" + "s_" + "Zv8" * 12),
+        ("github_tokens", "gh" + "s_1234567_eyJ" + "Zv8" * 12 + ".eyJ" + "Qx-" * 120 + "." + "W_9" * 28),
+        ("github_tokens", "github" + "_pat_" + "Zv8" * 7 + "Z_" + "Qx7" * 19 + "Qx"),
+        ("jwt_tokens", "eyJ" + "Zv8" * 12 + ".eyJ" + "Qx7" * 200 + "." + "Wm9" * 28),
+        ("webhook_urls", "https://discord.com/api/webhooks/1000000000000000000/" + "Zv8_" * 17),
+        ("webhook_urls", "https://discordapp.com/api/webhooks/999999999999999999/" + "Zv8_" * 17),
+        ("webhook_urls", "https://canary.discord.com/api/v10/webhooks/1000000000000000000/" + "Zv8_" * 17),
+        ("webhook_urls", "https://hooks.slack.com/services/T" + "A1" * 5 + "/B" + "C2" * 5 + "/" + "Zv8" * 8),
+    ],
+)
+def test_pii_scan_reports_current_credential_formats_without_exposing_them(tmp_path, category, value):
+    from ci.secret_redaction import collect_sensitive_values
+
+    skill = _skill(tmp_path)
+    (skill / "source.py").write_text(f'value = "{value}"\n')
+    result = SecurityValidator(use_llm=False).validate_pii_only(skill)
+    assert [finding.check_name for finding in result.findings] == [category]
+    assert not result.passed
+    _assert_no_fragment(JSONReporter(include_timestamp=False).render_all([result]), value.rsplit("/", 1)[-1])
+    assert value in collect_sensitive_values(skill)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "github" + "_pat_token_for_private_repositories",
+        "gh" + "s_installation_access_token_expiry_in_seconds",
+        "gh" + "s_token.installation.permissions.repository_selection",
+        "gh" + "o_" + "Zv8" * 5,
+        "https://discord.com/api/webhooks/{webhook_id}/{webhook_token}",
+        "https://hooks.slack.com/services/TXXXXX/BXXXXX/XXXXXXXXXX",
+    ],
+)
+def test_pii_scan_ignores_names_and_placeholders_that_resemble_credentials(tmp_path, text):
+    skill = _skill(tmp_path)
+    (skill / "source.py").write_text(f"value = {text}\n")
+    assert SecurityValidator(use_llm=False).validate_pii_only(skill).findings == []
+
+
 def test_credential_preflight_scans_dot_env_and_credential_inside_comments(tmp_path):
     from ci.secret_redaction import collect_sensitive_values
 
@@ -682,6 +727,17 @@ def test_redactor_masks_values_that_upstream_text_cuts_or_escapes():
         _assert_no_fragment(safe, password)
     ordinary = "Dangerous code execution: subprocess.run(cmd, shell=True) in scripts/run.py"
     assert redactor.text(ordinary) == ordinary
+
+
+@pytest.mark.parametrize("length", [512, 513, 900])
+def test_redactor_masks_every_part_of_a_long_credential(length):
+    from skillevaluator.utils.secret_redaction import Redactor
+
+    value = ("gh" + "s_1234567_eyJ" + "".join(f"{index:03x}-" for index in range(length)))[:length]
+    redactor = Redactor({value})
+    assert redactor.text(f"token {value}.") == "token [REDACTED]."
+    for start, end in ((0, 40), (0, length - 1), (0, length // 2), (7, length), (length // 3, length - 5)):
+        _assert_no_fragment(redactor.text(f"excerpt {value[start:end]} ..."), value)
 
 
 def test_redactor_masks_database_userinfo_when_the_text_ends_inside_it():

@@ -525,6 +525,44 @@ def _verifier_git_provenance(paths):
         return unknown
 
 
+def _evidence_overlap(suite, cases, trajectory_hashes):
+    """Count shared keys, never pairs of cases or repeated verifier attempts."""
+
+    def source(case):
+        trace = case["source"]
+        return trace["kind"], trace["origin"], trace["trace_id"]
+
+    def trajectory(case):
+        return trajectory_hashes[case["trajectory"]]
+
+    selected = [case for case in cases if case["trajectory"] is not None]
+    tuning = [case for case in suite["cases"] if case["split"] == "tuning" and case["trajectory"] is not None]
+    pairs = Counter((source(case), trajectory(case)) for case in selected)
+    result = {"repeated_source_trajectory_pairs": sum(count > 1 for count in pairs.values())}
+    for name, key in (("sources", source), ("trajectories", trajectory)):
+        counts = Counter(map(key, selected))
+        assessment = {key(case) for case in selected if case["split"] == "assessment"}
+        result[f"repeated_{name}"] = sum(count > 1 for count in counts.values())
+        result[f"{name}_shared_with_tuning"] = len(assessment.intersection(map(key, tuning))) if assessment else None
+    return result
+
+
+def _print_overlap(overlap):
+    if not any(overlap.values()):
+        return
+    message = (
+        f"Evidence overlap among selected cases: {overlap['repeated_sources']} repeated sources, "
+        f"{overlap['repeated_trajectories']} repeated trajectories, "
+        f"{overlap['repeated_source_trajectory_pairs']} repeated source/trajectory pairs."
+    )
+    if overlap["sources_shared_with_tuning"] is not None:
+        message += (
+            f" Selected assessment cases share {overlap['sources_shared_with_tuning']} sources and "
+            f"{overlap['trajectories_shared_with_tuning']} trajectories with tuning."
+        )
+    click.echo(message)
+
+
 def qualify(
     root,
     suite,
@@ -615,6 +653,7 @@ def qualify(
             "categories": dict(Counter(c["category"] for c in cases)),
             "splits": dict(Counter(c["split"] for c in cases)),
             "missing_categories": sorted(CATEGORIES - {c["category"] for c in cases}),
+            "evidence_overlap": _evidence_overlap(suite, cases, file_hashes),
             "cases_with_trajectory": sum(c["trajectory"] is not None for c in cases),
             "truncated_judgments": sum(d.get("omitted", {}).get("truncated") is True for d in details),
             "evidence_judgments": sum("omitted" in d for d in details),
@@ -760,7 +799,8 @@ def validate_grader(
             else None
         )
         if check_suite:
-            payload = {"status": "valid", "cases": len(cases), "split": split}
+            overlap = _evidence_overlap(suite, cases, file_hashes)
+            payload = {"status": "valid", "cases": len(cases), "split": split, "evidence_overlap": overlap}
             if preflight is not None:
                 payload["qualification"] = preflight
             click.echo(
@@ -768,6 +808,8 @@ def validate_grader(
                 if as_json
                 else f"Suite valid: {len(cases)} {split} cases; executable labels verified (no LLM calls)."
             )
+            if not as_json:
+                _print_overlap(overlap)
             if preflight is not None:
                 if not as_json:
                     _print_qualification(preflight)
@@ -825,6 +867,7 @@ def validate_grader(
                 table.add_row(metric, *cells, f"{summary['judgments']} / {summary['cases']}")
             Console().print(table)
         click.echo(f"Split: {split}; report: {output / 'grader-validation.json'}")
+        _print_overlap(result["coverage"]["evidence_overlap"])
         click.echo(LIMITATIONS)
         if "qualification" in result:
             _print_qualification(result["qualification"])

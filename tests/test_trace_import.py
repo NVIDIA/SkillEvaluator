@@ -541,6 +541,144 @@ def test_trace_fingerprints_use_redacted_prompt_and_fixtures():
     assert doc["skipped"][0]["reason"] == "duplicate"
 
 
+def _trace_record(name, ids=("a", "b"), refs=("a", "b")):
+    calls = [{"tool_call_id": key, "function_name": "lookup", "arguments": {"q": i}} for i, key in enumerate(ids)]
+    results = [{"source_call_id": key, "content": f"value-{i}"} for i, key in enumerate(refs)]
+    step = {"source": "agent", "tool_calls": calls, "observation": {"results": results}}
+    final = {"source": "agent", "message": "14"}
+    return session(session_id=name, outcome="success", trajectory={"steps": [step, final]})
+
+
+def test_duplicate_trace_keeps_intermediate_binding_change_on_return(workspace):
+    skill, export, review = workspace
+    records = [
+        _trace_record("initial"),
+        _trace_record("swapped", refs=("b", "a")),
+        _trace_record("restored", ids=("b", "a"), refs=("b", "a")),
+    ]
+    records[-1]["trajectory"]["steps"][-1]["tool_calls"] = None
+    write_export(export, records)
+    doc = import_traces(skill, export, review)
+    assert doc == json.loads((review / "candidates.json").read_text())
+    assert len(doc["candidates"]) == 1
+    assert [row["duplicate_of"] for row in doc["skipped"]] == [doc["candidates"][0]["id"]] * 2
+    same = dict.fromkeys(("outcome", "final_output", "tool_calls", "result_bindings", "result_payloads"), "same")
+    assert [row["comparison"] for row in doc["skipped"]] == [dict(same, result_bindings="different"), same]
+    assert "value-0" not in json.dumps(doc)
+
+
+def test_deep_duplicate_result_leaves_only_payload_unknown(workspace):
+    skill, export, review = workspace
+    other = _trace_record("deep")
+    nested = "private-result"
+    for _ in range(600):
+        nested = [nested]
+    other["trajectory"]["steps"][0]["observation"]["results"][0]["content"] = nested
+    write_export(export, [_trace_record("first"), other, _trace_record("last")])
+    doc = import_traces(skill, export, review)
+    assert len(doc["candidates"]) == 1
+    deep, last = [row["comparison"] for row in doc["skipped"]]
+    assert set(last.values()) == {"same"}
+    assert deep == dict(last, result_payloads="unknown")
+    assert "private-result" not in json.dumps(doc)
+
+
+def test_duplicate_result_redaction_reused_only_within_import(monkeypatch):
+    from skillevaluator.tier3 import trace_import
+
+    records = [_trace_record(str(i)) for i in range(6)]
+    for i, record in enumerate(records):
+        result = record["trajectory"]["steps"][0]["observation"]["results"][0]
+        pairs = [("a@corp.io", 1), ("b@corp.io", 2)]
+        result["content"] = dict(pairs if i % 2 == 0 else reversed(pairs))
+    raw = "\n".join(map(json.dumps, records)).encode()
+    calls = 0
+
+    def counted(value, **kwargs):
+        nonlocal calls
+        if isinstance(value, list) and "a@corp.io" in json.dumps(value):
+            calls += 1
+        return redact(value, **kwargs)
+
+    monkeypatch.setattr(trace_import, "redact", counted)
+    for run in (1, 2):
+        doc, _ = build_candidates(raw, "export", "sample")
+        assert [s["comparison"]["result_payloads"] for s in doc["skipped"]] == ["different", "same"] * 2 + ["different"]
+        assert calls == 2 * run
+
+
+def test_duplicate_trace_compares_full_redacted_calls_and_results(workspace):
+    skill, export, review = workspace
+    first, other, changed = (_trace_record(name) for name in ("first", "other", "changed"))
+    for record in (first, other, changed):
+        args = record["trajectory"]["steps"][0]["tool_calls"][0]["arguments"]
+        args.update(long="a" * 300, password=record["session_id"], suffix="x")
+    step = changed["trajectory"]["steps"][0]
+    step["tool_calls"][0]["arguments"]["suffix"] = "private-argument"
+    step["observation"]["results"][0]["content"] = "private-result"
+    changed.update(outcome="failure", final_output="private-output")
+    write_export(export, [first, other, changed])
+    result = CliRunner().invoke(
+        cli, ["tier3", "import-traces", str(skill), str(export), "-o", str(review), "--dry-run"]
+    )
+    assert result.exit_code == 0
+    assert not review.exists()
+    assert "private-" not in result.output
+    comparable, different = [
+        json.loads(line)["comparison"] for line in result.output.splitlines() if line.startswith("{")
+    ]
+    assert set(comparable.values()) == {"same"}
+    assert different == {
+        "outcome": "different",
+        "final_output": "different",
+        "tool_calls": "different",
+        "result_bindings": "same",
+        "result_payloads": "different",
+    }
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        session(session_id="no-trajectory"),
+        _trace_record("duplicate-id", ids=("a", "a")),
+        _trace_record("dangling", refs=("a", "missing")),
+        _trace_record("incomplete", refs=("a",)),
+        _trace_record("invalid", refs=("a", [])),
+        session(session_id="bad", trajectory={"steps": [None]}),
+    ],
+)
+def test_duplicate_trace_abstains_on_missing_or_ambiguous_bindings(other):
+    raw = "\n".join(map(json.dumps, [_trace_record("first"), other])).encode()
+    doc, _ = build_candidates(raw, "export.jsonl", "sample")
+    comparison = doc["skipped"][0]["comparison"]
+    assert comparison["result_bindings"] == "unknown"
+    if "outcome" not in other:
+        assert set(comparison.values()) == {"unknown"}
+
+
+def test_duplicate_trace_distinguishes_batches_and_missing_payloads():
+    initial, split, missing = (_trace_record(name) for name in ("first", "split", "missing"))
+    steps = split["trajectory"]["steps"]
+    batch = steps.pop(0)
+    for i in (0, 1):
+        steps.insert(
+            i,
+            {
+                "source": "agent",
+                "tool_calls": [batch["tool_calls"][i]],
+                "observation": {"results": [batch["observation"]["results"][i]]},
+            },
+        )
+    del missing["trajectory"]["steps"][0]["observation"]["results"][1]["content"]
+    raw = "\n".join(map(json.dumps, [initial, split, missing])).encode()
+    doc, _ = build_candidates(raw, "export.jsonl", "sample")
+    changed, partial = [row["comparison"] for row in doc["skipped"]]
+    assert changed["tool_calls"] == changed["result_bindings"] == "different"
+    assert partial["result_bindings"] == "same"
+    assert partial["result_payloads"] == "unknown"
+
+
 def test_surrogate_records_are_skipped_before_artifacts_are_written(workspace):
     skill, export, review = workspace
     write_export(
@@ -569,6 +707,10 @@ def test_pii_categories_and_stability():
     assert redact(clean)[0] == clean
     assert redact("user@example.com /Users/{id}/")[0] == "user@example.com /Users/{id}/"
     assert redact("git clone git@github.com:acme/repo.git")[0] == "git clone git@github.com:acme/repo.git"
+    service_account = "--member=serviceAccount:ci@my-project.iam.gserviceaccount.com"
+    assert redact(f"{service_account} jane@company.com")[0] == f"{service_account} [redacted-pii]"
+    trailer = "Co-Authored-By: Claude <noreply@anthropic.com>"
+    assert redact(f"{trailer} jane@company.com")[0] == f"{trailer} [redacted-pii]"
 
 
 def test_bare_home_paths_are_redacted_idempotently():

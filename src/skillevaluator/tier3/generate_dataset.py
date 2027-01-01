@@ -325,7 +325,7 @@ def _only_definitions(body: Sequence[ast.stmt], local_functions: frozenset[str])
         if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant):
             # A docstring or other bare constant.
             continue
-        if isinstance(statement, ast.Assign | ast.AnnAssign | ast.AugAssign):
+        if isinstance(statement, ast.Assign | ast.AnnAssign | ast.AugAssign | ast.TypeAlias):
             if _runs_script_code(statement, local_functions):
                 return False
             continue
@@ -335,7 +335,7 @@ def _only_definitions(body: Sequence[ast.stmt], local_functions: frozenset[str])
             ):
                 return False
             continue
-        if isinstance(statement, ast.Try):
+        if isinstance(statement, ast.Try | ast.TryStar):
             blocks = [*statement.body, *statement.orelse, *statement.finalbody]
             for handler in statement.handlers:
                 blocks.extend(handler.body)

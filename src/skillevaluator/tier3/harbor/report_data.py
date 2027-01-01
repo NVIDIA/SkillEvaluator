@@ -858,7 +858,7 @@ def _withheld_attempt_usage(rewards: list[dict[str, Any]]) -> list[dict[str, Any
     return rows
 
 
-def _load_statistics(agent_dir: Path) -> dict[str, Any]:
+def _load_statistics(agent_dir: Path, summaries: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Read ``statistics.json`` silently: a missing, oversize, linked or malformed file gives no blocks.
 
     A block the run withheld is stored as an explicit ``null`` and is kept as
@@ -867,11 +867,22 @@ def _load_statistics(agent_dir: Path) -> dict[str, Any]:
     raw = _load_bounded_json(agent_dir / "statistics.json", [], artifact="statistics")
     if not isinstance(raw, dict):
         return {}
-    return {
+    blocks = {
         field: raw[field]
         for field in stats.RUN_STATISTICS_FIELDS
         if isinstance(raw.get(field), dict) or (field in raw and raw[field] is None)
     }
+    # Equal coverage counts alone cannot identify the evidence behind a partial verdict.
+    partial = raw.get("partial_comparison")
+    if not isinstance(partial, dict) or len(summaries) != 2:
+        return blocks
+    try:
+        digest = stats.partial_comparison_digest(partial, summaries)
+    except ValueError:  # A non-finite JSON number cannot be part of a recorded comparison.
+        return blocks
+    if partial.get("evidence_digest") == digest:
+        blocks["partial_comparison"] = partial
+    return blocks
 
 
 def load_agent_data(
@@ -911,6 +922,7 @@ def load_agent_data(
         agent_info: dict[str, Any] = {"name": agent_name}
         agent_diagnostics: list[dict[str, Any]] = []
         condition_execution: dict[str, dict[str, Any]] = {}
+        summaries: dict[str, dict[str, Any]] = {}
 
         for variant in ("with-skill", "without-skill"):
             condition_dir = agent_dir / variant
@@ -924,6 +936,7 @@ def load_agent_data(
                     if not isinstance(scores, dict):
                         continue
                     key = "with_skill" if variant == "with-skill" else "without_skill"
+                    summaries[key] = data
                     agent_info[key] = scores
                     agent_info[f"_not_applicable_hint_{key}"] = not_applicable_list(data.get("not_applicable_metrics"))
                     if variant == "with-skill" and isinstance(data.get("skill_activation"), dict):
@@ -1044,7 +1057,7 @@ def load_agent_data(
             if custom_lift is not _INVALID_JSON:
                 agent_info["custom_lift"] = custom_lift if isinstance(custom_lift, dict) else {}
 
-        agent_info.update(_load_statistics(agent_dir))
+        agent_info.update(_load_statistics(agent_dir, summaries))
 
         tolerance_record: Any = None
         tolerance_file = agent_dir / baseline_timeouts.RECORD_ARTIFACT

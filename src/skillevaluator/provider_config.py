@@ -596,6 +596,7 @@ def _build_vertex_openapi_adc_config(
     timeout_seconds: float = 10.0,
     environ: Mapping[str, str] | None = None,
     extra_headers: tuple[tuple[str, str], ...] = (),
+    reasoning_model: str | None = None,
 ) -> ProviderConfig:
     """Build a ProviderConfig using Google Application Default Credentials for Vertex OpenAPI."""
     token = _get_google_access_token(timeout_seconds=timeout_seconds, environ=environ)
@@ -613,6 +614,7 @@ def _build_vertex_openapi_adc_config(
         base_url_env=base_url_env,
         credential_expiry=get_adc_token_expiry(token),
         extra_headers=extra_headers,
+        reasoning_model=reasoning_model,
     )
 
 
@@ -712,6 +714,7 @@ def resolve_llm_provider(environ: Mapping[str, str] | None = None) -> ProviderCo
             base_url_env="SKILL_EVAL_LLM_BASE_URL",
             environ=env,
             extra_headers=extra_headers,
+            reasoning_model=reasoning_model,
         )
     return ProviderConfig(
         provider=provider,
@@ -730,8 +733,8 @@ def resolve_embedding_provider(environ: Mapping[str, str] | None = None) -> Prov
     """Resolve the embedding provider used by Tier 2 semantic overlap checks."""
     env = _environment(environ)
     provider = (
-        env.get("SKILL_EVAL_EMBEDDING_PROVIDER")
-        or env.get("SKILL_EVAL_LLM_PROVIDER")
+        env.get("SKILL_EVAL_EMBEDDING_PROVIDER", "").strip()
+        or env.get("SKILL_EVAL_LLM_PROVIDER", "").strip()
         or _selected_provider(env, "SKILL_EVAL_EMBEDDING_PROVIDER")
     ).lower()
     if provider in {"anthropic", "bedrock"}:
@@ -741,15 +744,14 @@ def resolve_embedding_provider(environ: Mapping[str, str] | None = None) -> Prov
             "(NVIDIA_API_KEY, OPENAI_API_KEY, AIMLAPI_API_KEY or COMETAPI_API_KEY supply the first four)."
         )
     _validate_provider(provider, variable="SKILL_EVAL_EMBEDDING_PROVIDER")
+    embedding_base_url = env.get("SKILL_EVAL_EMBEDDING_BASE_URL", "").strip()
 
     if provider == "openai":
         return ProviderConfig(
             provider=provider,
             model=env.get("SKILL_EVAL_EMBEDDING_MODEL") or _EMBEDDING_DEFAULT_MODELS[provider],
             api_key=_required(env, "OPENAI_API_KEY"),
-            base_url=(env.get("SKILL_EVAL_EMBEDDING_BASE_URL") or env.get("OPENAI_BASE_URL") or OPENAI_BASE_URL).rstrip(
-                "/"
-            ),
+            base_url=(embedding_base_url or env.get("OPENAI_BASE_URL") or OPENAI_BASE_URL).rstrip("/"),
             litellm_model=f"openai/{env.get('SKILL_EVAL_EMBEDDING_MODEL') or _EMBEDDING_DEFAULT_MODELS[provider]}",
             credential_env="OPENAI_API_KEY",
             base_url_env="OPENAI_BASE_URL",
@@ -787,15 +789,16 @@ def resolve_embedding_provider(environ: Mapping[str, str] | None = None) -> Prov
     model = env.get("SKILL_EVAL_EMBEDDING_MODEL", _EMBEDDING_DEFAULT_MODELS[provider]).strip()
     if not model:
         raise ProviderConfigurationError("SKILL_EVAL_EMBEDDING_MODEL must be a non-empty string when set.")
+    embedding_api_key = env.get("SKILL_EVAL_EMBEDDING_API_KEY", "").strip()
     return ProviderConfig(
         provider=provider,
         model=model,
-        api_key=env.get("SKILL_EVAL_EMBEDDING_API_KEY") or _required(env, "SKILL_EVAL_LLM_API_KEY"),
-        base_url=(env.get("SKILL_EVAL_EMBEDDING_BASE_URL") or _required(env, "SKILL_EVAL_LLM_BASE_URL")).rstrip("/"),
+        api_key=embedding_api_key or _required(env, "SKILL_EVAL_LLM_API_KEY"),
+        base_url=(embedding_base_url or _required(env, "SKILL_EVAL_LLM_BASE_URL")).rstrip("/"),
         litellm_model=f"openai/{model}",
         credential_env=(
             "SKILL_EVAL_EMBEDDING_API_KEY"
-            if env.get("SKILL_EVAL_EMBEDDING_API_KEY", "").strip()
+            if embedding_api_key
             else "SKILL_EVAL_LLM_API_KEY"
         ),
         base_url_env="SKILL_EVAL_EMBEDDING_BASE_URL",

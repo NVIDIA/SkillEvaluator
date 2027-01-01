@@ -59,7 +59,14 @@ def test_run_option_allowlists_are_stripped_and_deduplicated():
 
 @pytest.mark.parametrize(
     "field,value",
-    [("plugin_load", "other"), ("lift_mode", "other"), ("probe_mcp", 1), ("policy", {}), ("policy", "default")],
+    [
+        ("skip_skill_deps", 1),
+        ("plugin_load", "other"),
+        ("lift_mode", "other"),
+        ("probe_mcp", 1),
+        ("policy", {}),
+        ("policy", "default"),
+    ],
 )
 def test_public_options_validate_direct_api_values(field, value):
     with pytest.raises(ValueError, match=field):

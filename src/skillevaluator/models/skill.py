@@ -164,7 +164,7 @@ class SkillFrontmatter(BaseModel):
     allowed_tools: str | None = Field(
         default=None,
         alias="allowed-tools",
-        description="Space-separated pre-approved tools (experimental, per agentskills.io spec)",
+        description="Space-separated string or list of pre-approved tools (experimental in the agentskills.io spec)",
     )
 
     @field_validator("name")
@@ -206,6 +206,16 @@ class SkillFrontmatter(BaseModel):
         """Reject descriptions that contain XML tags."""
         if XML_TAG_RE.search(v):
             raise ValueError("Skill description must not contain XML tags")
+        return v
+
+    @field_validator("allowed_tools", mode="before")
+    @classmethod
+    def join_allowed_tools(cls, v: Any) -> Any:
+        """Join a list of tool names into the space-separated form."""
+        if isinstance(v, list):
+            if not all(isinstance(tool, str) for tool in v):
+                raise ValueError("allowed-tools must be a string or a list of strings")
+            return " ".join(v)
         return v
 
     @field_validator("metadata", mode="before")

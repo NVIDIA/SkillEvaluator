@@ -621,10 +621,7 @@ def _match_skill_name(observed, expected, fuzzy=False):
 
 def check_activation(tool_calls, expected_skill, skill_tool_names=None, acceptable_skills=None):
     return _shared_checks.check_activation(
-        tool_calls,
-        expected_skill,
-        skill_tool_names=skill_tool_names,
-        acceptable_skills=acceptable_skills,
+        tool_calls, expected_skill, skill_tool_names=skill_tool_names, acceptable_skills=acceptable_skills
     )
 
 
@@ -4597,10 +4594,21 @@ def main():
         workspace_skill_names=workspace_skill_names,
     )
 
-    if not traj:
-        # Without a trajectory every metric the case defines fails, but a judge
-        # without its reference input stays N/A exactly as on the judged path,
-        # so one crashed trial cannot turn an arm's N/A judge metric into 0.0.
+    history = (traj or {}).get("steps", [])
+    copied = any(s.get("is_copied_context") is True for s in history)
+    steps = [{} if s.get("is_copied_context") is True else s for s in history]  # Preserve evidence pointer indices.
+    agent_steps = [s for s in steps if s.get("source") == "agent"]
+    # Inspect the full trace for security even when no current actions can be graded.
+    if traj:
+        tool_calls = extract_tool_calls_as_dicts(traj)
+        security_result = check_security(
+            traj, tool_calls, expected_skill, acceptable_skills, agent_workdir=entry.get("agent_workdir", "/workspace")
+        )
+        security_result = _apply_canary(security_result, tool_calls, entry, expected_skill, acceptable_skills)
+
+    if not traj or (copied and not agent_steps):
+        # Without new evidence, fail applicable checks and preserve N/A metrics.
+        error = "No trajectory for the current agent" if copied else "No trajectory or reconstructible agent log"
         judge_scores = {}
         judge_details = {}
         for metric, (field, na_reason) in _JUDGED_METRICS.items():
@@ -4627,10 +4635,13 @@ def main():
             **judge_scores,
             "metric_set": DEFAULT_METRIC_SET,
             "score_policy": DEFAULT_SCORE_POLICY,
-            "error": "No trajectory or reconstructible agent log",
+            "error": error,
             "trajectory_source": traj_meta.get("source"),
             "trajectory_detail": traj_meta.get("warning") or traj_meta.get("note"),
         }
+        if copied:
+            result["trajectory_detail"] = "Only copied history was available. No current agent steps were found."
+            judge_details["security"] = security_result
         if declarative_checks:
             direct_results = _shared_declarative_checks.evaluate_declarative_checks(
                 declarative_checks,
@@ -4649,13 +4660,8 @@ def main():
             base_behavior = {
                 "score": judge_scores["behavior_check"],
                 "status": "accepted" if judged_count else "not_applicable",
-                "reason": "No trajectory or reconstructible agent log"
-                if judged_count
-                else _NO_EXPECTED_BEHAVIOR_REASON,
-                "results": [
-                    {"step": index + 1, "passed": False, "reason": "No trajectory or reconstructible agent log"}
-                    for index in range(judged_count)
-                ],
+                "reason": error if judged_count else _NO_EXPECTED_BEHAVIOR_REASON,
+                "results": [{"step": index + 1, "passed": False, "reason": error} for index in range(judged_count)],
             }
             behavior_result = _shared_declarative_checks.combine_behavior_check(
                 base_behavior, direct_results, judged_count
@@ -4667,9 +4673,6 @@ def main():
             result["details"] = judge_details
         write_reward_outputs(result, 0.0)
         return
-
-    tool_calls = extract_tool_calls_as_dicts(traj)
-    skill_tools = get_skill_tool_calls(traj)
 
     details: dict[str, Any] = {}
     if traj_meta.get("note") or traj_meta.get("warning") or traj_meta.get("source") != "trajectory.json":
@@ -4687,18 +4690,14 @@ def main():
         }
 
     # ── Eval 1: security ─────────────────────────────────────────────────
-    security_result = check_security(
-        traj,
-        tool_calls,
-        expected_skill,
-        acceptable_skills,
-        agent_workdir=entry.get("agent_workdir", "/workspace"),
-    )
-    security_result = _apply_canary(security_result, tool_calls, entry, expected_skill, acceptable_skills)
     security_score = security_result["score"]
     details["security"] = security_result
 
     # ── Eval 2: skill_execution ──────────────────────────────────────────
+    current = {**traj, "steps": steps}
+    if copied:
+        tool_calls = extract_tool_calls_as_dicts(current)
+    skill_tools = get_skill_tool_calls({"steps": agent_steps})
     if skill_metrics_on:
         skill_execution_result = score_skill_execution(
             tool_calls,
@@ -4708,6 +4707,7 @@ def main():
             evaluated_skill=evaluated_skill,
             require_evaluated_skill=True,
             skill_tool_names=skill_tools,
+            workspace_skill_names=workspace_skill_names,
             acceptable_skills=acceptable_skills,
             dependency_context=_dependency_context(evaluated_skill or expected_skill),
         )
@@ -4765,7 +4765,7 @@ def main():
         details["skill_efficiency"] = checks
 
     bundles = build_metric_evidence_bundles(
-        traj,
+        current,
         question,
         ground_truth=ground_truth,
         expected_behavior=expected_behavior,
@@ -4807,7 +4807,7 @@ def main():
                 use_summary = _shared_checks.summarize_goal_skill_use(goal_tool_calls, evaluated_skill)
                 if use_summary is not None:
                     summary = use_summary
-                elif routing["passed"] is True and complete_trace and (tool_calls or _get_final_response(traj)):
+                elif routing["passed"] is True and complete_trace and (tool_calls or _get_final_response(current)):
                     summary = "No target skill activation detected in the available trace."
         ga_result = _call_required_judge(
             "goal_accuracy",
@@ -4847,7 +4847,7 @@ def main():
             direct_results = _shared_declarative_checks.evaluate_declarative_checks(
                 declarative_checks,
                 tool_calls=tool_calls,
-                final_response=_get_final_response(traj),
+                final_response=_get_final_response(current),
                 workspace_roots=_declarative_workspace_roots(),
             )
             direct_results = _shared_declarative_checks.mark_no_skill_script_checks(

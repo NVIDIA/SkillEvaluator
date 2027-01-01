@@ -97,6 +97,8 @@ def _make_fake_response(vectors: list[list[float]]) -> _FakeEmbeddingResponse:
 
 class TestEmbed:
     def test_openai_provider_uses_public_openai_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from openai import Timeout
+
         monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai")
         monkeypatch.setenv("SKILL_EVAL_EMBEDDING_PROVIDER", "openai")
         monkeypatch.setenv("OPENAI_API_KEY", "test-key")
@@ -105,7 +107,46 @@ class TestEmbed:
         with patch("openai.OpenAI", return_value=mock_openai) as mock_cls:
             EmbeddingClient()._get_client()
 
-        mock_cls.assert_called_once_with(api_key="test-key", base_url="https://api.openai.com/v1")
+        mock_cls.assert_called_once_with(
+            api_key="test-key",
+            base_url="https://api.openai.com/v1",
+            max_retries=1,
+            timeout=Timeout(30.0, connect=5.0),
+        )
+
+    @pytest.mark.parametrize("recover", [False, True])
+    def test_stalled_batch_retries_once_with_bounded_timeouts(self, monkeypatch, recover: bool) -> None:
+        import httpx
+        import openai
+
+        attempts = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            attempts.append(request.extensions["timeout"])
+            if recover and len(attempts) == 2:
+                return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0, 0.0]}]})
+            raise httpx.ReadTimeout("sensitive endpoint", request=request)
+
+        client = EmbeddingClient(model="test-model", api_key="test-key", base_url="https://example.invalid/v1")
+        sdk = openai.OpenAI
+        monkeypatch.setattr("time.sleep", lambda _seconds: None)
+        with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+            monkeypatch.setattr(openai, "OpenAI", lambda **options: sdk(http_client=transport, **options))
+            if recover:
+                assert client.embed(["first batch"]) == [[1.0, 0.0]]
+            else:
+                with pytest.raises(SimilarityConfigError, match="timed out") as error:
+                    client.embed(["first batch"])
+                assert isinstance(error.value.__cause__, openai.APITimeoutError)
+                assert "sensitive endpoint" not in str(error.value)
+        assert [(item["connect"], item["read"]) for item in attempts] == [(5.0, 30.0)] * 2
+
+    def test_custom_http_client_keeps_its_own_timeout(self) -> None:
+        import httpx
+
+        with httpx.Client(timeout=httpx.Timeout(7.0, connect=2.0)) as transport:
+            client = EmbeddingClient(api_key="test-key", base_url="https://example.invalid/v1", http_client=transport)
+            assert client._get_client().timeout.as_dict() == transport.timeout.as_dict()
 
     def test_explicit_retry_http_client_and_timeout_reach_the_sdk(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai")

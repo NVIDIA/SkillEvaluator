@@ -189,6 +189,12 @@ class TestScriptLintValidator:
             ("try:\n    import fast\n    LIMIT = 100\nexcept ImportError:\n    LIMIT = 10\n", False),
             ("def setup():\n    TIMEOUT = 30\n    return TIMEOUT\n", True),
             ("class Config:\n    def load(self):\n        if __debug__:\n            RETRIES = 5\n", True),
+            ("SECONDS_PER_DAY = 24 * 60 * 60\nHALF: float = -(1 / 2)\n", False),
+            ("RETRY_DELAYS = (1, 2, 4)\nLIMITS = {'small': 10, 'large': [100, 1000]}\n", False),
+            ("WIDTH, HEIGHT = 800, 600\n[LOW, HIGH] = [10, 20]\n", False),
+            ("TIMEOUT = 30\nDEADLINE = TIMEOUT * 60\n", True),
+            ("BUFFER = bytearray(4096)\n", True),
+            ("LIMITS = {'small': 10}\nsizes = [3, 4]\n", True),
         ],
         ids=[
             "named-constants",
@@ -200,6 +206,12 @@ class TestScriptLintValidator:
             "module-try-except",
             "function-local-constant",
             "method-local-guarded-constant",
+            "arithmetic-constant",
+            "container-constant",
+            "unpacked-upper-names",
+            "expression-using-a-name",
+            "call-argument",
+            "lowercase-container",
         ],
     )
     def test_magic_numbers_skip_named_constants(self, skill_with_scripts, source, flagged):
@@ -256,6 +268,17 @@ class TestScriptLintValidator:
         v = ScriptLintValidator()
         result = v.validate(skill_with_scripts)
         assert not result.findings
+        assert result.success_details[0].message == "All 1 script(s) passed lint checks"
+
+        (scripts / "broken.py").write_text("def broken(:\n    pass\n")
+        for target in (skill_with_scripts, skill_with_scripts.parent):
+            result = v.validate(target)
+            assert result.passed
+            assert not result.findings
+            assert (
+                result.success_details[0].message
+                == "Checked 1 script(s); skipped 1 due to syntax errors: scripts/broken.py"
+            )
 
     @pytest.mark.parametrize(
         "source",
@@ -273,6 +296,30 @@ class TestScriptLintValidator:
 
         assert result.findings == []
         assert result.passed
+        assert (
+            result.success_details[0].message
+            == "Checked 0 script(s); skipped 1 due to syntax errors: scripts/broken.py"
+        )
+
+    def test_syntax_error_reported_alongside_lint_findings(self, skill_with_scripts):
+        scripts = skill_with_scripts / "scripts"
+        (scripts / "broken.py").write_text("def broken(:\n    pass\n")
+        (scripts / "flat.py").write_text("print(42)\n")
+        (scripts / "unreadable.py").write_bytes(b"\xff")
+        tools = skill_with_scripts / "tools"
+        tools.mkdir()
+        (tools / "broken.py").write_text("def broken(:\n    pass\n")
+
+        for target in (skill_with_scripts, skill_with_scripts.parent):
+            result = ScriptLintValidator().validate(target)
+            assert result.passed
+            assert not result.success_details
+            assert {"flat_script", "read_error"} <= {f.check_name for f in result.findings}
+            (note,) = [f for f in result.findings if f.check_name == "python_scripts_not_parsed"]
+            assert note.severity == Severity.INFO
+            assert note.message == (
+                "2 Python script(s) not linted due to syntax errors: scripts/broken.py, tools/broken.py"
+            )
 
     def test_validator_name(self):
         v = ScriptLintValidator()
@@ -374,6 +421,7 @@ def test_parser_recursion_is_isolated_to_one_file(skill_with_scripts, monkeypatc
     result = ScriptLintValidator().validate(skill_with_scripts.parent if folder else skill_with_scripts)
 
     assert attempted == ["a.py", "b.py", "c.py"]
+    assert not any(f.check_name == "python_scripts_not_parsed" for f in result.findings)
     limited = [f for f in result.findings if f.check_name == "parser_limit"]
     assert len(limited) == 1
     assert limited[0].severity == Severity.MEDIUM

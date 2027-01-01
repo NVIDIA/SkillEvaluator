@@ -98,6 +98,16 @@ def test_iter_json_spans_skips_each_span_whole_and_stops_at_an_unclosed_one() ->
         pytest.param('See [1] and [the table]:\n{"a": 1}', {"a": 1}, id="citation-and-note"),
         pytest.param('Dimensions:\n[{"a": 1}, {"b": 2}]', [{"a": 1}, {"b": 2}], id="list-of-objects"),
         pytest.param('[Assessment follows]\n{"a": 1}', {"a": 1}, id="bracketed-heading-before"),
+        pytest.param(
+            '{"a": "' + "[" * (json_span.MAX_JSON_NESTING + 1) + '"}',
+            {"a": "[" * (json_span.MAX_JSON_NESTING + 1)},
+            id="brackets-inside-string",
+        ),
+        pytest.param(
+            "[" * json_span.MAX_JSON_NESTING + "]" * json_span.MAX_JSON_NESTING,
+            json.loads("[" * json_span.MAX_JSON_NESTING + "]" * json_span.MAX_JSON_NESTING),
+            id="at-nesting-limit",
+        ),
         # None marks a reply that is rejected as ambiguous.
         pytest.param('Draft: {"a": 1}\nFinal: {"a": 2}', None, id="two-objects"),
         pytest.param('Draft: {"a": 1}\nFinal: [{"a": 2}]', None, id="object-then-list"),
@@ -118,3 +128,37 @@ def test_parse_single_json_reply_accepts_only_one_visible_answer(reply: str, exp
             json_span.parse_single_json_reply(reply)
     else:
         assert json_span.parse_single_json_reply(reply) == expected
+
+
+@pytest.mark.parametrize("fenced", [False, True], ids=["bare", "fenced"])
+@pytest.mark.parametrize(
+    ("payload", "reason"),
+    [
+        pytest.param('{"verdict": "FAIL", "verdict": "PASS"}', "Duplicate JSON object member", id="duplicate-key"),
+        pytest.param('{"score": NaN}', "Non-standard JSON constant", id="nan"),
+        pytest.param('{"score": Infinity}', "Non-standard JSON constant", id="infinity"),
+        pytest.param('{"score": -Infinity}', "Non-standard JSON constant", id="neg-infinity"),
+        pytest.param('{"score": 1e400}', "non-finite", id="float-overflow"),
+        pytest.param(
+            "[" * (json_span.MAX_JSON_NESTING + 1) + "]" * (json_span.MAX_JSON_NESTING + 1),
+            "nests deeper than",
+            id="nesting-array",
+        ),
+        pytest.param(
+            "[" * (json_span.MAX_JSON_NESTING + 1) + '{"ok": 1}' + "]" * (json_span.MAX_JSON_NESTING + 1),
+            "nests deeper than",
+            id="nesting-wrapping-object",
+        ),
+        pytest.param(
+            '{"a":' * (json_span.MAX_JSON_NESTING + 1) + "1" + "}" * (json_span.MAX_JSON_NESTING + 1),
+            "nests deeper than",
+            id="nesting-object",
+        ),
+    ],
+)
+def test_parse_single_json_reply_enforces_strict_decode_and_nesting_limit(
+    payload: str, reason: str, fenced: bool
+) -> None:
+    reply = f"```json\n{payload}\n```" if fenced else payload
+    with pytest.raises(ValueError, match=reason):
+        json_span.parse_single_json_reply(reply)

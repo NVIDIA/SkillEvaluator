@@ -241,6 +241,75 @@ def _is_installed_skill_path(parts: tuple[str, ...], skill_name: str) -> bool:
     )
 
 
+def _comparison_digest(value: Any, cache: dict[bytes, bytes]) -> bytes | None:
+    try:
+        # Preserve key order here: redaction can map distinct keys to the same name.
+        key = hashlib.sha256(json.dumps(value).encode()).digest()
+        if key not in cache:
+            clean, _ = redact(value, structured=True)
+            cache[key] = hashlib.sha256(json.dumps(clean, sort_keys=True).encode()).digest()
+        return cache[key]
+    except RecursionError:
+        # A field too deep to compare must not prevent importing the other records.
+        return None
+
+
+def _result_positions(calls: list[dict], results: list[dict]) -> list[int] | None:
+    """Resolve result references within one ATIF step, independent of ID spelling."""
+    positions = {}
+    for index, call in enumerate(calls):
+        key = call.get("tool_call_id")
+        if not isinstance(key, str) or not key.strip() or key in positions:
+            return None
+        positions[key] = index
+    bindings = []
+    for result in results:
+        key = result.get("source_call_id")
+        if not isinstance(key, str) or key not in positions:
+            return None
+        bindings.append(positions[key])
+    return bindings if len(set(bindings)) == len(calls) else None
+
+
+def _trace_observations(steps: Any, outcome: str, final: str, cache: dict[bytes, bytes]) -> dict[str, bytes | None]:
+    profile: dict[str, bytes | None] = {
+        "outcome": outcome.encode() if outcome != "unknown" else None,
+        "final_output": _comparison_digest(final, cache) if final.strip() else None,
+        "tool_calls": None,
+        "result_bindings": None,
+        "result_payloads": None,
+    }
+    if not isinstance(steps, list) or not steps or not all(isinstance(s, dict) for s in steps):
+        return profile
+    batches, bindings, payloads = [], [], []
+    for step in steps:
+        calls = step.get("tool_calls")
+        if calls is None:
+            calls = []
+        if not isinstance(calls, list) or not all(isinstance(c, dict) for c in calls):
+            return profile
+        if not all(isinstance(c.get("function_name"), str) and c["function_name"].strip() for c in calls):
+            return profile
+        if calls:
+            batches.append([(c["function_name"], c.get("arguments", {})) for c in calls])
+        observation = step.get("observation")
+        results = observation.get("results") if isinstance(observation, dict) else None
+        if not calls and (observation is None or results == []):
+            continue
+        if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
+            bindings.append(None)
+            continue
+        bindings.append(_result_positions(calls, results))
+        payloads.append([{k: v for k, v in r.items() if k != "source_call_id"} for r in results])
+    if batches or any(step.get("source") == "agent" for step in steps):
+        profile["tool_calls"] = _comparison_digest(batches, cache)
+    if batches and None not in bindings:
+        profile["result_bindings"] = _comparison_digest(bindings, cache)
+        if all(payload for batch in payloads for payload in batch):
+            profile["result_payloads"] = _comparison_digest(payloads, cache)
+    return profile
+
+
 def build_candidates(
     raw: bytes,
     export_name: str,
@@ -253,7 +322,9 @@ def build_candidates(
     candidates: list[dict] = []
     skipped: list[dict] = []
     fixtures: dict[str, str] = {}
-    fingerprints: dict[str, str] = {}
+    fingerprints: dict[str, tuple[str, Any, str, str]] = {}
+    comparison_cache: dict[bytes, bytes] = {}
+    baselines: dict[str, dict[str, bytes | None]] = {}
     ids: set[str] = set()
     for record, session in parse_export(raw):
         sid = session.get("session_id") if isinstance(session, dict) else None
@@ -295,8 +366,8 @@ def build_candidates(
                 source = f"{agent} log" if trajectory else None
             if source is None:
                 warnings.append("unsupported agent log format")
-        steps = trajectory.get("steps", []) if isinstance(trajectory, dict) else []
-        steps = [s for s in steps if isinstance(s, dict)] if isinstance(steps, list) else []
+        raw_steps = trajectory.get("steps", []) if isinstance(trajectory, dict) else []
+        steps = [s for s in raw_steps if isinstance(s, dict)] if isinstance(raw_steps, list) else []
         user_turns = sum(1 for s in steps if s.get("source") == "user")
         if source not in (None, "trajectory") and user_turns > 1:
             # A resumed conversation keeps every turn in one log.
@@ -335,13 +406,24 @@ def build_candidates(
             )
         ).hexdigest()
         if fingerprint in fingerprints:
-            skip("duplicate", duplicate_of=fingerprints[fingerprint])
+            original, first_steps, first_outcome, first_final = fingerprints[fingerprint]
+            if original not in baselines:
+                baselines[original] = _trace_observations(first_steps, first_outcome, first_final, comparison_cache)
+            baseline = baselines[original]
+            observed = _trace_observations(raw_steps, outcome, final, comparison_cache)
+            comparison = {}
+            for field, value in observed.items():
+                if value is None or baseline[field] is None:
+                    comparison[field] = "unknown"
+                else:
+                    comparison[field] = "same" if value == baseline[field] else "different"
+            skip("duplicate", duplicate_of=original, comparison=comparison)
             continue
         cid = "trace-" + hashlib.sha256(sid.encode()).hexdigest()[:10]
         if cid in ids:
             raise ValueError("Repeated session_id with different replay inputs")
         ids.add(cid)
-        fingerprints[fingerprint] = cid
+        fingerprints[fingerprint] = cid, raw_steps, outcome, final
         tools = []
         suggestions = []
         missing_paths: set[str] = set()

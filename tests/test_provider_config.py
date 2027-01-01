@@ -801,12 +801,14 @@ def test_resolve_llm_provider_vertex_openapi_adc(monkeypatch: pytest.MonkeyPatch
         {
             "SKILL_EVAL_LLM_PROVIDER": "openai-compatible",
             "SKILL_EVAL_LLM_BASE_URL": base_url,
-            "SKILL_EVAL_LLM_MODEL": "google/gemini-3.8-flash",
+            "SKILL_EVAL_LLM_MODEL": "judge-prod",
+            "SKILL_EVAL_LLM_REASONING_MODEL": "gpt-5-mini",
         }
     )
 
     assert config.provider == "openai-compatible"
-    assert config.model == "google/gemini-3.8-flash"
+    assert config.model == "judge-prod"
+    assert capability_model(config) == "gpt-5-mini"
     assert config.base_url == base_url
     assert config.api_key == "mock-adc-token"
     assert config.credential_env == "ADC"
@@ -814,6 +816,7 @@ def test_resolve_llm_provider_vertex_openapi_adc(monkeypatch: pytest.MonkeyPatch
     # Verify child_environment does NOT export credential when credential_env is ADC
     child_env = config.child_environment()
     assert child_env.get("SKILL_EVAL_LLM_BASE_URL") == base_url
+    assert child_env["SKILL_EVAL_LLM_REASONING_MODEL"] == "gpt-5-mini"
     assert "SKILL_EVAL_LLM_API_KEY" not in child_env
     assert "mock-adc-token" not in child_env.values()
 
@@ -827,15 +830,18 @@ def test_resolve_llm_provider_vertex_openapi_adc_openai_alias(monkeypatch: pytes
             "SKILL_EVAL_LLM_PROVIDER": "openai",
             "OPENAI_BASE_URL": base_url,
             "SKILL_EVAL_LLM_MODEL": "google/gemini-3.8-flash",
+            "SKILL_EVAL_LLM_REASONING_MODEL": "gpt-5-mini",
         }
     )
 
     assert config.provider == "openai"
+    assert capability_model(config) == "google/gemini-3.8-flash"
     assert config.api_key == "mock-adc-token"
     assert config.credential_env == "ADC"
     child_env = config.child_environment()
     assert child_env["OPENAI_API_KEY"] == "mock-adc-token"
     assert child_env["OPENAI_BASE_URL"] == base_url
+    assert "SKILL_EVAL_LLM_REASONING_MODEL" not in child_env
 
 
 def test_resolve_llm_provider_vertex_openapi_adc_missing_token(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1012,3 +1018,44 @@ def test_invalid_extra_headers_fail_without_echoing_values(raw: str, expected: s
     assert "SKILL_EVAL_LLM_EXTRA_HEADERS" in message
     assert expected in message
     assert "secret-value" not in message
+
+
+def test_openai_compatible_embedding_whitespace_overrides_fall_back_to_llm_config() -> None:
+    config = resolve_embedding_provider(
+        {
+            "SKILL_EVAL_EMBEDDING_PROVIDER": " openai-compatible ",
+            "SKILL_EVAL_EMBEDDING_API_KEY": "   ",
+            "SKILL_EVAL_EMBEDDING_BASE_URL": "\t ",
+            "SKILL_EVAL_LLM_API_KEY": "fallback-llm-key",
+            "SKILL_EVAL_LLM_BASE_URL": "https://gateway.example/v1/",
+        }
+    )
+
+    assert config.provider == "openai-compatible"
+    assert config.api_key == "fallback-llm-key"
+    assert config.base_url == "https://gateway.example/v1"
+    assert config.credential_env == "SKILL_EVAL_LLM_API_KEY"
+
+
+def test_openai_embedding_whitespace_provider_and_base_url_fall_back() -> None:
+    config = resolve_embedding_provider(
+        {
+            "SKILL_EVAL_EMBEDDING_PROVIDER": "   ",
+            "SKILL_EVAL_EMBEDDING_BASE_URL": "  \t ",
+            "OPENAI_API_KEY": "test-openai-key",
+        }
+    )
+
+    assert config.provider == "openai"
+    assert config.base_url == "https://api.openai.com/v1"
+    assert config.credential_env == "OPENAI_API_KEY"
+
+    custom = resolve_embedding_provider(
+        {
+            "SKILL_EVAL_EMBEDDING_PROVIDER": " openai ",
+            "SKILL_EVAL_EMBEDDING_BASE_URL": "  https://embeddings.example/v1/ ",
+            "OPENAI_API_KEY": "test-openai-key",
+        }
+    )
+    assert custom.provider == "openai"
+    assert custom.base_url == "https://embeddings.example/v1"

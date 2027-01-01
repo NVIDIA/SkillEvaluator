@@ -185,13 +185,53 @@ def test_missing_skill_does_not_reuse_sibling_finding_or_counts():
     assert "INCOMPLETE · issues unknown" in other
 
 
-def test_empty_tier_preflight_failure_keeps_its_declared_reason():
+def test_selected_skill_missing_from_all_results_still_has_a_row():
     payload = manifest()
-    payload["tiers"][1].update(status="failed", skills=[], reason="Duplication check failed")
+    tier1, tier2, tier3 = payload["tiers"]
+    tier1["selected"] = ["skills/demo"]
+    tier2.update(status="incomplete", selected=["skills/demo", "skills/other"])
+    tier3.update(status="incomplete", selected=["skills/other"], skills=[], reason="Preflight stopped")
 
-    cell = data_rows(render(payload))[0].split("|")[3]
+    demo, other = data_rows(render(payload))
 
-    assert "FAILED · issues unknown · Duplication check failed" in cell
+    assert demo.split(" | ")[3] == "SKIPPED · issues unknown · Not selected for this tier"
+    assert other.startswith("| skills/other |")
+    assert other.split(" | ")[1:4] == [
+        "SKIPPED · issues unknown · Not selected for this tier",
+        "INCOMPLETE · issues unknown · No retained result for this skill",
+        "INCOMPLETE · issues unknown · Preflight stopped",
+    ]
+
+
+def test_skipped_tier_with_empty_selection_marks_skill_as_not_selected():
+    payload = manifest()
+    tier1, _, tier3 = payload["tiers"]
+    tier1["selected"] = ["skills/demo"]
+    tier3.update(status="skipped", selected=[], skills=[], reason="No selected skills changed; evaluation did not run.")
+
+    (demo,) = data_rows(render(payload))
+
+    assert demo.startswith("| skills/demo |")
+    assert demo.split(" | ")[3] == "SKIPPED · issues unknown · Not selected for this tier"
+
+
+@pytest.mark.parametrize("selection", [{}, {"selected": []}])
+@pytest.mark.parametrize(
+    "tier,status,reason",
+    [
+        (1, "incomplete", "Skill selection failed"),
+        (2, "failed", "Duplication check failed"),
+        (3, "needs_action", "Missing provider credential"),
+        (3, "not_run", "Runner unavailable"),
+    ],
+)
+def test_empty_tier_preflight_failure_keeps_its_declared_reason(tier, status, reason, selection):
+    payload = manifest()
+    payload["tiers"][tier - 1].update(status=status, skills=[], reason=reason, **selection)
+
+    cell = data_rows(render(payload))[0].split(" | ")[tier]
+
+    assert cell == f"{status.upper()} · issues unknown · {reason}"
 
 
 def test_missing_whole_tier_and_unrequested_tier_are_distinct():
@@ -224,10 +264,11 @@ def test_policy_matches_historical_required_flags(required_paid):
         assert "Only Tier 1 blocks CI" in body
 
 
-def test_no_work_keeps_each_tier_state_and_a_single_report_link():
+@pytest.mark.parametrize("selection", [{}, {"selected": []}])
+def test_no_work_keeps_each_tier_state_and_a_single_report_link(selection):
     payload = manifest()
     for record in payload["tiers"]:
-        record.update(status="skipped", skills=[], reason="No changed skills")
+        record.update(status="skipped", skills=[], reason="No changed skills", **selection)
     body = render(payload)
     assert "Required gate: **Skipped**" in body
     assert len(data_rows(body)) == 1

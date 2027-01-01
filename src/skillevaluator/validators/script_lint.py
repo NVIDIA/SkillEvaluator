@@ -94,10 +94,34 @@ def _nested_bodies(stmt: ast.stmt) -> list[list[ast.stmt]]:
     return [block for block in blocks if isinstance(block, list)]
 
 
+# Nodes a constant expression is built from: literals, arithmetic and literal containers.
+_CONSTANT_EXPRESSION_NODES = (
+    ast.Constant,
+    ast.UnaryOp,
+    ast.BinOp,
+    ast.Tuple,
+    ast.List,
+    ast.Set,
+    ast.Dict,
+    ast.operator,
+    ast.unaryop,
+    ast.expr_context,
+)
+
+
+def _is_upper_target(target: ast.expr) -> bool:
+    """Whether *target* is an UPPER_CASE name, or a tuple or list of them (``WIDTH, HEIGHT = 800, 600``)."""
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return bool(target.elts) and all(_is_upper_target(element) for element in target.elts)
+    return isinstance(target, ast.Name) and target.id.isupper()
+
+
 def _named_constant_values(tree: ast.AST) -> set[int]:
     """Return the ids of numbers assigned to UPPER_CASE names at module or class level.
 
-    Assignments under ``if``, ``try``, ``with`` or loop blocks at that level count too; function bodies do not.
+    The value may be a constant expression such as ``24 * 60 * 60`` or ``(1, 2, 4)``; a value
+    with a name, call or other expression in it does not count. Assignments under ``if``,
+    ``try``, ``with`` or loop blocks at that level count too; function bodies do not.
     """
     named: set[int] = set()
     bodies = [tree.body] if isinstance(tree, ast.Module) else []
@@ -110,12 +134,11 @@ def _named_constant_values(tree: ast.AST) -> set[int]:
                 targets, value = [stmt.target], stmt.value
             else:
                 continue
-            if not all(isinstance(t, ast.Name) and t.id.isupper() for t in targets):
+            if not all(_is_upper_target(t) for t in targets):
                 continue
-            if isinstance(value, ast.UnaryOp) and isinstance(value.op, (ast.USub, ast.UAdd)):
-                value = value.operand
-            if isinstance(value, ast.Constant):
-                named.add(id(value))
+            nodes = list(ast.walk(value))
+            if all(isinstance(node, _CONSTANT_EXPRESSION_NODES) for node in nodes):
+                named.update(id(node) for node in nodes if isinstance(node, ast.Constant))
     return named
 
 
@@ -220,15 +243,32 @@ class ScriptLintValidator(ValidatorBase):
                 result.add_success(check_name="lint", message=f"No Python scripts found in scripts/ or tools/{suffix}")
             return result
 
-        for script in py_files:
-            self._lint_script(script, result)
+        unparsed = [script for script in py_files if not self._lint_script(script, result)]
+        unparsed_paths = ", ".join(script.relative_to(skill_path).as_posix() for script in unparsed)
 
         if not result.findings:
-            result.add_success(check_name="lint", message=f"All {len(py_files)} script(s) passed lint checks{suffix}")
-        elif node_files:
-            # The findings carry the verdict. Keep the Node note as an informational finding:
-            # unlike a message it survives folder aggregation and the JSON report, and it does
-            # not count as another completed check.
+            checked = len(py_files) - len(unparsed)
+            message = (
+                f"Checked {checked} script(s); skipped {len(unparsed)} due to syntax errors: {unparsed_paths}"
+                if unparsed
+                else f"All {checked} script(s) passed lint checks"
+            )
+            result.add_success(check_name="lint", message=f"{message}{suffix}")
+            return result
+
+        # Informational findings survive folder aggregation and the JSON report
+        # without adding another completed check.
+        if unparsed:
+            result.add_finding(
+                Finding(
+                    category="SCRIPT_LINT",
+                    severity=Severity.INFO,
+                    check_name="python_scripts_not_parsed",
+                    message=f"{len(unparsed)} Python script(s) not linted due to syntax errors: {unparsed_paths}",
+                    file_path=str(unparsed[0]),
+                )
+            )
+        if node_files:
             result.add_finding(
                 Finding(
                     category="SCRIPT_LINT",
@@ -240,8 +280,8 @@ class ScriptLintValidator(ValidatorBase):
             )
         return result
 
-    def _lint_script(self, script: Path, result: ValidationResult) -> None:
-        """Run all lint checks on a single Python script."""
+    def _lint_script(self, script: Path, result: ValidationResult) -> bool:
+        """Run lint checks and return False only for a syntax error."""
         try:
             content = script.read_text(encoding="utf-8")
         except Exception as e:
@@ -254,13 +294,13 @@ class ScriptLintValidator(ValidatorBase):
                     file_path=str(script),
                 )
             )
-            return
+            return True
 
         source = content.removeprefix("\ufeff")
         try:
             tree = ast.parse(source, filename=script.name)
         except SyntaxError:
-            return
+            return False
         except RecursionError:
             result.add_finding(
                 Finding(
@@ -272,7 +312,7 @@ class ScriptLintValidator(ValidatorBase):
                     suggestion="Split complex expressions into smaller intermediate values",
                 )
             )
-            return
+            return True
 
         fname = script.name
         # A package's __init__.py is imported, not run, so the command-line checks do not apply.
@@ -347,3 +387,4 @@ class ScriptLintValidator(ValidatorBase):
                     suggestion="Add argument checks and raise descriptive errors",
                 )
             )
+        return True

@@ -157,23 +157,39 @@ def corpus_sha256(corpus: VectorCorpus) -> str:
     return digest.hexdigest()
 
 
+def _row_scores(rows: VectorCorpus, query: VectorCorpus) -> VectorCorpus:
+    """Accumulate each dot product in float64, then round once to the benchmark's float32 scores."""
+    import numpy as np
+
+    return np.einsum("ij,j->i", rows, query, dtype=np.float64).astype(np.float32)
+
+
 def exact_workload(
     corpus: VectorCorpus, query_ids: list[int], *, k: int, digest: str | None = None, progress: bool = False
 ) -> Workload:
-    """Batch exhaustive float32 cosine ranking via BLAS and retain tie cutoffs."""
+    """Use batched BLAS to shortlist candidates, then rank them as in recall_for_results."""
     import numpy as np
 
     size, dimension = corpus.shape
+    # For unit vectors, dimension * eps bounds float32 dot-product error. Both the candidate
+    # and the provisional kth score can move, in opposite directions.
+    margin = 2 * dimension * np.finfo(np.float32).eps
     cutoffs = []
     strict_counts = []
     for start in range(0, len(query_ids), ORACLE_BATCH):
         selected = query_ids[start : start + ORACLE_BATCH]
         scores = corpus @ corpus[selected].T
         scores[selected, range(len(selected))] = -np.inf
-        thresholds = np.partition(scores, size - k, axis=0)[size - k]
-        required = np.count_nonzero(scores > thresholds + TIE_TOLERANCE, axis=0)
-        cutoffs.extend(thresholds.tolist())
-        strict_counts.extend(required.tolist())
+        for own_id, column in zip(selected, scores.T, strict=True):
+            threshold = np.partition(column, -k)[-k]
+            candidates = np.flatnonzero(column >= threshold - margin)
+            refined = np.empty(len(candidates), dtype=np.float32)
+            for block in _blocks(len(candidates)):
+                refined[block] = _row_scores(corpus[candidates[block]], corpus[own_id])
+            cutoff = np.partition(refined, -k)[-k]
+            cutoffs.append(float(cutoff))
+            upper = np.add(cutoff, TIE_TOLERANCE, dtype=np.float32)
+            strict_counts.append(int(np.count_nonzero(refined > upper)))
         if progress and (start // ORACLE_BATCH + 1) % 16 == 0:
             _progress(f"Exact oracle {min(start + ORACLE_BATCH, len(query_ids))}/{len(query_ids)} queries")
     return Workload(digest or corpus_sha256(corpus), size, dimension, k, query_ids, cutoffs, strict_counts)
@@ -185,10 +201,12 @@ def recall_for_results(corpus: VectorCorpus, workload: Workload, query: int, fou
 
     own_id = workload.query_ids[query]
     _validate_results(found, workload.k, own_id, id_limit=workload.size)
-    scores = corpus[found] @ corpus[own_id]
+    scores = _row_scores(corpus[found], corpus[own_id])
     threshold = workload.cutoffs[query]
-    strict_hits = int(np.count_nonzero(scores > threshold + TIE_TOLERANCE))
-    tie_hits = int(np.count_nonzero(np.abs(scores - threshold) <= TIE_TOLERANCE))
+    # Match the float32 upper bound used by exact_workload, even after loading a saved cutoff.
+    strict = scores > np.add(threshold, TIE_TOLERANCE, dtype=np.float32)
+    strict_hits = int(np.count_nonzero(strict))
+    tie_hits = int(np.count_nonzero(~strict & (threshold - scores <= TIE_TOLERANCE)))
     strict_count = workload.strict_counts[query]
     return (min(strict_hits, strict_count) + min(tie_hits, workload.k - strict_count)) / workload.k
 

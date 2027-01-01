@@ -63,6 +63,39 @@ The summary and output explicitly report candidates and skipped records:
 earlier candidate), `incomplete` (missing id or prompt), `unsupported` (including
 invalid JSON and non-object records), and `other skill`.
 
+### Review duplicate inputs
+
+Two runs can both answer `14` while only one writes a file. Before accepting
+the first run, inspect `comparison` on each `duplicate` record in `skipped`
+or the dry-run output. Each record compares to the first candidate for those
+replay inputs, identified by `duplicate_of`. A later match does not erase an
+earlier difference. Record numbers identify export order, which may differ
+from the order of execution.
+
+Each field reports `same`, `different` or `unknown`. The importer compares
+redacted values before shortening tool summaries. No call IDs, result bodies
+or fingerprints are added to the comparison. A field too deeply nested to
+compare is `unknown`. Other fields can still be compared.
+
+| Field | What is compared |
+| --- | --- |
+| `outcome` | Recorded success or failure, when known |
+| `final_output` | Nonblank final text, including the trajectory fallback |
+| `tool_calls` | Ordered function names and arguments, grouped by calling step |
+| `result_bindings` | Which call position each result references within its step, in result order |
+| `result_payloads` | Ordered result objects grouped by step, excluding `source_call_id` |
+
+Renaming a call and its references together preserves the bindings. Swapping
+two references alone changes them. Missing or ambiguous links, including a
+call without a result, leave both result comparisons `unknown`. Check the
+private export for missing steps, repeated IDs within a step or unresolved
+references. A change in result order can also cause a difference.
+
+These comparisons leave deduplication and promotion unchanged. Redaction,
+conversion and missing records can hide differences. Matching observations
+cannot establish who produced a trace, their intent or what happened between
+recordings.
+
 ### Antigravity transcripts
 
 For `agent: "antigravity"`, set `agent_log` to the contents of the Antigravity

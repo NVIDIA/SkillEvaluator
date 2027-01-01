@@ -70,11 +70,16 @@ def _cell(record: dict | None, skill: dict | None, *, expected: bool, path: str 
         reason = "No retained result" if expected else "Not requested"
         return _cell_text("not_run", "issues unknown", reason)
     if skill is None:
+        # An empty selection can mean selection itself failed before any results were retained.
+        selected = record.get("selected")
+        if (
+            path is not None
+            and isinstance(selected, list)
+            and (selected or record["skills"] or record["status"] == "skipped")
+            and path not in selected
+        ):
+            return _cell_text("skipped", "issues unknown", "Not selected for this tier")
         if record["skills"]:
-            # Tiers can select different skills; a skill this tier never selected is not missing evidence.
-            selected = record.get("selected")
-            if isinstance(selected, list) and path not in selected:
-                return _cell_text("skipped", "issues unknown", "Not selected for this tier")
             return _cell_text("incomplete", "issues unknown", "No retained result for this skill")
         reason = _reason(record) or "No retained skill evidence"
         return _cell_text(record["status"], "issues unknown", reason)
@@ -121,7 +126,10 @@ def render_comment_summary(manifest: dict, artifact_url: str) -> str:
     report = _report_link(artifact_url)
     records = {record["tier"]: record for record in manifest["tiers"]}
     by_skill = {tier: {skill["path"]: skill for skill in record["skills"]} for tier, record in records.items()}
-    paths = sorted({path for skills in by_skill.values() for path in skills})
+    paths = sorted(
+        {path for skills in by_skill.values() for path in skills}
+        | {path for record in records.values() for path in record.get("selected", [])}
+    )
     policy, gate = _policy(records, manifest["expected_tiers"])
     if not gate:
         gate = (

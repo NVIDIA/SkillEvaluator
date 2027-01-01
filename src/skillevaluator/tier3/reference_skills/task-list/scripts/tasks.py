@@ -419,7 +419,9 @@ def _execute_operation(operation: str, task_id: str | None, content: str | None,
         return {"error": f"Unknown operation '{operation}'. Use: {valid_ops}"}
 
     result = operations[operation]()
-    if "error" not in result:
+    # list and next only read the state file. Saving would rewrite it and drop
+    # any notes the parser does not keep, and would create the file if missing.
+    if "error" not in result and operation not in ("list", "next"):
         save_error = _save_state(state_path, state)
         if save_error:
             return {"error": save_error}

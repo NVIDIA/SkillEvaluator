@@ -484,8 +484,15 @@ move the bounds. A single paired case yields a point estimate only.
 The lift ladder draws the same cases for every step. It orders them by the
 `plugin` difference first, breaking ties with the other step differences.
 When the cases and scoring basis match, the `plugin` interval therefore
-matches Effectiveness lift. The ladder’s `bundle` interval can still differ
-slightly from standalone Bundle lift, which orders cases by its own differences.
+matches Effectiveness lift.
+
+The ladder’s `bundle` step uses only dimensions scored by all four arms.
+The baseline omits discoverability and efficiency. Standalone Bundle lift
+compares the full bundle with its member skills and can include both
+dimensions, so improvements confined to those dimensions can leave the
+ladder step at zero while Bundle lift is positive. Even on the same basis,
+the intervals can differ slightly because standalone Bundle lift orders
+cases by its own differences.
 [`stats.py`, `paired_case_bootstrap`](https://github.com/NVIDIA/SkillEvaluator/blob/main/src/skillevaluator/tier3/harbor/stats.py)
 
 The interval is **report-only**. It is written to `<run>/<agent>/statistics.json`

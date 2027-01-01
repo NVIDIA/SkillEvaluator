@@ -127,19 +127,30 @@ def select_prior_version(
     for candidate in candidates:
         if candidate.resolve() == current_run_dir.resolve():
             continue
-        reasons, result = _eligible(candidate, identity)
+        snapshot = ConditionSnapshot()
+        reasons, result = _eligible(candidate, identity, snapshot=snapshot)
         provenance = _provenance(identity, result, candidate)
         if requested == "latest":
             reason = _latest_rejection(provenance["current_skill_identity"], provenance["source_skill_identity"])
             if reason:
                 reasons.append(reason)
-        if reasons:
-            if requested != "latest":
-                raise ValueError(f"Cannot compare to {requested}: " + "; ".join(reasons))
-            if len(rejected) < 16:
-                rejected.append({"run_id": candidate.name, "reasons": [reason[:1024] for reason in reasons[:16]]})
-            continue
-        return {"status": "available", "reasons": [], "rejected_candidates": rejected, **provenance}
+        if not reasons:
+            try:
+                selected_digest = _evidence_sha256(candidate.name, result, snapshot)
+            except (ValueError, TypeError, RecursionError) as exc:
+                reasons.append(f"cannot record the selected prior evidence: {str(exc)[:512]}")
+            else:
+                return {
+                    **provenance,
+                    "status": "available",
+                    "reasons": [],
+                    "rejected_candidates": rejected,
+                    "selected_prior_sha256": selected_digest,
+                }
+        if requested != "latest":
+            raise ValueError(f"Cannot compare to {requested}: " + "; ".join(reasons))
+        if len(rejected) < 16:
+            rejected.append({"run_id": candidate.name, "reasons": [reason[:1024] for reason in reasons[:16]]})
     return {
         "status": "unavailable",
         "reasons": ["No compatible completed run of a different skill revision"],
@@ -161,6 +172,8 @@ def compare_versions(
     prior_dir: Path,
     *,
     collected_result: dict[str, Any] | None = None,
+    selection: dict[str, Any] | None = None,
+    selected_current: dict[str, Any] | None = None,
     include_evidence: bool = False,
     expect_evidence: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -176,7 +189,10 @@ def compare_versions(
 
     unavailable: dict[str, Any] = {"status": "unavailable", "reasons": [], "agents": {}}
     try:
-        current = collected_result if collected_result is not None else _read_result(current_dir)
+        # For --prior latest, check the very record that determined which revisions were eligible.
+        current = collected_result if collected_result is not None else selected_current
+        if current is None:
+            current = _read_result(current_dir)
         identity = current["comparison_identity"]
         current_snapshot, prior_snapshot = ConditionSnapshot(), ConditionSnapshot()
         current_reasons, checked = _eligible(
@@ -185,7 +201,9 @@ def compare_versions(
         prior_reasons, source = _eligible(prior_dir, identity, snapshot=prior_snapshot)
         if not current_reasons and current != checked:
             current_reasons.append("run record changed during comparison")
-        unavailable.update(_provenance(identity, source, prior_dir))
+        provenance = _provenance(identity, source, prior_dir)
+        # Never attribute a replacement record's revision to the selected run.
+        unavailable.update({key: selection[key] for key in provenance} if selection is not None else provenance)
         reasons = [
             *(f"current: {reason}" for reason in current_reasons),
             *(f"prior: {reason}" for reason in prior_reasons),
@@ -193,11 +211,16 @@ def compare_versions(
         if reasons:
             return {**unavailable, "reasons": reasons}
         evidence = {}
-        if include_evidence or expect_evidence is not None:
-            observed = (
-                _evidence_sha256(current_dir.name, checked, current_snapshot),
-                _evidence_sha256(prior_dir.name, source, prior_snapshot),
-            )
+        publish_evidence = include_evidence or expect_evidence is not None
+        prior_digest = (
+            _evidence_sha256(prior_dir.name, source, prior_snapshot)
+            if selection is not None or publish_evidence
+            else None
+        )
+        if selection is not None and prior_digest != selection["selected_prior_sha256"]:
+            return {**unavailable, "reasons": ["prior: evidence changed after selection"]}
+        if publish_evidence:
+            observed = (_evidence_sha256(current_dir.name, checked, current_snapshot), prior_digest)
             if expect_evidence is not None:
                 for role, expected, actual in zip(("current", "prior"), expect_evidence, observed, strict=True):
                     if expected != actual:
@@ -277,6 +300,19 @@ def compare_versions(
         return {**unavailable, "reasons": [f"Version comparison unavailable: {str(exc)[:1024]}"]}
 
 
+def compare_after_execution(current_dir: Path, selection: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    """Check the selected prior again after the live evaluation, without publishing an external match."""
+    if selection["status"] != "available":
+        return selection
+    comparison = compare_versions(
+        current_dir,
+        Path(selection["source_run_dir"]),
+        collected_result=result,
+        selection=selection,
+    )
+    return {**comparison, "rejected_candidates": selection["rejected_candidates"]}
+
+
 def compare_retained_runs(
     root: Path, current: str, prior: str, expect_evidence: tuple[str, str] | None = None
 ) -> dict[str, Any]:
@@ -291,6 +327,8 @@ def compare_retained_runs(
         current_dir = retained_run(root, current)
         if current_dir.is_dir():
             current_run["current_run_id"] = current_dir.name
+        current_result = None
+        selection = None
         if prior == "latest":
             current_result = _read_result(current_dir)
             selection = select_prior_version(
@@ -302,7 +340,14 @@ def compare_retained_runs(
             current_run["rejected_candidates"] = selection["rejected_candidates"]
         else:
             prior_dir = retained_run(root, prior)
-        comparison = compare_versions(current_dir, prior_dir, include_evidence=True, expect_evidence=expect_evidence)
+        comparison = compare_versions(
+            current_dir,
+            prior_dir,
+            selected_current=current_result,
+            selection=selection,
+            include_evidence=True,
+            expect_evidence=expect_evidence,
+        )
         return {**comparison, **current_run}
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return {"status": "unavailable", "reasons": [str(exc)], "agents": {}, **current_run}

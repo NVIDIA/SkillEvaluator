@@ -88,13 +88,13 @@ def test_permutation_preserves_pairing_and_reversing_arms_mirrors_bounds() -> No
     assert stats.paired_case_bootstrap(treatment, dict(zip(cases, reversed(right), strict=True))) != interval
 
 
-def test_ladder_orders_whole_contrasts_even_when_first_step_ties(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ladder_orders_whole_contrasts_when_plugin_differences_tie(monkeypatch: pytest.MonkeyPatch) -> None:
     cases = [f"c{i}" for i in range(10)]
     scores = {
         stats.ARM_WITHOUT: dict.fromkeys(cases, 0.0),
         stats.ARM_SUM_OF_PARTS: dict.fromkeys(cases, 0.125),
         stats.ARM_LOOSE_PARTS: {case: i / 16 for i, case in enumerate(cases)},
-        stats.ARM_WITH: {case: (10 - i) / 16 for i, case in enumerate(cases)},
+        stats.ARM_WITH: dict.fromkeys(cases, 0.75),
     }
     original = stats.paired_case_bootstrap
     draws = []

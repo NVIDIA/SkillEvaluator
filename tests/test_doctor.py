@@ -349,41 +349,74 @@ def test_tier1_reports_source_selected_during_probe(scanners, monkeypatch) -> No
     )
 
 
+def _ran(stdout="", *, status=0, stderr="") -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess([], status, stdout=stdout, stderr=stderr)
+
+
+def _rejected(version, missing="") -> str:
+    return (
+        f"pinned release not installed{missing}. Automatically discovered SkillSpector {version} at "
+        f"/old/skillspector; expected a plain X.Y.Z release >= {scanner_install.SKILLSPECTOR_VERSION}"
+    )
+
+
 @pytest.mark.parametrize("output", [["--json"], []], ids=["json", "table"])
 @pytest.mark.parametrize(
-    ("found", "reason"),
+    ("on_path", "uv", "reason"),
     [
-        ("nothing", "not installed"),
-        ("old release", "not installed in a supported version (found /old/skillspector)"),
-        ("everything", None),
+        (None, None, "not installed"),
+        (_ran("SkillSpector v2.11.2"), None, _rejected("2.11.2")),
+        (_ran("SkillSpector v2.15.0rc1"), None, _rejected("2.15.0rc1")),
+        (_ran("development build"), None, _rejected("(version could not be verified)")),
+        (_ran("SkillSpector v2.14.0", status=1), None, _rejected("(version could not be verified)")),
+        (subprocess.TimeoutExpired("skillspector", 30), None, _rejected("(version could not be verified)")),
+        (
+            _ran("SkillSpector v2.11.2"),
+            _ran(status=2, stderr="hint: but uv is set to offline mode"),
+            _rejected("2.11.2", " (uv needs a download to run it)"),
+        ),
+        (None, _ran("SkillSpector v2.14.0"), None),
     ],
 )
 def test_no_download_probes_without_entering_the_install_path(
-    scanners, monkeypatch, tmp_path, output, found, reason
+    scanners, monkeypatch, tmp_path, output, on_path, uv, reason
 ) -> None:
     runtime = tmp_path / "runtime"
     wheel = runtime / "skillspector" / scanner_install.SKILLSPECTOR_VERSION / scanner_install.SKILLSPECTOR_WHEEL
     gitleaks = runtime / "gitleaks" / scanner_install.GITLEAKS_VERSION / "gitleaks"
     installed = {"uv": "/env/bin/uv"}
     launched = []
-    if found == "old release":
+    if on_path is not None:
         installed["skillspector"] = "/old/skillspector"
-        launched = [["/old/skillspector", "--version"]]
-    elif found == "everything":
+        launched.append(["/old/skillspector", "--version"])
+    if uv is not None:
         wheel.parent.mkdir(parents=True)
         wheel.write_bytes(b"wheel")
         monkeypatch.setattr(scanner_install, "SKILLSPECTOR_WHEEL_SHA256", hashlib.sha256(b"wheel").hexdigest())
-        launched = [["/env/bin/uv", "--offline", *scanner_install.skillspector_uv_run_args(wheel), "--version"]]
+        launched.append(["/env/bin/uv", "--offline", *scanner_install.skillspector_uv_run_args(wheel), "--version"])
+    if reason is None:
         gitleaks.parent.mkdir(parents=True)
         gitleaks.touch(mode=0o755)
     before = sorted(runtime.rglob("*"))
     monkeypatch.setattr(scanner_install, "_download_verified", lambda *_args: pytest.fail("entered the install path"))
     tools = _managed_scanners(scanners, monkeypatch, runtime, installed=installed)
+    answer = tool_runner._run_subprocess
+
+    def run(command, **kwargs):
+        done = answer(command, **kwargs)
+        scripted = {"/old/skillspector": on_path, "/env/bin/uv": uv}.get(command[0]) or done
+        if isinstance(scripted, Exception):
+            raise scripted
+        return scripted
+
+    monkeypatch.setattr(tool_runner, "_run_subprocess", run)
 
     args = ["health-check", "--tier", "1", "--checks", "security,code", "--no-download", *output]
     result = CliRunner().invoke(cli, args)
 
     assert result.exit_code == (1 if reason else 0), result.output
+    # Nothing was downloaded, so the warning about a rejected SkillSpector must not claim a managed run.
+    assert "Using the managed runtime" not in " ".join(result.output.split())
     shown = result.stdout
     if output:
         rows = json.loads(shown)["tiers"][0]["checks"]
@@ -550,33 +583,40 @@ def test_tier1_scanner_failure_does_not_hide_other_scanners(scanners, monkeypatc
     assert readiness.doctor(tier="1", checks="code", timeout=4) == 1
 
 
+_BESIDE = " (next to SkillEvaluator's Python)"
+
+
 @pytest.mark.parametrize(
-    ("command", "output", "status"),
+    ("command", "output", "exit_code", "beside", "expected"),
     [
-        ("bandit", "bandit 1.9.3\n", "fail"),
-        ("bandit", "bandit 1.9.4\n", "pass"),
-        ("gitleaks", "v7.6.1\n", "fail"),
-        ("gitleaks", "v8.0.0\n", "pass"),
+        ("bandit", "bandit 1.9.4", 0, "", ("pass", "1.9.4 at {path}")),
+        ("bandit", "bandit 1.9.3", 0, "", ("fail", "1.9.3 at {path} is older than the supported 1.9.4. {hint}")),
+        # Only an override gets the advice to unset a variable.
+        ("bandit", "bandit 1.9.3", 0, _BESIDE, ("fail", "1.9.3 at {path} is older than the supported 1.9.4. {hint}")),
+        ("bandit", "bandit 1.9.4", 3, _BESIDE, ("fail", "version probe exited with status 3; {path}")),
+        ("gitleaks", "v8.0.0", 0, "", ("pass", "8.0.0 at {path}")),
+        ("gitleaks", "v7.6.1", 0, "", ("fail", "7.6.1 at {path} is older than the supported 8.0.0. {hint}")),
+        ("semgrep", "development build", 0, "", ("warn", "version not reported; {path}")),
+        ("semgrep", "development build", 0, _BESIDE, ("warn", "version not reported; {path}")),
     ],
 )
-def test_tier1_rejects_scanners_older_than_the_supported_release(scanners, command, output, status) -> None:
-    scanners.output[command] = output
+def test_tier1_rejects_scanners_older_than_the_supported_release(
+    scanners, monkeypatch, command, output, exit_code, beside, expected
+) -> None:
+    answer = tool_runner._run_subprocess
+    path = f"/doctor-tools/{command}"
+    monkeypatch.setattr(
+        tool_runner,
+        "_run_subprocess",
+        lambda argv, **kw: _ran(output, status=exit_code) if argv[0] == path else answer(argv, **kw),
+    )
+    monkeypatch.setattr(sys, "executable", "/doctor-tools/python" if beside else "/other/python")
 
-    rows = _rows(tier="1", checks="code")
+    row = _rows(tier="1", checks="code")[command.capitalize()]
 
-    label = {"bandit": "Bandit", "gitleaks": "Gitleaks"}[command]
-    assert rows[label][0] == status
-    if status == "fail":
-        assert "is older than the supported" in rows[label][1]
-
-
-def test_tier1_unreported_version_warns_without_failing(scanners) -> None:
-    scanners.output["semgrep"] = "development build\n"
-
-    rows = _rows(tier="1", checks="code")
-
-    assert rows["Semgrep"] == ("warn", "version not reported; /doctor-tools/semgrep")
-    assert readiness.doctor(tier="1", checks="code") == 0
+    status, detail = expected
+    assert row == (status, detail.format(path=path + beside, hint=getattr(Tools, command).get_install_hint()))
+    assert readiness.doctor(tier="1", checks="code") == (status == "fail")
 
 
 @pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf"), 3600.5, 1e300])

@@ -113,7 +113,9 @@ warn about it. Things to watch:
 A notes file directly in `evals/`, such as `evals/NOTES.md`, is not copied
 either, but the validator warns about it, and `--strict` turns that warning into
 a failure. `evals/EVAL.md` is recognized and causes no warning. Use it only for
-guidance on generating cases, because `create-eval-dataset` reads it.
+guidance on generating cases, because `create-eval-dataset` reads it. Do not move
+the notes into `evals/files/`: the validator does not warn there, and a case
+without `files` copies that whole folder into both arms.
 
 ## Dataset format
 

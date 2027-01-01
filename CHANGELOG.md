@@ -56,6 +56,9 @@ All notable changes to SkillEvaluator are documented in this file.
   deduction, message, suggestion and matching behavior remain unchanged;
   set `points: 0` to turn the rule off. The packaged `quality_config`
   digest changes once; existing custom configurations keep their digest.
+- `doctor --tier 1` and `health-check --tier 1` accept `--no-download`, which
+  reports a missing SkillSpector or Gitleaks as not installed instead of
+  downloading it. Without the flag they set it up as before.
 - Configure the Tier 1 README-link warning with `correctness.readme_link` in
   `--quality-config`. It defaults to a five-point deduction when `SKILL.md`
   links to the skill's `README.md`. Set `points: 0` to turn it off.
@@ -440,6 +443,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `detector_message`. Regenerate exact `--skillspector-baseline` fingerprints
   after upgrading. Older fingerprints are ignored and reported as
   `fingerprint_version_mismatch`.
+- `doctor --tier 1` and `health-check --tier 1` mark a scanner they selected
+  from next to SkillEvaluator's Python, unless an override selected it. For a
+  too-old Bandit from `SKILLEVALUATOR_BANDIT_PATH`, the row now says to update
+  it or unset the variable.
 - `tier3 validate` warns when nested routing metadata disagrees with the
   skill or trigger setting used to score a case.
 - Interrupted Docker and Kata Codex trials retain a bounded timeline of
@@ -917,6 +924,9 @@ All notable changes to SkillEvaluator are documented in this file.
   `openai-compatible` provider: chat, Codex and the Anthropic Messages
   endpoint for Claude Code on one key, with a separate embedding provider
   required for Tier 2.
+- The provider recipes in Configuration add a GMI Cloud tab for the
+  `openai-compatible` provider: chat and OpenCode on the GMI Cloud base URL,
+  with a note that Tier 2 needs a separate embedding provider.
 - The GitHub Actions and GitLab CI guides explain how to update pinned CI
   workflows between releases: copy every pin from one release bundle, or
   follow the stable channel. Other commits, including the commit a release

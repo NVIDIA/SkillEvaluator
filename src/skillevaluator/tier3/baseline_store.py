@@ -295,13 +295,25 @@ def load_baseline_rows(run_dir: Path, agent: str) -> list[dict[str, Any]]:
     return load_condition_rows(run_dir, agent, "without_skill")
 
 
-def load_condition_rows(run_dir: Path, agent: str, arm: str) -> list[dict[str, Any]]:
+def load_condition_rows(
+    run_dir: Path, agent: str, arm: str, *, summary: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
     """Restore collector-owned annotations from their public persistence envelope."""
     if arm not in {"with_skill", "without_skill"}:
         raise ValueError("Unknown retained condition")
-    paths = sorted((run_dir / agent / arm.replace("_", "-") / "trials").glob("*/reward.json"))
+    label = arm.replace("_", "-")
+    directory = run_dir / agent / label
+    paths = sorted((directory / "trials").glob("*/reward.json"))
     if not paths:
-        raise ValueError(f"{agent}: missing {arm.replace('_', '-')} reward rows")
+        raise ValueError(f"{agent}: missing {label} reward rows")
+    # A single surviving step can still satisfy logical attempt coverage.
+    if summary is None:
+        summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
+    expected = summary.get("num_reward_rows") if isinstance(summary, dict) else None
+    if not isinstance(expected, int) or isinstance(expected, bool) or expected < 1:
+        raise ValueError(f"{agent}: invalid or missing {label} reward row count")
+    if len(paths) != expected:
+        raise ValueError(f"{agent}: {label} reward row count mismatch (expected {expected}, found {len(paths)})")
     rows = []
     for path in paths:
         try:
@@ -442,7 +454,7 @@ def condition_eligibility(
                 or summary.get("trial_failures")
             ):
                 reasons.append(f"{agent}: {arm_label} summary is incomplete or failed")
-            rows = load_condition_rows(run_dir, agent, arm)
+            rows = load_condition_rows(run_dir, agent, arm, summary=summary)
             scored, failures = _partition_scoreable_rewards(rows)
             # Comparisons only consume the snapshot after all eligibility checks succeed.
             if snapshot is not None:

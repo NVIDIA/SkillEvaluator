@@ -225,6 +225,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - `pii-scan` no longer stops with a traceback, and the reusable CI workflow no
   longer withholds its results, when a skill contains a JWT or another
   credential longer than 512 characters. The value is reported and masked.
+- Tier 3 version comparisons and baseline reuse now check the saved reward row
+  count before scoring a retained run. A missing step could previously turn a
+  regression into an apparent improvement even when every attempt was present.
+
 - `tier3 <skill>` now rejects `--compare-to` with `--skip-with-skill` before
   generating a starter dataset. In local mode, both the shortcut and
   `tier3 evaluate --autopilot` check the installed agent CLI version against

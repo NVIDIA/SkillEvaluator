@@ -610,6 +610,12 @@ with readable persisted case/attempt evidence. Older runs without that evidence,
 failed or partial baselines, and runs which themselves reused a baseline are
 not sources. Keep the original fresh run if you want to reuse it again.
 
+For both baseline reuse and version comparisons, the number of saved
+`reward.json` files in the selected arm must match `num_reward_rows` in its
+`summary.json`. One attempt can have several steps. If a step is missing,
+restore the complete arm or rerun the evaluation. A missing or invalid row
+count also makes that arm ineligible.
+
 An incompatible explicit id fails before agent jobs launch and lists the
 rejection reasons. `latest` searches completed runs newest first; if none is
 compatible, evaluation runs a fresh baseline and records bounded rejection
@@ -635,6 +641,10 @@ skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR
 skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR --json
 skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR --fail-on-regression
 ```
+
+Each with-skill arm, current and prior, must retain every `reward.json`
+counted in its `summary.json` field `num_reward_rows`. See
+[Reuse a baseline](/skills/skillevaluator/tier3-run-reference#reuse-a-baseline).
 
 Both runs must have compatible datasets/cases, agents and resolved models
 (including pinned reasoning efforts), environment, judge/scoring policy,

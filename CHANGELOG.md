@@ -165,6 +165,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - `--max-cases` now limits task preparation. Bundle runs sample across
   member skills and negative controls, using the same cases in every arm.
 
+- `harness-check` and the harness step of `validate` no longer repeat work for
+  every pair of skills in a folder: each description is split into words once
+  and each shared folder is listed once. Checking a folder of 554 skills
+  takes about 11 seconds instead of 39. Results are unchanged.
+
 ### Fixed
 
 - The Tier 2 skip message in `validate` now says to install

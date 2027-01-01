@@ -158,7 +158,39 @@ database_credentials:
     description: Database connection string with credentials
     suggestion: "Use environment variable like $DATABASE_URL or config file reference"
 
-  - pattern: 'jdbc:(?:(?!jdbc:).)*?(?:(?:password|passwd|pwd)(?:["''`]?\s*[=:,]\s*["''`]|\s*=|\s*:\s*|\s+["''`])|-password\s+|["''],\s*["''][^"''-][^"'']*["''],\s*["''](?!-))(?!(?:\$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32})|\$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["'']\w+["'']\]|\((?:[\w.]+|["''](?-i:[A-Z][A-Z0-9_]*)["''])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w -]+>)[^\w\s&;,"''`]*(?:[\s&;,"''`]|$))(?=[^\s&;,"''`]*\w)[^\s&;,"''`]+'
+  # A JDBC URL is reported for a literal password or token, not for its address. It is in
+  # the URL or after it on the line. After a quoted URL, an unquoted value is code
+  # (password=password) unless it is a shell word (DB_PASSWORD=...). The lengths are
+  # limited, because a minified file can be one long line.
+  - pattern: |-
+      (?x)
+      (?:
+        (?<![\w-])jdbc:[a-z0-9-]+:
+        (?:
+          (?:(?!jdbc:)[^"'`]){0,500}?,\s?[\w.]{0,40}(?:passw(?:or)?d|pwd|token|secret)=  # url=jdbc:...,password=...
+        | (?:(?!jdbc:).){0,500}?
+          (?:
+            [?&;][\w.]{0,40}(?:passw(?:or)?d|pwd|token|secret)=                # jdbc:...?password=...
+          | (?<![,\s])\s{1,9}[\w.-]{0,40}(?:passw(?:or)?d|pwd|token)=["']?     # -password=..., DB_PASSWORD=...
+          | \s--?password\s{1,9}(?:["']|(?=[^\s-]\S*(?:["'`]|\s*$|\s+[-\\|&;>])))  # --password ... --table t
+          | (?<![?&;\w.-])[\w.-]{0,40}(?:passw(?:or)?d|pwd)["']?\s{0,9}[=:]\s{0,9}["']  # "password": "..."
+          | (?:\(["']|["']--?)(?:passw(?:or)?d|pwd)["'],\s{0,9}["'](?!-)        # .option("password", "...")
+          )
+        )
+      | getConnection\(\s{0,9}["']jdbc:[^"']{0,500}["'],\s{0,9}["'][^"']{0,500}["'],\s{0,9}["']
+      )
+      (?!
+        \$\(|\.{3}                                                   # $(cat /run/secrets/db), ...
+      | (?:
+          \$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32})
+        | \$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["']\w+["']\]|\((?:[\w.]+|["'](?-i:[A-Z][A-Z0-9_]*)["'])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}
+        | %\(\w+\)s|<[\w\ -]+>|\[[\w\ -]+\]
+        | \$\{\w+:?(?:-|\?[^}]*)?\}|\$env:\w+|%\w+%                  # ${DB_PASSWORD:?}, $env:DB_PASSWORD
+        | true|false|yes|no|on|off                                   # passcodeInPassword=on
+        )
+        [^\w\s&;,"'`]*(?:[\s&;,"'`]|$)
+      )
+      (?=[^\s&;,"'`]*\w)[^\s&;,"'`]{1,2000}
     severity: high
     description: JDBC connection string with credentials
     suggestion: "Move the password to an environment variable or secure config"

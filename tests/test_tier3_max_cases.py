@@ -222,6 +222,43 @@ def test_max_cases_runs_only_the_first_cases_in_every_dataset(
     assert ("case-selection", "complete", "running the first 2 of 5 cases (max_cases=2)") in captured["progress"]
 
 
+@pytest.mark.parametrize("task_source", ["evals_json", "native_harbor"])
+def test_max_cases_limits_task_preparation_before_the_first_agent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, task_source: str
+) -> None:
+    from skillevaluator.tier3.harbor import adapter
+    from test_tier3_progress import _stub_runner
+
+    _, skill = _stub_runner(monkeypatch, tmp_path, task_emitter=adapter.generate_harbor_tasks)
+    (skill / "evals/config.yml").write_text(f"schema_version: 1\nharbor:\n  task_source: {task_source}\n")
+    monkeypatch.setattr(runner, "load_evals_config", load_evals_config)
+    (skill / "SKILL.md").write_text("---\nname: demo-skill\ndescription: Small test.\n---\nHello.\n")
+    (skill / "evals/evals.json").write_text(json.dumps([{"id": case, "prompt": case} for case in CASES]))
+    if task_source == "native_harbor":
+        for case in CASES:
+            task = skill / "evals/harbor" / f"native-{case}"
+            task.mkdir(parents=True)
+            (task / "instruction.md").write_text(case)
+            (task / "task.toml").write_text(
+                f'schema_version = "1.3"\n[task]\nname = "fixture/{case}"\n[metadata]\nentry_id = "{case}"\n[environment]\n'
+            )
+    prepared = []
+    original = adapter._write_entry_json
+
+    def record(task_dir, entry, with_skill, **kwargs):
+        prepared.append((entry["id"], with_skill))
+        return original(task_dir, entry, with_skill, **kwargs)
+
+    monkeypatch.setattr(adapter, "_write_entry_json", record)
+    result = runner.run_harbor_eval(
+        skill, ["codex"], max_cases=2, output_dir=tmp_path / "results", agent_runtime_preflight=False
+    )
+    assert result.get("execution_status") == "succeeded", result
+    assert prepared == [("case-001", True), ("case-002", True), ("case-001", False), ("case-002", False)]
+    assert result["run_config"]["case_selection"]["total"] == 5
+    assert _snapshot_ids(result) == ["case-001", "case-002"]
+
+
 def test_max_cases_from_config_applies_and_cli_value_overrides_it(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -780,6 +817,13 @@ def test_rerun_failed_conflicts_with_max_cases(monkeypatch: pytest.MonkeyPatch, 
             "Tier 3 reran only 2 of 5 cases, those not passed in run 20260101_120000 (--rerun-failed); "
             "a partial suite is not publication evidence.",
             id="rerun-failed",
+        ),
+        pytest.param(
+            {"policy": "skill_balanced", "limit": 2, "selected_ids": ["case-001", "case-005"]},
+            {"policy": "skill_balanced", "limit": 2},
+            "Tier 3 sampled 2 of 5 cases across skills and controls (max_cases); "
+            "a partial suite is not publication evidence.",
+            id="skill-balanced",
         ),
         pytest.param(
             {"policy": "first_n", "limit": 2, "selected_ids": ["case-001", "case-002"]},

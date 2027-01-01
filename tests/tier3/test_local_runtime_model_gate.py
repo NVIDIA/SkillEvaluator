@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -194,3 +195,51 @@ def test_doctor_reports_an_outdated_cli_as_a_failed_prerequisite(monkeypatch: py
     failed = [detail for check, status, detail in rows if check == "local prerequisite" and status == "fail"]
     assert len(failed) == 1
     assert "claude-opus-5-5 needs 2.1.280 or later" in failed[0]
+
+
+@pytest.mark.parametrize("command", [[], ["evaluate", "--autopilot"]], ids=["direct", "autopilot"])
+@pytest.mark.parametrize("from_config", [False, True], ids=["cli-model", "config-model"])
+def test_outdated_cli_stops_before_starter_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str], from_config: bool
+) -> None:
+    pytest.importorskip("harbor")
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+    from skillevaluator.evaluation import EvaluationService
+    from skillevaluator.tier3.harbor import local_sandbox, runner
+
+    (tmp_path / "SKILL.md").write_text("---\nname: demo\ndescription: Validate a configuration.\n---\n# Demo\n")
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-never-sent")
+    _stub_cli(monkeypatch, "/fake/codex", "codex-cli 0.159.0")
+    monkeypatch.setattr(runner, "_harbor_bin", lambda: "/fake/harbor")
+    monkeypatch.setattr(local_sandbox, "require_supported_platform", lambda: None)
+    monkeypatch.setattr(local_sandbox, "detect", lambda _mode: None)
+    monkeypatch.setattr(
+        EvaluationService, "create_autopilot_dataset", lambda *_args, **_kwargs: pytest.fail("must not generate")
+    )
+
+    args = ["tier3", *command, str(tmp_path), "--env-mode", "local"]
+    evals = tmp_path / "evals"
+    if from_config:
+        evals.mkdir()
+        agents = {"codex": {"model": "gpt-6.1-sol\x1b]0;demo-label\x07\nsecond"}}
+        (evals / "config.yml").write_text(
+            json.dumps({"schema_version": 1, "harbor": {"agents": agents}}), encoding="utf-8"
+        )
+        expected_model = r"gpt-6.1-sol\nsecond"
+    else:
+        args.extend(["--agent-model", "codex=gpt-6.1-sol"])
+        expected_model = "gpt-6.1-sol"
+
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code != 0
+    assert f"{expected_model} needs 0.159.1 or later" in result.stderr
+    assert "\x1b" not in result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    if from_config:
+        assert list(evals.iterdir()) == [evals / "config.yml"]
+    else:
+        assert not evals.exists()

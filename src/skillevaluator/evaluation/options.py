@@ -127,6 +127,7 @@ class PluginOptions:
     allowed_private_hosts: tuple[str, ...] = ()
     hook_allowed_urls: tuple[str, ...] = ()
     policy: ValidationPolicy | None = None
+    skip_skill_deps: bool | None = None
 
     def __post_init__(self) -> None:
         from skillevaluator.validators.plugin_policy import normalize_plugin_allowlist
@@ -148,6 +149,8 @@ class PluginOptions:
             value = getattr(self, name)
             if value is not None and (not isinstance(value, str) or value not in choices):
                 raise ValueError(f"{name} must be one of: {', '.join(sorted(choices))}")
+        if self.skip_skill_deps is not None and type(self.skip_skill_deps) is not bool:
+            raise ValueError("skip_skill_deps must be a boolean")
         if self.probe_mcp is not None and type(self.probe_mcp) is not bool:
             raise ValueError("probe_mcp must be a boolean")
         if self.trial_retries is not None and (type(self.trial_retries) is not int or not 0 <= self.trial_retries <= 5):

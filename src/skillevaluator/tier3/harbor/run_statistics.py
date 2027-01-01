@@ -23,6 +23,9 @@ from pathlib import Path
 from typing import Any
 
 from skillevaluator.tier3.harbor import collector, stats
+from skillevaluator.tier3.harbor.activation import summarize_skill_activation
+from skillevaluator.tier3.harbor.baseline_timeouts import JOB_FAILURE, TOLERATED_EXCEPTION_TYPE
+from skillevaluator.tier3.harbor.metrics import average_metrics, dimension_scores, not_applicable_metrics
 from skillevaluator.tier3.runtime_arms import ARM_WITH, ARM_WITHOUT
 
 logger = logging.getLogger(__name__)
@@ -33,12 +36,14 @@ class ArmInput:
     """One scored arm as the collector holds it.
 
     ``rewards`` are the arm's logical attempt rewards. ``pass_summary`` is the
-    collector's raw pass@k summary, with its ``_pairing_cases``.
+    collector's raw pass@k summary, with its ``_pairing_cases``. For the with-skill
+    arm, ``activation_rewards`` preserves step evidence lost in logical averages.
     """
 
-    rewards: Sequence[Mapping[str, Any]]
+    rewards: Sequence[dict[str, Any]]
     execution_status: str
     pass_summary: Mapping[str, Any]
+    activation_rewards: Sequence[dict[str, Any]] | None = None
 
 
 def arm_observations(arm: ArmInput, *, expected_case_ids: Sequence[str] | None) -> stats.ArmObservations:
@@ -108,6 +113,95 @@ def agent_statistics(
     return {"lift_uncertainty": {"effectiveness": interval}, "power_planning": power, "reliability": reliability}
 
 
+def _only_agent_timeouts(agent: dict[str, Any], name: str) -> bool:
+    """Require a recorded agent timeout for every missing attempt and no unrelated runtime failures."""
+    condition = agent["conditions"][name]
+    missing = condition["expected_attempts"] - condition["scored_attempts"]
+    failures = agent["trial_failures"][name]
+    return (
+        missing > 0
+        and len(failures) == missing
+        and not condition["reward_failure_details_truncated"]
+        and not condition["runtime_failure_details_truncated"]
+        and agent["job_failures"][name] in ("", JOB_FAILURE.format(count=missing))
+        and all(row["reason"].startswith(f"{TOLERATED_EXCEPTION_TYPE}:") for row in failures)
+        and all(row in failures for row in agent["agent_runtime_failures"][name])
+    )
+
+
+def _partial_timeout_comparison(
+    agent: dict[str, Any], arms: Mapping[str, ArmInput], expected_case_ids: Sequence[str] | None
+) -> dict[str, Any] | None:
+    """Describe the complete pairs left after timeouts without changing execution or publication status."""
+    if (
+        agent.get("execution_status") != "failed"
+        or not expected_case_ids
+        or not {ARM_WITH, ARM_WITHOUT} <= arms.keys()
+        or agent["score_policy_with_skill"] != agent["score_policy_without_skill"]
+        or agent["metrics_with_skill"] != agent["metrics_without_skill"]
+    ):
+        return None
+    paired = set(expected_case_ids)
+    for name, arm in arms.items():
+        # The collector clears the summary on integrity failures, e.g. duplicate attempts.
+        if not arm.pass_summary or arm.pass_summary["total_cases"] != len(expected_case_ids):
+            return None
+        if arm.execution_status != "succeeded" and not _only_agent_timeouts(agent, name):
+            return None
+        paired.intersection_update(
+            case
+            for case, row in arm.pass_summary["_pairing_cases"].items()
+            if row["attempts"] and not row["attempts_missing"]
+        )
+    if not paired or len(paired) == len(expected_case_ids):
+        return None
+
+    from skillevaluator.evaluation.tier3_report import scored_quality_verdict
+
+    expected = set(expected_case_ids)
+    with_rows, baseline_rows = (
+        [row for row in arms[name].rewards if collector._entry_id(row, expected) in paired]
+        for name in (ARM_WITH, ARM_WITHOUT)
+    )
+    activation_rows = arms[ARM_WITH].activation_rewards or with_rows
+    activation = summarize_skill_activation(
+        row for row in activation_rows if collector._entry_id(row, expected) in paired
+    )
+    if activation["status"] == "never_activated":
+        return None
+    scores, _, metrics = average_metrics(with_rows)
+    lift = collector._compute_lift(
+        scores,
+        average_metrics(baseline_rows)[0],
+        with_rows,
+        baseline_rows,
+        list(expected_case_ids),
+        score_policy=agent["score_policy_with_skill"],
+    )
+    if "overall" not in lift:
+        return None
+    # A missing baseline cannot erase a required failure observed in the with-skill arm.
+    dimensions = dimension_scores(scores, not_applicable_metrics(with_rows, metrics))
+    verdict = scored_quality_verdict(dimensions, arms[ARM_WITH].pass_summary["required_checks"])
+    pass_at_k = {}
+    for name, arm in arms.items():
+        cases = arm.pass_summary["_pairing_cases"]
+        passed = sum(cases[case]["passed"] for case in paired)
+        pass_at_k[name] = {
+            "k": arm.pass_summary["k"],
+            "passed_cases": passed,
+            "total_cases": len(paired),
+            "rate": round(passed / len(paired), 4),
+        }
+    return {
+        "paired_cases": len(paired),
+        "expected_cases": len(expected_case_ids),
+        "verdict": verdict,
+        "lift": lift["overall"]["delta"],
+        "pass_at_k": pass_at_k,
+    }
+
+
 def attach(
     all_results: dict[str, Any],
     agent: str,
@@ -118,12 +212,14 @@ def attach(
     expected_case_ids: Sequence[str] | None,
     stop_on_pass: bool,
     lift_eligible: bool,
+    summaries: Mapping[str, dict[str, Any] | None] | None = None,
 ) -> None:
     """Compute, write and attach one agent's statistics. Never raises.
 
     On success ``statistics.json`` is written through the collector's bounded,
     link-refusing writer and the agent's results gain the
-    :data:`stats.RUN_STATISTICS_FIELDS` blocks. On any failure the results are
+    :data:`stats.RUN_STATISTICS_FIELDS` blocks and, after an agent timeout, a
+    comparison of the remaining complete case pairs. On any failure the results are
     left as they were, apart from one warning that names only the agent and the
     exception type.
     """
@@ -131,6 +227,10 @@ def attach(
         statistics = agent_statistics(
             arms, expected_case_ids=expected_case_ids, stop_on_pass=stop_on_pass, lift_eligible=lift_eligible
         )
+        partial = _partial_timeout_comparison(all_results["agents"][agent], arms, expected_case_ids)
+        if partial and summaries:
+            partial["evidence_digest"] = stats.partial_comparison_digest(partial, summaries)
+            statistics["partial_comparison"] = partial
         if statistics:
             collector._write_generated_root_json(agent_dir / "statistics.json", output_dir, statistics)
             all_results["agents"][agent].update(statistics)

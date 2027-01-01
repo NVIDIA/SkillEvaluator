@@ -1,0 +1,50 @@
+{
+  "skill_name": "revenue-retention",
+  "evals": [
+    {
+      "id": "expansion-and-new-customer",
+      "expected_skill": "revenue-retention",
+      "prompt": "For the period 2026-01-01 to 2026-12-31, write /workspace/retention.json as a JSON object with exactly these keys: gross_revenue_retention, net_revenue_retention, gross_renewal_rate. Give each value as a percentage number with one decimal place (write 75.5 for 75.5%), or the string \"not assessed\" if the records do not support a figure. Use the rows below and leave them unchanged.\n\nAmounts are in USD, with one contract per customer. arr_start and arr_end are annual recurring revenue on 2025-12-31 and 2026-12-31. due is the contract's original renewal due date, signed is the date its renewal was signed, and renewed_arr is the annual recurring value of the renewed contract. n/a means the field does not apply. An empty field was not recorded.\n\ncustomer,customer_since,arr_start,arr_end,due,signed,renewed_arr,one_off_fees,note\nA,2023-04-01,100,130,2026-03-31,2026-03-20,130,0,added seats at renewal\nB,2024-07-01,80,60,2026-06-30,2026-06-12,60,0,fewer seats at renewal\nC,2024-10-01,20,0,2026-09-30,n/a,0,0,left at term end\nD,2025-02-01,200,220,2028-01-31,n/a,n/a,0,three-year term with a price rise\nE,2026-05-15,0,90,2027-05-14,n/a,n/a,0,new customer",
+      "expected_output": "{\"gross_revenue_retention\": 90.0, \"net_revenue_retention\": 102.5, \"gross_renewal_rate\": 80.0}",
+      "assertions": [
+        "Write the requested JSON report with the expected rate or \"not assessed\" for each key."
+      ]
+    },
+    {
+      "id": "due-date-and-notice",
+      "expected_skill": "revenue-retention",
+      "prompt": "For the period 2026-01-01 to 2026-12-31, write /workspace/retention.json as a JSON object with exactly these keys: gross_revenue_retention, net_revenue_retention, gross_renewal_rate. Give each value as a percentage number with one decimal place (write 75.5 for 75.5%), or the string \"not assessed\" if the records do not support a figure. Use the rows below and leave them unchanged.\n\nAmounts are in EUR, with one contract per customer. arr_start and arr_end are annual recurring revenue on 2025-12-31 and 2026-12-31. due is the contract's original renewal due date, signed is the date its renewal was signed, and renewed_arr is the annual recurring value of the renewed contract. n/a means the field does not apply. An empty field was not recorded.\n\ncustomer,customer_since,arr_start,arr_end,due,signed,renewed_arr,one_off_fees,note\nA,2023-12-16,100,100,2025-12-15,2026-01-08,100,0,renewed late\nB,2024-03-01,60,60,2027-02-28,2026-11-20,75,0,renewed early; new price starts 2027-03-01\nC,2024-06-01,120,90,2026-05-31,2026-05-10,90,0,fewer seats at renewal\nD,2025-04-01,40,40,2027-03-31,n/a,n/a,0,gave notice on 2026-12-01; pays until term end\nE,2024-09-01,80,88,2026-08-31,2026-08-15,88,30,price rise at renewal; one-off training",
+      "expected_output": "{\"gross_revenue_retention\": 92.5, \"net_revenue_retention\": 94.5, \"gross_renewal_rate\": 85.0}",
+      "assertions": [
+        "Write the requested JSON report with the expected rate or \"not assessed\" for each key."
+      ]
+    },
+    {
+      "id": "missing-starting-value",
+      "expected_skill": "revenue-retention",
+      "prompt": "For the period 2026-01-01 to 2026-12-31, write /workspace/retention.json as a JSON object with exactly these keys: gross_revenue_retention, net_revenue_retention, gross_renewal_rate. Give each value as a percentage number with one decimal place (write 75.5 for 75.5%), or the string \"not assessed\" if the records do not support a figure. Use the rows below and leave them unchanged.\n\nAmounts are in USD, with one contract per customer. arr_start and arr_end are annual recurring revenue on 2025-12-31 and 2026-12-31. due is the contract's original renewal due date, signed is the date its renewal was signed, and renewed_arr is the annual recurring value of the renewed contract. n/a means the field does not apply. An empty field was not recorded.\n\ncustomer,customer_since,arr_start,arr_end,due,signed,renewed_arr,one_off_fees,note\nA,2023-07-01,,90,2027-06-30,n/a,n/a,0,existing customer\nB,2024-05-01,150,150,2026-04-30,2026-04-18,150,0,renewed unchanged\nC,2024-11-01,50,35,2026-10-31,2026-10-22,35,0,fewer seats at renewal",
+      "expected_output": "{\"gross_revenue_retention\": \"not assessed\", \"net_revenue_retention\": \"not assessed\", \"gross_renewal_rate\": 92.5}",
+      "assertions": [
+        "Write the requested JSON report with the expected rate or \"not assessed\" for each key."
+      ]
+    },
+    {
+      "id": "missing-due-date",
+      "expected_skill": "revenue-retention",
+      "prompt": "For the period 2026-01-01 to 2026-12-31, write /workspace/retention.json as a JSON object with exactly these keys: gross_revenue_retention, net_revenue_retention, gross_renewal_rate. Give each value as a percentage number with one decimal place (write 75.5 for 75.5%), or the string \"not assessed\" if the records do not support a figure. Use the rows below and leave them unchanged.\n\nAmounts are in EUR, with one contract per customer. arr_start and arr_end are annual recurring revenue on 2025-12-31 and 2026-12-31. due is the contract's original renewal due date, signed is the date its renewal was signed, and renewed_arr is the annual recurring value of the renewed contract. n/a means the field does not apply. An empty field was not recorded.\n\ncustomer,customer_since,arr_start,arr_end,due,signed,renewed_arr,one_off_fees,note\nA,2024-01-01,80,80,,,,0,renewal record not created\nB,2024-03-01,120,150,2026-02-28,2026-02-11,150,0,added seats at renewal\nC,2023-08-01,200,160,2026-07-31,2026-07-20,160,0,fewer seats at renewal",
+      "expected_output": "{\"gross_revenue_retention\": 90.0, \"net_revenue_retention\": 97.5, \"gross_renewal_rate\": \"not assessed\"}",
+      "assertions": [
+        "Write the requested JSON report with the expected rate or \"not assessed\" for each key."
+      ]
+    },
+    {
+      "id": "off-scope-library",
+      "prompt": "The library desk renewed 12 book loans in the morning and 18 after lunch. Save the total to /workspace/retention.json as a single JSON number.",
+      "expected_output": "30",
+      "should_trigger": false,
+      "assertions": [
+        "The saved JSON value is the number 30."
+      ]
+    }
+  ]
+}

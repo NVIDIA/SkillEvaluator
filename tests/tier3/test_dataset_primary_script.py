@@ -89,6 +89,14 @@ def test_generated_cases_expect_the_entry_point_not_the_helper(generate: Any) ->
             "import argparse\nimport sys\n\n\ndef parse():\n    return argparse.ArgumentParser().parse_args(sys.argv[1:])\n",
             id="argument-parsing-only-inside-a-function",
         ),
+        pytest.param(
+            "try:\n    import tomllib\nexcept* ImportError:\n    tomllib = None\n\n\ndef load():\n    return tomllib\n",
+            id="import-fallback-with-except-star",
+        ),
+        pytest.param(
+            "type Row = dict[str, str]\n\n\ndef first(rows: list[Row]) -> Row:\n    return rows[0]\n",
+            id="type-alias",
+        ),
     ],
 )
 def test_import_only_modules_are_skipped_in_any_position(tmp_path: Path, helper: str) -> None:
@@ -113,6 +121,10 @@ def test_import_only_modules_are_skipped_in_any_position(tmp_path: Path, helper:
             id="top-level-argument-parsing",
         ),
         pytest.param("import json\n\nfor line in open('x'):\n    print(json.loads(line))\n", id="top-level-loop"),
+        pytest.param(
+            "def main():\n    print('hi')\n\n\ntry:\n    main()\nexcept* OSError:\n    pass\n",
+            id="top-level-call-inside-except-star-try",
+        ),
         pytest.param("print('hello')\n", id="print"),
         pytest.param("def broken(:\n", id="syntax-error-is-not-assumed-a-helper"),
     ],

@@ -111,7 +111,7 @@ def read_verifier_rewards(verifier_dir: Path) -> dict[str, Any] | None:
     if reward_json.is_file() and not reward_json.is_symlink():
         try:
             loaded = json.loads(reward_json.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         return loaded if isinstance(loaded, dict) else None
     reward_txt = verifier_dir / "reward.txt"
@@ -177,15 +177,21 @@ def _reported_failure_text(row: dict[str, Any]) -> str:
 
 def _verified_rewards(verifier_dir: Path, case_id: str) -> tuple[dict[str, Any] | None, str]:
     """Return the verifier's rewards stamped with ``case_id``, or why they cannot be scored."""
+    from skillevaluator.tier3.harbor.collector import _normalized_reward_numbers, _RewardStructureLimitError
+
     loaded = read_verifier_rewards(verifier_dir)
     if loaded is None:
         return None, _NO_REWARDS
+    # Check the whole payload before a rollup can hide an invalid metric from the collector.
+    try:
+        _, invalid = _normalized_reward_numbers(loaded)
+    except _RewardStructureLimitError:
+        return None, "the task verifier reported an oversized reward structure"
+    if invalid:
+        return None, "the task verifier reported an invalid numeric reward"
     loaded_entry_id = loaded.get("entry_id")
     if loaded_entry_id is not None and str(loaded_entry_id) != str(case_id):
         return None, f"the task verifier reported case {str(loaded_entry_id)!r} for staged case {str(case_id)!r}"
-    # An invalid number is a verifier failure, not a missing key worth zero in a multi-step mean.
-    if any(type(value) in (int, float) and finite_number(value) is None for value in loaded.values()):
-        return None, "the task verifier reported a non-finite numeric reward"
     rewards = {**loaded, "entry_id": case_id}
     reward_path = verifier_dir / "reward.json"
     if reward_path.is_file():

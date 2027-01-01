@@ -1907,8 +1907,8 @@ _SED_FROM_LINE_ONE_RE = re.compile(r"\s*(?:1\s*(?:,\s*(?:[0-9]+|\$)\s*)?)?p\s*(?
 _SED_SUBSTITUTIONS_RE = re.compile(
     r"\s*(?:s([^\s\w\\])(?:\\.|(?!\1)[^\\\n])*\1(?:\\.|(?!\1)[^\\\n])*\1[gipImM0-9]*\s*(?:;\s*)?)+"
 )
-# A cd or read that _shell_skill_md_reads misses: after ``(``, ``{``, ``then`` or ``do``, or a pushd.
-_MISSED_READ_RE = re.compile(rf"[^\s;&|'\"/-][ \t]*\b(?:cd|{'|'.join(_FILE_READ_VERBS)})(?![\w/.-])|\bpushd\b")
+# What _shell_skill_md_reads misses: a pushd, or a cd, read or ``sh -c`` after ``(``, ``then`` or a word (``xargs``).
+_MISSED_READ_RE = re.compile(rf"[^\s;&|'\"/-][ \t]*\b(?:cd|\w*sh -l?c|{'|'.join(_FILE_READ_VERBS)})(?![\w/.-])|pushd\b")
 
 
 def _start_lines(executable: str, args: list[str]) -> list[str]:
@@ -6222,8 +6222,7 @@ def _shell_read_matches(
     When a ``||`` fallback read was left out, it ran if this read failed, so the frontmatter ``name`` decides before
     the folder, and the pair carries it: an accepted name matches and any other name is the skill read. When the output
     shows no name, the read is scored as if it ran alone. A declared name also decides before the folder of
-    ``wrapper``, a bundle's generated skill. When that does not settle it and the command may read a skill not seen
-    here, the wrapper's pair carries its path, so the caller counts it.
+    ``wrapper``, a bundle's generated skill; when another may have been read, the pair carries the path, so it counts.
     """
     reads, left_out = _shell_reads_that_ran(cmd)
     fallback_left_out = bool(left_out)
@@ -6235,8 +6234,12 @@ def _shell_read_matches(
     # The first read leads the output, or a left-out fallback when that read failed: when either prints from the
     # first line, a frontmatter may lead what it printed.
     from_start = any(read.from_start for read in (reads[0], *left_out))
-    unclear = _MISSED_READ_RE.search(cmd) or any(r.expanded or not _skill_md_folder(r.path) for r in reads)
+    # A name shown for the only SKILL.md settles which skill was read, except between the sides of a ``||``.
     one_mention = cmd.lower().count("skill.md") == 1
+    fallback = {_skill_md_folder(r.path) for r in left_out} - {_skill_md_folder(r.path) for r in reads}
+    fallback = fallback or _shell_lexing._FALLBACK_RE.search(cmd.replace("\\\n", " "))
+    unclear = _MISSED_READ_RE.search(cmd) or any(r.expanded or not _skill_md_folder(r.path) for r in reads)
+    unclear = unclear or _shell_lexing._cd_may_have_failed(cmd, observation, one_file)
     # Every read shares the output, so its declared name and a mention in it are each found at most once.
     found: dict[str, Any] = {}
     results: list[tuple[str, dict[str, Any] | None]] = []
@@ -6262,7 +6265,7 @@ def _shell_read_matches(
             if "mention" not in found:
                 found["mention"] = _classify_skill_match(observation, expected_skill, acceptable_skills, fuzzy=True)
             match = found["mention"]
-        if unclear and not (name and one_mention) and _match_skill_name(folder, wrapper):
+        if (fallback or (unclear and not (name and one_mention))) and _match_skill_name(folder, wrapper):
             folder = read.path
         results.append((folder, match))
     return results
@@ -15968,10 +15971,8 @@ def check_routing(
         if not (_is_execution_action(call["action"].lower()) and _cmd_reads_skill_md(cmd)):
             continue
         if not _failed_single_skill_read(call):
-            observation = str(call.get("observation", ""))
-            opened.append(
-                (cmd, _shell_read_matches(cmd, observation, expected_skill, acceptable_skills, wrapper=wrapper))
-            )
+            output = str(call.get("observation", ""))
+            opened.append((cmd, _shell_read_matches(cmd, output, expected_skill, acceptable_skills, wrapper=wrapper)))
 
     # Claude Code Skill tool activations also count
     for s in skill_tool_names or []:

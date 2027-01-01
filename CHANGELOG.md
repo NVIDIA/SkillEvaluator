@@ -167,6 +167,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 2 skip message in `validate` now recommends
+  `pip install "skillevaluator[tier2]"` instead of the unsupported
+  `make install EXTRAS=tier2`.
+
 - Tier 3 tool efficiency no longer counts a command as wasted because its
   text contains a help, version, lookup or install word. Comments,
   here-document bodies and quoted text are data, so writing

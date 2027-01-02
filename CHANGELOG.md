@@ -1128,6 +1128,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - `harbor.runtime_env` and its `passthrough_env` alias reject a variable name
   that ends in a newline.
 
+- `create-eval-dataset` now lists a skill's scripts by name, `scripts/` first
+  and then `tools/`. They were listed in file system order, so the same skill
+  could get a different `expected_script` and a different script list in the
+  generation prompt on another machine.
+
 ### Documentation
 
 - The `openai-compatible` provider recipes in Configuration also unset

@@ -12,8 +12,9 @@ from typing import Any
 _ATTACHED_DESCRIPTOR_RE = re.compile(r"(\d+)(>>|>\||>&|<&|<>|>|<)(?![<])")
 _BRACED_IDENTIFIER_RE = re.compile(r"\{(?:\\\n)*[A-Za-z_](?:(?:\\\n)*[A-Za-z0-9_])*(?:\\\n)*\}")
 _COMMENT_RE = re.compile(r"(?:\A|(?<=[ \t\n;&|()<>]))#[^\n]*")
-# A substitution, or a ``${...}`` other than a plain identifier: a ``#`` in one need not start a comment.
-_UNMODELLED_EXPANSION_RE = re.compile(rf"`|\$(?:\\\n)*(?:\(|(?!{_BRACED_IDENTIFIER_RE.pattern})\{{)")
+_ESCAPES_RE = re.compile(r"(?:\\[\s\S])+")
+# A substitution, ``$'...'``, or a ``${...}`` other than a plain identifier: a ``#`` in one need not start a comment.
+_UNMODELLED_EXPANSION_RE = re.compile(rf"`|\$(?:\\\n)*(?:['(]|(?!{_BRACED_IDENTIFIER_RE.pattern})\{{)")
 
 
 # Words the walk reads as shell syntax when they stand unquoted. Quoted or
@@ -263,6 +264,19 @@ def _without_shell_comment_text(text: str, *, shell: str | None = None) -> str |
     # With no comment removed, keep the original spelling and the existing
     # status attribution, including expansions next to a quoted literal hash.
     return "".join(out)
+
+
+def _escapes_end(text: str, index: int) -> int:
+    """End of the backslash escapes at ``index``, with a ``#`` after them that belongs to their word.
+
+    A line continuation is no part of a word, so after one alone a ``#`` is in
+    a word only when the text before the continuation is.
+    """
+    escapes = _ESCAPES_RE.match(text, index)
+    if escapes is None:
+        return index + 2
+    in_word = escapes.group().replace("\\\n", "") or (index > 0 and text[index - 1] not in " \t\n" + _SHELL_METACHARS)
+    return escapes.end() + (1 if in_word and text.startswith("#", escapes.end()) else 0)
 
 
 def _strip_line_continuations(text: str, *, include_crlf: bool = False) -> str:

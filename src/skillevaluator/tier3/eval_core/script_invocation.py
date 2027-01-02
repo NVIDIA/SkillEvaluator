@@ -2131,7 +2131,7 @@ def _heredoc_operator_index(text: str, comments: bool = False) -> int:
     while index < len(text) - 1:
         char = text[index]
         if char == "\\" and quote != "'":
-            index += 2
+            index = _shell_lexing._escapes_end(text, index)
             continue
         if char in {"'", '"'}:
             quote = char if quote is None else None if quote == char else quote

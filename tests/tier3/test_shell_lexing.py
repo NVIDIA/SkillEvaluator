@@ -170,6 +170,10 @@ def test_line_continuations_in_script_invocation_and_declarative_checks(command,
         # After a substitution the text does not settle where a comment starts.
         ("D=$(pwd)\n# it's\npython3 scripts/run.py", None),
         ("echo ${X/ #/_}; cat <<'EOF'\npython3 scripts/run.py\nEOF", None),
+        ("echo a\\ #b; cat <<'EOF'\npython3 scripts/run.py\nEOF", None),
+        ("echo a\\\n#b; cat <<'EOF'\npython3 scripts/run.py\nEOF", None),
+        ("echo \\\n# say \"hi\ncat <<'EOF'\npython3 scripts/run.py\nEOF", None),
+        ("echo $'a\\' #b' it's; cat <<-E\n\tpython3 scripts/run.py\n\tE", None),
     ],
 )
 def test_shell_comments_are_not_read_as_commands_in_script_invocation(command, verdict):

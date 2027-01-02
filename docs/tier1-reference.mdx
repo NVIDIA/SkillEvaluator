@@ -323,7 +323,7 @@ For runtime grants, see [MCP servers](/skills/skillevaluator/mcp-servers).
 | HIGH | `plugin_hook_http_insecure_scheme`, `mcp_url_insecure_scheme` | An HTTP hook or an MCP server URL uses `http://` for a host other than a loopback address |
 | HIGH | `mcp_endpoint_metadata` | An MCP URL targets a cloud instance-metadata address such as `169.254.169.254` |
 | HIGH | `mcp_env_code_injection` | An MCP `env` loads code into the launched process, such as `LD_PRELOAD`, `BASH_ENV`, or `NODE_OPTIONS` with `--require`, `--import` or `--loader` |
-| HIGH | `mcp_kind_invalid`, `mcp_missing_kind`, `mcp_transport_invalid` | A server declares more than one, or none, of `command`, `url` and `provider`, or an unknown `type` |
+| HIGH | `mcp_kind_invalid`, `mcp_missing_kind`, `mcp_transport_invalid`, `mcp_transport_missing` | A server declares more than one, or none, of `command`, `url` and `provider`, or an unknown `type`; or it has no `type` and the client does not load it: in Claude Code a server with a `url`, in Agent Plugins any server |
 | MEDIUM | `plugin_agent_accept_edits`, `plugin_agent_auto_mode` | An agent sets `permissionMode: acceptEdits` or `auto` |
 | MEDIUM | `plugin_agent_wildcard_tools` | An agent lists `tools: "*"` |
 | MEDIUM | `plugin_hook_unpinned_package`, `mcp_unpinned_package` | A hook or MCP server launches a package without an exact version, such as `npx some-pkg` or `uvx some-mcp` |

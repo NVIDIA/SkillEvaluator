@@ -174,6 +174,11 @@ def _replaces(declaration: McpDeclaration, previous: McpDeclaration | None) -> b
     return has_mcp_endpoint(declaration.config)
 
 
+def _lacks_type(declaration: McpDeclaration) -> bool:
+    """Whether Claude Code reads a URL server as a stdio server, because it has no ``type``, and does not load it."""
+    return declaration.kind == "url" and declaration.config.get("type") is None
+
+
 def has_mcp_endpoint(config: Any) -> bool:
     """Whether a server object supplies a non-empty command or URL string."""
     return isinstance(config, dict) and any(
@@ -657,6 +662,9 @@ def _normalize_dialect(
     """Map the MCP entries of each dialect onto the fields the static policy checks.
 
     Claude Code: ``type`` accepts ``streamable-http`` as an alias for ``http``.
+    A URL server needs a ``type``. Without one, a config-file server is dropped,
+    which does no harm when a declaration of the same name loads; an inline one
+    makes Claude Code refuse the whole plugin.
 
     Codex (``McpServerConfig``): ``type`` is optional and ``streamable_http`` /
     ``streamable-http`` mean ``http``; ``http_headers`` hold literal headers, so
@@ -698,6 +706,7 @@ def _normalize_dialect(
                         category=MCP_CATEGORY,
                     )
                 )
+    loaded = {item.name for item in collection.declarations if has_mcp_endpoint(item.config) and not _lacks_type(item)}
     for declaration in collection.declarations:
         config = declaration.config
         if not isinstance(config, dict):
@@ -708,15 +717,29 @@ def _normalize_dialect(
         raw_type = normalized.get("type")
         if isinstance(raw_type, str) and raw_type.strip() in _HTTP_TYPE_ALIASES.get(profile.mcp_dialect, ()):
             normalized["type"] = "http"
+        missing_type = None
         if profile.mcp_dialect == "agent_plugins" and "type" not in config:
+            missing_type = (
+                "must declare 'type' (stdio, streamable-http, or sse); Agent Plugins clients skip servers without it",
+                'Add "type": "stdio" (or streamable-http / sse) to the server.',
+            )
+        elif (
+            profile.mcp_dialect == "claude"
+            and _lacks_type(declaration)
+            and (declaration.source == "inline" or declaration.name not in loaded)
+        ):
+            missing_type = (
+                "has a 'url' but no 'type'; Claude Code reads it as a stdio server and does not load it",
+                'Add "type": "http" (or "sse") to the server.',
+            )
+        if missing_type:
             collection.findings.append(
                 _plugin_finding(
                     Severity.HIGH,
                     "mcp_transport_missing",
-                    f"MCP server '{declaration.name}' in '{declaration.file}' must declare 'type' (stdio, "
-                    "streamable-http, or sse); Agent Plugins clients skip servers without it",
+                    f"MCP server '{declaration.name}' in '{declaration.file}' {missing_type[0]}",
                     reader.display(declaration.file),
-                    'Add "type": "stdio" (or streamable-http / sse) to the server.',
+                    missing_type[1],
                     category=MCP_CATEGORY,
                     metadata={"mcp_server": declaration.name},
                 )

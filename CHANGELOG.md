@@ -253,10 +253,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Python API callers can reuse a finding across validation results.
   `ValidationResult.add_finding()` keeps `fail_on_medium` and `fail_on_low`
   local to the result that applies them, including after recalculation.
-- Git remote URL normalization (`_ssh_to_https` / `resolve_git_remote_url`) now
-  strips embedded credentials only from the HTTPS authority component, accepts
-  uppercase `HTTPS://` schemes, and rejects empty authorities so repository URLs
-  containing `@` in their path, query, or fragment are preserved intact.
+- Report links for HTTPS remotes keep `@` in the path, query and fragment.
+  Links to subdirectories put the branch and directory before the query
+  and fragment. Reports omit the sign-in details, accept uppercase `HTTPS://`
+  and fall back to the local path for missing hosts or invalid ports.
 - Tier 3 shared and per-task builds now join continued Python requirements and ignore inline comments while preserving URL fragments.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.

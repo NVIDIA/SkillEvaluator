@@ -175,6 +175,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - The base install can now create datasets with `--no-llm`, validate them
   and scaffold Tier 3 tasks without importing the optional Harbor backends.
+  When Harbor is missing, `validate` and `tier3 interact` show how to install it.
+  Combined validation skips live evaluation without writing a starter dataset.
 
 - Tier 3 tool efficiency no longer counts a command as wasted because its
   text contains a help, version, lookup or install word. Comments,

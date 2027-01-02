@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 # Top-level import names of the packages that only the ``tier3`` extra installs
 # (``[project.optional-dependencies]`` in pyproject.toml).
 TIER3_EXTRA_MODULES = frozenset(
@@ -19,22 +21,27 @@ def is_missing_tier3_extra(exc: ImportError) -> bool:
     return isinstance(exc, ModuleNotFoundError) and exc.name in TIER3_EXTRA_MODULES
 
 
-def harbor_available() -> bool:
-    """Only treat a missing top-level package as an absent Harbor runtime."""
+class HarborProblem(NamedTuple):
+    reason_code: str
+    message: str
+
+
+def harbor_problem() -> HarborProblem | None:
+    """Distinguish a missing extra from a broken installation."""
     try:
         import harbor  # noqa: F401
-    except ModuleNotFoundError as exc:
-        if exc.name != "harbor":
-            raise
-        return False
-    return True
+    except ImportError as exc:
+        if isinstance(exc, ModuleNotFoundError) and exc.name == "harbor":
+            from skillevaluator.doctor import TIER3_EXTRA_MISSING
+
+            return HarborProblem("tier3_extra_missing", TIER3_EXTRA_MISSING)
+        return HarborProblem("harbor_import_error", str(exc) or type(exc).__name__)
+    return None
 
 
 def require_harbor() -> None:
     """Stop live commands before provider selection or output creation."""
-    if not harbor_available():
+    if problem := harbor_problem():
         import click
 
-        from skillevaluator.doctor import TIER3_EXTRA_MISSING
-
-        raise click.ClickException(TIER3_EXTRA_MISSING)
+        raise click.ClickException(problem.message)

@@ -19,6 +19,7 @@ REPO = Path(__file__).resolve().parents[1]
 FIXTURE = REPO / "tests" / "fixtures" / "skills" / "simple"
 
 _SUBPROCESS = r"""
+import json
 import os
 import shutil
 import sys
@@ -123,6 +124,27 @@ with tempfile.TemporaryDirectory() as temporary_directory:
         assert "running with-skill and baseline trials" not in combined.output
         assert not (skill / "evals").exists()
 
+        report = json.loads(next((temporary_root / mode).glob("*.json")).read_text(encoding="utf-8"))
+        assert report["tier3_applicability"]["source_kind"] == "missing"
+        assert report["tier3_applicability"]["reason_code"] == "tier3_extra_missing"
+        assert report["tier3"]["reason_code"] == "tier3_extra_missing"
+
+    bundle = temporary_root / "bundle"
+    manifest = bundle / ".claude-plugin" / "plugin.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"name":"bundle","version":"1.0.0","description":"Sample bundle"}', encoding="utf-8")
+    shutil.copytree(FIXTURE, bundle / "skills" / "simple")
+    for target in (bundle, manifest):
+        output = temporary_root / f"{target.name}-reports"
+        result = CliRunner().invoke(cli, [
+            "validate", str(target), "--tiers", "1,3", "--checks", "schema", "--no-llm",
+            "--report", "json", "-o", str(output),
+        ])
+        assert result.exit_code == 0, (result.output, result.exception)
+        report = json.loads(next(output.glob("*.json")).read_text(encoding="utf-8"))
+        assert report["tier3"]["skill_name"] == "bundle"
+        assert report["tier3"]["reason_code"] == "tier3_extra_missing"
+
     generated = CliRunner().invoke(cli, ["create-eval-dataset", str(skill), "--no-llm", "--grounding", "skill"])
     assert generated.exit_code == 0, (generated.output, generated.exception)
     assert (skill / "evals" / "evals.json").is_file()
@@ -152,6 +174,33 @@ with tempfile.TemporaryDirectory() as temporary_directory:
         assert live.exit_code == 1, (live.output, live.exception)
         assert "Install skillevaluator[tier3]" in live.output, (live.output, live.exception)
     assert not (temporary_root / "interaction-results").exists()
+
+    # Simulate an installed package failing to import, including a missing dependency.
+    BLOCKED.remove("harbor")
+    for module, code, message in (
+        ("broken", "raise ImportError('broken Harbor install')", "broken Harbor install"),
+        ("dependency", "import missing_harbor_dependency", "No module named 'missing_harbor_dependency'"),
+    ):
+        stub = temporary_root / module
+        stub.mkdir()
+        (stub / "harbor.py").write_text(code, encoding="utf-8")
+        output = temporary_root / f"{module}-reports"
+        with patch.object(sys, "path", [str(stub), *sys.path]):
+            check = CliRunner().invoke(cli, [
+                "validate", str(skill), "--tiers", "1,3", "--no-llm", "--checks", "schema",
+                "--report", "json", "-o", str(output),
+            ])
+            assert check.exit_code == 0, (check.output, check.exception)
+            report = json.loads(next(output.glob("*.json")).read_text(encoding="utf-8"))
+            assert report["results"][0]["passed"]
+            assert report["tier3"]["reason_code"] == "harbor_import_error"
+            assert report["tier3_applicability"]["reason_code"] == "harbor_import_error"
+            assert message in report["results"][-1]["skip_reason"]
+            direct = CliRunner().invoke(cli, ["tier3", str(skill)])
+            assert direct.exit_code == 1, (direct.output, direct.exception)
+            assert message in direct.output, (direct.output, direct.exception)
+            assert "Install skillevaluator[tier3]" not in direct.output
+    BLOCKED.add("harbor")
 
 for tier in ("tier1", "tier2", "tier3"):
     help_result = CliRunner().invoke(cli, [tier, "--help"])

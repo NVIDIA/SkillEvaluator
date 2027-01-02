@@ -97,7 +97,7 @@ from skillevaluator.tier1.commands import (
     run_validation,
     runs_schema_check,
 )
-from skillevaluator.tier3.extras import harbor_available, is_missing_tier3_extra, require_harbor
+from skillevaluator.tier3.extras import harbor_problem, is_missing_tier3_extra, require_harbor
 from skillevaluator.tier3_environments import all_env_modes
 from skillevaluator.tier_group import TierGroup
 from skillevaluator.utils.helpers import resolve_git_root
@@ -1153,6 +1153,7 @@ def _run_agent_eval_or_skip(
     evaluated_source: dict[str, str] | None = None,
     progress_reporter=None,
     bundle: BundleTier3 | None = None,
+    harbor_error: str | None = None,
 ) -> ValidationResult:
     """Run Tier 3 live agent evaluation and fold the result into the combined report.
 
@@ -1167,8 +1168,8 @@ def _run_agent_eval_or_skip(
     # Persist the entry name that publication targets record, not a lexical
     # alias that a case- or normalization-insensitive filesystem accepted.
     skill_name = publication_target_name(target_path) or target_path.name
-    if not harbor_available():
-        return advisory_skip_result(TIER3_EXTRA_MISSING, skill_name=skill_name)
+    if harbor_error:
+        return advisory_skip_result(harbor_error, skill_name=bundle.name if bundle else skill_name)
     if validate_source:
         from skillevaluator.evaluation.tier3_report import dataset_required_result
         from skillevaluator.tier3.evals_spec import validate_tier3_source
@@ -3244,8 +3245,8 @@ def validate(
         _print_run_banner(target_path, resolved_type, getattr(policy, "profile", None))
         _print_tier_banner(_TIER_BANNERS["tier1"])
 
-    missing_harbor = run_tier3 and not harbor_available()
-    if run_tier3 and env_mode == "local" and not missing_harbor:
+    runtime_problem = harbor_problem() if run_tier3 else None
+    if run_tier3 and env_mode == "local" and runtime_problem is None:
         _offer_local_runtime_install(agents)
 
     # Autopilot source generation must precede every tier's publication-target
@@ -3256,7 +3257,7 @@ def validate(
     autopilot_dataset_note: str | None = None
     _offer_scanner_install(checks, skip)
     view.start()
-    if autopilot and not missing_harbor:
+    if autopilot and runtime_problem is None:
         # Generation now precedes Tier 1, so surface it on the first live block
         # instead of leaving the pipeline view blank while the dataset is prepared.
         view.tier_start(0)
@@ -3399,7 +3400,7 @@ def validate(
         if autopilot_dataset_note:
             tier3_config_rows.append(detail_row("dataset", autopilot_dataset_note))
 
-        if not missing_harbor:
+        if runtime_problem is None:
             view.tier_progress(
                 tier3_index,
                 [
@@ -3482,6 +3483,7 @@ def validate(
             tolerate_baseline_timeouts=tolerate_baseline_timeouts,
             block_on_agent_eval=block_on_agent_eval_effective,
             validate_source=preflight_tier3_source,
+            harbor_error=runtime_problem.message if runtime_problem else None,
             evaluated_source=evaluated_source,
             progress_reporter=reporter,
             repo_context_exclude_paths=() if plugin_scan else tuple(repo_context_exclude_paths),
@@ -3549,18 +3551,19 @@ def validate(
             from skillevaluator.tier3.evals_spec import validate_tier3_source
 
             source_kind, _source_checks = validate_tier3_source(tier3_path)
+        reason_code = runtime_problem.reason_code if runtime_problem else "tier3_source_present"
         tier3_result.metadata.setdefault(
             "tier3_applicability",
             {
                 "applicability": "required",
-                "reason_code": "tier3_source_present",
+                "reason_code": reason_code,
                 "source_kind": source_kind,
             },
         )
         agent_eval_payload = tier3_result.metadata.get("agent_eval")
         if isinstance(agent_eval_payload, dict):
             agent_eval_payload.setdefault("applicability", "required")
-            agent_eval_payload.setdefault("reason_code", "tier3_source_present")
+            agent_eval_payload.setdefault("reason_code", reason_code)
             agent_eval_payload.setdefault("source_kind", source_kind)
             from skillevaluator.evaluation.tier3_report import fit_token_usage
 

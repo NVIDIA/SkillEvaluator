@@ -182,8 +182,10 @@ _FILE_REFERENCE_START = re.compile(
 )
 # A leading or inline file-reference clause ending in a separator: "See LICENSE.txt, " in "See LICENSE.txt, GPL-3.0-only"
 _FILE_REFERENCE_CLAUSE = re.compile(
-    r"(?:^|(?<=[^\w+/.-]))(?:(?:see|refer[ \t]+to)[ \t]+(?:the[ \t]+)?)?(?:\./)?(?:[\w-]+/)*"
-    r"(?:licen[cs]e(?:\.\w+)?|copying)(?:[ \t]+file)?[ \t]*(?:[,;:\u2013\u2014]|\.\s+|\s[-/]\s)[ \t]*",
+    r"(?:^|(?<=[^\w+/.-]))(?:"
+    r"(?:see|refer[ \t]+to)[ \t]+(?:the[ \t]+)?(?:\./)?(?:[\w-]+/)*(?:licen[cs]e(?:\.\w+)?|copying)"
+    r"|(?:\./)?(?:[\w-]+/)*(?:licen[cs]e\.\w+|(?-i:COPYING))"
+    r")(?:[ \t]+file)?[ \t]*(?:[,;:\u2013\u2014]|\.\s+|\s[-/]\s)[ \t]*",
     re.IGNORECASE,
 )
 _LICENSE_DECLARATION_STEMS = frozenset({"license", "licence", "copying"})

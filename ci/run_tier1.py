@@ -549,26 +549,29 @@ def evaluate_skill(
     return fields, data, False
 
 
-def _check_run_details(tokens: set[str], found: list[set[str]], metadata: dict) -> None:
-    """Stop the run if redaction would change details that every report shows.
-
-    Only all credentials together decide that. Then name the first skill whose own credentials change one
-    of the same details. Alone, they can change others too: a JDBC password in another skill relaxes that.
-    """
-    redactor = None
+def _redaction_changes(credentials: set[str], metadata: dict) -> bool:
+    """Return whether redaction would change the run details. Too many credentials raise a ValueError."""
+    redactor = Redactor(credentials)
     try:
-        redactor = Redactor(tokens)
-        if redactor.object(metadata) == metadata:
+        return redactor.object(metadata) != metadata
+    except ValueError:  # A credential is a field name.
+        return True
+
+
+def _check_run_details(tokens: set[str], found: list[set[str]], metadata: dict) -> None:
+    """Stop the run if redaction would change details that every report shows, and name the first skill that causes it.
+
+    Only all credentials together decide that. A skill alone can differ: if another one has the same password in a
+    JDBC URL, it is matched more strictly, so that URL is added.
+    """
+    with contextlib.suppress(ValueError):
+        if not _redaction_changes(tokens, metadata):
             return
-    except ValueError:  # Too many credentials, or one is a report key.
-        pass
-    details = json.dumps(metadata, indent=0, ensure_ascii=False).split("\n")
-    details = [text for text in details if redactor and redactor.text(text) != text]
-    for number, values in enumerate(found, 1):
+    for number, credentials in enumerate(found, 1):
+        urls = {token for token in tokens if "jdbc:" in token.lower() and any(value in token for value in credentials)}
         reason = None
         try:
-            alone = Redactor(values)
-            if any(alone.text(text) != text for text in details):
+            if _redaction_changes(credentials | urls, metadata):
                 reason = "A credential is also a part of a skill path or of other run details."
         except ValueError:
             reason = "There are too many or too long credentials to redact."

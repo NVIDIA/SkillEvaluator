@@ -309,7 +309,7 @@ def _ssh_to_https(remote_url: str) -> str | None:
             not parts.path
             or ("." not in authority and not authority.startswith("["))
             or re.search(r"[^/]@", parts.path)
-            or re.search(r"(?::|//)[^:/@]*[^/@]@", rest)
+            or re.search(r":|//", rest[: rest.rindex("@")])
         ):
             return None
         path = parts.path.rstrip("/").removesuffix(".git")

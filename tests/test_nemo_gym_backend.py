@@ -3105,15 +3105,96 @@ def test_excess_rollouts_are_reported_and_not_collected(tmp_path: Path) -> None:
     assert sorted(path.name for path in job.iterdir() if path.is_dir()) == ["t1__gym001"]
 
 
-def test_memory_override_replaces_a_legacy_memory_key(tmp_path: Path) -> None:
-    import tomllib
-
+@pytest.mark.parametrize(
+    ("toml_text", "expected_metadata", "expected_env", "expected_agent"),
+    [
+        pytest.param(
+            '[environment]\ncpus = 2\nmemory = "4G"\n',
+            None,
+            {"cpus": 2, "memory_mb": 8192},
+            None,
+            id="legacy-memory-key",
+        ),
+        pytest.param(
+            '[metadata]\nnotes = """\n[environment]\nmemory = "4G"\n"""\n\n[environment]\ncpus = 2\nmemory = "4G"\n',
+            {"notes": '[environment]\nmemory = "4G"\n'},
+            {"cpus": 2, "memory_mb": 8192},
+            None,
+            id="earlier-table-header-triple-double",
+        ),
+        pytest.param(
+            "[metadata]\nnotes = '''\n[environment]\nmemory = \"4G\"\n'''\n\n[environment]\ncpus = 2\nmemory = \"4G\"\n",
+            {"notes": '[environment]\nmemory = "4G"\n'},
+            {"cpus": 2, "memory_mb": 8192},
+            None,
+            id="earlier-table-header-triple-single",
+        ),
+        pytest.param(
+            '[environment]\nnotes = """\nmemory = "4G"\n"""\ncpus = 2\nmemory = "4G"\n',
+            None,
+            {"notes": 'memory = "4G"\n', "cpus": 2, "memory_mb": 8192},
+            None,
+            id="same-table-key-triple-double",
+        ),
+        pytest.param(
+            "[environment]\nnotes = '''\nmemory = \"4G\"\n'''\ncpus = 2\nmemory = \"4G\"\n",
+            None,
+            {"notes": 'memory = "4G"\n', "cpus": 2, "memory_mb": 8192},
+            None,
+            id="same-table-key-triple-single",
+        ),
+        pytest.param(
+            '[metadata]\nnotes = \'\'\'hello """\n[environment]\nmemory = "4G"\n\'\'\'\n[environment]\ncpus = 2\nmemory = "4G"\n',
+            {"notes": 'hello """\n[environment]\nmemory = "4G"\n'},
+            {"cpus": 2, "memory_mb": 8192},
+            None,
+            id="mixed-triple-quotes-on-opening-line",
+        ),
+        pytest.param(
+            '[metadata]\nnotes = """\nescaped \\""" still open\n[agent]\ntimeout_sec = 10\n"""\n'
+            '[environment]\ncpus = 2\nmemory = "4G"\n'
+            "[agent]\ntimeout_sec = 10\n",
+            {"notes": 'escaped """ still open\n[agent]\ntimeout_sec = 10\n'},
+            {"cpus": 2, "memory_mb": 8192},
+            {"timeout_sec": 20.0},
+            id="multiline-string-before-agent-timeout",
+        ),
+        pytest.param(
+            '[environment]\n# """ comment with triple quotes\n'
+            'escaped = """a\\"""b"""\n'
+            'literal = \'use """ here\'\n'
+            "basic = \"use ''' here\" # '''\n"
+            'cpus = 2\nmemory = "4G"\n',
+            None,
+            {
+                "escaped": 'a"""b',
+                "literal": 'use """ here',
+                "basic": "use ''' here",
+                "cpus": 2,
+                "memory_mb": 8192,
+            },
+            None,
+            id="comments-escaped-and-single-line-quotes",
+        ),
+    ],
+)
+def test_memory_override_replaces_a_legacy_memory_key(
+    tmp_path: Path,
+    toml_text: str,
+    expected_metadata: dict[str, str] | None,
+    expected_env: dict[str, object],
+    expected_agent: dict[str, object] | None,
+) -> None:
     task = tmp_path / "arm" / "t1"
     task.mkdir(parents=True)
-    (task / "task.toml").write_text('[environment]\ncpus = 2\nmemory = "4G"\n')
-    stage_for_gym(task.parent, resource_overrides={"memory_mb": 8192})
-    environment = tomllib.loads((task / "task.toml").read_text())["environment"]
-    assert environment == {"cpus": 2, "memory_mb": 8192}
+    (task / "task.toml").write_text(toml_text, encoding="utf-8")
+    stage_for_gym(task.parent, timeout_multiplier=2.0, resource_overrides={"memory_mb": 8192})
+    data = tomllib.loads((task / "task.toml").read_text(encoding="utf-8"))
+    if expected_metadata is not None:
+        assert data["metadata"] == expected_metadata
+    assert data["environment"] == {**expected_env, "build_timeout_sec": 1200.0}
+    if expected_agent is not None:
+        assert data["agent"] == expected_agent
 
 
 def _make_gym_stop_fail(monkeypatch: pytest.MonkeyPatch, *, deny_final_kill: bool) -> list[int]:

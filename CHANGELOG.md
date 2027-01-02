@@ -319,6 +319,11 @@ All notable changes to SkillEvaluator are documented in this file.
   at most once by default. A scan can send several batches. Set a separate
   job timeout to bound the whole scan.
 
+- NeMo Gym staging now ignores table headers and keys inside multiline
+  `task.toml` strings, and triple quotes inside comments or single-line strings.
+  Native tasks with `--override-memory-mb` no longer fail, and the timeout
+  multiplier always scales the build timeout.
+
 - The PII scan reports credential formats that it passed as clean: GitHub
   fine-grained, OAuth, app user and refresh tokens, the roughly 520-character
   GitHub App installation tokens, Discord webhooks with a 19-digit ID (every

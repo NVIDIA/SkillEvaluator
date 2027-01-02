@@ -5,12 +5,12 @@
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import Any
 
 from skillevaluator.constants import DEFAULT_SCORE_POLICY, DIMENSION_MAPPING
+from skillevaluator.utils.helpers import finite_number
 from skillevaluator.utils.redaction import contains_credential_value, is_sensitive_key
 
 DEFAULT_METRIC_SET = "skill-evaluator-default-v2"
@@ -271,24 +271,6 @@ def custom_metric_contract_error(reward: dict[str, Any]) -> str | None:
         if len(names) > MAX_CUSTOM_METRICS:
             return "Custom metric count exceeds the per reward publication limit"
     return None
-
-
-def finite_number(value: object, *, non_negative: bool = False) -> float | None:
-    """Return *value* as a finite float, or ``None`` when it is not a usable number.
-
-    Booleans, non-numbers, NaN, infinities and integers too large for a float
-    (``json.loads`` turns any long digit string into one) are rejected, as are
-    negative values when *non_negative* is set.
-    """
-    if not isinstance(value, int | float) or isinstance(value, bool):
-        return None
-    try:
-        numeric = float(value)
-    except (OverflowError, ValueError):
-        return None
-    if not math.isfinite(numeric) or (non_negative and numeric < 0):
-        return None
-    return numeric
 
 
 def score_value(value: object) -> float | None:

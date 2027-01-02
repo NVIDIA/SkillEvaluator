@@ -1509,6 +1509,16 @@ def _pip_requirements(path: Path) -> list[str]:
     return [line for _, line in lines if line]
 
 
+def _apt_packages(path: Path) -> list[str]:
+    """Collect apt package specs, stripping full-line and inline ``#`` comments."""
+    packages: list[str] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        cleaned = line.split("#", 1)[0].strip()
+        if cleaned:
+            packages.extend(cleaned.split())
+    return packages
+
+
 def _collect_all_skill_deps(
     skill_path: Path | None,
     reference_skills_dir: Path | None,
@@ -1554,10 +1564,7 @@ def _collect_all_skill_deps(
                 or metadata.st_nlink != 1
             ):
                 raise ValueError(f"Runtime dependency manifest must be a regular non-linked file: {apt_file}")
-            for line in apt_file.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    all_apt.add(line)
+            all_apt.update(_apt_packages(apt_file))
 
     return sorted(all_pip), sorted(all_apt)
 
@@ -2571,6 +2578,9 @@ def _collect_txt_deps(skills_dir: Path, filename: str) -> list[str]:
     for dep_file in skills_dir.rglob(filename):
         if filename == "requirements.txt":
             deps.extend(_pip_requirements(dep_file))
+            continue
+        if filename == "apt-packages.txt":
+            deps.extend(_apt_packages(dep_file))
             continue
         for line in dep_file.read_text(encoding="utf-8").splitlines():
             line = line.strip()

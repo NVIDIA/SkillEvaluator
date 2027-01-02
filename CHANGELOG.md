@@ -177,6 +177,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 Harbor Dockerfiles strip inline `#` comments from `apt-packages.txt`
+  when building task, base, and default environment images. Previously, an
+  inline comment such as `jq=1.7 # JSON` was interpolated into the shell-form
+  `RUN apt-get install` line, commenting out any packages sorted after it and
+  the trailing `&& rm -rf /var/lib/apt/lists/*` cleanup.
+
 - The plugin MCP check accepts `"type": "streamable-http"` in the `.mcp.json` or
   manifest of a Claude Code plugin, where it is an alias for `http`. It was a
   HIGH `mcp_transport_invalid` finding, although the server works.

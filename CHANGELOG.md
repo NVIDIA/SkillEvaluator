@@ -309,6 +309,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - Python API callers can reuse a finding across validation results.
   `ValidationResult.add_finding()` keeps `fail_on_medium` and `fail_on_low`
   local to the result that applies them, including after recalculation.
+- Tier 2 embedding frontmatter extraction now rejects whitespace-only `name`
+  and `description` fields as missing (`missing_name_or_description`) instead
+  of indexing or accepting them as valid explicit skills.
 - Report links for HTTPS remotes keep scoped paths, queries and fragments.
   Links to subdirectories put the branch and directory before the query
   and fragment. Reports omit sign-in details, accept uppercase `HTTPS://`

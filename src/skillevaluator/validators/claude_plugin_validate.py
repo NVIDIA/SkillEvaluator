@@ -219,8 +219,10 @@ def _relative_file(file: str, roots: tuple[str, ...]) -> str:
     return file
 
 
-_RELATIVIZE_LEFT_BOUNDARY = r"""(?<![^\s"'`([{<,:;=])"""
-_RELATIVIZE_RIGHT_END = r"""(?:$|[\s"'`)\]}>,:;!?]|\.(?=$|[\s"'`)\]}>,:;!?]))"""
+_RELATIVIZE_PATH_CHAR = r"[\w\-+~%]"
+_RELATIVIZE_LEFT_BOUNDARY = r"(?<![\w.\-+~%])"
+_RELATIVIZE_CHILD_START = r"""(?:[^\s"'`)\]}>""" + "\u201d\u2019\u2026" + r"""]|[,;:!?](?=\S))"""
+_RELATIVIZE_STANDALONE_END = rf"(?!{_RELATIVIZE_PATH_CHAR}|\.[\w\-+~%.])"
 
 
 def _relativize_text(text: str, roots: tuple[str, ...]) -> str:
@@ -229,7 +231,7 @@ def _relativize_text(text: str, roots: tuple[str, ...]) -> str:
             continue
         escaped = re.escape(root)
         text = re.sub(
-            rf"{_RELATIVIZE_LEFT_BOUNDARY}{escaped}(?:([/\\])(?!{_RELATIVIZE_RIGHT_END})|[/\\]?(?={_RELATIVIZE_RIGHT_END}))",
+            rf"{_RELATIVIZE_LEFT_BOUNDARY}{escaped}(?:([/\\])(?={_RELATIVIZE_CHILD_START})|[/\\]?{_RELATIVIZE_STANDALONE_END})",
             lambda match: "" if match.group(1) else PLUGIN_ROOT_LABEL,
             text,
         )

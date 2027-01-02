@@ -217,9 +217,49 @@ def test_crash_or_timeout_is_incomplete(tmp_path: Path, response: ToolResult) ->
         ('Directory "/tmp/plugin/" is empty', ("/tmp/plugin",), 'Directory "<plugin-root>" is empty'),
         ("Path '/tmp/plugin' missing.", ("/tmp/plugin",), "Path '<plugin-root>' missing."),
         ("Check --root=/tmp/plugin/a.sh in (/tmp/plugin)", ("/tmp/plugin",), "Check --root=a.sh in (<plugin-root>)"),
+        (
+            "Cannot load file:///home/user/src/my-plugin/hooks/a.sh",
+            ("/home/user/src/my-plugin",),
+            "Cannot load file://hooks/a.sh",
+        ),
+        (
+            "Cannot read “/home/user/src/my-plugin/hooks/a.sh”",
+            ("/home/user/src/my-plugin",),
+            "Cannot read “hooks/a.sh”",
+        ),
+        (
+            "hook writes 2>/home/user/src/my-plugin/log.txt",
+            ("/home/user/src/my-plugin",),
+            "hook writes 2>log.txt",
+        ),
+        (
+            "Scanning /home/user/src/my-plugin…",
+            ("/home/user/src/my-plugin",),
+            "Scanning <plugin-root>…",
+        ),
+        (
+            "**/home/user/src/my-plugin**",
+            ("/home/user/src/my-plugin",),
+            "**<plugin-root>**",
+        ),
+        (
+            "see /home/user/src/my-plugin#readme",
+            ("/home/user/src/my-plugin",),
+            "see <plugin-root>#readme",
+        ),
+        (
+            "Bad child /tmp/plugin/!script.sh and /tmp/plugin/,data.csv",
+            ("/tmp/plugin",),
+            "Bad child !script.sh and ,data.csv",
+        ),
         (r"C:\work\plugin\hooks\hooks.json: bad", (r"C:\work\plugin",), r"hooks\hooks.json: bad"),
         (r"C:\work\plugin-extra\hooks.json: bad", (r"C:\work\plugin",), r"C:\work\plugin-extra\hooks.json: bad"),
         (r"foo-C:\work\plugin\a.sh", (r"C:\work\plugin",), r"foo-C:\work\plugin\a.sh"),
+        (
+            r"open \\?\C:\Users\me\my-plugin\hooks\a.json",
+            (r"C:\Users\me\my-plugin",),
+            r"open \\?\hooks\a.json",
+        ),
         ("Keep /hooks/a.json and C: drive", ("/", "C:"), "Keep /hooks/a.json and C: drive"),
     ],
 )
@@ -232,13 +272,21 @@ def test_message_relativization_respects_path_boundaries(
 def test_parsed_reports_preserve_sibling_paths_outside_plugin_root(tmp_path: Path) -> None:
     plugin_root = _plugin(tmp_path / "plugin")
     sibling_file = tmp_path / "plugin-extra" / "hooks" / "hooks.json"
-    msg = f"{sibling_file}: Invalid command"
+    cases = [
+        (
+            f"{sibling_file}: Invalid command",
+            f"plugin.json: {sibling_file}: Invalid command",
+            f"{sibling_file}: Invalid command",
+        ),
+        (f"{plugin_root}/!script.sh: bad", "plugin.json: !script.sh: bad", "!script.sh: bad"),
+        (f"{plugin_root}/,data.csv: bad", "plugin.json: ,data.csv: bad", ",data.csv: bad"),
+    ]
 
-    parsed_json = parse_json_report(
-        {"success": False, "manifest": {"file": "plugin.json", "errors": [msg], "warnings": []}},
-        root=plugin_root,
-    )
-    parsed_text = parse_text_report(f"Found 1 error:\n  {msg}\n", "", root=plugin_root)
-
-    assert parsed_json["errors"] == [f"plugin.json: {msg}"]
-    assert parsed_text["errors"] == [msg]
+    for raw_msg, expected_json, expected_text in cases:
+        parsed_json = parse_json_report(
+            {"success": False, "manifest": {"file": "plugin.json", "errors": [raw_msg], "warnings": []}},
+            root=plugin_root,
+        )
+        parsed_text = parse_text_report(f"Found 1 error:\n  {raw_msg}\n", "", root=plugin_root)
+        assert parsed_json["errors"] == [expected_json]
+        assert parsed_text["errors"] == [expected_text]

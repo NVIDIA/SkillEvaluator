@@ -11,6 +11,9 @@ from typing import Any
 
 _ATTACHED_DESCRIPTOR_RE = re.compile(r"(\d+)(>>|>\||>&|<&|<>|>|<)(?![<])")
 _BRACED_IDENTIFIER_RE = re.compile(r"\{(?:\\\n)*[A-Za-z_](?:(?:\\\n)*[A-Za-z0-9_])*(?:\\\n)*\}")
+_COMMENT_RE = re.compile(r"(?:\A|(?<=[ \t\n;&|()<>]))#[^\n]*")
+# A substitution, or a ``${...}`` other than a plain identifier: a ``#`` in one need not start a comment.
+_UNMODELLED_EXPANSION_RE = re.compile(rf"`|\$(?:\\\n)*(?:\(|(?!{_BRACED_IDENTIFIER_RE.pattern})\{{)")
 
 
 # Words the walk reads as shell syntax when they stand unquoted. Quoted or

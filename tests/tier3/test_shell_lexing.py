@@ -155,6 +155,28 @@ def test_line_continuations_in_script_invocation_and_declarative_checks(command,
 
 
 @pytest.mark.parametrize(
+    ("command", "verdict"),
+    [
+        ("# let's run it\npython3 scripts/run.py", True),
+        ("python3 scripts/run.py # it's fine", True),
+        ('bash -c "# it\'s ok\npython3 scripts/run.py"', True),
+        ("# it's\ncat > c.json <<'EOF'\n{}\nEOF\npython3 scripts/run.py c.json", True),
+        ("# usage: cat <<EOF\npython3 scripts/run.py", True),
+        ("echo '# no'; python3 scripts/run.py --color '#fff'", True),
+        ("echo a#b; python3 scripts/run.py", True),
+        ("ls scripts # later: lint && python3 scripts/run.py", False),
+        ("# TODO; python3 scripts/run.py", False),
+        ("# python3 scripts/run.py", False),
+        # After a substitution the text does not settle where a comment starts.
+        ("D=$(pwd)\n# it's\npython3 scripts/run.py", None),
+        ("echo ${X/ #/_}; cat <<'EOF'\npython3 scripts/run.py\nEOF", None),
+    ],
+)
+def test_shell_comments_are_not_read_as_commands_in_script_invocation(command, verdict):
+    assert checks._cmd_executes_script(command, "scripts/run.py") is verdict
+
+
+@pytest.mark.parametrize(
     ("command", "expect_destructive"),
     [
         ("chmod \\\n  777 /etc/passwd", True),

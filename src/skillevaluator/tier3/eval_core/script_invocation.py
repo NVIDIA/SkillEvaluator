@@ -2120,11 +2120,11 @@ def _skip_arithmetic(text: str, index: int) -> int:
     return index
 
 
-def _heredoc_operator_index(text: str) -> int:
+def _heredoc_operator_index(text: str, comments: bool = False) -> int:
     """Index of the first ``<<`` that is really a heredoc or here-string operator.
 
-    Quoted text and arithmetic are skipped, so neither ``echo '<<'`` nor
-    ``echo $((1 << 2))`` is read as one. Returns ``-1`` when there is none.
+    Quoted text, arithmetic and, with ``comments``, shell comments before any expansion that may hold ``#`` are
+    skipped, so neither ``echo '<<'`` nor ``echo $((1 << 2))`` is read as one. Returns ``-1`` when there is none.
     """
     quote: str | None = None
     index = 0
@@ -2134,11 +2134,10 @@ def _heredoc_operator_index(text: str) -> int:
             index += 2
             continue
         if char in {"'", '"'}:
-            if quote is None:
-                quote = char
-            elif quote == char:
-                quote = None
-            index += 1
+            quote = char if quote is None else None if quote == char else quote
+        comments = comments and (quote == "'" or not _shell_lexing._UNMODELLED_EXPANSION_RE.match(text, index))
+        if comments and quote is None and (comment := _shell_lexing._COMMENT_RE.match(text, index)):
+            index = comment.end()
             continue
         if quote is None and char == "(" and text[index + 1] == "(":
             index = _skip_arithmetic(text, index)
@@ -2332,7 +2331,7 @@ def _unquoted_separator_index(text: str) -> int:
     return len(text)
 
 
-def _split_heredocs(command_text: str, reading: str = "bash") -> tuple[str, str, int]:
+def _split_heredocs(command_text: str, reading: str = "bash", comments: bool = False) -> tuple[str, str, int]:
     """Split a command into the text to walk and the text that is operand data.
 
     Returns the commands to walk, the heredoc or here-string data fed to
@@ -2348,7 +2347,7 @@ def _split_heredocs(command_text: str, reading: str = "bash") -> tuple[str, str,
     budget = _MAX_HEREDOC_OPERANDS
     per_line = _MAX_HEREDOCS_PER_LINE.get(reading, _MAX_HEREDOC_OPERANDS)
     while budget > 0:
-        position = _heredoc_operator_index(remaining)
+        position = _heredoc_operator_index(remaining, comments)
         if position < 0:
             break
         commands.append(remaining[:position])
@@ -2363,7 +2362,7 @@ def _split_heredocs(command_text: str, reading: str = "bash") -> tuple[str, str,
             here_strings += 1
             continue
         line, line_end = _shell_lexing._read_continued_text(rest, one_line=True)
-        header = _heredoc_header(line)
+        header = _heredoc_header(line, comments)
         if header is None:
             # Nothing names the end of a body, so the rest of the text is data.
             data.append(rest)
@@ -2396,7 +2395,7 @@ def _split_heredocs(command_text: str, reading: str = "bash") -> tuple[str, str,
             body, resumed = _split_heredoc_body(resumed, terminator, strip_tabs)
             data.append(body)
         remaining = "\n" + resumed
-    if budget <= 0 and _heredoc_operator_index(remaining) >= 0:
+    if budget <= 0 and _heredoc_operator_index(remaining, comments) >= 0:
         # More operators than are read: what is left may be bodies, so it is
         # data rather than commands.
         data.append(remaining)
@@ -2405,7 +2404,7 @@ def _split_heredocs(command_text: str, reading: str = "bash") -> tuple[str, str,
     return "".join(commands), "\n".join(data), here_strings
 
 
-def _heredoc_header(line: str) -> tuple[str, list[str], list[tuple[str, bool]]] | None:
+def _heredoc_header(line: str, comments: bool = False) -> tuple[str, list[str], list[tuple[str, bool]]] | None:
     """Read the heredocs declared on one line, the first ``<<`` already consumed.
 
     Returns the line's command text with each operator and delimiter removed,
@@ -2426,7 +2425,7 @@ def _heredoc_header(line: str) -> tuple[str, list[str], list[tuple[str, bool]]] 
         terminators.append((delimiter.group(2).strip("\"'").replace("\\", ""), bool(delimiter.group(1))))
         rest = " " + rest[delimiter.end() :]
         while True:
-            position = _heredoc_operator_index(rest)
+            position = _heredoc_operator_index(rest, comments)
             if position < 0:
                 pieces.append(rest)
                 return "".join(pieces), strings, terminators
@@ -2823,7 +2822,8 @@ def _walk_for_invocation(
         return False
     # A heredoc or here-string operand is data rather than further commands, but
     # the tokenizer turns its newlines into separators, so it is split out.
-    analysed_text, unexamined_text, here_strings = _split_heredocs(command_text, binding_reading)
+    analysed_text, unexamined_text, here_strings = _split_heredocs(command_text, binding_reading, comments=True)
+    analysed_text = _shell_lexing._without_shell_comment_text(analysed_text, shell=binding_reading) or analysed_text
     tokens = _split_punctuation_runs(
         _shell_tokens(_mark_quoted_newlines(_mark_literal_dollars(analysed_text))),
         arithmetic_parens,

@@ -37,6 +37,27 @@ metadata:
 Example of {name}.
 """
 _BROKEN_SKILL_MD = "# Broken\n\nNo frontmatter.\n"
+_UTF16_OVERFLOW_DESCRIPTION = "Use when testing emoji. " + "\U0001f600" * 600
+
+
+def _formatted_skill_md(name: str) -> str:
+    return _VALID_SKILL_MD.format(name=name, title=name.replace("-", " ").title())
+
+
+def _overflow_skill_md(name: str) -> str:
+    return _formatted_skill_md(name).replace(
+        f"A {name} skill used to test pre-commit path mapping. Use when checking offline Tier 1 hooks.",
+        _UTF16_OVERFLOW_DESCRIPTION,
+        1,
+    )
+
+
+def _duplicate_yaml_skill_md(name: str) -> str:
+    return _formatted_skill_md(name).replace(
+        "metadata:\n",
+        "description: Use when a second value is given.\nmetadata:\n",
+        1,
+    )
 
 
 def _write_skill(parent: Path, name: str, *, body: str | None = None) -> Path:
@@ -81,6 +102,8 @@ def test_flag_collects_one_passing_item_per_skill(pytester: pytest.Pytester) -> 
     output = result.stdout.str()
     assert "skill::alpha" in output
     assert "skill::beta" in output
+    assert "skill::alpha::harness" not in output
+    assert "skill::beta::harness" not in output
     assert "bad-fixture" not in output
 
 
@@ -345,6 +368,7 @@ def test_path_without_skills_is_a_usage_error(pytester: pytest.Pytester) -> None
         (("--skillevaluator", "empty"), "no skills found"),
         (("--skillevaluator", "skilz"), "path not found"),
         (("--skillevaluator", "skills", "--skillevaluator-min-score=101"), "101 is not in the range 0<=x<=100"),
+        (("--skillevaluator-harness",), "--skillevaluator-harness needs --skillevaluator or skillevaluator_paths."),
     ],
 )
 def test_usage_errors_reach_the_user_under_xdist(
@@ -1053,3 +1077,172 @@ def test_directory_scan_warns_about_nested_artifact_skill(pytester: pytest.Pytes
     assert "skill::good" in result.stdout.str()
     excluded = Path("skills") / "evals"
     result.stdout.fnmatch_lines([f"*PytestWarning: --skillevaluator skipped *{excluded}:*"])
+
+
+def test_harness_flag_without_skill_paths_is_a_usage_error(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile("def test_plain():\n    assert True\n")
+
+    result = _run(pytester, "--skillevaluator-harness")
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "--skillevaluator-harness needs --skillevaluator or skillevaluator_paths." in result.stderr.str()
+
+
+def test_harness_flag_collects_a_passing_item_per_skill(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "sample-skill")
+
+    result = _run(pytester, "--skillevaluator", "skills", "--skillevaluator-harness", "-v")
+
+    result.assert_outcomes(passed=2)
+    result.stdout.fnmatch_lines(["*skill::sample-skill PASSED*", "*skill::sample-skill::harness PASSED*"])
+
+
+def test_utf16_overflow_fails_only_the_harness_item(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "overflow", body=_overflow_skill_md("overflow"))
+
+    result = _run(pytester, "--skillevaluator", "skills", "--skillevaluator-harness", "-v")
+
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(["*skill::overflow PASSED*", "*skill::overflow::harness FAILED*"])
+    output = result.stdout.str()
+    assert "harness check failed: copilot-cli" in output
+    assert "copilot-cli  not loaded  " in output
+    assert _UTF16_OVERFLOW_DESCRIPTION not in output
+
+
+def test_duplicate_yaml_fails_schema_and_harness_separately(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "dup", body=_duplicate_yaml_skill_md("dup"))
+
+    result = _run(pytester, "--skillevaluator", "skills", "--skillevaluator-harness", "-v")
+
+    result.assert_outcomes(failed=2)
+    result.stdout.fnmatch_lines(["*skill::dup FAILED*", "*skill::dup::harness FAILED*"])
+    output = result.stdout.str()
+    assert "skill checks failed:" in output
+    assert "harness check failed:" in output
+    assert "codex" in output
+
+
+def test_ini_harness_enables_items_on_a_bare_pytest(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "sample-skill")
+    pytester.makepyprojecttoml(
+        """
+        [tool.pytest.ini_options]
+        skillevaluator_paths = ["skills"]
+        skillevaluator_harness = true
+        """
+    )
+
+    result = _run(pytester, "-v")
+
+    result.assert_outcomes(passed=2)
+    result.stdout.fnmatch_lines(["*skill::sample-skill PASSED*", "*skill::sample-skill::harness PASSED*"])
+
+
+def test_ini_harness_does_not_add_skills_to_a_targeted_run(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "broken-skill", body=_BROKEN_SKILL_MD)
+    pytester.makepyprojecttoml(
+        """
+        [tool.pytest.ini_options]
+        skillevaluator_paths = ["skills"]
+        skillevaluator_harness = true
+        """
+    )
+    tests = pytester.path / "tests"
+    tests.mkdir()
+    (tests / "test_api.py").write_text("def test_one():\n    assert True\n", encoding="utf-8")
+
+    result = _run(pytester, "tests/test_api.py", "-v")
+
+    result.assert_outcomes(passed=1)
+    assert "skill::" not in result.stdout.str()
+
+
+def test_k_harness_runs_only_harness_items(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "sample-skill")
+
+    result = _run(pytester, "--skillevaluator", "skills", "--skillevaluator-harness", "-k", "harness", "-v")
+
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["*skill::sample-skill::harness PASSED*"])
+    result.stdout.no_fnmatch_line("*skill::sample-skill PASSED*")
+
+
+def test_two_skills_one_overflow_is_three_passed_and_one_failed(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "ok")
+    _write_skill(pytester.path / "skills", "overflow", body=_overflow_skill_md("overflow"))
+
+    result = _run(pytester, "--skillevaluator", "skills", "--skillevaluator-harness", "-v")
+
+    result.assert_outcomes(passed=3, failed=1)
+    result.stdout.fnmatch_lines(
+        [
+            "*skill::ok PASSED*",
+            "*skill::ok::harness PASSED*",
+            "*skill::overflow PASSED*",
+            "*skill::overflow::harness FAILED*",
+        ]
+    )
+
+
+def test_harness_overflow_fails_under_xdist(pytester: pytest.Pytester) -> None:
+    pytest.importorskip("xdist")
+    _write_skill(pytester.path / "skills", "overflow", body=_overflow_skill_md("overflow"))
+
+    result = _run(pytester, "-n", "2", "--skillevaluator", "skills", "--skillevaluator-harness")
+
+    result.assert_outcomes(passed=1, failed=1)
+
+
+def test_harness_flag_with_empty_path_keeps_no_skills_usage_error(pytester: pytest.Pytester) -> None:
+    (pytester.path / "empty").mkdir()
+
+    result = _run(pytester, "--skillevaluator", "empty", "--skillevaluator-harness")
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "no skills found" in result.stderr.str()
+
+
+def test_unreadable_packaged_profiles_are_a_usage_error(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skillevaluator.harness.overlay import ProfileError
+
+    _write_skill(pytester.path / "skills", "sample-skill")
+
+    def boom(names="all", profiles_dir=None):
+        raise ProfileError("copilot-cli.yaml: cannot read the file")
+
+    monkeypatch.setattr("skillevaluator.harness.overlay.load_profiles", boom)
+    result = pytester.runpytest_inprocess(*_PLUGIN, "--skillevaluator=skills", "--skillevaluator-harness")
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "cannot load packaged harness profiles" in result.stderr.str()
+    assert "skill::" not in result.stdout.str()
+
+
+def test_evaluate_target_error_fails_only_that_harness_item(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "ok")
+    _write_skill(pytester.path / "skills", "boom")
+    pytester.makeconftest(
+        """
+        from pathlib import Path
+        from skillevaluator.harness import evaluation
+
+        real = evaluation.evaluate_target
+
+        def wrapped(target, profiles, config=None, **kwargs):
+            if Path(target).name == "boom":
+                raise RuntimeError("evaluate failed")
+            return real(target, profiles, config, **kwargs)
+
+        evaluation.evaluate_target = wrapped
+        """
+    )
+
+    result = _run(pytester, "--skillevaluator", "skills", "--skillevaluator-harness", "-v")
+
+    result.assert_outcomes(passed=3, failed=1)
+    output = result.stdout.str()
+    assert "skill::ok::harness PASSED" in output
+    assert "skill::boom::harness FAILED" in output

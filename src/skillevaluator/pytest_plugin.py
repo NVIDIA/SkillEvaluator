@@ -7,6 +7,8 @@ Pytest loads this module through the ``pytest11`` entry point. It is the only
 SkillEvaluator module that imports pytest. Collection is unchanged unless
 ``--skillevaluator`` is passed or ``skillevaluator_paths`` is set. A run that
 names test paths or node ids only adds skill items when the flag is passed.
+``--skillevaluator-harness`` (or ``skillevaluator_harness``) then adds one
+``skill::<name>::harness`` item per collected skill.
 
 The checks need pytest 7.2 or newer. On an older pytest the module still
 loads, so ordinary runs are unaffected, and enabling the checks is a usage
@@ -42,7 +44,7 @@ _SESSION_WRAPPED = pytest.StashKey[bool]() if _SUPPORTED else None
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Register the opt-in flag, minimum score, and path configuration."""
+    """Register the opt-in flag, minimum score, harness check, and path configuration."""
     group = parser.getgroup("skillevaluator", "Offline skill checks")
     group.addoption(
         "--skillevaluator",
@@ -59,12 +61,24 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         metavar="N",
         help="Minimum quality score (0-100) for --skillevaluator (default: 70).",
     )
+    group.addoption(
+        "--skillevaluator-harness",
+        action="store_true",
+        default=False,
+        help="Also collect skill::<name>::harness items when skill checks are enabled.",
+    )
     parser.addini(
         "skillevaluator_paths",
         # pytest 6 has no "paths" ini type; the value is only read on 7.2+.
         type="paths" if _SUPPORTED else "linelist",
         default=[],
         help="Skill files or directories to check. Setting this enables the plugin.",
+    )
+    parser.addini(
+        "skillevaluator_harness",
+        type="bool",
+        default=False,
+        help="Collect harness-check items for each skill (same as --skillevaluator-harness).",
     )
 
 
@@ -73,14 +87,28 @@ def pytest_configure(config: pytest.Config) -> None:
 
     With pytest-xdist, collection runs only in the workers and a usage error
     raised there is dropped, so the run would print "no tests ran". Checking
-    here, on the controller (no ``workerinput``), stops a bad path or score
-    with the usage error before any worker starts.
+    here, on the controller (no ``workerinput``), stops a bad path, score, or
+    ``--skillevaluator-harness`` without skill paths before any worker starts.
+    Packaged harness profiles are loaded here too, so a profile that cannot be
+    read is one usage error rather than a failed item per skill.
     """
     if _SUPPORTED:
-        if not hasattr(config, "workerinput") and _selected_paths(config) is not None:
-            _min_score(config)
+        if not hasattr(config, "workerinput"):
+            paths = _selected_paths(config)
+            if paths is not None:
+                _min_score(config)
+                if _harness_requested(config):
+                    _ensure_packaged_harness_profiles()
+            elif config.getoption("skillevaluator_harness"):
+                raise pytest.UsageError(
+                    "--skillevaluator-harness needs --skillevaluator or skillevaluator_paths."
+                )
         return
-    if config.getoption("skillevaluator") is None and not config.getini("skillevaluator_paths"):
+    if (
+        config.getoption("skillevaluator") is None
+        and not config.getini("skillevaluator_paths")
+        and not config.getoption("skillevaluator_harness")
+    ):
         return
     minimum = ".".join(map(str, _MIN_PYTEST))
     raise pytest.UsageError(f"--skillevaluator needs pytest>={minimum} (found {pytest.__version__}).")
@@ -141,6 +169,19 @@ def _min_score(config: pytest.Config) -> int:
     if not 0 <= score <= 100:
         raise pytest.UsageError(f"--skillevaluator-min-score: {score} is not in the range 0<=x<=100.")
     return score
+
+
+def _harness_requested(config: pytest.Config) -> bool:
+    return bool(config.getoption("skillevaluator_harness") or config.getini("skillevaluator_harness"))
+
+
+def _ensure_packaged_harness_profiles() -> None:
+    from skillevaluator.harness.overlay import load_profiles
+
+    try:
+        load_profiles("all", None)
+    except (OSError, ValueError) as exc:
+        raise pytest.UsageError(f"--skillevaluator-harness: cannot load packaged harness profiles: {exc}") from exc
 
 
 def _directory_identity(path: Path) -> object:
@@ -217,9 +258,9 @@ def _item_names(roots: list[Path], rootdir: Path) -> list[str]:
     return names
 
 
-def _failure_message(failing: list[str], lines: list[str]) -> str:
-    """Lead with the failing checks so pytest's one-line summary names them."""
-    header = f"skill checks failed: {', '.join(dict.fromkeys(failing))}" if failing else "skill checks failed"
+def _failure_message(failing: list[str], lines: list[str], *, prefix: str = "skill checks failed") -> str:
+    """Lead with the failing names so pytest's one-line summary names them."""
+    header = f"{prefix}: {', '.join(dict.fromkeys(failing))}" if failing else prefix
     return "\n".join([header, *lines])
 
 
@@ -259,8 +300,38 @@ class SkillCheckItem(pytest.Item):
         return self.path, 0, f"{_NODE_PREFIX}::{self.name}"
 
 
+class HarnessCheckItem(pytest.Item):
+    """One skill, checked against packaged harness profiles."""
+
+    def __init__(
+        self,
+        name: str,
+        parent: pytest.Collector,
+        *,
+        skill_root: Path,
+        **kwargs: object,
+    ) -> None:
+        super().__init__(name, parent, **kwargs)
+        self.skill_root = skill_root
+
+    def runtest(self) -> None:
+        from skillevaluator.testing import harness_not_loaded_lines
+
+        failing, lines = harness_not_loaded_lines(self.skill_root)
+        if failing:
+            raise SkillCheckFailure(_failure_message(failing, lines, prefix="harness check failed"))
+
+    def repr_failure(self, excinfo: pytest.ExceptionInfo[BaseException], style: object = None) -> object:
+        if isinstance(excinfo.value, SkillCheckFailure):
+            return str(excinfo.value)
+        return super().repr_failure(excinfo, style)  # type: ignore[arg-type]
+
+    def reportinfo(self) -> tuple[Path, int, str]:
+        return self.path, 0, f"{_NODE_PREFIX}::{self.name}"
+
+
 class SkillCheckCollector(pytest.Collector):
-    """Collect ``skill::<name>`` items from paths selected for this session."""
+    """Collect ``skill::<name>`` items, and ``skill::<name>::harness`` when enabled."""
 
     def __init__(
         self,
@@ -270,14 +341,16 @@ class SkillCheckCollector(pytest.Collector):
         paths: tuple[Path, ...],
         min_score: int,
         rootdir: Path,
+        check_harness: bool = False,
         **kwargs: object,
     ) -> None:
         super().__init__(name, parent, **kwargs)
         self.paths = paths
         self.min_score = min_score
         self.rootdir = rootdir
+        self.check_harness = check_harness
 
-    def collect(self) -> Iterable[SkillCheckItem]:
+    def collect(self) -> Iterable[pytest.Item]:
         from skillevaluator.testing import _resolve_within, _resolved, skill_manifest
 
         roots: list[Path] = []
@@ -312,13 +385,21 @@ class SkillCheckCollector(pytest.Collector):
         rootdir = _stored_spelling(self.rootdir.resolve(), index=spellings)
         names = _item_names(roots, rootdir)
         for skill_root, name in zip(roots, names, strict=True):
+            manifest = skill_manifest(skill_root)
             yield SkillCheckItem.from_parent(
                 self,
                 name=name,
-                path=skill_manifest(skill_root),
+                path=manifest,
                 skill_root=skill_root,
                 min_score=self.min_score,
             )
+            if self.check_harness:
+                yield HarnessCheckItem.from_parent(
+                    self,
+                    name=f"{name}::harness",
+                    path=manifest,
+                    skill_root=skill_root,
+                )
 
 
 def pytest_collectstart(collector: pytest.Collector) -> None:
@@ -348,6 +429,7 @@ def pytest_collectstart(collector: pytest.Collector) -> None:
             paths=paths,
             min_score=min_score,
             rootdir=rootdir,
+            check_harness=_harness_requested(collector.config),
         )
 
     collector.collect = collect  # type: ignore[method-assign]

@@ -6,6 +6,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Opt-in pytest items `skill::<name>::harness` run the packaged harness-check
+  for each collected skill. Pass `--skillevaluator-harness` or set
+  `skillevaluator_harness = true`. The item fails on `not_loaded`; `degraded`
+  stays advisory. Plugin packages still use `skillevaluator harness-check`.
+  See [Pytest](docs/repository-integration.mdx#pytest).
+
 - Configure the Tier 1 `metadata.author` and `metadata.tags` warnings with
   `correctness.metadata_author` and `correctness.metadata_tags` in
   `--quality-config`. The default five-point deduction, messages, suggestions

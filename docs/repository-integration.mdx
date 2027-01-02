@@ -273,10 +273,10 @@ scanners the remaining checks need are installed. Use the
 ## Pytest
 
 Run those same offline checks as pytest items in a repository that already
-uses pytest. Each skill is one test. The plugin makes no network or model
-call, and it does not write reports. Pytest is not a dependency of
-SkillEvaluator; pytest loads the plugin, and the plugin collects nothing until
-you enable it.
+uses pytest. Each skill is one test, or two when harness items are enabled.
+The plugin makes no network or model call, and it does not write reports.
+Pytest is not a dependency of SkillEvaluator; pytest loads the plugin, and the
+plugin collects nothing until you enable it.
 
 The plugin requires SkillEvaluator 1.5.0 or later. Install it into
 the environment that runs pytest. Use Python 3.12, 3.13, or 3.14, the same
@@ -300,10 +300,19 @@ forms when those folders sit outside an enclosing skill. The scan prunes
 dependency and VCS folders (`.venv`, `node_modules`, `.git`, and `__pycache__`)
 without warning.
 The item id is `skill::<name>`, using the skill directory name. Two skills
-that share a directory name get distinct ids.
+that share a directory name get distinct ids. Those items still run only
+quality, schema, and script lint.
+
+Pass `--skillevaluator-harness`, or set `skillevaluator_harness = true`, to
+collect one extra item per skill: `skill::<name>::harness`. `-k harness`
+selects those items; `-k <name>` still matches both. Harness items need an
+enabled skill path (`--skillevaluator` or `skillevaluator_paths`); the flag
+without one is a usage error (exit status 4). Plugin packages are not
+collected here; keep using `skillevaluator harness-check` for those.
 
 ```bash
 pytest --skillevaluator=skills/ --skillevaluator-min-score 70
+pytest --skillevaluator=skills/ --skillevaluator-harness
 ```
 
 Put other pytest arguments before `--skillevaluator`. Paths after the flag are
@@ -348,15 +357,22 @@ warning is an error and the run stops with exit status 4.
 ```toml title="pyproject.toml"
 [tool.pytest.ini_options]
 skillevaluator_paths = ["skills/"]
+skillevaluator_harness = true
 ```
 
-Each item runs quality, schema, and script lint. A failing item prints the
-same lines the pre-commit hooks print. Script lint stays advisory: findings
-are included when the item fails for another check, and they do not fail the
-item on their own.
+A quality item prints the same lines the pre-commit hooks print. Script lint
+stays advisory: findings are included when the item fails for another check,
+and they do not fail the item on their own.
+
+A harness item evaluates the packaged profiles for every harness (no
+`--harness` subset). It fails when any evaluated row has status `not_loaded`.
+`loads`, `degraded`, `pending`, and advisory notes do not fail the item, and
+`degraded` stays advisory: it is not a pytest warning. The item does not print
+a Rich panel, write report files, or make a network or API-key call.
 
 The plugin does not run security scans, `doctor`, the default `validate`
-lineup, or any model-backed tier. Those stay in CI. See
+lineup, or any model-backed tier. Those stay in CI. Pre-commit hooks still omit
+harness. See
 [What the hooks do not run](/skills/skillevaluator/repository-integration#what-the-hooks-do-not-run).
 
 ### Assert one skill from a test

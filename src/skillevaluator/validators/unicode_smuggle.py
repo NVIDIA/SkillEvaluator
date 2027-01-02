@@ -34,6 +34,15 @@ _SUBDIVISION_FLAG_RE = re.compile(
     )
 )
 
+# An emoji followed by VARIATION SELECTOR-16, which asks for its color form. The characters up to U+3299 and the
+# keycap rule are those of emoji-variation-sequences.txt in Unicode 17.0; the last range is the pictograph blocks.
+_EMOJI_SELECTOR_RE = re.compile(
+    "(?:["
+    "©®‼⁉™\u2139↔-↙↩↪⌚⌛⌨⏏⏩-⏳⏸-⏺Ⓜ▪▫▶◀◻-◾☀-☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸-☺♀♂♈-♓♟♠♣♥♦♨♻♾♿"
+    "⚒-⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏⛑⛓⛔⛩⛪⛰-⛵⛷-⛺⛽✂✅✈-✍✏✒✔✖✝✡✨✳✴❄❇❌❎❓-❕❗❣❤\u2795-➗➡➰➿⤴⤵⬅-⬇⬛⬜⭐⭕〰〽㊗㊙"
+    "\U0001f000-\U0001faff]|[#*0-9](?=\ufe0f\u20e3))\ufe0f"
+)
+
 
 class UnicodeSmuggleValidator(ValidatorBase):
     """Detects invisible Unicode characters that may indicate ASCII smuggling,
@@ -183,6 +192,7 @@ class UnicodeSmuggleValidator(ValidatorBase):
         for line_num, line in enumerate(lines, 1):
             line_chars: list[dict] = []
             flag_cols = {col for flag in _SUBDIVISION_FLAG_RE.finditer(line) for col in range(*flag.span())}
+            emoji_selector_cols = {emoji.end() - 1 for emoji in _EMOJI_SELECTOR_RE.finditer(line)}
 
             for col, char in enumerate(line):
                 if col in flag_cols:
@@ -204,6 +214,9 @@ class UnicodeSmuggleValidator(ValidatorBase):
 
             groups = self._group_consecutive(line_chars)
             for group in groups:
+                # Only a selector on its own is part of the emoji. In a longer run it is counted with the rest.
+                if len(group) == 1 and group[0]["col"] in emoji_selector_cols:
+                    continue
                 finding = self._create_finding(
                     group,
                     line_num,

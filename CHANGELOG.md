@@ -241,6 +241,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - When a skill makes the credential preflight stop a CI run, the error gives the
   reason and the number of the skill, such as `Skill 12 of 44, sorted by path`.
   Tier 2 and Tier 3 give the reason for the skill too.
+- The PII check no longer reports a quoted value as a hardcoded secret when it is
+  only a variable, such as `PGPASSWORD="$POSTGRES_PASSWORD"`, `"{{ db_password }}"`
+  or `"<database_password>"`, or a reference to a secrets manager, such as
+  `"op://vault/item/field"` or `"projects/<project>/secrets/<name>"`. It failed the
+  skill as a CRITICAL. A value that is partly literal is still reported.
 
 - NeMo Gym leaves only the affected attempt unscored when a verifier
   reward contains a non-finite number or an integer outside the JSON

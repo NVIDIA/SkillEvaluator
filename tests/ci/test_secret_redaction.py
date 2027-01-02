@@ -984,6 +984,14 @@ def test_pii_scan_reports_many_jdbc_passwords_without_exposing_them(tmp_path, li
     _assert_no_fragment(JSONReporter().render_all([result]), password)
 
 
+def test_preflight_collects_a_default_value_but_no_variable_name():
+    from ci.secret_redaction import collect_sensitive_bytes
+
+    # Parts of a collected value are masked in reports, and one in a skill path stops the run.
+    assert not collect_sensitive_bytes([b'api_key="${discovered_ngc_api_key}" password="$POSTGRES_PASSWORD"'])
+    assert collect_sensitive_bytes([b'password="${DB_PASSWORD:-hunter2hunter2}"'])
+
+
 @pytest.mark.parametrize("line", JDBC_LINES)
 def test_redactor_masks_a_short_jdbc_password_in_cut_text(line):
     from ci.secret_redaction import collect_sensitive_bytes

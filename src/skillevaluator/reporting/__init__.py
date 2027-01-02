@@ -14,6 +14,7 @@ in various formats for different use cases:
 - JUnitReporter: JUnit XML for CI test-report consumers
 - GitHubReporter: GitHub Actions workflow commands for inline annotations
 - BadgeReporter: shields.io endpoint JSON for a README score badge
+- CodeQualityReporter: GitLab Code Quality JSON for merge-request code quality reports
 
 All reporters consume the same ValidationResult data structure from
 skillevaluator.models, ensuring consistent information across all output formats.
@@ -44,6 +45,7 @@ from skillevaluator.reporting.badge_reporter import BadgeReporter
 from skillevaluator.reporting.base import ReporterBase
 from skillevaluator.reporting.benchmark import BenchmarkReporter
 from skillevaluator.reporting.cli import CLIReporter
+from skillevaluator.reporting.codequality_reporter import CodeQualityReporter
 from skillevaluator.reporting.github_reporter import GitHubReporter
 from skillevaluator.reporting.html import HTMLReporter
 from skillevaluator.reporting.json_reporter import JSONReporter
@@ -58,6 +60,7 @@ __all__ = [
     "BadgeReporter",
     "BenchmarkReporter",
     "CLIReporter",
+    "CodeQualityReporter",
     "GitHubReporter",
     "HTMLReporter",
     "JSONReporter",

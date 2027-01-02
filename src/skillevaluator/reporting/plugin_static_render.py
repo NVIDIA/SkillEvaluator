@@ -128,7 +128,7 @@ def _augment(
             if component is not None:
                 row.setdefault("properties", {})["pluginComponent"] = component
         return json.dumps(data, indent=reporter.indent, ensure_ascii=True, allow_nan=False)
-    if reporter.name in {"junit", "github", "badge"}:
+    if reporter.name in {"junit", "github", "badge", "codequality"}:
         return document
     if reporter.name == "html":
         return reporter.render_all(results, plugin_static=payload)

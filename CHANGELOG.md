@@ -6,6 +6,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Write GitLab Code Quality reports with `-r codequality`. The run writes
+  `<basename>.codequality.json` (a JSON array GitLab imports with
+  `artifacts:reports:codequality`). Empty runs still write `[]`. Incomplete
+  scanners and blocking gate failures are included; clean skips are omitted.
+  Unlike `github`, this format writes a file rather than stdout. GitLab's
+  CodeClimate engine template is deprecated; importing this JSON report is
+  the supported path.
+
 - Configure the Tier 1 frontmatter name format check with `correctness.name_format`
   in `--quality-config`. The 15-point default, allowed characters and HIGH finding
   stay the same. Set `points: 0` to skip this quality rule without changing schema

@@ -327,6 +327,10 @@ All notable changes to SkillEvaluator are documented in this file.
   Native tasks with `--override-memory-mb` no longer fail, and the timeout
   multiplier always scales the build timeout.
 
+- Claude plugin validation messages no longer corrupt paths that only share a
+  prefix with the plugin folder, and report a trailing-slash plugin root as
+  `<plugin-root>` instead of an empty string.
+
 - The PII scan reports credential formats that it passed as clean: GitHub
   fine-grained, OAuth, app user and refresh tokens, the roughly 520-character
   GitHub App installation tokens, Discord webhooks with a 19-digit ID (every

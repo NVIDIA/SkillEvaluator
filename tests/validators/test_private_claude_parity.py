@@ -13,7 +13,12 @@ import pytest
 
 from skillevaluator.models.result import Severity
 from skillevaluator.utils.tool_runner import ToolResult
-from skillevaluator.validators.claude_plugin_validate import ClaudePluginValidateParity
+from skillevaluator.validators.claude_plugin_validate import (
+    ClaudePluginValidateParity,
+    _relativize_text,
+    parse_json_report,
+    parse_text_report,
+)
 
 
 class FakeClaude:
@@ -191,3 +196,97 @@ def test_crash_or_timeout_is_incomplete(tmp_path: Path, response: ToolResult) ->
     )
     assert result.is_incomplete
     assert result.metadata["plugin"]["validator_parity"]["status"] == "error"
+
+
+@pytest.mark.parametrize(
+    ("raw_message", "roots", "expected"),
+    [
+        ("/tmp/plugin/hooks/hooks.json: Invalid command", ("/tmp/plugin",), "hooks/hooks.json: Invalid command"),
+        ("/tmp/plugin/.claude-plugin/plugin.json: bad", ("/tmp/plugin",), ".claude-plugin/plugin.json: bad"),
+        (
+            "/tmp/plugin-extra/hooks/hooks.json: Invalid command",
+            ("/tmp/plugin",),
+            "/tmp/plugin-extra/hooks/hooks.json: Invalid command",
+        ),
+        ("Error in /tmp/plugin2/a.sh", ("/tmp/plugin",), "Error in /tmp/plugin2/a.sh"),
+        ("Error in /tmp/plugin.bak/a.sh", ("/tmp/plugin",), "Error in /tmp/plugin.bak/a.sh"),
+        ("Error in /tmp/plugin+extra/a.sh", ("/tmp/plugin",), "Error in /tmp/plugin+extra/a.sh"),
+        ("Error in /var/tmp/plugin/a.sh", ("/tmp/plugin",), "Error in /var/tmp/plugin/a.sh"),
+        ("Error in /foo-/tmp/plugin/a.sh", ("/tmp/plugin",), "Error in /foo-/tmp/plugin/a.sh"),
+        ("Validating /tmp/plugin: failed", ("/tmp/plugin",), "Validating <plugin-root>: failed"),
+        ('Directory "/tmp/plugin/" is empty', ("/tmp/plugin",), 'Directory "<plugin-root>" is empty'),
+        ("Path '/tmp/plugin' missing.", ("/tmp/plugin",), "Path '<plugin-root>' missing."),
+        ("Check --root=/tmp/plugin/a.sh in (/tmp/plugin)", ("/tmp/plugin",), "Check --root=a.sh in (<plugin-root>)"),
+        (
+            "Cannot load file:///home/user/src/my-plugin/hooks/a.sh",
+            ("/home/user/src/my-plugin",),
+            "Cannot load file://hooks/a.sh",
+        ),
+        (
+            "Cannot read “/home/user/src/my-plugin/hooks/a.sh”",
+            ("/home/user/src/my-plugin",),
+            "Cannot read “hooks/a.sh”",
+        ),
+        (
+            "hook writes 2>/home/user/src/my-plugin/log.txt",
+            ("/home/user/src/my-plugin",),
+            "hook writes 2>log.txt",
+        ),
+        (
+            "Scanning /home/user/src/my-plugin…",
+            ("/home/user/src/my-plugin",),
+            "Scanning <plugin-root>…",
+        ),
+        (
+            "**/home/user/src/my-plugin**",
+            ("/home/user/src/my-plugin",),
+            "**<plugin-root>**",
+        ),
+        (
+            "see /home/user/src/my-plugin#readme",
+            ("/home/user/src/my-plugin",),
+            "see <plugin-root>#readme",
+        ),
+        (
+            "Bad child /tmp/plugin/!script.sh and /tmp/plugin/,data.csv",
+            ("/tmp/plugin",),
+            "Bad child !script.sh and ,data.csv",
+        ),
+        (r"C:\work\plugin\hooks\hooks.json: bad", (r"C:\work\plugin",), r"hooks\hooks.json: bad"),
+        (r"C:\work\plugin-extra\hooks.json: bad", (r"C:\work\plugin",), r"C:\work\plugin-extra\hooks.json: bad"),
+        (r"foo-C:\work\plugin\a.sh", (r"C:\work\plugin",), r"foo-C:\work\plugin\a.sh"),
+        (
+            r"open \\?\C:\Users\me\my-plugin\hooks\a.json",
+            (r"C:\Users\me\my-plugin",),
+            r"open \\?\hooks\a.json",
+        ),
+        ("Keep /hooks/a.json and C: drive", ("/", "C:"), "Keep /hooks/a.json and C: drive"),
+    ],
+)
+def test_message_relativization_respects_path_boundaries(
+    raw_message: str, roots: tuple[str, ...], expected: str
+) -> None:
+    assert _relativize_text(raw_message, roots) == expected
+
+
+def test_parsed_reports_preserve_sibling_paths_outside_plugin_root(tmp_path: Path) -> None:
+    plugin_root = _plugin(tmp_path / "plugin")
+    sibling_file = tmp_path / "plugin-extra" / "hooks" / "hooks.json"
+    cases = [
+        (
+            f"{sibling_file}: Invalid command",
+            f"plugin.json: {sibling_file}: Invalid command",
+            f"{sibling_file}: Invalid command",
+        ),
+        (f"{plugin_root}/!script.sh: bad", "plugin.json: !script.sh: bad", "!script.sh: bad"),
+        (f"{plugin_root}/,data.csv: bad", "plugin.json: ,data.csv: bad", ",data.csv: bad"),
+    ]
+
+    for raw_msg, expected_json, expected_text in cases:
+        parsed_json = parse_json_report(
+            {"success": False, "manifest": {"file": "plugin.json", "errors": [raw_msg], "warnings": []}},
+            root=plugin_root,
+        )
+        parsed_text = parse_text_report(f"Found 1 error:\n  {raw_msg}\n", "", root=plugin_root)
+        assert parsed_json["errors"] == [expected_json]
+        assert parsed_text["errors"] == [expected_text]

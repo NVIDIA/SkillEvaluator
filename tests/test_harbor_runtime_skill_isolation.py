@@ -1097,10 +1097,21 @@ def test_pip_lines_in_base_image_and_task(tmp_path: Path) -> None:
         assert json.dumps(requirement) in install
 
 
-def test_hash_option_stays_in_one_unsupported_pip_argument(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("text", "option"),
+    [
+        ("six==1.17.0 \\\n    --hash=sha256:abcd\n", "--hash"),
+        ("-r other.txt\n", "-r"),
+        ("-c constraints.txt\n", "-c"),
+        ("-e .\n", "-e"),
+    ],
+)
+def test_unsupported_pip_options_fail_with_custom_dockerfile_hint(tmp_path: Path, text: str, option: str) -> None:
     manifest = tmp_path / "requirements.txt"
-    manifest.write_text("six==1.17.0 \\\n    --hash=sha256:abcd\n", encoding="utf-8")
-    assert adapter_module._pip_requirements(manifest) == ["six==1.17.0     --hash=sha256:abcd"]
+    manifest.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=option) as exc:
+        adapter_module._pip_requirements(manifest)
+    assert "evals/environment/Dockerfile" in str(exc.value)
 
 
 def test_base_image_dependency_collection_ignores_only_root_evals(tmp_path: Path) -> None:

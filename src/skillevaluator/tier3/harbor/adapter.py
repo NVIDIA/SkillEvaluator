@@ -1501,12 +1501,27 @@ def _stage_repo_context(
     return metadata
 
 
+_UNSUPPORTED_PIP_OPTIONS = ("--hash", "-r", "-c", "-e")
+
+
 def _pip_requirements(path: Path) -> list[str]:
     """Join pip continuations before removing comments, preserving URL fragments."""
     from skillevaluator.validators.dependencies import requirement_lines
 
     lines = requirement_lines(path.read_text(encoding="utf-8"), pip_install=True)
-    return [line for _, line in lines if line]
+    requirements = [line for _, line in lines if line]
+    for requirement in requirements:
+        parts = requirement.split()
+        unsupported = next(
+            (option for option in _UNSUPPORTED_PIP_OPTIONS if option in parts or any(p.startswith(option + "=") for p in parts)),
+            None,
+        )
+        if unsupported:
+            raise ValueError(
+                f"{path} uses unsupported pip option '{unsupported}'. "
+                "Remove it or provide a custom evals/environment/Dockerfile."
+            )
+    return requirements
 
 
 def _collect_all_skill_deps(

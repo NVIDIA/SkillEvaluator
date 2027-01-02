@@ -40,6 +40,10 @@ def _normalized_level(value: object) -> str:
     return value.strip().upper() if isinstance(value, str) else ""
 
 
+def _finding_line(value: object) -> int | None:
+    return value if type(value) is int and value > 0 else None
+
+
 def _semgrep_error_type(error: dict) -> str:
     """Return the Semgrep error type name; JSON reports use a string or ``["Name", ...]``."""
     error_type = error.get("type")
@@ -536,28 +540,23 @@ class CodeRiskValidator(ValidatorBase):
                 )
             return
 
-        # Summarize by severity
-        counts = self._count_by_severity(issues)
-        result.add_message(f"Bandit found: {counts['HIGH']} HIGH, {counts['MEDIUM']} MEDIUM, {counts['LOW']} LOW")
-
-        for issue in issues:
-            self._report_bandit_issue(result, issue)
-
-    def _count_by_severity(self, issues: list[dict]) -> dict[str, int]:
-        """Count issues by severity level."""
         counts = {"HIGH": 0, "MEDIUM": 0, "LOW": 0}
+        missing_severity = False
         for issue in issues:
-            sev = _normalized_level(issue.get("issue_severity")) or "MEDIUM"
-            counts[sev] = counts.get(sev, 0) + 1
-        return counts
-
-    def _report_bandit_issue(self, result: ValidationResult, issue: dict) -> None:
-        """Report a single Bandit finding."""
-        severity_str = _normalized_level(issue.get("issue_severity"))
-        if not severity_str:
+            level = _normalized_level(issue.get("issue_severity"))
+            if not level:
+                missing_severity = True
+                level = "MEDIUM"
+            if level in counts:
+                counts[level] += 1
+            self._report_bandit_issue(result, issue, level)
+        if missing_severity:
             result.add_error("Bandit finding has no usable severity; scan did not complete")
             result.mark_scan_incomplete("bandit")
-            severity_str = "MEDIUM"
+        result.add_message(f"Bandit found: {counts['HIGH']} HIGH, {counts['MEDIUM']} MEDIUM, {counts['LOW']} LOW")
+
+    def _report_bandit_issue(self, result: ValidationResult, issue: dict, severity_str: str) -> None:
+        """Report a finding at the same severity used for the scan summary."""
         confidence = _normalized_level(issue.get("issue_confidence")) or "MEDIUM"
         severity = self._map_bandit_severity(severity_str)
 
@@ -565,8 +564,7 @@ class CodeRiskValidator(ValidatorBase):
         test_name = issue.get("test_name") or "unknown"
         issue_text = issue.get("issue_text") or "Security issue detected"
         filename = issue.get("filename") or "unknown"
-        raw_line = issue.get("line_number")
-        line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) else 0
+        line = _finding_line(issue.get("line_number"))
         issue_cwe = issue.get("issue_cwe")
         cwe_id = issue_cwe.get("id", "") if isinstance(issue_cwe, dict) else ""
 
@@ -737,8 +735,13 @@ class CodeRiskValidator(ValidatorBase):
 
         result.add_message(f"Semgrep found {len(findings)} issue(s)")
 
+        missing_severity = False
         for finding in findings:
-            self._report_semgrep_finding(result, finding)
+            if not self._report_semgrep_finding(result, finding):
+                missing_severity = True
+        if missing_severity:
+            result.add_error("Semgrep finding has no usable severity; scan did not complete")
+            result.mark_scan_incomplete("semgrep")
 
     def _report_semgrep_parse_errors(
         self, result: ValidationResult, parse_errors: list[dict], skill_path: Path | None = None
@@ -767,24 +770,20 @@ class CodeRiskValidator(ValidatorBase):
             f"or the rule configuration for that language."
         )
 
-    def _report_semgrep_finding(self, result: ValidationResult, finding: dict) -> None:
-        """Report a single Semgrep finding."""
+    def _report_semgrep_finding(self, result: ValidationResult, finding: dict) -> str:
+        """Report one finding and return the normalized level supplied by Semgrep."""
         rule_id = finding.get("check_id") or "unknown"
         raw_extra = finding.get("extra")
         extra = raw_extra if isinstance(raw_extra, dict) else {}
 
         severity_str = _normalized_level(extra.get("severity"))
-        if not severity_str:
-            result.add_error("Semgrep finding has no usable severity; scan did not complete")
-            result.mark_scan_incomplete("semgrep")
         severity = Severity.HIGH if severity_str == "ERROR" else Severity.MEDIUM
 
         raw_message = extra.get("message")
         message = (raw_message if isinstance(raw_message, str) and raw_message else "Issue detected")[:100]
         path = finding.get("path") or "unknown"
         raw_start = finding.get("start")
-        raw_line = raw_start.get("line") if isinstance(raw_start, dict) else None
-        line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) else 0
+        line = _finding_line(raw_start.get("line")) if isinstance(raw_start, dict) else None
 
         # Build reference string for CWE/OWASP
         raw_metadata = extra.get("metadata")
@@ -804,6 +803,7 @@ class CodeRiskValidator(ValidatorBase):
             ),
             is_error=severity == Severity.HIGH,
         )
+        return severity_str
 
     @staticmethod
     def _reference_values(value: object) -> list[str]:

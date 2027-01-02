@@ -818,10 +818,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - The requirements audit no longer warns `Unpinned: https` or `Unpinned: git` for
   a line that is only an archive or VCS URL. It treats the line as a direct
   reference, as it already does for `name @ URL`.
-- Tier 1 retains Bandit and Semgrep findings with missing or malformed
-  severity but marks the scan incomplete. Bandit now counts missing severity
-  as medium, matching the displayed finding. A single CWE or OWASP reference
-  from Semgrep is shown in full.
+- Tier 1 retains Bandit and Semgrep findings with missing, blank or non-text
+  severity and marks the scan incomplete once per tool. Bandit counts these
+  findings as medium. Saved reports use null for unavailable line numbers.
+  A single CWE or OWASP reference from Semgrep is shown in full.
 - The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
   without an extension whose `#!` line names Python, such as
   `#!/usr/bin/env python3`. A skill whose only Python was in such a file was

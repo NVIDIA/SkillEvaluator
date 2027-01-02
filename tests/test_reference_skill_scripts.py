@@ -207,11 +207,16 @@ def test_task_start_keeps_exactly_one_task_in_progress(tmp_path: Path) -> None:
 
     assert added.returncode == first.returncode == listed.returncode == 0
     assert second.returncode == 1
-    assert second.stderr == "Error: Another task is already in progress\n"
+    assert second.stderr == "Error: Task 'task_1' is already in progress. Complete or cancel it first.\n"
     assert second.stdout == ""
     assert listed.stdout == (
         "Task List (0/2 completed)\n\nIn Progress:\n  - [task_1] Draft\n\nPending:\n  - [task_2] Review\n"
     )
+
+    restarted = _run_script("tasks", "start", "--task_id", "task_1", env=env)
+    completed = _run_script("tasks", "complete", "--task_id", "task_1", env=env)
+    next_started = _run_script("tasks", "start", "--task_id", "task_2", env=env)
+    assert restarted.returncode == completed.returncode == next_started.returncode == 0
 
 
 @pytest.mark.parametrize(

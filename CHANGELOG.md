@@ -197,6 +197,15 @@ All notable changes to SkillEvaluator are documented in this file.
   An address that follows other words, as in
   `ISO 13485 audit server: 8.8.8.8`, is still reported.
 
+- Tier 3 script checks no longer read shell comments as commands. A script named
+  only in a comment, as in `ls scripts # later: lint && python scripts/run.py`,
+  got full `script_execution` credit, and `script_invoked` passed. A quote in a
+  comment, as in `# let's run it` before `python scripts/run.py`, or a `<<` in
+  one, lowered the credit for a script that ran to 0.75. Scores can change in
+  both directions. A comment after a command substitution or a `${...}` other
+  than a plain variable is read as before. The workflow order check now also
+  reads the lines after a comment line in a `bash -c` text.
+
 - `harness-check --json FILE` now prints an error naming the path when the
   file cannot be written, instead of a Python traceback.
 

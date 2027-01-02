@@ -15256,13 +15256,13 @@ def check_script_execution(
 
 def _read_before_script(cmd: str, script: str, skill: str, acceptable: Any) -> bool:
     """Only a matching read completed before the target script can establish order."""
-    tokens = _shell_tokens(cmd, strip_comment_text=True)
-    for _ in range(_MAX_SHELL_WRAPPERS):
-        if not tokens or tokens[0].rsplit("/", 1)[-1] not in _SHELL_COMMAND_INTERPRETERS:
+    payload: str | None = cmd
+    for _ in range(_MAX_SHELL_WRAPPERS + 1):  # A newline inside quotes ends a comment in a ``bash -c`` text.
+        text = _mark_quoted_newlines(_shell_lexing._without_shell_comment_text(payload) or "")
+        tokens = [token.replace(_QUOTED_NEWLINE, "\n") for token in _shell_tokens(text)]
+        shell = bool(tokens) and tokens[0].rsplit("/", 1)[-1] in _SHELL_COMMAND_INTERPRETERS
+        if not shell or any(t in _SHELL_SEPARATORS for t in tokens) or not (payload := _shell_c_payload(tokens, 0, {})):
             break
-        if any(t in _SHELL_SEPARATORS for t in tokens) or not (payload := _shell_c_payload(tokens, 0, {})):
-            break
-        tokens = _shell_tokens(payload, strip_comment_text=True)
     before = _shell_lexing._serial_prefix(tokens, lambda part: _cmd_executes_script(part, script) is True)
     return _cmd_reads_skill_md(before) and any(match for _, match in _shell_read_matches(before, "", skill, acceptable))
 

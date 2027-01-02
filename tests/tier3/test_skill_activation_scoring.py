@@ -125,6 +125,8 @@ def test_native_skill_credit_requires_the_full_name(
         ("demo run-and-other", True),
         ("help demo run", True),
         ("wrapped", True),
+        ("comment-in-wrapped-run", True),
+        ("comment-in-wrapped-both", True),
         ("relative", True),
         ("skipped demo", False),
         ("pwd demo run", True),
@@ -143,6 +145,8 @@ def test_native_activation_keeps_its_position_in_the_workflow(
         "read-and-run": "cat /skills/demo/SKILL.md && python run.py",
         "help": "python run.py --help",
         "wrapped": "bash -lc 'cat /skills/demo/SKILL.md && python run.py'",
+        "comment-in-wrapped-run": "cat /skills/demo/SKILL.md; bash -c '# run it\npython run.py'",
+        "comment-in-wrapped-both": "bash -c 'cat /skills/demo/SKILL.md\n# run it\npython run.py'",
         "relative": "cd /skills/demo && cat SKILL.md && python run.py",
         "skipped": "false && cat /skills/demo/SKILL.md; python run.py",
     }

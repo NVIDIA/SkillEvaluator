@@ -73,7 +73,12 @@ from skillevaluator.skillspector_cli import (
     skillspector_process_env,
     with_cli_provider_hint,
 )
-from skillevaluator.skillspector_diagnostics import completeness_record, merge_completeness, tp4_code_span
+from skillevaluator.skillspector_diagnostics import (
+    completeness_record,
+    location_end_line,
+    merge_completeness,
+    tp4_code_span,
+)
 from skillevaluator.skillspector_provenance import SKILLSPECTOR_LLM_ANALYZERS, sanitize_skillspector_llm_provenance
 from skillevaluator.skillspector_reference_caveats import (
     reference_caveat_metadata,
@@ -6532,6 +6537,8 @@ class SecurityValidator(ValidatorBase):
         if span := tp4_code_span(issue):
             file_path, line_number, end = span
             metadata.update(end_line=end, location_precision="source_span")
+        elif (end := location_end_line(issue.get("location"), line_number)) is not None:
+            metadata["end_line"] = end
         metadata.update(
             issue_diagnostics(
                 issue,

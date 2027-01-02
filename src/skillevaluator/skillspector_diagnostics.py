@@ -58,6 +58,17 @@ def _tp4_location(record: object) -> tuple[str, int, int | None] | None:
     return record["file"], lines[0], end
 
 
+def location_end_line(location: object, start_line: object) -> int | None:
+    """Return a valid ``end_line`` greater than ``start_line`` from a location dict."""
+    if not isinstance(location, dict):
+        return None
+    start = _line_number(start_line)
+    end = _line_number(location.get("end_line"))
+    if start is None or end is None or end <= start:
+        return None
+    return end
+
+
 def tp4_code_span(issue: Mapping[str, object]) -> tuple[str, int, int] | None:
     """Recover the scanned fragment from a TP4 report without guessing a culprit line.
 

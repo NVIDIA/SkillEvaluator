@@ -900,6 +900,25 @@ def test_reuse_refuses_invalid_or_mismatched_reward_row_counts(evaluation, count
     assert len(evaluation.launches) == 1
 
 
+@pytest.mark.parametrize("activated", [False, True])
+def test_first_run_self_comparison_only_returns_digests_when_available(evaluation, activated):
+    custom = {"with": {"case": {}}, "without": {"case": {}}}
+    run = evaluation(custom=custom, activation={"case": activated})
+    result = _gate(evaluation, run, run["run_id"], run["run_id"], "--json")
+    comparison = json.loads(result.stdout)
+    if activated:
+        assert result.exit_code == 0 and comparison["status"] == "available"
+        evidence = comparison["evidence"]
+        assert len(evidence["current_sha256"]) == 64
+        assert evidence["current_sha256"] == evidence["prior_sha256"]
+    else:
+        assert result.exit_code == 1 and comparison["status"] == "unavailable"
+        assert "current: opencode: skill never activated" in str(comparison["reasons"])
+        assert comparison["agents"] == {} and "evidence" not in comparison
+        saved = json.loads((Path(run["run_dir"]) / "result.json").read_text())
+        assert saved["agents"]["opencode"]["with_skill"]["accuracy"] == 0.8
+
+
 def test_fail_on_regression_rejects_a_run_compared_with_itself(evaluation):
     run = evaluation("a", 0.8)
 

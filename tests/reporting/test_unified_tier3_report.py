@@ -3964,11 +3964,11 @@ def test_shared_metric_pass_lift_is_labelled_separately_from_arm_rates() -> None
     assert "<td>Without skill</td>" in html and "<td>0%</td>" in html
 
 
-def test_unavailable_pairing_does_not_render_a_zero_evidence_row() -> None:
+@pytest.mark.parametrize("count,unit", [(1, "case"), (12, "cases")])
+def test_unavailable_pairing_does_not_render_a_zero_evidence_row(count: int, unit: str) -> None:
     passed = {"rate": 1.0, "passed_cases": 12, "total_cases": 12}
     agent = {
         "execution_status": "succeeded",
-        "execution_errors": [],
         "expected_attempts": 24,
         "scored_attempts": 24,
         "overall_with_skill": 0.8,
@@ -3978,7 +3978,7 @@ def test_unavailable_pairing_does_not_render_a_zero_evidence_row() -> None:
         "pass_lift": {
             "basis": "shared_metrics",
             "delta": None,
-            "unresolved_cases": {"with_skill": 12, "without_skill": 0},
+            "unresolved_cases": {"with_skill": count, "without_skill": 12 - count},
             "paired_comparison": {"pairing_status": "unavailable", "identified_cases": 12, "paired_cases": 0},
         },
     }
@@ -3992,6 +3992,6 @@ def test_unavailable_pairing_does_not_render_a_zero_evidence_row() -> None:
     assert payload is not None
     html = _render_agent_payload(payload)
     assert "Dataset size: sufficient" in html
-    assert "12 cases unresolved on shared metrics with skill" in html
+    assert f"{count} {unit} unresolved on shared metrics with skill" in html
     assert "Paired cases: 0" not in html
     assert "Paired comparison unavailable; exact test not computed." in html

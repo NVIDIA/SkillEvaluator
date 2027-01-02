@@ -676,8 +676,9 @@ counted in its `summary.json` field `num_reward_rows`. See
 [Reuse a baseline](/skills/skillevaluator/tier3-run-reference#reuse-a-baseline).
 
 If any selected agent in the **current run** never activated the skill on
-positive trials, the comparison withholds deltas for **all agents**. Each
-run’s scores remain available. Even if the current score fell, the JSON
+positive trials, the comparison withholds deltas for **all agents**.
+To see each run’s scores, open its `report.html` or look under `agents`
+in its `result.json`. Even if the current score fell, the comparison JSON
 reports `status: "unavailable"` with an empty `agents` object and no
 `regression` field. The `--fail-on-regression` gate exits 1 for both an
 unavailable comparison and a measured regression.
@@ -746,7 +747,10 @@ An available `--json` comparison includes `evidence.current_sha256` and
 its run ID in a separate trusted CI record. A current run's digest can
 later be used as the prior digest. To record a first run before it has a
 prior, compare it with itself using `--current RUN --prior RUN --json`
-without `--fail-on-regression`. Both digest fields identify that run.
+without `--fail-on-regression`. If the comparison is available, both digest
+fields identify that run. The activation check still applies because the
+run is also selected as current. If any selected agent never activated the
+skill on positive trials, the command exits 1 and returns no evidence digests.
 
 Supply the saved values in the same order as the selectors. For example,
 a later CI job with those values in its environment can run

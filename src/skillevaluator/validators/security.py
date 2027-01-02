@@ -6992,9 +6992,9 @@ class SecurityValidator(ValidatorBase):
     _STANDARD_CLAUSE_PREFIX_PATTERN = re.compile(
         r"(?:(?<![A-Za-z])(?:ISO|IEC|IEEE|EN|ANSI|ASTM|AAMI)(?:/(?:ISO|IEC|IEEE|ASTM|TR|TS))*"
         r"[ \t]+\d{2,6}(?:-\d+)*(?::\d{4})?"
-        r"(?:\s+\d+(?:\.\d+)+(?:[`'\"]*[,;]\s+[`'\"]*\d+(?:\.\d+)+)*[`'\"]*[,;])?"
+        r"(?:\s+\d+(?:\.\d+)+(?:[`'\"]*[,;]\s+[`'\"]*\d+(?:\.\d+)+)*[`'\"]*[,;](?= ))?"
         r"|\b(?i:clause)|§)"
-        r"\s*[`'\"(]*\Z"
+        r" ?[`'\"(]*\Z"
     )
     # Clause numbers have short parts, and no port or prefix length follows them.
     _CLAUSE_NUMBER_PATTERN = re.compile(r"(?:\d{1,2}\.){3}\d{1,2}(?!\d|[/:]\d)")

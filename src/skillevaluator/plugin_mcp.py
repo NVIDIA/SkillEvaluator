@@ -68,8 +68,12 @@ from skillevaluator.validators.url_policy import (
 
 McpSource = Literal["inline", "mcp_json", "path_ref", "agent_plugin_yaml"]
 _MCP_BUNDLE_SUFFIXES = (".mcpb", ".dxt")
-# Codex MCP transport aliases and Agent Plugins' streamable-http type both mean http.
-_HTTP_TYPE_ALIASES = frozenset({"streamable-http", "streamable_http"})
+# The ``type`` values that each dialect reads as http (Claude Code: code.claude.com/docs/en/mcp).
+_HTTP_TYPE_ALIASES = {
+    "claude": frozenset({"streamable-http"}),
+    "codex": frozenset({"streamable-http", "streamable_http"}),
+    "agent_plugins": frozenset({"streamable-http", "streamable_http"}),
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -245,9 +249,9 @@ def collect_mcp_declarations(
 
     ``profile`` supplies the format's default MCP files (``.mcp.json`` for
     Claude Code and Codex, ``mcp.json`` for Cursor and Agent Plugins), whether a
-    declared ``mcpServers`` replaces them, and the config dialect: Codex and
-    Agent Plugins entries are normalized (``streamable-http`` is ``http``, Codex
-    ``http_headers`` are merged into ``headers``) before the static policy runs.
+    declared ``mcpServers`` replaces them, and the config dialect: entries are
+    normalized (``streamable-http`` is ``http``, Codex ``http_headers`` are
+    merged into ``headers``) before the static policy runs.
 
     Findings cover config-source problems (escapes, absolute paths, symlinks,
     missing/oversize/invalid files, duplicate names) and, when
@@ -304,9 +308,8 @@ def collect_mcp_declarations(
                 )
             )
 
-    # 3. Dialect normalization (Codex, Agent Plugins, OpenClaw) before any static check.
-    if profile.mcp_dialect != "claude":
-        _normalize_dialect(reader, collection, profile, manifest)
+    # 3. Dialect normalization before any static check.
+    _normalize_dialect(reader, collection, profile, manifest)
 
     # 4. Duplicate names across Claude Code sources (later replaces earlier).
     _flag_duplicate_names(reader, collection)
@@ -651,7 +654,9 @@ def _unscanned_server_files(
 def _normalize_dialect(
     reader: PluginRootReader, collection: McpCollection, profile: FormatProfile, manifest: dict[str, Any] | None
 ) -> None:
-    """Map Codex and Agent Plugins MCP entries onto the fields the static policy checks.
+    """Map the MCP entries of each dialect onto the fields the static policy checks.
+
+    Claude Code: ``type`` accepts ``streamable-http`` as an alias for ``http``.
 
     Codex (``McpServerConfig``): ``type`` is optional and ``streamable_http`` /
     ``streamable-http`` mean ``http``; ``http_headers`` hold literal headers, so
@@ -701,7 +706,7 @@ def _normalize_dialect(
         if profile.mcp_dialect == "openclaw":
             _normalize_openclaw_server(reader, collection, declaration, config, normalized)
         raw_type = normalized.get("type")
-        if isinstance(raw_type, str) and raw_type.strip() in _HTTP_TYPE_ALIASES:
+        if isinstance(raw_type, str) and raw_type.strip() in _HTTP_TYPE_ALIASES.get(profile.mcp_dialect, ()):
             normalized["type"] = "http"
         if profile.mcp_dialect == "agent_plugins" and "type" not in config:
             collection.findings.append(

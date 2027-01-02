@@ -177,6 +177,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The plugin MCP check accepts `"type": "streamable-http"` in the `.mcp.json` or
+  manifest of a Claude Code plugin, where it is an alias for `http`. It was a
+  HIGH `mcp_transport_invalid` finding, although the server works.
+
 - The PII check no longer reports `author.email` in the manifest of the plugin
   it scans, such as `.claude-plugin/plugin.json`. `agent_plugin.yaml` requires
   that field, so a bundle with a real address could not pass. The same address

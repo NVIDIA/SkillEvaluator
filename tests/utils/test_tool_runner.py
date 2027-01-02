@@ -1127,8 +1127,8 @@ class TestExternalTool:
             release.set()
 
     @staticmethod
-    def _python_child(monkeypatch: pytest.MonkeyPatch, codec: str, stdout: bytes, stderr: bytes) -> ToolResult:
-        """Run a real Python child that writes raw bytes, with ``codec`` as the selected text codec."""
+    def _python_child(monkeypatch, codec: str, stdout: bytes, stderr: bytes, command: str = "python") -> ToolResult:
+        """Run a real Python child as ``command``. It writes raw bytes, with ``codec`` as the selected text codec."""
         if sys.flags.utf8_mode and codec != "utf-8":
             pytest.skip("UTF-8 mode fixes the subprocess text codec to UTF-8")
         monkeypatch.setattr(locale, "getencoding", lambda: codec)
@@ -1138,7 +1138,7 @@ class TestExternalTool:
             f"sys.stdout.buffer.write(bytes.fromhex('{stdout.hex()}'));"
             f"sys.stderr.buffer.write(bytes.fromhex('{stderr.hex()}'))"
         )
-        tool = ExternalTool("Python", "python", override_env="SKILLEVAL_TEST_PYTHON")
+        tool = ExternalTool(command, override_env="SKILLEVAL_TEST_PYTHON")
         return tool.run(["-I", "-c", code], log_command=False)
 
     def test_run_decodes_non_utf8_output_tolerantly(self, monkeypatch: pytest.MonkeyPatch):
@@ -1158,14 +1158,13 @@ class TestExternalTool:
         assert result.stdout == '{"ok": true}'
         assert result.stderr == "WARNING path � not utf-8\n"
 
-    def test_run_keeps_the_selected_text_codec(self, monkeypatch: pytest.MonkeyPatch):
-        """Output in the parent's selected codec (a non-UTF-8 locale) keeps its non-ASCII paths."""
+    @pytest.mark.parametrize("command", ["python", "semgrep", "gitleaks", "grype", "claude"])
+    def test_run_decodes_the_codec_each_tool_writes(self, monkeypatch: pytest.MonkeyPatch, command: str):
+        """In a non-UTF-8 locale Python tools write in its codec, the others and Semgrep on Windows still in UTF-8."""
+        codec = "gb18030" if command == "python" or (command == "semgrep" and os.name != "nt") else "utf-8"
         path = "café/中文.py"
         result = self._python_child(
-            monkeypatch,
-            "gb18030",
-            stdout=f'{{"file": "{path}"}}'.encode("gb18030"),
-            stderr=f"warning: {path}\n".encode("gb18030"),
+            monkeypatch, "gb18030", f'{{"file": "{path}"}}'.encode(codec), f"warning: {path}\n".encode(codec), command
         )
 
         assert result.stdout == f'{{"file": "{path}"}}'

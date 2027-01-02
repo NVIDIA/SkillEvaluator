@@ -974,6 +974,10 @@ All notable changes to SkillEvaluator are documented in this file.
   hygiene checks. A BOM-prefixed requirements file no longer drops the first
   line's pin or marks `pip-audit` incomplete when line 1 starts with a pin,
   blank line, or comment.
+- Tier 1 on Windows reads Gitleaks, Semgrep, Grype and `--claude-validate`
+  output as UTF-8. It was read in the system code page, which garbled
+  non-ASCII file names. On Chinese and Japanese Windows the report could stop
+  being valid JSON, and all its findings were lost.
 - Tier 3 accepts a custom Dockerfile that declares `ARG` instructions before
   its first `FROM`, as Docker allows. `tier3 validate` reported that the
   Dockerfile must start with a FROM instruction, generated tasks dropped it for

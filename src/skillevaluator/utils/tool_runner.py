@@ -59,6 +59,9 @@ CVSS_THRESHOLDS: dict[Severity, float] = {
 # Every invocation overrides the findings code so those states are distinct.
 GITLEAKS_FINDINGS_EXIT_CODE = 10
 
+# Gitleaks, Grype and Claude Code write UTF-8 in every locale, Semgrep does on Windows.
+_UTF8_OUTPUT_COMMANDS = {"gitleaks", "grype", "claude"} | ({"semgrep"} if os.name == "nt" else set())
+
 _MIN_SKILLSPECTOR_VERSION = Version(SKILLSPECTOR_VERSION)
 
 
@@ -406,6 +409,7 @@ def _run_subprocess(
     timeout: float,
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
+    encoding: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run ``cmd`` and clean up its process tree on timeouts or termination signals.
 
@@ -430,6 +434,7 @@ def _run_subprocess(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding=encoding,
             errors="replace",
             cwd=cwd,
             env=env,
@@ -821,7 +826,7 @@ class ExternalTool:
 
         try:
             # Text mode decodes with Python's selected codec (the locale codec,
-            # or UTF-8 in UTF-8 mode), which is what Python scanners write. A
+            # or UTF-8 in UTF-8 mode), which Python scanners write by default. A
             # strict decode of bytes outside that codec (a Windows traceback
             # with a CJK path, for example) raises UnicodeDecodeError in the
             # reader thread and leaves proc.stdout/stderr as None, so replace
@@ -831,6 +836,7 @@ class ExternalTool:
                 timeout=timeout,
                 cwd=cwd,
                 env=child_env,
+                encoding="utf-8" if self.command in _UTF8_OUTPUT_COMMANDS else None,
             )
             return ToolResult(
                 success=True,

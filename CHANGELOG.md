@@ -186,7 +186,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - `harness-check --harness-version` with an empty `--harness-profiles` folder now reports
   that the folder holds no profiles, instead of `unknown harness ...; choose from` with
   an empty list.
-
+- The Tier 1 license check now also fails when a blocked license appears
+  after a file pointer separated by punctuation, such as
+  `See LICENSE.txt, GPL-3.0-only` or `Refer to ./LICENSE, GPL-3.0-only`.
+  Previously only licenses before the pointer or in parentheses were caught,
+  so those values passed when the file was missing or allowed.
 - The PII scan no longer reports a four-part number with one- or two-digit
   parts directly after a standard's number, `clause` or `§`, such as
   `ISO 13485 7.5.9.2`, `clause 7.5.9.2` or `§ 7.5.9.2`, as a public IP address.
@@ -207,6 +211,12 @@ All notable changes to SkillEvaluator are documented in this file.
   such as the epoch-microsecond timestamp `1759178010641129`, as a credit card
   number. Numbers that start with `1946`, a card range used in Indonesia, are
   still checked.
+
+- Tier 3 Harbor Dockerfiles strip inline `#` comments from `apt-packages.txt`
+  when building task, base, and default environment images. Previously, an
+  inline comment such as `jq=1.7 # JSON` was interpolated into the shell-form
+  `RUN apt-get install` line, commenting out any packages sorted after it and
+  the trailing `&& rm -rf /var/lib/apt/lists/*` cleanup.
 
 - The plugin MCP check accepts `"type": "streamable-http"` in the `.mcp.json` or
   manifest of a Claude Code plugin, where it is an alias for `http`. It was a
@@ -1198,6 +1208,13 @@ All notable changes to SkillEvaluator are documented in this file.
   in `Lib modules may lack error handling`. They came in the file system's
   listing order, so the score, the named files and the `finding_id` could
   differ between machines. On some machines they change once for such skills.
+
+- The Tier 1 quality check now accepts the plural terms `templates`, `assets`,
+  `designs`, `styles` and `resources` as documentation of a skill's resources.
+  Only the singular words counted, so a skill that named a file such as
+  `assets/logo.png` could lose 10 points (5 for a lib-based skill) for lacking
+  that documentation. The packaged `quality_config` digest changes once; existing
+  custom configurations keep their digest, and a custom `terms` list is not changed.
 
 - The Tier 1 license check now fails a skill when any SPDX header it reads names
   a blocked license. It used only the most common header, so one `GPL-3.0-only`

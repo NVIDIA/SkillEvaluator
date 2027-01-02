@@ -180,6 +180,14 @@ _FILE_REFERENCE_KEYWORDS = frozenset(["see ", "refer to ", "license.txt", "licen
 _FILE_REFERENCE_START = re.compile(
     rf"[^\w+]\W{{0,2}}(?:{'|'.join(map(re.escape, sorted(_FILE_REFERENCE_KEYWORDS)))})", re.IGNORECASE
 )
+# A leading or inline file-reference clause ending in a separator: "See LICENSE.txt, " in "See LICENSE.txt, GPL-3.0-only"
+_FILE_REFERENCE_CLAUSE = re.compile(
+    r"(?:^|(?<=[^\w+/.-]))(?:"
+    r"(?:see|refer[ \t]+to)[ \t]+(?:the[ \t]+)?(?:\./)?(?:[\w-]+/)*(?:licen[cs]e(?:\.\w+)?|copying)"
+    r"|(?:\./)?(?:[\w-]+/)*(?:licen[cs]e\.\w+|(?-i:COPYING))"
+    r")(?:[ \t]+file)?[ \t]*(?:[,;:\u2013\u2014]|\.\s+|\s[-/]\s)[ \t]*",
+    re.IGNORECASE,
+)
 _LICENSE_DECLARATION_STEMS = frozenset({"license", "licence", "copying"})
 _TERMINAL_LICENSE_STATUSES = frozenset({"conflict", "unrecognized"})
 
@@ -385,10 +393,13 @@ class LicenseValidator(ValidatorBase):
 
     def _blocked_license_beside_file_reference(self, license_value: str) -> str | None:
         """Return the blocked license that a value names beside its file reference, if any."""
-        # "(" ends a license name, so the name before the reference is read on its own.
-        expression = _parse_license_expression(_FILE_REFERENCE_START.sub(" (", license_value))
-        status, name = self._license_policy(expression)
-        return name if status == "blocked" else None
+        # "(" ends a license name; checking both forms keeps trailing-pointer cases intact.
+        for text in (license_value, _FILE_REFERENCE_CLAUSE.sub(" (", license_value)):
+            expression = _parse_license_expression(_FILE_REFERENCE_START.sub(" (", text))
+            status, name = self._license_policy(expression)
+            if status == "blocked":
+                return name
+        return None
 
     def _collect_license_files(self, asset_path: Path) -> _LicenseFileScan:
         """Read every conventional license filename and collect all matches."""

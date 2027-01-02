@@ -7293,12 +7293,15 @@ class SecurityValidator(ValidatorBase):
     def _is_card_number_candidate(cls, match: re.Match, line: str, previous_line: str = "") -> bool:
         """Return whether a card-shaped match on *line* can be a payment card number.
 
-        The digits must pass the Luhn check. Digits inside a canonical GUID/UUID
+        The digits must pass the Luhn check and cannot start with 0 or 1, as
+        epoch-microsecond timestamps do. The one 16-digit card range there is 1946
+        (BNI cards in Indonesia). Digits inside a canonical GUID/UUID
         (optionally in braces) are an identifier, not a card, unless a payment
         label directly precedes the GUID on its line or ends *previous_line*
         (a YAML block value). Both prefixes are bounded so long lines stay linear.
         """
-        if not cls._passes_luhn(re.sub(r"[\s-]", "", match.group())):
+        digits = re.sub(r"[\s-]", "", match.group())
+        if (digits[0] in "01" and not digits.startswith("1946")) or not cls._passes_luhn(digits):
             return False
         # A GUID is 36 characters, so one that contains the match lies in this window.
         guid = next(

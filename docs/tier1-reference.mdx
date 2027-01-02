@@ -677,9 +677,11 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     `Last, First;Timestamp;Account` over `Roe, Jane;1700000000;4532015112830366` is two columns, and the card number is
     reported, as in a `.txt` file. `Timestamp (UTC)` is still a timestamp header, and so is a quoted `"Timestamp, UTC"`
     in a `.csv`, where the comma is the file's own delimiter. A comma in a `.tsv` header cell is a trade-off: a header
-    such as `Timestamp (UTC, microseconds)` is not a timestamp header in a `.tsv`, so an epoch-microsecond value under
-    it that passes the Luhn checksum is reported as a card number, rather than risk hiding a card number under a table
-    in another delimiter. Write the header without the comma (`Timestamp (UTC microseconds)`), or accept each reported
+    such as `Timestamp (UTC, microseconds)` is not a timestamp header in a `.tsv`, so a 16-digit card-shaped value
+    starting with `2`–`9` under it that passes the Luhn checksum is reported as a card number, rather than risk hiding
+    a card number under a table in another delimiter. An epoch-microsecond value starting with `0` or `1` is not
+    reported as a card number even without a header, unless it starts with `1946`, a card range used in Indonesia.
+    Write the header without the comma (`Timestamp (UTC microseconds)`) so that its column counts as a timestamp, or accept each reported
     value with a [PII waiver](#pii-waivers), which needs one entry for each value and line.
 
     Only those characters are recognized. A table in any other delimiter, such as a colon or spaces, reads as one
@@ -726,7 +728,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     and 18.6 s as `office_embeddings.csv`, because its findings are also written to the terminal and the HTML report
     (60,032 lines and 59 MB).
 
-    A card-shaped number is reported only when it passes the Luhn checksum; all-zero numbers do not. Digits inside a canonical GUID/UUID, such as the COM interface ID `{00000000-0000-0000-C000-000000000046}`, are treated as an identifier unless a payment label (`card_number`, `credit_card`, `cc_no`, `cc_number`, `pan`, and similar) directly precedes the GUID on its line or ends the line before it. Every card-shaped number on a line is checked, so an identifier or non-card number earlier on the line does not hide a card after it.
+    A card-shaped number is reported only when it passes the Luhn checksum and does not start with `0` or `1`, as epoch-microsecond timestamps do (`1946`, used by a card range in Indonesia, is still checked). Digits inside a canonical GUID/UUID, such as the COM interface ID `{00000000-0000-0000-C000-000000000046}`, are treated as an identifier unless a payment label (`card_number`, `credit_card`, `cc_no`, `cc_number`, `pan`, and similar) directly precedes the GUID on its line or ends the line before it. Every card-shaped number on a line is checked, so an identifier or non-card number earlier on the line does not hide a card after it.
 
     To accept a specific reviewed value, use a [PII waiver](#pii-waivers) rather than a `PII.*` severity override, which would relax every finding of that check.
 

@@ -30,8 +30,8 @@ _SOURCE_EXTENSIONS = (*_SLASH_COMMENT_SOURCES, ".rb")
 _PACKAGE_SUFFIXES = "apk conda crate deb egg gem jar nupkg rpm tgz tbz2 txz tar.bz2 tar.xz tar.zst"
 # A wheel file name whose six compressed platform tags end the suffix 148 characters after the version.
 _LONG_WHEEL = "pkg-1.2.3.4-cp312-cp312-" + ".".join(f"manylinux_2_{minor}_x86_64" for minor in range(17, 23)) + ".whl"
-# A Luhn-valid epoch-microsecond timestamp, and a card number.
-_TS = "1699999912345003"
+# A card-shaped number that stands in for a timestamp or digest, and a card number.
+_TS = "4532100000000007"
 _CARD = "4532015112830366"
 
 
@@ -640,8 +640,8 @@ class TestPiiGroupingByValue:
             # A tab can join four digit groups into a card-shaped candidate, but cells are separate values: in a row
             # with a column for each cell, a candidate that holds the delimiter and sits in no single cell is read
             # cell by cell, as in a .csv.
-            ("a.tsv", "timestamp\tx\ty\tz\n1699\t9999\t1234\t5003\n", {}),
-            ("a.tsv", "item\tbin\tqty\tprice\n1001\t1024\t1200\t1100\n", {}),
+            ("a.tsv", "timestamp\tx\ty\tz\n2501\t6979\t1024\t1200\n", {}),
+            ("a.tsv", "item\tbin\tqty\tprice\n2501\t6979\t1024\t1200\n", {}),
             ("a.tsv", "y1\ty2\ty3\ty4\n2019\t2020\t2020\t2021\n", {}),
             ("a.tsv", "a\tb\tc\n+1\t415\t8675309\n", {}),
             ("a.csv", "a,b,c,d\n1001,1024,1200,1100\n", {}),
@@ -660,10 +660,10 @@ class TestPiiGroupingByValue:
             ("a.tsv", 'id\tnote\n1\t"4532\t0151\t1283\t0366"\n', {"4532\t0151\t1283\t0366": 2}),
             # A row that is not attributed to columns (another width, a row after a blank record) and a text file are
             # read as one line, so a match that spans cells is reported.
-            ("a.tsv", "a\tb\n1001\t1024\t1200\t1100\n", {"1001\t1024\t1200\t1100": 2}),
+            ("a.tsv", "a\tb\n2501\t6979\t1024\t1200\n", {"2501\t6979\t1024\t1200": 2}),
             ("a.tsv", 'id\tnote\tx\n1\t"4532\t0151\t1283\t0366"\n', {"4532\t0151\t1283\t0366": 2}),
             ("a.tsv", 'id\tnote\n1\tx\n\n2\t"4532\t0151\t1283\t0366"\n', {"4532\t0151\t1283\t0366": 4}),
-            ("a.txt", "item\tbin\tqty\tprice\n1001\t1024\t1200\t1100\n", {"1001\t1024\t1200\t1100": 2}),
+            ("a.txt", "item\tbin\tqty\tprice\n2501\t6979\t1024\t1200\n", {"2501\t6979\t1024\t1200": 2}),
             # A file that reads as one column may be a table in another delimiter: its header counts only as one word.
             ("a.csv", f"name account unix time\nJane {_CARD} 1700000000\n", {_CARD: 2}),
             ("a.csv", "name phone timestamp\nJane 415-867-5309 1700000000\n", {"415-867-5309": 2}),
@@ -681,7 +681,7 @@ class TestPiiGroupingByValue:
                 "name,email,url\nJane,j1@acme-corp.io,https://acme.io/jane\n\nSam,s1@acme-corp.io,https://acme.io/sam\n",
                 {"j1@acme-corp.io": 2, "s1@acme-corp.io": 4},
             ),
-            ("a.tsv", "item\tbin\tqty\tprice\n1\t2\t3\t4\n\n1001\t1024\t1200\t1100\n", {}),
+            ("a.tsv", "item\tbin\tqty\tprice\n1\t2\t3\t4\n\n2501\t6979\t1024\t1200\n", {}),
             ("a.csv", f"id,timestamp\n1,{_TS}\n\n2,{_TS}\n", {_TS: 4}),
             # A phone number has at least 7 digits and a country calling code, which never starts with 0.
             ("a.csv", "metric,delta\nm1,+0.37415928\nm2,+3477\nm3,+1.2345\nm4,+683 400\n", {}),

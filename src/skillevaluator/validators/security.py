@@ -129,6 +129,7 @@ from skillevaluator.validators.skillspector_scope import (
     skillspector_report_is_truncated,
     skillspector_report_serializes_every_finding,
 )
+from skillevaluator.validators.url_policy import is_api_path
 
 logger = get_logger(__name__)
 
@@ -7513,10 +7514,9 @@ class SecurityValidator(ValidatorBase):
             if category == "ip_addresses":
                 matches = [match for match in matches if not self._is_version_literal(match, line)]
             elif category == "personal_paths":
-                matches = [match for match in matches if not self._is_proton_virtual_profile(match, line)]
+                matches = [m for m in matches if not (self._is_proton_virtual_profile(m, line) or is_api_path(m, line))]
             elif category == "home_paths":
-                # /home/<root>/ is PII only when <root> is the author/submitter
-                # username; unrelated roots are skipped.
+                # /home/<root>/ is PII only when <root> is the author/submitter username; unrelated roots are skipped.
                 matches = [match for match in matches if self._is_personal_home_path(match, protected_usernames)]
             elif category == "credit_cards":
                 # Check every candidate: a GUID or non-Luhn number must not hide a later card.

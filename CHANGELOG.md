@@ -181,6 +181,16 @@ All notable changes to SkillEvaluator are documented in this file.
   manifest of a Claude Code plugin, where it is an alias for `http`. It was a
   HIGH `mcp_transport_invalid` finding, although the server works.
 
+- The PII check no longer reports an API route in a web URL, such as
+  `https://gmail.googleapis.com/gmail/v1/users/me/messages`, as a macOS home
+  folder. It was a HIGH `personal_paths` finding and failed the check. Only a
+  lowercase `/users/` in the path of an `http://` or `https://` URL is skipped:
+  `/Users/` in a URL, an email address after `/users/`, a route without its host
+  and a `file://` URL are still reported. A personal path after such a URL used
+  to be hidden and is reported now. A `--pii-waivers` entry for such a route now
+  matches no finding, so it is reported as a LOW `stale-pii-waiver` and can be
+  removed.
+
 - The PII check no longer reports `author.email` in the manifest of the plugin
   it scans, such as `.claude-plugin/plugin.json`. `agent_plugin.yaml` requires
   that field, so a bundle with a real address could not pass. The same address

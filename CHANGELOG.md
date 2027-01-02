@@ -327,6 +327,11 @@ All notable changes to SkillEvaluator are documented in this file.
   Native tasks with `--override-memory-mb` no longer fail, and the timeout
   multiplier always scales the build timeout.
 
+- Tier 3 credits a script run through a `.` segment or a repeated slash, such
+  as `cd scripts && ./build.py`, when the dataset names it with its folder
+  (`scripts/build.py`). Such a run scored 0 for `script_execution` and failed
+  `script_invoked`, although `cd scripts && python build.py` passed both.
+
 - The PII scan reports credential formats that it passed as clean: GitHub
   fine-grained, OAuth, app user and refresh tokens, the roughly 520-character
   GitHub App installation tokens, Discord webhooks with a 19-digit ID (every

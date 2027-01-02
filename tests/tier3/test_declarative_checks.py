@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from skillevaluator.evaluation.tier3_findings import failure_reason
+from skillevaluator.tier3.eval_core import checks as shared_checks
 from skillevaluator.tier3.eval_core.declarative_checks import (
     combine_behavior_check,
     evaluate_declarative_checks,
@@ -146,6 +147,26 @@ def test_zero_exit_attributes_quoted_script_path_with_spaces():
     )
 
     assert result["passed"] is True
+
+
+@pytest.mark.parametrize(
+    ("script", "command"),
+    [
+        ("scripts/x.py", "cd scripts && ./x.py"),
+        ("scripts/x.py", "cd /workspace/skills/demo/scripts && python ./x.py"),
+        ("scripts/x.py", "python scripts/./x.py"),
+        ("scripts/x.py", "python ./scripts//x.py"),
+        ("./scripts/x.py", "python scripts/x.py"),
+    ],
+)
+def test_dot_segments_and_repeated_slashes_name_the_same_script(harbor_eval_template, script, command):
+    calls = [_call(command, observation="Exit code: 0")]
+
+    assert _evaluate({"type": "script_invoked", "script": script}, calls=calls)["passed"] is True
+    for check_script_execution in (shared_checks.check_script_execution, harbor_eval_template.check_script_execution):
+        assert check_script_execution(calls, script)["score"] == 1.0
+    for other in (command.replace("x.py", "y.py"), command.replace("x.py", "x.pyc"), "python notscripts/./x.py"):
+        assert _evaluate({"type": "script_invoked", "script": script}, calls=[_call(other)])["passed"] is False
 
 
 def test_file_exists_uses_workspace_not_response_mentions(tmp_path: Path):

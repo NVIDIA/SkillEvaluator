@@ -123,6 +123,9 @@ def test_large_float_results_print_only_the_digits_they_hold(expression: str, ex
         ("0.1 + 0.2", "Result: 0.3"),
         ("1000.1 - 1000", "Result: 0.1"),
         ("1 % 0.1", "Result: 0"),
+        # From 1e15 up, 15 digits would lose the units.
+        ("5000000000000123.5 - 1e15", "Result: 4000000000000123.5"),
+        ("9000000000000000.5 - 7654321098765433", "Result: 1345678901234567.5"),
         # Rounding must not make a result whole when the exact value is not.
         ("1e16 + 1.5 - 1e16", "Result: 1.5"),
         ("98765432.1 * 123456789.5 % 7", "Result: 3.95"),

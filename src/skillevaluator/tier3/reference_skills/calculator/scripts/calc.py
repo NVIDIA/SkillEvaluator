@@ -269,6 +269,9 @@ def main():
             print(f"Result: {value!r}")
         elif value == int(value):
             print(f"Result: {int(value)}")
+        elif abs(value) >= 1e15:
+            # 15 digits would lose the units here: 4000000000000123.5 would print as 4.00000000000012e+15.
+            print(f"Result: {value!r}")
         else:
             # A float holds any 15 significant digits: 1000.1 - 1000 is 0.1, not 0.100000000000023.
             print(f"Result: {value:.15g}")

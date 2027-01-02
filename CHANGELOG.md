@@ -556,7 +556,8 @@ All notable changes to SkillEvaluator are documented in this file.
   `Result: 1.23457e+06` and `15% of 12345678` gave `Result: 1.85185e+06`; they
   now give `1234567.5` and `1851851.7`. Decimal arithmetic prints the exact
   value where it can be checked, so `1000.1 - 1000` still gives `0.1`, and
-  `1 % 0.1` gives `0` instead of `0.1`.
+  `1 % 0.1` gives `0` instead of `0.1`. An arithmetic result of 1e15 or more
+  that is not whole prints in full, so its units are not lost.
 - The calculator reference skill prints a decimal result of 1e16 or more that
   was rounded along the way in its shortest round-trip form, such as
   `Result: 1e+23`. It printed the float's binary value instead, so `1e23` gave

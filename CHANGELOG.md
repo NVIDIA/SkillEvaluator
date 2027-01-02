@@ -183,6 +183,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 1 license check now also fails when a blocked license appears
+  after a file pointer separated by punctuation, such as
+  `See LICENSE.txt, GPL-3.0-only` or `Refer to ./LICENSE, GPL-3.0-only`.
+  Previously only licenses before the pointer or in parentheses were caught,
+  so those values passed when the file was missing or allowed.
 - The PII scan no longer reports a four-part number with one- or two-digit
   parts directly after a standard's number, `clause` or `§`, such as
   `ISO 13485 7.5.9.2`, `clause 7.5.9.2` or `§ 7.5.9.2`, as a public IP address.

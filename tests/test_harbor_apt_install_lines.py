@@ -40,7 +40,7 @@ def _apt_install_packages(dockerfile: str) -> list[str]:
             command += line
             break
         command += line[:-1]
-    words = shlex.split(command.removeprefix("RUN "))
+    words = shlex.split(command.removeprefix("RUN "), comments=True)
     first = words.index("--no-install-recommends") + 1
     return words[first : words.index("&&", first)]
 
@@ -68,6 +68,16 @@ _CASES = [
     pytest.param("zstd\n# comment\ntree\n", [*_BASE_PACKAGES, "tree", "zstd"], id="two-extras-and-comment"),
     pytest.param("\r\n  \r\n\t\r\n", _BASE_PACKAGES, id="blank-whitespace-crlf"),
     pytest.param(" tree \r\n\t\r\n zstd\r\n", [*_BASE_PACKAGES, "tree", "zstd"], id="packages-crlf"),
+    pytest.param("# tools\njq=1.7 # JSON\ntree\n", [*_BASE_PACKAGES, "jq=1.7", "tree"], id="inline-comment"),
+    pytest.param("jq=1.7#JSON\ntree\n", [*_BASE_PACKAGES, "jq=1.7", "tree"], id="inline-comment-no-space"),
+    pytest.param(
+        "  # tools\nzstd tree # utils\n", [*_BASE_PACKAGES, "zstd", "tree"], id="multi-package-inline-comment"
+    ),
+    pytest.param(
+        "-t bookworm-backports golang # newer\nbat\n",
+        [*_BASE_PACKAGES, "-t", "bookworm-backports", "golang", "bat"],
+        id="option-line-keeps-its-order",
+    ),
 ]
 
 

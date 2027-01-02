@@ -766,7 +766,12 @@ Python requirements can span lines with a trailing backslash. Use whitespace
 before an inline `#` comment so URL fragments remain part of the requirement.
 Each joined requirement is passed to pip as a single argument. Options such
 as `--hash` (including output from `pip-compile --generate-hashes`), `-r`,
-`-c` and `-e` are unsupported. Use a custom Dockerfile for these files.
+`-c` and `-e` (including `--requirement`, `--constraint`, `--editable` and
+attached short forms) are unsupported. When a generated Dockerfile is built,
+a line with one of these options stops the run with an error pointing to a
+custom `evals/environment/Dockerfile` on the evaluated skill. Use a custom
+Dockerfile for these files; `--env-mode local` does not build the Dockerfile
+and is unaffected.
 
 With a custom Dockerfile, install those dependencies there yourself. A required
 tool or module that is unavailable makes the case `environment_invalid` and

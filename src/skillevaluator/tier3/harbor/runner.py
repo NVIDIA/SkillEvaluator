@@ -6726,6 +6726,8 @@ def _run_harbor_eval_impl(
     task_limit = TaskLimit(max_cases) if max_cases is not None else None
     if task_limit is not None:
         shared_task_inputs["task_limit"] = task_limit
+    if env_mode == ENV_MODE_LOCAL:
+        shared_task_inputs["validate_pip_options"] = False
     # Every arm, comparison arms included, emits through these inputs, so each plants its own canary.
     shared_task_inputs.update(_canary_task_inputs(private_hooks, task_source=task_source, grading_mode=grading_mode))
     planted_canary = shared_task_inputs.get("plant_canary") is True

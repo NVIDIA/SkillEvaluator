@@ -183,6 +183,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 now rejects unsupported pip options (`--hash`, `-r`, `-c`, `-e` and
+  their long/attached forms) in `requirements.txt` before starting trials, with
+  a message pointing to a custom `evals/environment/Dockerfile` on the
+  evaluated skill. `--env-mode local` still runs, and a rejection while
+  preparing a shared base image falls back to per-task Dockerfiles.
+
 - The PII scan no longer reports a four-part number with one- or two-digit
   parts directly after a standard's number, `clause` or `§`, such as
   `ISO 13485 7.5.9.2`, `clause 7.5.9.2` or `§ 7.5.9.2`, as a public IP address.

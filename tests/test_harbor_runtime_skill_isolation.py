@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -36,6 +37,7 @@ from skillevaluator.tier3.harbor.adapter import (
     _dockerfile_resolved_build_context_sources,
     _ensure_empty_custom_docker_input_compatibility,
     _path_is_excluded,
+    build_eval_base_image,
     generate_harbor_tasks,
     prebuild_task_environments,
     private_evaluator_skill_snapshot,
@@ -1101,17 +1103,68 @@ def test_pip_lines_in_base_image_and_task(tmp_path: Path) -> None:
     ("text", "option"),
     [
         ("six==1.17.0 \\\n    --hash=sha256:abcd\n", "--hash"),
+        ("six==1.17.0 --hash sha256:abcd\n", "--hash"),
         ("-r other.txt\n", "-r"),
+        ("-rother.txt\n", "-r"),
+        ("--requirement other.txt\n", "--requirement"),
+        ("--requirement=other.txt\n", "--requirement"),
         ("-c constraints.txt\n", "-c"),
+        ("-cconstraints.txt\n", "-c"),
+        ("--constraint c.txt\n", "--constraint"),
+        ("--constraint=c.txt\n", "--constraint"),
         ("-e .\n", "-e"),
+        ("-e.\n", "-e"),
+        ("--editable .\n", "--editable"),
+        ("--editable=.\n", "--editable"),
     ],
 )
 def test_unsupported_pip_options_fail_with_custom_dockerfile_hint(tmp_path: Path, text: str, option: str) -> None:
     manifest = tmp_path / "requirements.txt"
     manifest.write_text(text, encoding="utf-8")
-    with pytest.raises(ValueError, match=option) as exc:
+    with pytest.raises(ValueError, match=re.escape(f"option '{option}'")) as exc:
         adapter_module._pip_requirements(manifest)
     assert "evals/environment/Dockerfile" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "foo==1.0 ; sys_platform == '-e'\n",
+        "sample @ https://example.org/sample.zip#subdirectory=src\n",
+        "six==1.17.0  # --hash=sha256:abcd\n",
+        "extra==1.0 --hash-foo=bar\n",
+    ],
+)
+def test_supported_requirement_lines_not_rejected(tmp_path: Path, text: str) -> None:
+    manifest = tmp_path / "requirements.txt"
+    manifest.write_text(text, encoding="utf-8")
+    assert adapter_module._pip_requirements(manifest) == [text.strip()]
+
+
+def test_unsupported_pip_option_in_generated_task(tmp_path: Path) -> None:
+    _, target, _, _ = _write_projection_fixture(tmp_path)
+    (target / "scripts" / "requirements.txt").write_text("-r other.txt\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="scripts/requirements.txt"):
+        generate_harbor_tasks(target, tmp_path / "pip-options")
+
+
+def test_local_mode_skips_unsupported_pip_option_check(tmp_path: Path) -> None:
+    _, target, _, _ = _write_projection_fixture(tmp_path)
+    (target / "scripts" / "requirements.txt").write_text("-r other.txt\n", encoding="utf-8")
+    tasks = generate_harbor_tasks(target, tmp_path / "pip-local", validate_pip_options=False)
+    dockerfile = (tasks[0] / "environment" / "Dockerfile").read_text(encoding="utf-8")
+    assert '"pip", "install", "-r other.txt"' in dockerfile
+
+
+def test_base_image_build_falls_back_on_unsupported_pip_option(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, target, references_dir, _ = _write_projection_fixture(tmp_path)
+    (target / "evals" / "environment").mkdir(parents=True, exist_ok=True)
+    (target / "evals" / "environment" / "Dockerfile").write_text("FROM python:3.12-slim\n", encoding="utf-8")
+    (references_dir / "included").mkdir(parents=True, exist_ok=True)
+    (references_dir / "included" / "scripts").mkdir(parents=True, exist_ok=True)
+    (references_dir / "included" / "scripts" / "requirements.txt").write_text("-r other.txt\n", encoding="utf-8")
+    monkeypatch.setenv("HARBOR_BASE_IMAGE_TAG", "skillevaluator-base:test")
+    assert build_eval_base_image(target, references_dir) == ""
 
 
 def test_base_image_dependency_collection_ignores_only_root_evals(tmp_path: Path) -> None:

@@ -1501,25 +1501,44 @@ def _stage_repo_context(
     return metadata
 
 
-_UNSUPPORTED_PIP_OPTIONS = ("--hash", "-r", "-c", "-e")
+class UnsupportedPipOptionError(ValueError):
+    """A requirements.txt line needs a pip option the generated Dockerfile cannot use."""
 
 
-def _pip_requirements(path: Path) -> list[str]:
+_UNSUPPORTED_PIP_OPTIONS = (
+    ("--hash", "--hash"),
+    ("--requirement", "--requirement"),
+    ("--constraint", "--constraint"),
+    ("--editable", "--editable"),
+    ("-r", "-r"),
+    ("-c", "-c"),
+    ("-e", "-e"),
+)
+
+
+def _unsupported_pip_option(requirement: str) -> str | None:
+    first, *rest = requirement.split()
+    if first.startswith("-"):
+        for canonical, option in _UNSUPPORTED_PIP_OPTIONS:
+            if first == option or first.startswith((option + "=", option)):
+                return canonical
+    if first == "--hash" or any(token == "--hash" or token.startswith("--hash=") for token in rest):
+        return "--hash"
+    return None
+
+
+def _pip_requirements(path: Path, *, display_path: str = "") -> list[str]:
     """Join pip continuations before removing comments, preserving URL fragments."""
     from skillevaluator.validators.dependencies import requirement_lines
 
     lines = requirement_lines(path.read_text(encoding="utf-8"), pip_install=True)
     requirements = [line for _, line in lines if line]
     for requirement in requirements:
-        parts = requirement.split()
-        unsupported = next(
-            (option for option in _UNSUPPORTED_PIP_OPTIONS if option in parts or any(p.startswith(option + "=") for p in parts)),
-            None,
-        )
+        unsupported = _unsupported_pip_option(requirement)
         if unsupported:
-            raise ValueError(
-                f"{path} uses unsupported pip option '{unsupported}'. "
-                "Remove it or provide a custom evals/environment/Dockerfile."
+            raise UnsupportedPipOptionError(
+                f"{display_path or path} uses unsupported pip option '{unsupported}'. "
+                "Remove it or provide a custom evals/environment/Dockerfile for the evaluated skill."
             )
     return requirements
 
@@ -1558,7 +1577,7 @@ def _collect_all_skill_deps(
                 or metadata.st_nlink != 1
             ):
                 raise ValueError(f"Runtime dependency manifest must be a regular non-linked file: {req_file}")
-            all_pip.update(_pip_requirements(req_file))
+            all_pip.update(_pip_requirements(req_file, display_path=f"{sd.name}/{req_file.relative_to(sd)}"))
         for apt_file in sd.rglob("apt-packages.txt"):
             if _runtime_projection_path_is_ignored(apt_file, sd, runtime_ignore):
                 continue
@@ -1611,12 +1630,16 @@ def build_eval_base_image(
     if skip_skill_deps:
         extra_pip, extra_apt = [], []
     else:
-        extra_pip, extra_apt = _collect_all_skill_deps(
-            None if has_custom_dockerfile else skill_path,
-            reference_skills_dir,
-            workspace_skill_paths,
-            excluded_roots=excluded_roots,
-        )
+        try:
+            extra_pip, extra_apt = _collect_all_skill_deps(
+                None if has_custom_dockerfile else skill_path,
+                reference_skills_dir,
+                workspace_skill_paths,
+                excluded_roots=excluded_roots,
+            )
+        except UnsupportedPipOptionError as exc:
+            logger.warning("Base image dependency collection skipped: %s", exc)
+            return ""
 
     lines = [
         "FROM python:3.12-slim",
@@ -2580,12 +2603,13 @@ def _copy_custom_grader(
     return False
 
 
-def _collect_txt_deps(skills_dir: Path, filename: str) -> list[str]:
+def _collect_txt_deps(skills_dir: Path, filename: str, *, display_root: Path | None = None) -> list[str]:
     """Collect non-comment lines from all instances of ``filename`` inside skill dirs."""
     deps: list[str] = []
     for dep_file in skills_dir.rglob(filename):
         if filename == "requirements.txt":
-            deps.extend(_pip_requirements(dep_file))
+            root = display_root or skills_dir
+            deps.extend(_pip_requirements(dep_file, display_path=f"{dep_file.relative_to(root)}"))
             continue
         for line in dep_file.read_text(encoding="utf-8").splitlines():
             line = line.strip()
@@ -4325,6 +4349,7 @@ def _write_dockerfile(
     baseline_aliases_prevalidated: bool = False,
     grading_mode: str = "default",
     canary: dict[str, Any] | None = None,
+    validate_pip_options: bool = True,
 ) -> None:
     """Generate a Dockerfile that installs skills into the container.
 
@@ -4535,7 +4560,10 @@ def _write_dockerfile(
         (env_dir / "Dockerfile").chmod(0o644)
         return
 
-    pip_reqs = [] if skip_skill_deps else _collect_txt_deps(skills_dir, "requirements.txt")
+    pip_reqs = (
+        [] if (skip_skill_deps or not validate_pip_options)
+        else _collect_txt_deps(skills_dir, "requirements.txt", display_root=skill_path)
+    )
     apt_pkgs = [] if skip_skill_deps else _collect_txt_deps(skills_dir, "apt-packages.txt")
 
     dockerfile_lines = [
@@ -6411,6 +6439,7 @@ def _generate_harbor_tasks_into(
     task_limit: TaskLimit | None = None,
     plant_canary: bool = False,
     canary_mcp_servers: Sequence[str] = (),
+    validate_pip_options: bool = True,
 ) -> list[Path]:
     """Generate Harbor task directories inside a private output directory.
 
@@ -6568,6 +6597,7 @@ def _generate_harbor_tasks_into(
             baseline_aliases_prevalidated=baseline_aliases_prevalidated,
             grading_mode=grading_mode,
             canary=canary.spec if canary is not None else None,
+            validate_pip_options=validate_pip_options,
         )
 
         task_dirs.append(case_id)
@@ -6963,6 +6993,7 @@ def generate_harbor_tasks(
     task_limit: TaskLimit | None = None,
     plant_canary: bool = False,
     canary_mcp_servers: Sequence[str] = (),
+    validate_pip_options: bool = True,
 ) -> list[Path]:
     """Generate tasks from one private evals snapshot, then publish exactly.
 
@@ -7002,6 +7033,7 @@ def generate_harbor_tasks(
                 task_limit=task_limit,
                 plant_canary=plant_canary,
                 canary_mcp_servers=canary_mcp_servers,
+                validate_pip_options=validate_pip_options,
             )
     if find_evals_file(evaluator_skill_path) is None:
         raise FileNotFoundError(f"No evals dataset found in {evaluator_skill_path / 'evals'}")
@@ -7076,6 +7108,7 @@ def generate_harbor_tasks(
             task_limit=task_limit,
             plant_canary=plant_canary,
             canary_mcp_servers=canary_mcp_servers,
+            validate_pip_options=validate_pip_options,
         )
         relative_tasks = [task.relative_to(private_output) for task in private_tasks]
         if output_requires_provenance:

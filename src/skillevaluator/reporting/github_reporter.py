@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 
 from skillevaluator.constants import SKILL_MANIFEST_VARIANTS
 from skillevaluator.reporting.base import ReporterBase, get_skip_reason, is_cleanly_skipped, passes_required_gate
+from skillevaluator.reporting.presentation import result_execution_status
 from skillevaluator.reporting.run_status import Status, finding_blocks, resolve_run_status, result_status
 from skillevaluator.reporting.sarif_reporter import (
     _finding_severity_value,
@@ -747,11 +748,13 @@ def _skill_counts(results: list[ValidationResult]) -> tuple[int, int, int, int]:
     member_counts = _rubric_member_counts(results)
     if member_counts is not None:
         return member_counts
-    headline = resolve_run_status(results).headline
-    if headline == Status.FAILED:
+    run = resolve_run_status(results)
+    if run.headline == Status.FAILED:
         return 1, 0, 1, 0
-    if headline == Status.INCOMPLETE:
+    if run.headline == Status.INCOMPLETE:
         return 1, 0, 0, 1
+    if all(result_execution_status(result, run.of(result)) in ("skipped", "not_applicable") for result in results):
+        return 0, 0, 0, 0
     return 1, 1, 0, 0
 
 

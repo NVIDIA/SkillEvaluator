@@ -234,6 +234,15 @@ def test_incomplete_scan_is_warning() -> None:
     assert "1 skill checked, 0 passed, 0 failed, 1 incomplete" in _summary(text)
 
 
+def test_summary_counts_the_skill_when_only_some_checks_ran() -> None:
+    skipped = ValidationResult(validator_name="Schema", metadata={"skipped": True, "skip_reason": "skipped by user"})
+    ran = ValidationResult(validator_name="PII Scan")
+    ran.add_success(check_name="pii", message="No PII found")
+
+    assert "0 skills checked, 0 passed" in _summary(GitHubReporter().render_all([skipped]))
+    assert "1 skill checked, 1 passed" in _summary(GitHubReporter().render_all([skipped, ran]))
+
+
 def _advisory_dedup_failure() -> ValidationResult:
     result = ValidationResult(validator_name="Tier 2 Dedup")
     result.add_error("SKILL.md duplicates an existing skill")

@@ -434,6 +434,22 @@ def test_reports_show_only_manifest_checks_as_not_applicable(tmp_path: Path) -> 
     assert "not applicable" in markdown
 
 
+@pytest.mark.parametrize("skip", [(), ("--skip", "schema")])
+def test_github_summary_counts_no_skills_when_no_checks_run(tmp_path: Path, skip: tuple[str, ...]) -> None:
+    repository = _ordinary_repository(tmp_path / "repository")
+    reports = tmp_path / "reports"
+
+    exit_code, output = _validate(
+        str(repository), "--tiers", "1", "--checks", "schema", *skip, "-r", "github,json", "--output-dir", str(reports)
+    )
+
+    assert exit_code == 0, output
+    payload = _json_report(reports)
+    assert payload["skills"] == []
+    assert [entry["status"] for entry in payload["results"]] == ["skipped"]
+    assert "::notice title=SkillEvaluator::0 skills checked, 0 passed, 0 failed, 0 incomplete" in output.splitlines()
+
+
 def test_json_report_omits_tier1_applicability_for_a_detected_artifact() -> None:
     result = ValidationResult(validator_name="PII Scan")
     result.add_success("pii", "No PII found")

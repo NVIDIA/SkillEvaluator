@@ -344,6 +344,20 @@ correctness:
     suggestion: "Document the available scripts in a Markdown table"
     headings: ["## Available Scripts", "## Доступные скрипты", "## Доступные сценарии", "## 可用脚本", "## 可用腳本"]
     markers: ["| Script |", "| Скрипт |", "| Сценарий |", "| 脚本 |", "| 腳本 |"]
+  # A script-based or hybrid skill's SKILL.md contains none of the markers (exact text,
+  # case-sensitive). A skill whose scripts are all Node scripts is not checked; that
+  # exemption is fixed in code.
+  run_script:
+    points: 10
+    message: "Instructions don't mention 'run_script'"
+    suggestion: "Add explicit run_script() call examples"
+    markers: ["run_script"]
+  # A lib-based skill has a Python module but no pyproject.toml in the skill root.
+  # The file name is fixed in code.
+  lib_pyproject:
+    points: 10
+    message: "Lib-based skill missing pyproject.toml"
+    suggestion: "Add pyproject.toml with package metadata and dependencies"
   # Explicit Python imports also count as API documentation.
   api_docs:
     points: 10

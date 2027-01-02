@@ -358,7 +358,7 @@ class QualityScoreValidator(ValidatorBase):
     def _runs_only_node_scripts(script_files: list[Path]) -> bool:
         """Whether every bundled script is a Node script.
 
-        ``run_script`` is the call the script checks look for in the instructions. It names a
+        ``run_script`` is the packaged marker the script checks look for in the instructions. It names a
         runner this skill does not use when all its scripts are Node scripts, so such a skill is
         not asked for it. Skills that also bundle Python or shell scripts keep the check.
         """
@@ -793,25 +793,21 @@ class QualityScoreValidator(ValidatorBase):
                 or _contains_canonical_heading(content, docs["headings"])
             ):
                 dim.deduct(docs["points"], "warning", docs["message"], docs["suggestion"])
-            if "run_script" not in content and not self._runs_only_node_scripts(script_files):
-                dim.deduct(
-                    10,
-                    "warning",
-                    "Instructions don't mention 'run_script'",
-                    "Add explicit run_script() call examples",
-                )
+            run_script = self.quality_config["correctness"]["run_script"]
+            if (
+                run_script["points"]
+                and not any(marker in content for marker in run_script["markers"])
+                and not self._runs_only_node_scripts(script_files)
+            ):
+                dim.deduct(run_script["points"], "warning", run_script["message"], run_script["suggestion"])
 
         elif skill_type == "lib-based":
             lib_dir = self.find_lib_module(skill_path)
             if lib_dir:
                 qs.has_lib_module = True
-                if not (skill_path / "pyproject.toml").exists():
-                    dim.deduct(
-                        10,
-                        "warning",
-                        "Lib-based skill missing pyproject.toml",
-                        "Add pyproject.toml with package metadata and dependencies",
-                    )
+                pyproject = self.quality_config["correctness"]["lib_pyproject"]
+                if pyproject["points"] and not (skill_path / "pyproject.toml").exists():
+                    dim.deduct(pyproject["points"], "warning", pyproject["message"], pyproject["suggestion"])
                 docs = self.quality_config["correctness"]["api_docs"]
                 if docs["points"] and not _has_api_documentation(content, docs["terms"]):
                     dim.deduct(docs["points"], "warning", docs["message"], docs["suggestion"])

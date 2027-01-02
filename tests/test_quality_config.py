@@ -1163,6 +1163,73 @@ def test_guide_length_quality_rule(
         )
 
 
+_RUN_SCRIPT = ("Instructions don't mention 'run_script'", "Add explicit run_script() call examples")
+_LIB_PYPROJECT = ("Lib-based skill missing pyproject.toml", "Add pyproject.toml with package metadata and dependencies")
+
+
+def _write_typed_skill(skill: Path, rule: str, call: str | None) -> None:
+    """Write a script skill whose instructions name ``call``, or a lib skill; ``None`` leaves out pyproject.toml."""
+    skill.mkdir(exist_ok=True)
+    module = skill / ("scripts" if rule == "run_script" else "probe")
+    module.mkdir(exist_ok=True)
+    (module / ("run.py" if rule == "run_script" else "__init__.py")).write_text("", encoding="utf-8")
+    if rule == "lib_pyproject" and call is not None:
+        (skill / "pyproject.toml").write_text("[project]\nname = 'probe'\n", encoding="utf-8")
+    else:
+        (skill / "pyproject.toml").unlink(missing_ok=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: example-skill\ndescription: Use when summarizing meeting notes.\n---\n"
+        f"\n## Examples\n\nCall `{call}` on the file.\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    ("rule", "settings", "passing", "failing", "deduction", "message", "suggestion", "finding_id"),
+    [
+        # The ids were recorded from the hard-coded rules before they moved into the config.
+        ("run_script", None, "run_script", "RUN_SCRIPT", 10, *_RUN_SCRIPT, "SEF-6d68dab37ccc357a6814"),
+        ("run_script", "points: 4", "run_script", "start", 4, *_RUN_SCRIPT, "SEF-6d68dab37ccc357a6814"),
+        ("run_script", "points: 7, message: No runner call, suggestion: Show it", "run_script", "start", 7,
+         "No runner call", "Show it", None),
+        ("run_script", "markers: [invoke_tool, exec_script]", "exec_script", "run_script", 10, *_RUN_SCRIPT, None),
+        ("run_script", "points: 0", "run_script", "start", 0, None, None, None),
+        ("lib_pyproject", None, "", None, 10, *_LIB_PYPROJECT, "SEF-acb9dbc6aa010ff9e441"),
+        ("lib_pyproject", "points: 3, message: No metadata, suggestion: Add it", "", None, 3, "No metadata", "Add it",
+         None),
+        ("lib_pyproject", "points: 0", "", None, 0, None, None, None),
+    ],
+)  # fmt: skip
+def test_run_script_and_lib_pyproject_quality_rules(
+    tmp_path: Path,
+    rule: str,
+    settings: str | None,
+    passing: str,
+    failing: str | None,
+    deduction: int,
+    message: str | None,
+    suggestion: str | None,
+    finding_id: str | None,
+) -> None:
+    config_path = None if settings is None else _write_config(tmp_path, f"correctness: {{{rule}: {{{settings}}}}}")
+    validator = QualityScoreValidator(min_score=0, quality_config=config_path)
+    skill = tmp_path / "example-skill"
+    _write_typed_skill(skill, rule, passing)
+    baseline = validator.validate(skill).metadata["quality_scores"]["dimensions"]["correctness"]
+
+    _write_typed_skill(skill, rule, failing)
+    result = validator.validate(skill)
+    scored = result.metadata["quality_scores"]["dimensions"]["correctness"]
+
+    assert baseline["score"] - scored["score"] == deduction
+    issues = [issue for issue in scored["issues"] if issue not in baseline["issues"]]
+    assert issues == ([] if message is None else [
+        {"severity": "warning", "message": message, "suggestion": suggestion, "deduction": deduction}
+    ])  # fmt: skip
+    if finding_id is not None:
+        assert [finding.finding_id for finding in result.findings if finding.message == message] == [finding_id]
+
+
 @pytest.mark.parametrize(
     ("field_name", "rule_name", "default_suggestion"),
     [
@@ -1512,6 +1579,18 @@ def test_reserved_terms_are_stored_without_surrounding_whitespace(tmp_path: Path
             r"correctness\.readme_link\.points must be a non-negative",
         ),
         (
+            "correctness: {run_script: {markers: [' ']}}\n",
+            r"correctness\.run_script\.markers\[0\] must be a non-blank string",
+        ),
+        (
+            "correctness: {lib_pyproject: {points: -1}}\n",
+            r"correctness\.lib_pyproject\.points must be a non-negative",
+        ),
+        (
+            "correctness: {lib_pyproject: {markers: [pyproject.toml]}}\n",
+            r"unknown key\(s\) in correctness\.lib_pyproject: markers",
+        ),
+        (
             'correctness:\n  reserved_name:\n    terms: [claude, "claude "]\n',
             r"duplicate entry 'claude' in correctness\.reserved_name\.terms",
         ),
@@ -1655,6 +1734,8 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
         "lib_resource_docs",
         "examples",
         "script_docs",
+        "run_script",
+        "lib_pyproject",
         "api_docs",
         "guide_length",
         "metadata_author",

@@ -62,6 +62,14 @@ All notable changes to SkillEvaluator are documented in this file.
   deduction, message, suggestion and matching behavior remain unchanged;
   set `points: 0` to turn the rule off. The packaged `quality_config`
   digest changes once; existing custom configurations keep their digest.
+- Configure two more Tier 1 Correctness warnings in `--quality-config`:
+  `correctness.run_script`, for a script-based or hybrid skill that never
+  mentions `run_script`, and `correctness.lib_pyproject`, for a lib-based
+  skill with no `pyproject.toml`. Both take `points`, `message` and
+  `suggestion`; `run_script` also takes `markers`, the text to look for.
+  Set `points: 0` to turn a rule off. Scores, deductions, severities and
+  `finding_id`s do not change. The packaged `quality_config` digest changes
+  once. A custom file keeps its digest.
 - `doctor --tier 1` and `health-check --tier 1` accept `--no-download`, which
   reports a missing SkillSpector or Gitleaks as not installed instead of
   downloading it. Without the flag they set it up as before.

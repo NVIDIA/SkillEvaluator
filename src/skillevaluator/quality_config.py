@@ -131,6 +131,15 @@ class MarkedSectionRule(HeadingsRule):
     markers: list[str]
 
 
+class MarkersRule(TypedDict):
+    """Deduction when SKILL.md contains none of the markers (case-sensitive substring)."""
+
+    points: int | float
+    message: str
+    suggestion: str
+    markers: list[str]
+
+
 class ReferenceNameRule(TermsRule):
     min_chars: int
     min_unspaced_chars: int
@@ -253,6 +262,8 @@ class CorrectnessConfig(TypedDict):
     lib_resource_docs: TermsRule
     examples: MarkedSectionRule
     script_docs: MarkedSectionRule
+    run_script: MarkersRule
+    lib_pyproject: FixedCheckRule
     api_docs: TermsRule
     guide_length: GuideLengthRule
     metadata_author: FixedCheckRule
@@ -473,6 +484,8 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
         "lib_resource_docs": _TERMS,
         "examples": {**_MARKERS, "headings": _validate_headings},
         "script_docs": {**_MARKERS, "headings": _validate_headings},
+        "run_script": _MARKERS,
+        "lib_pyproject": {},
         "api_docs": _TERMS,
         "guide_length": {"min_lines": _validate_positive_int},
         "metadata_author": {},

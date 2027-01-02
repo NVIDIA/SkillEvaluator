@@ -442,13 +442,39 @@ def _cd_may_have_failed(cmd: str, output: str, one_file: bool) -> bool:
     return False
 
 
+# Words that open, split or close a group, subshell, compound command or ``[[`` test. The ``;``, ``|``, ``&&`` and
+# ``||`` around them may belong to the inner commands, so the pipelines of such a line cannot be told apart.
+_GROUP_WORDS = frozenset({"{", "}", "(", ")", "[[", "]]", "do", "done", "then", "else", "elif", "fi", "esac"})
+
+
+def _strict_serial_prefix(tokens: list[str], invokes: Callable[[str], bool]) -> str:
+    """Return the commands joined by ``;`` or ``&&`` before the first invocation, stopping at any other operator."""
+    prefix: list[str] = []
+    start = 0
+    for end, separator in enumerate([*tokens, ";"]):
+        if separator not in {";", "&&", "||", "|", "|&", "&"}:
+            continue
+        command = shlex.join(word.removeprefix(_QUOTED_SYNTAX_MARK) for word in tokens[start:end])
+        if invokes(command):
+            return " ".join(prefix[:-1])
+        # A conditional fallback, pipeline or background job cannot prove sequential order.
+        if separator not in {";", "&&"} or (separator == "&&" and command == "false"):
+            break
+        prefix.extend((command, separator))
+        start = end + 1
+    return ""
+
+
 def _serial_prefix(tokens: list[str], invokes: Callable[[str], bool]) -> str:
     """Return the pipelines that finished before the first invocation, preserving cd and assignments.
 
     A pipeline finishes before the next ``;``, ``&&`` or ``||``. A pipeline on the
     right of ``||``, one run in the background, and the invocation's own pipeline
-    may not have finished first, so they are left out.
+    may not have finished first, so they are left out. A line with a group or a
+    compound command keeps the stricter rule of :func:`_strict_serial_prefix`.
     """
+    if _GROUP_WORDS.intersection(tokens):
+        return _strict_serial_prefix(tokens, invokes)
     done: list[str] = []  # Pipelines of and-or lists that ended with ";".
     chain: list[str] = []  # Pipelines of the current and-or list that ran.
     pipeline: list[str] = []

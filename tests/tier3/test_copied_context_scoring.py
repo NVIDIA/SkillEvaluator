@@ -153,3 +153,70 @@ def test_copied_only_trace_shows_security_inspection_only_for_findings(
     else:
         # A clean inspection next to a security score of 0 would contradict it.
         assert security is None
+
+
+_TWO_SKILL_READ = (
+    "Bash",
+    {"command": "cat /workspace/skills/demo/SKILL.md /workspace/skills/other/SKILL.md"},
+    "# demo\n# other",
+)
+
+
+@pytest.mark.parametrize(
+    ("copied", "current", "execution", "efficiency", "order"),
+    [
+        # A copied call that also opened another skill never lowers what the current step earns on its own.
+        (
+            [_TWO_SKILL_READ, _RUN_A],
+            [_READ, ("Bash", {"command": "python scripts/run.py b.txt"}, "ok")],
+            1.0,
+            1.0,
+            True,
+        ),
+        # With nothing useful in copied history, the current step's own order decides: the script ran before the read.
+        (
+            [("Bash", {"command": "ls"}, "a.txt")],
+            [("Bash", {"command": "python scripts/run.py b.txt"}, "ok"), _READ],
+            0.75,
+            1.0,
+            False,
+        ),
+    ],
+    ids=("copied-read-of-two-skills", "current-script-before-read"),
+)
+def test_copied_history_only_adds_credit(
+    harbor_eval_template: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    copied: list,
+    current: list,
+    execution: float,
+    efficiency: float,
+    order: bool,
+) -> None:
+    entry = {
+        "id": "resumed",
+        "question": "Q",
+        "expected_skill": "demo",
+        "expected_script": "run.py",
+        "should_trigger": True,
+        "ground_truth": "G",
+    }
+    steps = [
+        {"source": "user", "message": "Q"},
+        _agent_step(copied, copied=True, message="Earlier answer"),
+        {"source": "user", "message": "Run it again"},
+        _agent_step(current, copied=False, message="Done"),
+    ]
+
+    result, _reward = _run_main(harbor_eval_template, tmp_path, monkeypatch, entry, steps)
+
+    assert result["skill_execution"] == execution
+    assert result["skill_efficiency"] == efficiency
+    checks = result["details"]["skill_execution"]
+    assert checks["activation"]["score"] == 1.0
+    assert checks["workflow_order"]["passed"] is order
+    routing = result["details"]["skill_efficiency"]["routing"]
+    assert routing["score"] == 1.0
+    for check in (checks["activation"], checks["workflow_order"], routing):
+        assert "copied_context" not in check

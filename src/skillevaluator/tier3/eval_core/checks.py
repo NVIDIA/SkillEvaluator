@@ -16040,22 +16040,30 @@ def check_routing(
     ``bundle_wrapper`` names the skill generated to load a bundle. Unless the case expects it, opening it by name is
     ignored: the other calls score as the whole run, and ``details`` lists the ignored ones.
 
-    Copied calls that activated the expected skill count as reads that came first.
+    Copied calls that activated the expected skill count as reads that came first. They only add credit: when the
+    current calls score as well on their own, their result stands.
     """
     copied, copied_names = _copied_activation(
         copied_calls, expected_skill, workspace_skill_names=workspace_skill_names, acceptable_skills=acceptable_skills
     )
     if copied:
-        result = check_routing(
+        options = {
+            "workspace_skill_names": workspace_skill_names,
+            "workspace_mode": workspace_mode,
+            "acceptable_skills": acceptable_skills,
+            "bundle_wrapper": bundle_wrapper,
+        }
+        current = check_routing(tool_calls, expected_skill, skill_tool_names=skill_tool_names, **options)
+        carried = check_routing(
             [*copied, *tool_calls],
             expected_skill,
             skill_tool_names=[*copied_names, *(skill_tool_names or ())],
-            workspace_skill_names=workspace_skill_names,
-            workspace_mode=workspace_mode,
-            acceptable_skills=acceptable_skills,
-            bundle_wrapper=bundle_wrapper,
+            **options,
         )
-        return {**result, "copied_context": True}
+        # A copied call may also have opened other skills; it must not cost the current calls their score.
+        if carried["score"] > current["score"]:
+            return {**carried, "copied_context": True}
+        return current
     unsupported_native_codex_call = _has_unsupported_native_codex_call(tool_calls)
     read_calls = [tc for tc in tool_calls if "read" in tc["action"].lower() and tc.get("is_error") is not True]
 
@@ -16798,7 +16806,8 @@ def score_skill_execution(
     """Average positive checks unless activation failed. Exclude invalid environments.
 
     ``copied_calls`` come from copied history. On a positive case, the ones that activated the
-    expected skill count for activation and workflow order. Nothing else in them is scored.
+    expected skill count for activation and workflow order when that raises their score. Nothing else in them is
+    scored.
     """
     expected_script = normalize_optional_reference(expected_script)
     if should_trigger is None:
@@ -16850,11 +16859,12 @@ def score_skill_execution(
                 "copied_context": True,
             }
     checks["script_execution"] = check_script_execution(tool_calls, expected_script)
-    checks["workflow_order"] = check_workflow_order(
-        tool_calls, expected_script=expected_script, activated_before=bool(copied), **routing
-    )
+    checks["workflow_order"] = check_workflow_order(tool_calls, expected_script=expected_script, **routing)
     if copied:
-        checks["workflow_order"] = {**checks["workflow_order"], "copied_context": True}
+        current = checks["workflow_order"]
+        carried = check_workflow_order(tool_calls, expected_script=expected_script, activated_before=True, **routing)
+        if carried["passed"] is True and (current["passed"] is not True or carried["score"] > current["score"]):
+            checks["workflow_order"] = {**carried, "copied_context": True}
     checks["error_recovery"] = check_error_recovery(tool_calls, expected_script, dependency_context=dependency_context)
     if checks["error_recovery"].get("status") == "environment_invalid":
         return {"score": None, "status": "environment_invalid", "details": checks}

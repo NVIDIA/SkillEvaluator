@@ -147,14 +147,19 @@ error_recovery = 1.0                              first attempt clean
 
 Within one shell call, a `SKILL.md` read comes before the script only when its
 pipeline ends before the script starts. A read piped into the script, run in
-the background or on the right of `||` does not count as first.
+the background or on the right of `||` does not count as first. A line with a
+group or compound command, such as `{ ...; }`, `( ... )`, `if` or `while`,
+keeps a stricter rule: only commands joined to the script by `;` or `&&` come
+first.
 
 On a resumed step of a multi-step task, steps marked `is_copied_context` repeat
 earlier work, and `skill_execution` and `skill_efficiency` grade only the new
 steps, with one exception on a positive case. A copied `SKILL.md` read or
 `Skill` call that activated the expected skill still counts for `activation`,
 `workflow_order` and `skill_efficiency`'s `routing`, because that skill stays in
-the agent's context. Those results carry `copied_context: true`. A script the
+the agent's context. Copied history only adds credit: a result it raises
+carries `copied_context: true`, and a copied call that also opened other skills
+never lowers the score the new steps earn on their own. A script the
 copied steps ran earns nothing. A resumed step with no tool calls of its own
 scores 0.0. A trajectory with only copied steps scores 0.0 with the error
 `No trajectory for the current agent`.

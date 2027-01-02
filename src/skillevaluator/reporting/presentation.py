@@ -62,14 +62,19 @@ def success_is_not_applicable(check: object, message: object, metadata: object =
         return metadata["not_applicable"]
     evidence = {
         "version_optional": None,
-        "lint": "No scripts/ or tools/ directory found",
-        "code_file_discovery": "No code files found - code risk analysis is not applicable",
-        "dependency_file_discovery": "No dependency files found - vulnerability audit is not applicable",
+        "lint": ("No scripts/ or tools/ directory found",),
+        "code_file_discovery": ("No code files found - code risk analysis is not applicable",),
+        "dependency_file_discovery": (
+            "No requirements*.txt in the skill folder, scripts/ or tools/, and no pyproject.toml - "
+            "vulnerability audit is not applicable",
+            # Reports written before the audit read scripts/ and tools/.
+            "No dependency files found - vulnerability audit is not applicable",
+        ),
     }
     if not isinstance(check, str) or check not in evidence:
         return False
     expected = evidence[check]
-    return expected is None or message == expected
+    return expected is None or message in expected
 
 
 # These projections contain only immutable display values. They never rewrite

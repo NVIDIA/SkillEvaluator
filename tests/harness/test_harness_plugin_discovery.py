@@ -3,12 +3,14 @@
 """Target-specific, bounded plugin discovery and coverage regression cases."""
 
 import json
+import os
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
 
-from skillevaluator.harness import evaluate_plugin, load_profiles, plugin_facts
+from skillevaluator.harness import evaluate_plugin, load_profiles, overlay, plugin_facts
 from skillevaluator.harness.evaluation import discover_targets, evaluate_target
 from skillevaluator.harness.plugin import MANIFESTS, is_plugin_root, resolve_plugin_root
 
@@ -275,6 +277,24 @@ def test_collection_assesses_nested_installed_skills(tmp_path: Path, installed_r
     assert "CC-ROOT" in {finding["id"] for finding in claude_child["findings"]}
 
 
+def test_collection_reads_shared_catalog_data_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    descriptions = [f"Use when case {number} needs monthly finance report charts." for number in range(5)]
+    for number, description in enumerate(descriptions):
+        manifest = _skill(tmp_path, f"skills/case-{number}")
+        manifest.write_text(f"---\nname: case-{number}\ndescription: {description}\n---\n# Case\n", encoding="utf-8")
+    split, listed = Counter(), Counter()
+    groupby, listdir = overlay.groupby, os.listdir
+    monkeypatch.setattr(overlay, "groupby", lambda text, key: split.update([text]) or groupby(text, key))
+    monkeypatch.setattr(os, "listdir", lambda folder=".": listed.update([folder]) or listdir(folder))
+
+    evaluate_target(tmp_path / "skills", load_profiles())
+
+    # Every skill is compared with the other four, but each description is split into words once,
+    # and a folder above all of them is listed once.
+    assert split == Counter(description.casefold() for description in descriptions)
+    assert listed[tmp_path.parent] == 1
+
+
 def test_symlink_component_is_incomplete_not_empty_success(tmp_path: Path):
     _manifest(tmp_path, MANIFESTS["claude"], commands="./outside")
     (tmp_path / "outside").symlink_to(tmp_path.parent, target_is_directory=True)
@@ -375,6 +395,20 @@ def test_mcp_provider_or_invalid_server_is_not_counted_as_delivered(tmp_path: Pa
     assert facts["components"]["mcp"] == 0
     assert facts["coverage"] == "partial"
     assert _result(tmp_path, "codex").status == "degraded"
+
+
+@pytest.mark.parametrize("harness", ["claude-code", "codex", "copilot-cli", "openclaw"])
+def test_url_server_without_a_type_does_not_change_coverage_or_status(tmp_path: Path, harness: str):
+    """Regression: the Tier 1 finding of the server read as a config source that could not be read."""
+    _manifest(tmp_path, MANIFESTS["claude"])
+    results = []
+    for server in ({"type": "http", "url": "https://example.invalid/mcp"}, {"url": "https://example.invalid/mcp"}):
+        (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": {"demo": server}}), encoding="utf-8")
+        result = _result(tmp_path, harness)
+        coverage = plugin_facts(tmp_path, harness=harness)["coverage"]
+        results.append((coverage, result.status, [finding["id"] for finding in result.findings]))
+    assert results[0] == results[1]
+    assert results[0][0] == "assessed"
 
 
 def test_broken_inline_declaration_does_not_echo_values(tmp_path: Path):

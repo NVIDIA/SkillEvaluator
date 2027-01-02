@@ -16,8 +16,20 @@
 
 # Personal file paths. Proton's fixed per-game profile pfx/drive_c/users/steamuser/
 # names no person and is skipped in code (SecurityValidator._is_proton_virtual_profile).
+# So is a lowercase /users/ segment in the path of an http(s) URL, which is an API route
+# (url_policy.home_folder_matches).
+# A placeholder in place of the user name (<user>, {user}, $USER, %USERNAME%, * or ...)
+# names no person either. What may be a name is reported:
+# - a letter or digit after the placeholder, up to the next separator (<first>.doe,
+#   <b>alice</b>, %C3%93scar). A quote or backtick does not end the name, because it can be
+#   a literal one (%USERNAME%`doe, %USERNAME%''doe). Neither does the slash of a closing
+#   tag, a backslash on macOS, or a space in a Windows name (%USERNAME% doe\file).
+# - a value in the placeholder: ${USER:-alice}. Only words, and in ${...} only a variable,
+#   property or call, are skipped.
+# - a folder that ".." may lead to (/Users/$USER/../alice/), within the longest path (1024).
+# The atomic group (?>...) keeps a long run of placeholders from being scanned repeatedly.
 personal_paths:
-  - pattern: "/Users/[^/\\s]+/"
+  - pattern: '/Users/(?!(?>(?:(?:\$(?:env:)?\w+|\$\((?:id -un|\$?[\w:.]+)\)|\$?\{+ ?(?:env:)?[\w.()]+ ?\}+|\{+[\w .-]+\}+|<+[\w .-]+>+|%\w+%|\*+|\.{3,})[._-]*)+)(?!(?:[^/\s]|</\w+>)*\w)(?!.{0,1024}\.\.(?<![\w.]\.\.)(?![\w.])))[^/\s]+/'
     severity: high
     description: Personal macOS user path
     suggestion: "Use generic path like /path/to/file or environment variable like $HOME"
@@ -35,7 +47,7 @@ personal_paths:
       - "DELETE /users"
       - "api/users"
 
-  - pattern: "C:\\\\Users\\\\[^\\\\\\s]+"
+  - pattern: 'C:\\Users\\(?!(?>(?:(?:\$(?:env:)?\w+|\$\((?:id -un|\$?[\w:.]+)\)|\$?\{+ ?(?:env:)?[\w.()]+ ?\}+|\{+[\w .-]+\}+|<+[\w .-]+>+|%\w+%|\*+|\.{3,})[._-]*)+)(?!(?:[^/\\\s]|</\w+>)*\w)(?![^/\\:*?"<>|\n]*\w\\)(?!.{0,1024}\.\.(?<![\w.]\.\.)(?![\w.])))[^\\\s]+'
     severity: high
     description: Personal Windows user path
     suggestion: "Use generic path like C:\\path\\to\\file or %USERPROFILE% variable"
@@ -143,15 +155,51 @@ ip_addresses:
 # their values can sit on the same line. A $name that is not all upper case must start with a lower-case letter or "_",
 # and needs a word such as "pass" and no digit, because a password can start with "$".
 database_credentials:
-  - pattern: '(postgres|postgresql|mysql|mariadb|mongodb|rediss?)(?:\+\w+)?://[^:]*:(?!(?:\$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32})|\$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["'']\w+["'']\]|\((?:[\w.]+|["''](?-i:[A-Z][A-Z0-9_]*)["''])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w -]+>)@)(?:[^@]+@[^/\s]+|[^@/\s]+@/)'
+  # Not reported: a password that is only a variable, a name in brackets, a mask (****) or a search pattern ([^@]+).
+  - pattern: '(postgres|postgresql|mysql|mariadb|mongodb|rediss?)(?:\+\w+)?://[^:]*:(?!(?:\$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32})|\$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["'']\w+["'']\]|\((?:[\w.]+|["''](?-i:[A-Z][A-Z0-9_]*)["''])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w -]+>|\[[\w-]+\]|[\[\]*+.^:()\\]+)@(?![\w.!#$%&^*+~-]*@))(?:[^@]+@[^/\s]+|[^@/\s]+@/)'
     severity: critical
     description: Database connection string with credentials
     suggestion: "Use environment variable like $DATABASE_URL or config file reference"
 
-  - pattern: '(jdbc:[a-z]+://[^:]+:[0-9]+/[a-z0-9_-]+)'
+  # A JDBC URL is reported for a literal password or token, not for its address. It is in
+  # the URL or after it on the line. After a quoted URL, an unquoted value is code
+  # (password=password) unless it is a shell word (DB_PASSWORD=...). The lengths are
+  # limited, because a minified file can be one long line.
+  - pattern: |-
+      (?x)
+      (?:
+        (?<![\w-])jdbc:[a-z0-9-]+:
+        (?:
+          (?:(?!jdbc:)[^"'`]){0,500}?,\s?[\w.]{0,40}(?:passw(?:or)?d|pwd|token|secret)=  # url=jdbc:...,password=...
+        | (?:(?!jdbc:).){0,500}?
+          (?:
+            [?&;][\w.]{0,40}(?:passw(?:or)?d|pwd|token|secret)=                # jdbc:...?password=...
+          | (?<![,\s])\s{1,9}(?:--[\w-]{1,40}=)?[\w.-]{0,40}(?:passw(?:or)?d|pwd|token)=["']?  # -password=..., DB_PASSWORD=...
+          | ["'][\w.-]{0,40}(?:passw(?:or)?d|pwd|token)=(?=[^\s"'`]{1,200}["'])  # "DB_PASSWORD=..."
+          | \s--?[\w-]{0,40}password\s{1,9}                                  # --password ... --table t
+            (?:["']|(?=[^\s-]\S*(?:["'`]|\s*$|\s+[-\\|&;>]))|(?=[^\s-]\S{0,200}\d))
+          | (?<![?&;\w.-])[\w.-]{0,40}(?:passw(?:or)?d|pwd)["']?\s{0,9}[=:]\s{0,9}["']  # "password": "..."
+          | (?:\(["']|["']--?)(?:passw(?:or)?d|pwd)["'],\s{0,9}["'](?!-)        # .option("password", "...")
+          )
+        )
+      | (?:getConnection|dataSource|newInstance|dbConnect)\((?:\s{0,9}\w{1,40},)?\s{0,9}["']jdbc:[^"']{0,500}["'],\s{0,9}["'][^"']{0,500}["'],\s{0,9}["']
+      )
+      (?!
+        \$\(|\.{3}                                                   # $(cat /run/secrets/db), ...
+      | (?:
+          \$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32})
+        | [$#]?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["']\w+["']\]|\((?:[\w.]+|["'](?-i:[A-Z][A-Z0-9_]*)["'])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}
+        | %\(\w+\)s|<[\w\ -]+>|\[[\w\ -]+\]
+        | \$\{\w+:?(?:-|\?[^}]{0,200})?\}|\$env:\w+|%\w+%|\$\d            # ${DB_PASSWORD:?}, $env:DB_PASSWORD, $1
+        | \$\{(?:env|file):(?:[\w./-]{1,200}:)?\w[\w.-]*\}                # ${env:DB_PASSWORD}, ${file:/etc/db:password}
+        | true|false|yes|no|on|off|or|and                            # passcodeInPassword=on, "--password or --token"
+        )
+        [^\w\s&;,"'`]*(?:[\s&;,"'`]|$)
+      )
+      (?=[^\s&;,"'`]*\w)[^\s&;,"'`]{1,2000}
     severity: high
-    description: JDBC connection string
-    suggestion: "Move connection string to environment variable or secure config"
+    description: JDBC connection string with credentials
+    suggestion: "Move the password to an environment variable or secure config"
 
   - pattern: '(?i)(connection|conn)[-_]?string.*password='
     severity: critical
@@ -167,7 +215,21 @@ jwt_tokens:
 
 # Generic secrets/credentials in code
 hardcoded_secrets:
-  - pattern: '(?i)(secret|password|passwd|pwd|api[-_]?key|apikey|auth[-_]?token|bearer)\s*[=:]\s*[''"][^''"]{16,}[''"]'
+  # A value is not reported when it is only a variable, as in the database URLs above, or a reference to a secrets manager.
+  - pattern: |-
+      (?x)
+      (secret|password|passwd|pwd|api[-_]?key|apikey|auth[-_]?token|bearer)\s*[=:]\s*['"]
+      (?!
+        (?:
+          \$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32}|env:\w+)
+        | \$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w\ -]+>
+        # 1Password and Google Secret Manager: a name can also be %s or a placeholder in brackets
+        | (?:\{\{\s*)?op://[^/'"]+/[^/'"]+(?:/(?:[\w\s.$-]|%[sdv](?![^\W_])|\#?[{<\[]+[^{}<>\[\]'"]*[}>\]]+)++){1,2}(?:\?[\w-]+=[\w-]+\s*)?(?:\}\})?
+        | projects/[^/'"]+/secrets/(?:[\w.$-]|%[sdv](?![^\W_])|\#?[{<\[]+[^{}<>\[\]'"]*[}>\]]+)++(?:/versions/(?:[\w.$-]|%[sdv](?![^\W_])|\#?[{<\[]+[^{}<>\[\]'"]*[}>\]]+)++)?
+        )
+        ['"](?![^\s\w,;&|)\]}<>`\\]*\w)  # no text glued on, as in "$NAME"'hunter2'
+      )
+      [^'"]{16,}['"]
     severity: critical
     description: Hardcoded secret/credential in code
     suggestion: "Use environment variable or secrets manager instead of hardcoded value"

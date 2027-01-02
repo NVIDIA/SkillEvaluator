@@ -211,6 +211,39 @@ def test_a_custom_basis_keeps_discoverability_and_efficiency() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "full,baseline,upper",
+    [
+        # Sorting by skill first gave +0.025 for one lower bound and 0 for the other.
+        ([1, 3, 2, 2, 2, 4, 4, 3, 3, 1], [0, 2, 0, 2, 3, 2, 2, 3, 3, 0], 0.375),
+        # Starting at the wrong tail gave +0.775 instead of +0.80.
+        ([0, 4, 1, 2, 4, 1, 3, 4, 2, 3], [0, 0, 4, 0, 0, 1, 1, 0, 2, 0], 0.80),
+    ],
+)
+def test_complete_ladder_plugin_interval_equals_effectiveness(
+    reverse: bool, full: list[int], baseline: list[int], upper: float
+) -> None:
+    scores = {
+        FULL: full,
+        NONE: baseline,
+        SKILLS: [3, 0, 3, 0, 0, 3, 2, 4, 2, 0],
+        LOOSE: [0, 1, 4, 3, 0, 4, 3, 4, 1, 0],
+    }
+    if reverse:
+        scores[FULL], scores[NONE] = scores[NONE], scores[FULL]
+    cases = [f"c{i}" for i in range(10)]
+    arms = {}
+    for arm, values in scores.items():
+        reward = _no_skill if arm == NONE else _reward
+        arms[arm] = _arm([TrialObservation(c, reward(c, v / 4)) for c, v in zip(cases, values, strict=True)])
+    ladder = stats.lift_ladder(arms, None, expected_case_ids=cases)
+    effectiveness = stats.paired_lift(arms[FULL], arms[NONE], treatment_arm=FULL, control_arm=NONE)
+    assert effectiveness and effectiveness["ci_includes_zero"]
+    assert (-effectiveness["ci_low"] if reverse else effectiveness["ci_high"]) == upper
+    assert ladder["steps"]["plugin"] == {field: effectiveness[field] for field in STEP_FIELDS}
+
+
 def test_a_clean_four_arm_run_gives_every_step_and_the_bundle() -> None:
     block = stats.lift_ladder(_flat_arms(CASES, 0.4, 0.6, 0.7, 0.8), CROSS, expected_case_ids=CASES)
 
@@ -405,8 +438,7 @@ def test_steps_add_up_per_case_on_the_means_and_in_every_resample_on_random_data
 ) -> None:
     """Property, 80 random runs.
 
-    Every step is bootstrapped over the same cases with the same seed, so
-    ``rng.choices`` draws the same case indices for each step; the per-case
+    Each draw supplies the same case indices to every step. The per-case
     deltas telescope, so every resample mean adds up too. The rounded
     estimates add up within 0.0002 (four values rounded to 4 places).
     """

@@ -136,6 +136,7 @@
       "params": [
         {"choices": ["1", "2", "3", "all"], "default": "3", "name": "tier", "opts": ["--tier"], "param_type": "option"},
         {"name": "checks", "opts": ["--checks"], "param_type": "option", "type": "text"},
+        {"default": "False", "is_flag": true, "name": "no_download", "opts": ["--no-download"], "param_type": "option", "type": "boolean"},
         {"default": "60.0", "name": "timeout", "opts": ["--timeout"], "param_type": "option", "type": "float range"},
         {"name": "agents", "opts": ["--agents", "-a"], "param_type": "option", "type": "text"},
         {
@@ -300,6 +301,7 @@
       "params": [
         {"choices": ["1", "2", "3", "all"], "default": "3", "name": "tier", "opts": ["--tier"], "param_type": "option"},
         {"name": "checks", "opts": ["--checks"], "param_type": "option", "type": "text"},
+        {"default": "False", "is_flag": true, "name": "no_download", "opts": ["--no-download"], "param_type": "option", "type": "boolean"},
         {"default": "60.0", "name": "timeout", "opts": ["--timeout"], "param_type": "option", "type": "float range"},
         {"name": "agents", "opts": ["--agents", "-a"], "param_type": "option", "type": "text"},
         {
@@ -736,6 +738,7 @@
             {"name": "prior", "opts": ["--prior"], "param_type": "option", "required": true, "type": "text"},
             {"name": "results_dir", "opts": ["--results-dir"], "param_type": "option", "type": "directory"},
             {"default": "False", "is_flag": true, "name": "as_json", "opts": ["--json"], "param_type": "option", "type": "boolean"},
+            {"name": "expect_evidence", "opts": ["--expect-evidence"], "param_type": "option", "type": "text"},
             {"default": "False", "is_flag": true, "name": "fail_on_regression", "opts": ["--fail-on-regression"], "param_type": "option", "type": "boolean"}
           ]
         },

@@ -153,7 +153,9 @@ def parse_single_json_reply(reply: str) -> Any:
     """
     content = reply.strip().lstrip("\ufeff")
     if content.startswith("```") and content.endswith("```") and "\n" in content:
-        content = content.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+        opening, body = content.split("\n", 1)
+        if re.fullmatch(r"[\w.+-]*", opening[3:].strip()):
+            content = body[:-3].strip()
     try:
         if not json_nesting_within_limit(content):
             raise ValueError(f"JSON nests deeper than {MAX_JSON_NESTING} levels")

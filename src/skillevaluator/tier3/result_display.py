@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import io
 import logging
-import math
 import os
 import re
 from collections.abc import Mapping
@@ -42,6 +41,7 @@ from skillevaluator.tier3.harbor.metrics import (
     not_applicable_list,
     overall_score_from_metrics,
 )
+from skillevaluator.tier3.harbor.metrics import finite_number as _finite_number
 from skillevaluator.tier3.harbor.progress import redact_progress_detail, secret_values_from_environment
 from skillevaluator.tier3.harbor.runner import format_harbor_view_command
 from skillevaluator.tier3.version_comparison import version_comparison_lines
@@ -52,13 +52,6 @@ def _number(value: object, *, signed: bool = False) -> str:
     if numeric is None:
         return "-"
     return f"{numeric:+.3f}" if signed else f"{numeric:.3f}"
-
-
-def _finite_number(value: object) -> float | None:
-    if not isinstance(value, int | float) or isinstance(value, bool):
-        return None
-    numeric = float(value)
-    return numeric if math.isfinite(numeric) else None
 
 
 def _score_style(score: float) -> str:
@@ -641,6 +634,8 @@ def _agent_score_headlines(
     baseline_usable: bool,
     overall: Mapping[str, Any],
     safe: Any,
+    explain_lift: bool = False,
+    verbose: bool = False,
 ) -> list[Text]:
     """Build the compact verdict, lift, and per-arm check-count summary."""
     pass_at_k = data.get("pass_at_k")
@@ -680,6 +675,27 @@ def _agent_score_headlines(
         if multiple_agents:
             headline.append(f" · {safe(agent)}", style="dim")
         headlines.append(headline)
+        if explain_lift:
+            headlines.append(Text(reword(SKILL_LIFT_DEFINITION), style="dim"))
+
+    lift = data.get("lift")
+    if with_usable and baseline_usable and not _never_activated(data) and isinstance(lift, Mapping):
+        for metric, label in METRIC_DISPLAY.items():
+            row = lift.get(metric)
+            weighting = row.get("weighting") if isinstance(row, Mapping) else None
+            if not isinstance(weighting, Mapping):
+                continue
+            attempt = _finite_number(row.get("delta"))
+            case = _finite_number(weighting.get("per_case_delta"))
+            if attempt is None or case is None or attempt == case:
+                continue
+            reversal = attempt * case < 0
+            if not (verbose or reversal):
+                continue
+            title = f"{label} lift" + (" reverses" if reversal else "")
+            suffix = f" ({safe(agent)})" if multiple_agents else ""
+            message = f"{title}{suffix} · {attempt:+.4f} per attempt, {case:+.4f} per case"
+            headlines.append(Text(message, style="bold yellow" if reversal else "dim"))
 
     for label, field, numerator in (
         ("REQUIRED CHECKS PASSED", "required_checks", "passed"),
@@ -742,6 +758,7 @@ def _render_agent_scores(
     data: Mapping[str, Any],
     metrics: list[str],
     safe: Any,
+    verbose: bool = False,
 ) -> None:
     with_usable = _condition_usable(data, "with_skill")
     # A baseline-only run (--skip-with-skill) deliberately leaves the with-skill arm unscored.
@@ -805,6 +822,11 @@ def _render_agent_scores(
     basis = lift.get("basis")
     if isinstance(basis, Mapping) and basis.get("pairing") == "same_cases_per_metric":
         table.caption = "Lift compares the cases scored by both arms for each evaluator."
+    if show_baseline and any(isinstance(item, Mapping) and "paired_cases" in item for item in custom_lift.values()):
+        table.caption = (
+            str(table.caption or "")
+            + " Named custom lift compares shared cases only. Arm scores include all scored trials."
+        ).strip()
     if _not_applicable_metrics(data, "with_skill") or _not_applicable_metrics(data, "without_skill"):
         table.caption = (
             str(table.caption or "")
@@ -827,6 +849,10 @@ def _render_agent_scores(
                     else None
                 )
                 baseline_score, baseline_bar = _score_cell(baseline_value)
+                paired = persisted.get("paired_cases")
+                if type(paired) is int and paired >= 0:
+                    basis = f"{paired} shared" if paired else "no shared cases"
+                    row[0].append(f" ({basis})")
                 row.extend([baseline_score, baseline_bar, _delta_cell(delta, skipped=with_skipped)])
             table.add_row(*row)
 
@@ -918,23 +944,9 @@ def _render_agent_scores(
             baseline_usable=baseline_usable,
             overall=overall,
             safe=safe,
+            explain_lift=True,
+            verbose=verbose,
         )
-        has_overall_lift = (
-            with_usable
-            and baseline_usable
-            and all(
-                _finite_number(value) is not None
-                for value in (overall.get("with_skill"), overall.get("without_skill"), overall.get("delta"))
-            )
-        )
-        if has_overall_lift:
-            lift_prefix = reword("OVERALL SKILL LIFT")
-            lift_index = next(
-                (index for index, headline in enumerate(headlines) if headline.plain.startswith(lift_prefix)),
-                None,
-            )
-            if lift_index is not None:
-                headlines.insert(lift_index + 1, Text(reword(SKILL_LIFT_DEFINITION), style="dim"))
         if headlines:
             content = Group(*headlines, Text(""), table)
     console.print(
@@ -1386,6 +1398,7 @@ def _render_evaluation_result(
                 data=data,
                 metrics=metrics,
                 safe=safe,
+                verbose=verbose,
             )
 
         _render_dimensions(console=console, agents=agents, safe=safe)

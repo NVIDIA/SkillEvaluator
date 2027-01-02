@@ -239,3 +239,28 @@ def attach(
         all_results.setdefault("warnings", []).append(
             f"Report-only run statistics were not computed for {agent} ({type(exc).__name__})."
         )
+
+
+def withdraw_partial_comparison(all_results: dict[str, Any], agent: str, *, agent_dir: Path, output_dir: Path) -> None:
+    """Remove the timeout comparison of an agent that no longer failed. Never raises.
+
+    :func:`attach` compares the complete case pairs of an agent that failed.
+    Baseline-timeout tolerance later keeps such an agent with no baseline or
+    lift, so the comparison leaves its results and ``statistics.json``; the
+    other statistics blocks are rewritten unchanged. If that rewrite fails, the
+    results still drop the comparison and gain one warning that names only the
+    agent and the exception type. Reports omit the comparison the file keeps,
+    since the agent did not fail.
+    """
+    agent_data = all_results["agents"][agent]
+    if agent_data.pop("partial_comparison", None) is None:
+        return
+    statistics = {field: agent_data[field] for field in stats.RUN_STATISTICS_FIELDS if field in agent_data}
+    try:
+        collector._write_generated_root_json(agent_dir / "statistics.json", output_dir, statistics)
+    except Exception as exc:
+        logger.debug("Run statistics were not rewritten for %s", agent, exc_info=True)
+        all_results.setdefault("warnings", []).append(
+            f"statistics.json of {agent} was not rewritten after baseline-timeout tolerance "
+            f"({type(exc).__name__}); reports omit its partial comparison."
+        )

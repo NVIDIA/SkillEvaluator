@@ -3103,7 +3103,7 @@
                             <td style="color:{{ 'var(--success-color)' if arm_delta is not none and arm_delta >= tier3_lift_pass_threshold else ('var(--danger-color)' if arm_delta is not none and arm_delta <= tier3_lift_fail_threshold else 'var(--text-secondary)') }};font-weight:600;">
                                 {% if arm_delta is not none %}{{ "%+.0f%%" | format(arm_delta * 100) }}{% else %}—{% endif %}
                                 {% if lf.basis == 'shared_metrics' %}
-                                <div>Shared-metric pass-rate difference: {% if lf.with_skill is number and lf.without_skill is number %}{{ "%+.0f" | format((lf.with_skill - lf.without_skill) * 100) }} percentage points ({{ 'with skill' | reword }} {{ "%.0f%%" | format(lf.with_skill * 100) }}, {{ 'without skill' | reword }} {{ "%.0f%%" | format(lf.without_skill * 100) }}){% else %}N/A{% endif %}.</div>
+                                <div>Shared-metric pass-rate difference: {% if lf.with_skill is number and lf.without_skill is number %}{{ "%+.0f" | format((lf.with_skill - lf.without_skill) * 100) }} percentage points ({{ 'with skill' | reword }} {{ "%.0f%%" | format(lf.with_skill * 100) }}, {{ 'without skill' | reword }} {{ "%.0f%%" | format(lf.without_skill * 100) }}){% else %}N/A{% endif %}.{% if pak.unresolved_note %} {{ pak.unresolved_note | reword }}{% endif %}</div>
                                 {% endif %}
                             </td>
                         </tr>
@@ -3829,7 +3829,13 @@
                                     <div class="t3-delta {{ ev_lift_class }}" style="margin-top:0.4rem; display:inline-block;">{{ "%+.2f" | format(card.lift) }} lift</div>
                                 {% endif %}
                                 {% set lift_excluded_cases = card.comparison_basis.excluded_cases if card.comparison_basis else 0 %}
-                                {% if lift_excluded_cases %}
+                                {% if card.comparison_basis and card.comparison_basis.paired_cases is defined %}
+                                    {% set shared = card.comparison_basis.paired_cases %}
+                                    <div class="t3-dim-hint t3-eval-lift-note">
+                                        {% if shared %}Lift compares {{ shared }} shared {{ 'case' if shared == 1 else 'cases' }}. Arm scores include all scored trials.
+                                        {% else %}No lift. No case was scored by both arms.{% endif %}
+                                    </div>
+                                {% elif lift_excluded_cases %}
                                     {% set one_lift_excluded_case = lift_excluded_cases == 1 %}
                                     {% set lift_excluded_label = lift_excluded_cases ~ (' case' if one_lift_excluded_case else ' cases') %}
                                     {# Only a card with both arm scores can say they include the cases. #}

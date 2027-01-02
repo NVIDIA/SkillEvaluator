@@ -58,6 +58,7 @@ from skillevaluator.validators.mcp_static import (
     CODEX_UNAPPLIED_MCP_FIELDS,
     McpPinning,
     classify_mcp_pinning,
+    mcp_finding,
     openclaw_ssl_verification_enabled,
     validate_mcp_server_declaration,
 )
@@ -68,8 +69,12 @@ from skillevaluator.validators.url_policy import (
 
 McpSource = Literal["inline", "mcp_json", "path_ref", "agent_plugin_yaml"]
 _MCP_BUNDLE_SUFFIXES = (".mcpb", ".dxt")
-# Codex MCP transport aliases and Agent Plugins' streamable-http type both mean http.
-_HTTP_TYPE_ALIASES = frozenset({"streamable-http", "streamable_http"})
+# The ``type`` values that each dialect reads as http (Claude Code: code.claude.com/docs/en/mcp).
+_HTTP_TYPE_ALIASES = {
+    "claude": frozenset({"streamable-http"}),
+    "codex": frozenset({"streamable-http", "streamable_http"}),
+    "agent_plugins": frozenset({"streamable-http", "streamable_http"}),
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -86,6 +91,8 @@ class McpDeclaration:
     # Declared fields the evaluation runtime cannot apply (beyond env/headers).
     unapplied: tuple[str, ...] = ()
     source_shape: Literal["inline", "wrapped", "flat"] | None = None
+    # Claude Code does not load this URL server, because it has no ``type`` (see missing_type_findings).
+    lacks_type: bool = False
 
     @property
     def kind(self) -> str | None:
@@ -170,6 +177,26 @@ def _replaces(declaration: McpDeclaration, previous: McpDeclaration | None) -> b
     return has_mcp_endpoint(declaration.config)
 
 
+def _lacks_type(declaration: McpDeclaration) -> bool:
+    return declaration.kind == "url" and declaration.config.get("type") is None
+
+
+def missing_type_findings(declaration: McpDeclaration, file_path: str) -> list[Finding]:
+    """The finding of a server with ``lacks_type``. It is a per-server check: the config source itself is readable."""
+    if not declaration.lacks_type:
+        return []
+    return [
+        mcp_finding(
+            Severity.HIGH,
+            "mcp_transport_missing",
+            "has a 'url' but no 'type'; Claude Code reads it as a stdio server and does not load it",
+            file_path,
+            'Add "type": "http" (or "sse") to the server.',
+            name=declaration.name,
+        )
+    ]
+
+
 def has_mcp_endpoint(config: Any) -> bool:
     """Whether a server object supplies a non-empty command or URL string."""
     return isinstance(config, dict) and any(
@@ -245,9 +272,9 @@ def collect_mcp_declarations(
 
     ``profile`` supplies the format's default MCP files (``.mcp.json`` for
     Claude Code and Codex, ``mcp.json`` for Cursor and Agent Plugins), whether a
-    declared ``mcpServers`` replaces them, and the config dialect: Codex and
-    Agent Plugins entries are normalized (``streamable-http`` is ``http``, Codex
-    ``http_headers`` are merged into ``headers``) before the static policy runs.
+    declared ``mcpServers`` replaces them, and the config dialect: entries are
+    normalized (``streamable-http`` is ``http``, Codex ``http_headers`` are
+    merged into ``headers``) before the static policy runs.
 
     Findings cover config-source problems (escapes, absolute paths, symlinks,
     missing/oversize/invalid files, duplicate names) and, when
@@ -304,9 +331,8 @@ def collect_mcp_declarations(
                 )
             )
 
-    # 3. Dialect normalization (Codex, Agent Plugins, OpenClaw) before any static check.
-    if profile.mcp_dialect != "claude":
-        _normalize_dialect(reader, collection, profile, manifest)
+    # 3. Dialect normalization before any static check.
+    _normalize_dialect(reader, collection, profile, manifest)
 
     # 4. Duplicate names across Claude Code sources (later replaces earlier).
     _flag_duplicate_names(reader, collection)
@@ -322,6 +348,7 @@ def collect_mcp_declarations(
                 allowed_private_hosts=allowed_private_hosts,
                 manifest_type=profile.manifest_type,
             )
+            server_findings.extend(missing_type_findings(declaration, reader.display(declaration.file)))
             for finding in server_findings:
                 # Every finding here is about this one server (an invalid name included), so the
                 # inventory row of the server counts it.
@@ -651,7 +678,12 @@ def _unscanned_server_files(
 def _normalize_dialect(
     reader: PluginRootReader, collection: McpCollection, profile: FormatProfile, manifest: dict[str, Any] | None
 ) -> None:
-    """Map Codex and Agent Plugins MCP entries onto the fields the static policy checks.
+    """Map the MCP entries of each dialect onto the fields the static policy checks.
+
+    Claude Code: ``type`` accepts ``streamable-http`` as an alias for ``http``.
+    A URL server needs a ``type``. Without one, a config-file server is dropped,
+    which does no harm when a declaration of the same name loads; an inline one
+    makes Claude Code refuse the whole plugin.
 
     Codex (``McpServerConfig``): ``type`` is optional and ``streamable_http`` /
     ``streamable-http`` mean ``http``; ``http_headers`` hold literal headers, so
@@ -693,6 +725,7 @@ def _normalize_dialect(
                         category=MCP_CATEGORY,
                     )
                 )
+    loaded = {item.name for item in collection.declarations if has_mcp_endpoint(item.config) and not _lacks_type(item)}
     for declaration in collection.declarations:
         config = declaration.config
         if not isinstance(config, dict):
@@ -701,8 +734,12 @@ def _normalize_dialect(
         if profile.mcp_dialect == "openclaw":
             _normalize_openclaw_server(reader, collection, declaration, config, normalized)
         raw_type = normalized.get("type")
-        if isinstance(raw_type, str) and raw_type.strip() in _HTTP_TYPE_ALIASES:
+        if isinstance(raw_type, str) and raw_type.strip() in _HTTP_TYPE_ALIASES.get(profile.mcp_dialect, ()):
             normalized["type"] = "http"
+        if profile.mcp_dialect == "claude" and declaration.source != "agent_plugin_yaml":
+            declaration.lacks_type = _lacks_type(declaration) and (
+                declaration.source == "inline" or declaration.name not in loaded
+            )
         if profile.mcp_dialect == "agent_plugins" and "type" not in config:
             collection.findings.append(
                 _plugin_finding(

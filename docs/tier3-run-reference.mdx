@@ -242,6 +242,10 @@ ran, and reports mark it publication-incomplete when cases were skipped. By cont
 `--n-concurrent` and `--max-agents` control parallelism and elapsed time; they
 do not reduce the total planned trials or model work.
 
+Early stopping and pass@k compare the logical attempt score rounded to four
+decimal places against the exact pass threshold. For example, a custom score
+of `0.49996` reaches `0.5` under this rule. Required checks still apply.
+
 When `--rerun-failed` needs to reconstruct missing case outcomes from a
 retained run, it stops if a selected agent's with-skill trial directory has
 more than 4,096 entries. It needs the complete trial groups to recover verdicts.
@@ -609,6 +613,14 @@ The source must have a successful, complete, freshly executed without-skill arm
 with readable persisted case/attempt evidence. Older runs without that evidence,
 failed or partial baselines, and runs which themselves reused a baseline are
 not sources. Keep the original fresh run if you want to reuse it again.
+Keep its `attempt_policy.json` for the pass@k replay described under
+[Compare skill versions](/skills/skillevaluator/tier3-run-reference#compare-skill-versions).
+
+For both baseline reuse and version comparisons, the number of saved
+`reward.json` files in the selected arm must match `num_reward_rows` in its
+`summary.json`. One attempt can have several steps. If a step is missing,
+restore the complete arm or rerun the evaluation. A missing or invalid row
+count also makes that arm ineligible.
 
 An incompatible explicit id fails before agent jobs launch and lists the
 rejection reasons. `latest` searches completed runs newest first; if none is
@@ -623,6 +635,29 @@ historical observations from the source run, not fresh consumption or independen
 evidence in this run; consider these limits alongside task outcomes when
 interpreting resource differences.
 
+### Verify saved rewards
+
+Version comparison and baseline reuse check the selected arm's saved
+`reward.json` files against `reward_rows_digest` in its `summary.json` and the
+corresponding condition in `result.json`. The digest covers each trial directory
+name and the full redacted reward, including step annotations. JSON whitespace
+and object key order can change without invalidating the evidence.
+
+The runner keeps each selected baseline digest through collection. If a
+different summary and matching rewards replace that arm during execution,
+collection fails before scoring or copying the replacement.
+
+A missing or inconsistent digest makes that arm ineligible. Restore the
+complete original run or repeat the evaluation. Runs saved before this field
+was introduced can still be viewed. They need a fresh evaluation for reuse
+or comparison.
+
+The unkeyed digest is stored in the run. It catches partial restores and
+changes to reward files alone. An edit that also updates the digest in
+both `summary.json` and `result.json` can pass this check. To detect deliberate
+changes, compare against an independently stored record from a trusted run.
+Separate trajectory files are outside this check.
+
 ### Compare skill versions
 
 Add `--compare-to RUN` to compare the current with-skill arm with a retained
@@ -636,6 +671,23 @@ skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR
 skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR --fail-on-regression
 ```
 
+Each with-skill arm, current and prior, must retain every `reward.json`
+counted in its `summary.json` field `num_reward_rows`. See
+[Reuse a baseline](/skills/skillevaluator/tier3-run-reference#reuse-a-baseline).
+
+If any selected agent in the **current run** never activated the skill on
+positive trials, the comparison withholds deltas for **all agents**. Each
+run’s scores remain available. Even if the current score fell, the JSON
+reports `status: "unavailable"` with an empty `agents` object and no
+`regression` field. The `--fail-on-regression` gate exits 1 for both an
+unavailable comparison and a measured regression.
+
+A prior that never activated remains eligible by ID or via `latest`, so
+a comparison can measure a repaired trigger. The check reads verified
+with-skill rewards before averaging steps. Activation on a later step
+counts. Missing or unsupported evidence stays unknown. No-skill baseline
+reuse is unchanged.
+
 Both runs must have compatible datasets/cases, agents and resolved models
 (including pinned reasoning efforts), environment, judge/scoring policy,
 attempts, evaluator version, and workspace configuration. The prior with-skill arm must have complete successful scored
@@ -648,6 +700,17 @@ revision evidence and compare the first field both runs record, checking
 the skill digest, source commit, then source content digest.
 An explicitly selected identical skill identity is allowed but flagged as
 not a version change.
+
+Keep `attempt_policy.json` for both the current and prior runs. The same
+requirement applies to baseline reuse. For every Harbor run, the runner checks the attempt limit, pass threshold and early stopping setting
+against the plan it made before launch. When reading the selected arm,
+SkillEvaluator checks the recorded policies and replays pass@k from retained
+rewards. It compares required-check counts and each published attempt's
+required failure and security outcome with both the summary and the result,
+even when the overall pass flag stays the same. Missing policy evidence or a
+discrepancy makes the arm ineligible. Rerun the evaluation if these records
+are unavailable. Agreement covers the recorded decisions. It cannot establish
+how the grader would behave on other inputs.
 
 Version deltas use the same per-case pairing and score policy as Skill Lift.
 A negative available delta is marked as a regression; missing or unscored
@@ -663,6 +726,47 @@ a newer run that has no completed result. In CI, pass the id of the run the job
 just produced as `--current` instead of `latest`. See
 [`tier3 compare-versions`](/skills/skillevaluator/cli-reference#tier3-compare-versions).
 The static semver option `--previous-version` is unrelated and unchanged.
+
+Both `--compare-to` and `compare-versions --prior latest` check that the
+prior evidence used for scoring matches the evidence selected earlier.
+Selection requires strict JSON. A non-finite number (`NaN` or either infinity)
+in the prior evidence stops an explicit `--compare-to <id>` before execution.
+With `latest`, selection skips that candidate and records why.
+`compare-versions --prior latest` also rechecks the current result used to choose the prior.
+If the records differ, the comparison becomes unavailable. A live run
+keeps its evaluation results. Neither path retries with an older candidate
+after selection. Restore the selected records and repeat the comparison.
+For changes that predate selection, use an independent record as described below.
+
+### Check a comparison against an independent record
+
+An available `--json` comparison includes `evidence.current_sha256` and
+`evidence.prior_sha256`. Without reference values, `evidence.status` is
+`observed`. When the runs are known to be correct, save each digest with
+its run ID in a separate trusted CI record. A current run's digest can
+later be used as the prior digest. To record a first run before it has a
+prior, compare it with itself using `--current RUN --prior RUN --json`
+without `--fail-on-regression`. Both digest fields identify that run.
+
+Supply the saved values in the same order as the selectors. For example,
+a later CI job with those values in its environment can run
+
+```bash
+skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR \
+  --expect-evidence "$CURRENT_SHA256" "$PRIOR_SHA256" --json --fail-on-regression
+```
+
+A match sets `evidence.status` to `matched`. The normal regression gate still
+applies. A mismatch withholds scores and the regression decision, even without
+`--fail-on-regression`. With `latest`, the command checks the resolved runs
+and does not search for an older match.
+
+Each digest covers the run ID, parsed result and configuration, selected
+with-skill summaries and restored reward rows in scoring order. JSON spacing
+and object key order do not matter. Separate trajectory files are outside
+this check. The caller supplies the trust in the original record. Recomputing
+the expected values from the same files under review cannot detect a complete
+replacement, and a match alone cannot establish who produced a run.
 
 ### Baseline-only runs
 

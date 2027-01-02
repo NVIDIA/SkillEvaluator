@@ -208,6 +208,36 @@ class TestVariationSelectors:
         assert len(result.findings) == 1
         assert result.findings[0].severity == Severity.LOW
 
+    @pytest.mark.parametrize(
+        "emoji",
+        ["\u26a0\ufe0f", "\u2139\ufe0f", "\U0001f6e0\ufe0f", "1\ufe0f\u20e3"],
+        ids=["warning sign", "information source", "hammer and wrench", "keycap"],
+    )
+    def test_emoji_with_its_selector_is_clean(self, tmp_path: Path, emoji: str) -> None:
+        skill_dir = _make_skill(tmp_path, "emoji.md", f"{emoji} Back up first {emoji}{emoji}\n")
+        result = UnicodeSmuggleValidator().validate(skill_dir)
+        assert not result.findings
+
+    @pytest.mark.parametrize(
+        ("content", "severity", "char_count"),
+        [
+            ("\u26a0\ufe0f\ufe0f", Severity.LOW, 2),
+            ("\u26a0\ufe0e", Severity.LOW, 1),
+            ("\u26a0\U000e0100", Severity.LOW, 1),
+            ("\u26a0\ufe0f\u200b", Severity.LOW, 2),
+            ("\u26a0\ufe0f" + "\u200b" * 9, Severity.HIGH, 10),
+            ("\ufe0f\u26a0", Severity.LOW, 1),
+            ("1\ufe0f", Severity.LOW, 1),
+        ],
+        ids=["repeated", "text selector", "supplement", "zero width", "long run", "before the emoji", "digit"],
+    )
+    def test_other_characters_at_an_emoji_are_reported(
+        self, tmp_path: Path, content: str, severity: Severity, char_count: int
+    ) -> None:
+        skill_dir = _make_skill(tmp_path, "emoji.md", f"Note {content} here\n")
+        result = UnicodeSmuggleValidator().validate(skill_dir)
+        assert [(f.severity, f.metadata["char_count"]) for f in result.findings] == [(severity, char_count)]
+
 
 class TestConfusableSpaces:
     def test_nbsp_not_detected_by_default(self, tmp_path: Path) -> None:

@@ -26,7 +26,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from skillevaluator.tier3.attempt_verdict import attempt_verdict
+from skillevaluator.tier3.attempt_verdict import attempt_verdict, pass_at_k_score
+from skillevaluator.tier3.harbor.metrics import finite_number
 from skillevaluator.tier3.harbor.progress import redact_progress_detail
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -110,7 +111,7 @@ def read_verifier_rewards(verifier_dir: Path) -> dict[str, Any] | None:
     if reward_json.is_file() and not reward_json.is_symlink():
         try:
             loaded = json.loads(reward_json.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         return loaded if isinstance(loaded, dict) else None
     reward_txt = verifier_dir / "reward.txt"
@@ -153,7 +154,7 @@ def rollout_verdict(row: dict[str, Any], task_name: str, case_id: str, pass_thre
     attempts = _logical_attempt_rewards(rewards)
     if not attempts:
         return None
-    return attempt_verdict(_overall_score(attempts[0]), pass_threshold, reward=attempts[0]).passed
+    return attempt_verdict(pass_at_k_score(_overall_score(attempts[0])), pass_threshold, reward=attempts[0]).passed
 
 
 def _failure_text(row: dict[str, Any]) -> str:
@@ -176,9 +177,18 @@ def _reported_failure_text(row: dict[str, Any]) -> str:
 
 def _verified_rewards(verifier_dir: Path, case_id: str) -> tuple[dict[str, Any] | None, str]:
     """Return the verifier's rewards stamped with ``case_id``, or why they cannot be scored."""
+    from skillevaluator.tier3.harbor.collector import _normalized_reward_numbers, _RewardStructureLimitError
+
     loaded = read_verifier_rewards(verifier_dir)
     if loaded is None:
         return None, _NO_REWARDS
+    # Check the whole payload before a rollup can hide an invalid metric from the collector.
+    try:
+        _, invalid = _normalized_reward_numbers(loaded)
+    except _RewardStructureLimitError:
+        return None, "the task verifier reported an oversized reward structure"
+    if invalid:
+        return None, "the task verifier reported an invalid numeric reward"
     loaded_entry_id = loaded.get("entry_id")
     if loaded_entry_id is not None and str(loaded_entry_id) != str(case_id):
         return None, f"the task verifier reported case {str(loaded_entry_id)!r} for staged case {str(case_id)!r}"
@@ -210,20 +220,15 @@ def _turn_names(turns: Any) -> list[str] | None:
     return names
 
 
-def _reward_number(value: Any) -> float | None:
-    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
-
-
 def _rolled_up_rewards(step_rewards: list[dict[str, Any]], strategy: str) -> dict[str, Any]:
     """Roll up the steps that ran as Harbor does: the last step's rewards, or each key's mean, a missing key as 0."""
     if strategy == "final":
         return dict(step_rewards[-1])
     keys = sorted(
-        {key for rewards in step_rewards for key, value in rewards.items() if _reward_number(value) is not None}
+        {key for rewards in step_rewards for key, value in rewards.items() if finite_number(value) is not None}
     )
     return {
-        key: sum(_reward_number(rewards.get(key)) or 0.0 for rewards in step_rewards) / len(step_rewards)
-        for key in keys
+        key: sum(finite_number(rewards.get(key)) or 0.0 for rewards in step_rewards) / len(step_rewards) for key in keys
     }
 
 

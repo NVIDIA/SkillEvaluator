@@ -119,7 +119,7 @@ from skillevaluator.validators.base import (
 )
 from skillevaluator.validators.hook_review_artifact import HookReviewArtifact, capture_hook_review_artifact
 from skillevaluator.validators.hook_waivers import SKILLSPECTOR_HOOK_UNVERIFIED_CHECK, HookWaiver, load_hook_waivers
-from skillevaluator.validators.pii_ownership import ownership_email_spans
+from skillevaluator.validators.pii_ownership import ownership_email_spans, plugin_author_email_spans
 from skillevaluator.validators.pii_waivers import PIIWaiverSet, configured_pii_categories, pii_evidence_sha256
 from skillevaluator.validators.skillspector_scope import (
     AGENT_CONTROL_PATH_ROLES,
@@ -129,6 +129,7 @@ from skillevaluator.validators.skillspector_scope import (
     skillspector_report_is_truncated,
     skillspector_report_serializes_every_finding,
 )
+from skillevaluator.validators.url_policy import home_folder_matches
 
 logger = get_logger(__name__)
 
@@ -7361,8 +7362,9 @@ class SecurityValidator(ValidatorBase):
         lines = content.split("\n")
         delimiter = PII_DELIMITED_EXTENSIONS.get(file_path.suffix.lower())
         columns = DelimitedColumns(lines, delimiter, self._is_non_payment_header) if delimiter else None
-        author_emails = self._frontmatter_author_emails(file_path, lines)
         skill_root = file_path.parent if skill_root is None else skill_root
+        author_spans = self._frontmatter_author_spans(file_path, lines)
+        author_spans |= plugin_author_email_spans(file_path, content, skill_root)
         is_root_manifest = skill_root in (file_path.parent, file_path)
         ownership_spans = ownership_email_spans(file_path, content) if is_root_manifest else {}
         comment_lines = _comment_line_numbers(file_path, lines)
@@ -7380,7 +7382,7 @@ class SecurityValidator(ValidatorBase):
                 file_path,
                 findings,
                 protected_usernames,
-                author_emails,
+                author_spans,
                 comment_lines,
                 ownership_spans,
                 waive=waive,
@@ -7388,8 +7390,8 @@ class SecurityValidator(ValidatorBase):
             )
         return findings
 
-    def _frontmatter_author_emails(self, file_path: Path, lines: list[str]) -> dict[int, str]:
-        """Map valid frontmatter author lines to the public contributor email."""
+    def _frontmatter_author_spans(self, file_path: Path, lines: list[str]) -> dict[int, list[tuple[int, int]]]:
+        """Map valid frontmatter author lines to the span of the public contributor email."""
         if file_path.name not in SKILL_MANIFEST_VARIANTS or not lines or not self._is_frontmatter_delimiter(lines[0]):
             return {}
         try:
@@ -7403,12 +7405,12 @@ class SecurityValidator(ValidatorBase):
         identity_match = _AUTHOR_IDENTITY_RE.fullmatch(identity or "")
         if identity_match is None:
             return {}
-        author_email = identity_match.group("email")
+        author_email = re.compile(re.escape(identity_match.group("email")), re.IGNORECASE)
 
         return {
-            line_number: author_email
+            line_number: [match.span()]
             for line_number, line in enumerate(lines[1:frontmatter_end], 2)
-            if re.match(r"^\s*author\s*:", line, flags=re.IGNORECASE) and author_email.casefold() in line.casefold()
+            if re.match(r"^\s*author\s*:", line, flags=re.IGNORECASE) and (match := author_email.search(line))
         }
 
     def _compile_pii_patterns(self, global_exceptions: list[str]) -> list[tuple[str, re.Pattern, list[str], dict]]:
@@ -7439,7 +7441,7 @@ class SecurityValidator(ValidatorBase):
         file_path: Path,
         findings: list[dict],
         protected_usernames: set[str] | None = None,
-        author_emails: dict[int, str] | None = None,
+        author_spans: dict[int, list[tuple[int, int]]] | None = None,
         comment_lines: frozenset[int] | None = None,
         ownership_spans: dict[int, list[tuple[int, int]]] | None = None,
         *,
@@ -7456,7 +7458,7 @@ class SecurityValidator(ValidatorBase):
         candidate is read cell by cell, not reported in a timestamp or digest column, and excepted only by its own cell.
         """
         protected_usernames = protected_usernames or set()
-        author_emails = author_emails or {}
+        author_spans = author_spans or {}
         ownership_spans = ownership_spans or {}
         comment_lines = comment_lines if comment_lines is not None else _comment_line_numbers(file_path, lines)
         line_exceptions = exceptions
@@ -7473,14 +7475,15 @@ class SecurityValidator(ValidatorBase):
                 continue
 
             scan_line = line
-            if category == "emails" and (author_email := author_emails.get(line_num)):
+            if category == "emails":
                 # Keep source offsets intact for adjacent ownership contacts in
                 # flow YAML; substituting a different-length address shifts them.
-                scan_line = re.sub(
-                    re.escape(author_email), lambda match: " " * len(match.group()), line, count=1, flags=re.IGNORECASE
-                )
+                for start, end in author_spans.get(line_num, ()):
+                    scan_line = scan_line[:start] + " " * (end - start) + scan_line[end:]
 
             matches = list(regex.finditer(scan_line))
+            if category == "personal_paths":
+                matches = home_folder_matches(regex, line, self._is_proton_virtual_profile)
             if matches and columns is not None and category in ("credit_cards", "phone_numbers"):
                 matches = columns.cell_matches(regex, line_num, line, matches)
             if min_digits := pattern_def.get("min_digits"):
@@ -7512,11 +7515,8 @@ class SecurityValidator(ValidatorBase):
                         continue
             if category == "ip_addresses":
                 matches = [match for match in matches if not self._is_version_literal(match, line)]
-            elif category == "personal_paths":
-                matches = [match for match in matches if not self._is_proton_virtual_profile(match, line)]
             elif category == "home_paths":
-                # /home/<root>/ is PII only when <root> is the author/submitter
-                # username; unrelated roots are skipped.
+                # /home/<root>/ is PII only when <root> is the author/submitter username; unrelated roots are skipped.
                 matches = [match for match in matches if self._is_personal_home_path(match, protected_usernames)]
             elif category == "credit_cards":
                 # Check every candidate: a GUID or non-Luhn number must not hide a later card.

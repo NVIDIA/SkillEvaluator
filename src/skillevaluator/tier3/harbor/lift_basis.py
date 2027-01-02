@@ -9,19 +9,27 @@ scored, so the two averages covered different cases whenever one arm recorded a
 metric as not applicable on some cases (an arm without a case's skill), missed
 a case, or a case was dropped for load evidence. Here each metric keeps only the
 cases both arms scored it on; each arm's value is the mean of its scored trials
-on those cases (the arm average itself when nothing is left out). A case whose
-two arms were judged by different models (a judge fallback in one arm) is left
-out of that judge metric. The ``basis`` block says what each metric covers and
+on those cases (the arm average itself when nothing is left out). When cases
+have unequal numbers of scores, also compare their equally weighted means.
+When the arms used different judges on a case, exclude it from that judge
+metric. The ``basis`` block says what each metric covers and
 what was left out, and why.
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from statistics import fmean
 from typing import Any
 
-from skillevaluator.tier3.harbor.metrics import metric_is_not_applicable, metric_set_for_reward, metric_value
+from skillevaluator.tier3.harbor.metrics import (
+    extract_custom_metrics,
+    metric_is_not_applicable,
+    metric_set_for_reward,
+    metric_value,
+)
 
 EXCLUDED_LOAD_FAILED = "load_failed"
 EXCLUDED_NOT_SCORED = "not_scored"
@@ -58,6 +66,25 @@ class PairedScores:
     basis: dict[str, Any]
     # Judge metric -> number of cases left out because the arms' judge models differed.
     judge_mixed: dict[str, int] = field(default_factory=dict)
+    case_deltas: dict[str, float] = field(default_factory=dict)
+
+
+def metric_lift(w: float, wo: float, case_delta: float | None = None) -> dict[str, Any]:
+    """Keep the published lift and flag strict sign reversals at its displayed precision."""
+    delta = round(w - wo, 4)
+    row: dict[str, Any] = {
+        "with_skill": w,
+        "without_skill": wo,
+        "delta": delta,
+        "direction": "up" if delta > 0 else ("down" if delta < 0 else "flat"),
+    }
+    if case_delta is not None:
+        row["weighting"] = {
+            "per_attempt_delta": delta,
+            "per_case_delta": case_delta,
+            "direction_reversal": delta * case_delta < 0,
+        }
+    return row
 
 
 def _scored(reward: dict[str, Any], metric: str) -> float | None:
@@ -72,6 +99,36 @@ def _status(rewards: Sequence[dict[str, Any]], metric: str) -> str | None:
     if rewards and all(metric_is_not_applicable(reward, metric) for reward in rewards):
         return EXCLUDED_NOT_APPLICABLE
     return EXCLUDED_NO_VALUE
+
+
+def paired_custom_lift(treatment: TrialRows, control: TrialRows, metrics: set[str]) -> dict[str, Any]:
+    """Compare named custom metrics on shared cases without pairing independent trials by position."""
+
+    if not metrics:
+        return {}
+
+    def scores(rows: TrialRows) -> dict[str, dict[str, list[float]]]:
+        grouped = {name: defaultdict(list) for name in metrics}
+        for case, reward in rows:
+            if case in _UNIDENTIFIED_CASES:
+                continue
+            for name, value in extract_custom_metrics(reward).items():
+                if name in grouped:
+                    grouped[name][case].append(value)
+        return grouped
+
+    left, right = scores(treatment), scores(control)
+    lift = {}
+    for name in sorted(metrics):
+        shared = left[name].keys() & right[name].keys()
+        if not shared:
+            # Distinguish a measured lack of overlap from a comparison never run.
+            lift[name] = {"paired_cases": 0}
+            continue
+        # Give each case equal weight so uneven attempt counts cannot reverse the sign.
+        w, wo = (round(fmean(fmean(arm[name][case]) for case in shared), 4) for arm in (left, right))
+        lift[name] = {**metric_lift(w, wo), "paired_cases": len(shared)}
+    return lift
 
 
 def pair_metric_scores(
@@ -156,18 +213,28 @@ def pair_metric_scores(
 
     means: dict[str, dict[str, float]] = {arm: {} for arm in arms}
     counts: dict[str, dict[str, Any]] = {}
+    case_deltas: dict[str, float] = {}
     for metric in compared:
         trials: dict[str, int] = {}
+        case_means: dict[str, float] = {}
         for arm in arms:
-            # In trial order, as the arm average sums them, so an unchanged row keeps every digit.
-            values = [
-                value
-                for case_id, reward in rows[arm]
-                if str(case_id) in shared[metric] and (value := _scored(reward, metric)) is not None
-            ]
+            # Preserve trial order for the published mean. Count only scores admitted for this metric.
+            values = []
+            scores: dict[str, list[float]] = defaultdict(list)
+            for case_id, reward in rows[arm]:
+                case = str(case_id)
+                if case in shared[metric] and (value := _scored(reward, metric)) is not None:
+                    values.append(value)
+                    scores[case].append(value)
             trials[arm] = len(values)
             if values:
                 means[arm][metric] = round(sum(values) / len(values), 4)
+                if len({len(group) for group in scores.values()}) > 1:
+                    case_means[arm] = round(fmean(fmean(group) for group in scores.values()), 4)
+        if case_means:
+            # Uniform counts in either arm already give its cases equal weight.
+            left, right = (case_means.get(arm, means[arm][metric]) for arm in arms)
+            case_deltas[metric] = round(left - right, 4)
         counts[metric] = {"cases": len(shared[metric]), "trials": trials}
         if not shared[metric]:
             excluded_metrics.append({"metric": metric, "reason": EXCLUDED_NO_SHARED_CASE, "arms": list(arms)})
@@ -204,4 +271,5 @@ def pair_metric_scores(
         not_comparable=tuple(not_comparable),
         basis=basis,
         judge_mixed=judge_mixed_counts,
+        case_deltas=case_deltas,
     )

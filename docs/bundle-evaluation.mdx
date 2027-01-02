@@ -863,6 +863,10 @@ The run stops, with a message that says why, when it finds any of these:
 - a blocking static finding under the active policy (`--policy`, `--profile`),
   or a broken MCP configuration source;
 - no eval cases (see [Add a dataset](#add-a-dataset));
+- a skill in the bundle whose folder or frontmatter `name` matches the generated
+  skill's, `plugin-<bundle>`, in any letter case: rename it, because routing
+  could not tell the two apart. This applies to every loading mode. For a skill at
+  the bundle root, the folder is the bundle's own;
 - an `evals/config.yml` (or `config.yaml`) or grader file that is linked,
   unreadable or over 256 KiB, or a `harbor.task_source` of `native_harbor`;
 - a results folder inside the bundle other than `results/` (or `evals/results/`
@@ -877,7 +881,9 @@ The run stops, with a message that says why, when it finds any of these:
   before the bundle is read);
 - lift mode `integration` on a dataset with no cross-component case, or a
   behavior-signal field that cannot be scored (see
-  [Dataset readiness](#dataset-readiness)).
+  [Dataset readiness](#dataset-readiness));
+- a `should_trigger` that is not `true` or `false` in any dataset row, including
+  rows the run does not select.
 
 These stop the run with exit status 1, except that a linked or unparseable
 `evals/config.yml`, `--max-cost-usd` without a price file, `--skip-baseline`

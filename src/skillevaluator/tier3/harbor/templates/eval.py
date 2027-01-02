@@ -636,6 +636,7 @@ def check_routing(
     workspace_skill_names=None,
     workspace_mode="isolated",
     acceptable_skills=None,
+    bundle_wrapper=None,
     copied_calls=None,
 ):
     return _shared_checks.check_routing(
@@ -645,6 +646,7 @@ def check_routing(
         workspace_skill_names=workspace_skill_names,
         workspace_mode=workspace_mode,
         acceptable_skills=acceptable_skills,
+        bundle_wrapper=bundle_wrapper,
         copied_calls=copied_calls,
     )
 
@@ -4757,24 +4759,19 @@ def main():
         sef_score = 0.0
         details["skill_efficiency"] = {"message": "No tool calls in trajectory"}
     else:
-        checks = {}
-        scores = []
-        r = check_routing(
+        routing = check_routing(
             tool_calls,
             expected_skill,
             skill_tool_names=skill_tools,
             workspace_skill_names=workspace_skill_names,
             workspace_mode=workspace_mode,
             acceptable_skills=acceptable_skills,
+            bundle_wrapper=entry.get("bundle_wrapper"),
             copied_calls=copied_calls,
         )
-        checks["routing"] = r
-        scores.append(r["score"])
-        r = check_tool_efficiency(tool_calls, expected_skill, expected_script)
-        checks["tool_efficiency"] = r
-        scores.append(r["score"])
-        sef_score = round(sum(scores) / len(scores), 4)
-        details["skill_efficiency"] = checks
+        tool_efficiency = check_tool_efficiency(tool_calls, expected_skill, expected_script)
+        sef_score = round((routing["score"] + tool_efficiency["score"]) / 2, 4)
+        details["skill_efficiency"] = {"routing": routing, "tool_efficiency": tool_efficiency}
 
     bundles = build_metric_evidence_bundles(
         current,

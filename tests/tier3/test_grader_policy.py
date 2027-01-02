@@ -163,8 +163,16 @@ def test_evaluated_counts_and_rate_equality():
 
 @pytest.mark.parametrize("name", ["false_pass_rate", "false_fail_rate", "unjudgeable_rate"])
 def test_each_exceeded_rate_fails(name):
-    value = report(cases())
-    value["metrics"]["accuracy"][name] = gv.rate(1, 2)
+    value = report(cases(), repeats=2)
+    rows = [r for a in value["attempts"] for r in a["observations"] if r["metric"] == "accuracy"]
+    if name == "unjudgeable_rate":
+        rows[0]["observed"] = rows[2]["observed"] = "error"
+    elif name == "false_pass_rate":
+        rows[2]["observed"] = "pass"
+    else:
+        rows[0]["observed"] = "fail"
+    value["metrics"]["accuracy"] = gv.summarize(rows)
+    assert value["metrics"]["accuracy"][name]["rate"] == 0.5
     p = policy(max_rates=dict.fromkeys(policy()["max_rates"], 0.5))
     assert gp.evaluate_qualification(value, cases(), p)["status"] == "passed"
     p["max_rates"][name] = 0.49
@@ -209,6 +217,28 @@ def test_many_behavior_steps_are_distinct_cases_per_class():
     assert decision["metrics"]["behavior_steps"]["scored_class_counts"] == {"pass": 1, "fail": 1}
     p["min_class_cases"] = {"pass": 2, "fail": 2}
     assert gp.evaluate_qualification(value, selected, p)["status"] == "insufficient_evidence"
+
+
+@pytest.mark.parametrize("label", [None, "not_applicable", "insufficient_evidence"])
+def test_expected_category_coverage_matches_perfect_observations_on_required_metrics(label):
+    selected = cases()
+    for case in selected:
+        case["expected"]["metrics"]["behavior_check"] = [True, False] * 3
+    # A second positive case has an overall label but no step judgments.
+    extra = {"behavior_check": "pass"}
+    if label is not None:
+        extra["accuracy"] = label
+    selected.append(dict(selected[0], id="extra", expected={"overall": "pass", "metrics": extra}))
+    criteria = policy(required_metrics=["accuracy", "behavior_steps"], min_category_cases={"positive": 2})
+    before = gp.preflight_qualification(selected, gv.DEFAULT_THRESHOLDS, criteria)
+    after = gp.evaluate_qualification(report(selected, repeats=3), selected, criteria)
+    count = 1 if label is None else 2
+    assert before["categories"]["positive"]["expected_cases"] == count
+    assert before["categories"]["positive"]["observed_cases"] is None
+    assert after["categories"]["positive"]["expected_cases"] == count
+    assert after["categories"]["positive"]["observed_cases"] == count
+    assert before["status"] == ("insufficient_evidence" if label is None else "ready")
+    assert after["status"] == ("insufficient_evidence" if label is None else "passed")
 
 
 def test_tuning_observations_cannot_fill_assessment_coverage():
@@ -334,11 +364,67 @@ def test_broader_report_cannot_dilute_selected_case_false_passes():
         lambda r: r["provenance"].update(split="tuning"),
         lambda r: r["attempts"].pop(),
         lambda r: r["attempts"][0].update(case="extra"),
+        lambda r: r["attempts"][0]["observations"].pop(),
+        lambda r: r["attempts"][0]["observations"].append(r["attempts"][0]["observations"][-1]),
+        lambda r: r["attempts"][0]["observations"][0].update(observed="unknown"),
+        lambda r: r["provenance"].update(repeats=2),
+        lambda r: r["attempts"][0].update(repeat=True),
+        lambda r: r["attempts"][0].update(repeat=2),
+        lambda r: r["attempts"].append(r["attempts"][0]),
         lambda r: r["attempts"][0]["observations"][0].update(judgment="extra:overall"),
     ],
 )
 def test_report_provenance_and_attempt_scope_must_agree(mutation):
     value = report(cases())
+    value["provenance"]["repeats"] = 1
     mutation(value)
     with pytest.raises(ValueError, match="scope"):
+        gp.evaluate_qualification(value, cases(), policy())
+
+
+def test_same_case_ids_and_class_counts_cannot_transfer_a_pass_to_swapped_labels():
+    selected = cases()
+    value = report(selected)
+    assert gp.evaluate_qualification(value, selected, policy())["status"] == "passed"
+    with pytest.raises(ValueError, match="distinct case IDs"):
+        gp.evaluate_qualification(value, selected + selected[:1], policy())
+    selected[0]["expected"]["metrics"]["accuracy"] = "fail"
+    selected[1]["expected"]["metrics"]["accuracy"] = "pass"
+    with pytest.raises(ValueError, match="observation scope"):
+        gp.evaluate_qualification(value, selected, policy())
+
+    # Updating only the reference column still leaves both error rates at zero.
+    rows = [r for a in value["attempts"] for r in a["observations"] if r["metric"] == "accuracy"]
+    rows[0]["expected"], rows[1]["expected"] = "fail", "pass"
+    with pytest.raises(ValueError, match=r"accuracy.*false_"):
+        gp.evaluate_qualification(value, selected, policy())
+    value["metrics"]["accuracy"] = gv.summarize(rows)
+    decision = gp.evaluate_qualification(value, selected, policy())
+    assert decision["status"] == "failed"
+    assert {r["rate"]: r["actual"] for r in decision["reasons"]} == {"false_pass_rate": 1, "false_fail_rate": 1}
+
+
+def test_step_identity_matters_but_observation_and_attempt_order_do_not():
+    selected = cases()[:1]
+    selected[0]["expected"]["metrics"] = {"behavior_check": [True, False]}
+    criteria = policy(required_metrics=["behavior_steps"], min_category_cases={})
+    value = report(selected, repeats=2)
+    value["provenance"]["repeats"] = 2
+    value["attempts"].reverse()
+    value["attempts"][0]["observations"].reverse()
+    assert gp.evaluate_qualification(value, selected, criteria)["status"] == "passed"
+    value["attempts"][0]["repeat"] = 1
+    with pytest.raises(ValueError, match="attempt scope"):
+        gp.evaluate_qualification(value, selected, criteria)
+    value["attempts"][0]["repeat"] = 2
+    selected[0]["expected"]["metrics"]["behavior_check"].reverse()
+    with pytest.raises(ValueError, match="observation scope"):
+        gp.evaluate_qualification(value, selected, criteria)
+
+
+@pytest.mark.parametrize("field,changed", [("numerator", 1), ("denominator", 20), ("rate", 0.05)])
+def test_available_measurements_must_match_observations(field, changed):
+    value = report(cases())
+    value["metrics"]["accuracy"]["false_pass_rate"][field] = changed
+    with pytest.raises(ValueError, match=r"accuracy.*false_pass_rate"):
         gp.evaluate_qualification(value, cases(), policy())

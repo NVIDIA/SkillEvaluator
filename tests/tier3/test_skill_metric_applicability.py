@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import pytest
@@ -130,6 +131,282 @@ def test_case_without_expected_skill_leaves_both_skill_metrics_na(tmp_path, monk
     assert numeric["overall"] == round((1.0 + 0.8 + 0.8) / 3, 4)
     # An N/A Discoverability is not an activation opportunity.
     assert summarize_skill_activation([rich])["status"] == "not_applicable"
+
+
+def _open(tool: str, name: str, output: str = "ok") -> dict[str, Any]:
+    argument = {"Skill": {"skill": name}, "Read": {"file_path": f"/skills/{name}/SKILL.md"}, "Bash": {"command": name}}
+    return {"action": tool, "action_input": argument[tool], "observation": output}
+
+
+def _loop(skill, output):
+    return _open("Bash", f"for d in plugin-demo {skill}; do (cd $d && cat SKILL.md); done", output)
+
+
+WRAPPER_TEXT = "---\nname: plugin-demo\n---\n"
+READS_NOTHING = ": || [ -d x ] || test -d x || true || false || echo x || printf x || return || find x || ls || pwd"
+READERS = ["awk 1", "bat", "cat", "head", "less", "more", "nl", "sed -n '5,40p'", "tail"]
+UNSUPPORTED = {"action": "exec", "action_input": {}, "normalization_status": "unsupported_native_codex_exec_wrapper"}
+READ_WRAPPER = _open("Read", "plugin-demo")
+WRAPPER_CALLS = [
+    READ_OTHER,  # the same runs without the wrapper
+    READ_WRAPPER,
+    _open("Skill", "plugin-demo"),
+    _open("Skill", " Plugin-Demo "),
+    _open("Bash", "cat /skills/plugin-demo/SKILL.md", WRAPPER_TEXT + "- demo"),
+    # Without the frontmatter, the list of the bundle's skills still names demo.
+    _open("Bash", "cd /skills/plugin-demo && sed -n '5,40p' SKILL.md", "- demo"),
+]
+RUNS = [
+    ([], 0.0),
+    ([READ_SKILL], 1.0),
+    ([_open("Skill", "demo")], 1.0),
+    ([_open("Bash", 'cat "/skills/demo/SKILL.md" | head -50')], 1.0),
+    ([_open("Read", "alternate")], 0.75),
+    ([_open("Read", "alternate"), READ_SKILL], 1.0),
+    ([_open("Bash", "python /skills/demo/scripts/run.py")], 0.0),
+    ([READ_SKILL, _open("Read", "other")], 0.0),
+    ([READ_SKILL, _open("Skill", "other")], 0.0),
+    ([READ_SKILL, _open("Read", "plugin-demo-2")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat /skills/plugin-demo-2/SKILL.md")], 0.0),
+    ([_open("Read", "Plugin-Demo/."), READ_SKILL], 1.0),
+    ([_open("Bash", "cat /skills/Plugin-Demo/SKILL.md"), READ_SKILL], 1.0),
+    # The first path does not exist, so the output is the fallback's.
+    ([_open("Bash", "cat /x/plugin-demo/SKILL.md || cat /skills/demo/SKILL.md", "---\nname: demo\n---\n")], 1.0),
+    ([UNSUPPORTED], 0.5),
+    ([READ_SKILL, UNSUPPORTED], 0.5),
+    ([_open("Read", "other"), UNSUPPORTED], 0.0),
+    # The folder is read as the wrapper's here, so the name in the output decides.
+    ([_open("Bash", "cd /skills/plugin-demo && (cd skills/demo && cat SKILL.md)", "---\nname: demo\n---\n")], 1.0),
+    ([_open("Bash", "cd /skills/demo; cd /x/plugin-demo; cat SKILL.md", "---\nname: demo\n---\n")], 1.0),
+    ([READ_SKILL, _open("Bash", "cd x; cd /x/plugin-demo; cat SKILL.md", "---\nname: other\n---\n")], 0.0),
+    (
+        [READ_SKILL, _open("Bash", "cd /skills/plugin-demo && (cd x && cat SKILL.md)", "---\nname: other\n---\n")],
+        0.0,
+    ),
+    ([_open("Bash", "cat /skills/plugin-demo/SKILL.md /skills/demo/SKILL.md")], 1.0),
+    ([_open("Bash", "cat /skills/plugin-demo/SKILL.md /skills/other/SKILL.md")], 0.0),
+    ([READ_SKILL, _open("Bash", "(cd /skills/plugin-demo && cat SKILL.md)", WRAPPER_TEXT)], 1.0),
+    ([READ_SKILL, _open("Bash", "(cd /skills/plugin-demo && cat skill.md)", WRAPPER_TEXT)], 1.0),
+    ([READ_SKILL, _open("Bash", 'bash -lc "cd /skills/plugin-demo && tail SKILL.md"')], 1.0),
+    ([READ_SKILL, _open("Bash", "cd /skills/plugin-demo 2>&1 && tail SKILL.md")], 1.0),
+    (
+        [
+            READ_SKILL,
+            _open(
+                "Bash",
+                "bash -lc 'cd /skills; cat plugin-demo/SKILL.md | head\ncat plugin-demo/SKILL.md; /bin/cat plugin-demo/SKILL.md'",
+            ),
+        ],
+        1.0,
+    ),
+    ([_open("Bash", "cd /skills/ci-cd; cat /skills/plugin-demo/SKILL.md cat-a/demo/SKILL.md head/demo/SKILL.md")], 1.0),
+    # These may read a skill that the grader cannot name, so they are not ignored.
+    ([_open("Bash", "cd /skills/plugin-demo && (cd skills/demo && sed -n '5,40p' SKILL.md)", "Demo steps")], 1.0),
+    ([READ_SKILL, _open("Bash", "cd /skills/plugin-demo && (cd x && sed -n '5,40p' SKILL.md)")], 0.0),
+    ([READ_SKILL, _open("Bash", "cd /skills/plugin-demo && pushd x && tail SKILL.md")], 0.0),
+    (
+        [
+            READ_SKILL,
+            _open("Bash", "cd /skills/plugin-demo; cat SKILL.md; (cd x; cat SKILL.md)", WRAPPER_TEXT),
+        ],
+        0.0,
+    ),
+    (
+        [
+            READ_SKILL,
+            _open(
+                "Bash",
+                "cat /skills/plugin-demo/SKILL.md; for d in x; do cat $d/SKILL.md; done",
+                WRAPPER_TEXT,
+            ),
+        ],
+        0.0,
+    ),
+    (
+        [
+            READ_SKILL,
+            _open("Bash", "cat plugin-demo/SKILL.md; timeout 5 bash -lc 'cd x && cat SKILL.md'", WRAPPER_TEXT),
+        ],
+        0.0,
+    ),
+    (
+        [
+            READ_SKILL,
+            _open("Bash", "cat plugin-demo/SKILL.md; ls x/SKILL.md | xargs -I{} sh -c 'cat {}'", WRAPPER_TEXT),
+        ],
+        0.0,
+    ),
+    # "A || B" may have read B, whether or not its output shows a name, so it is not ignored when B is another skill.
+    (
+        [READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || tail -n2 other/SKILL.md", "cat: No such file\nEnd")],
+        0.0,
+    ),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || cat other/SKILL.md", "---\nname: other\n---\n")], 0.0),
+    ([_open("Bash", "cat x/plugin-demo/SKILL.md || tail -n2 demo/SKILL.md", "cat: No such file\nEnd of demo")], 1.0),
+    ([READ_SKILL, _open("Bash", "cat plugin-demo/SKILL.md && false || tail x/SKILL.md", WRAPPER_TEXT)], 0.0),
+    ([READ_SKILL, _open("Bash", "F=SKILL.md; cat plugin-demo/$F x.md || tail x/$F", WRAPPER_TEXT)], 0.0),
+    ([READ_SKILL, _open("Bash", "tail x/SKILL.md x.md || cat plugin-demo/SKILL.md", WRAPPER_TEXT)], 0.0),
+    ([READ_SKILL, _open("Bash", "tail x/plugin-demo/SKILL.md || tail plugin-demo/SKILL.md")], 1.0),
+    ([_open("Bash", "tail x/plugin-demo/SKILL.md || tail plugin-demo/SKILL.md; cat demo/SKILL.md")], 1.0),
+    ([_open("Bash", "cat plugin-demo/SKILL.md; cat x/demo/SKILL.md || cat demo/SKILL.md")], 1.0),
+    # Another fallback may read a skill unseen, unless it is a command that reads nothing.
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || tail other/*")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || tail other/*; ls plugin-demo/SKILL.md")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || tail other/* && ls plugin-demo/SKILL.md")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || tail other/*\nls plugin-demo/SKILL.md")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || tail other/* | grep -v SKILL.md")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || grep -n '' other/SKILL.md")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || ls.sh other")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat plugin-demo/SKILL.md x.md || cat other/*", WRAPPER_TEXT)], 0.0),
+    ([READ_SKILL, _open("Bash", "cat plugin-demo/SKILL.md x.md || cd other && cat *", WRAPPER_TEXT)], 0.0),
+    ([READ_SKILL, _open("Bash", "ls x || tail plugin-demo/skill.md")], 1.0),
+    ([READ_SKILL, _open("Bash", f"tail plugin-demo/SKILL.md || {READS_NOTHING} || {{ exit 1; }}")], 1.0),
+    (
+        [
+            READ_SKILL,
+            _open("Bash", "tail plugin-demo/SKILL.md || { echo '(x)' >&2; ls\n\n exit 1; } || (true && ls) || { ls; }"),
+        ],
+        1.0,
+    ),
+    ([READ_SKILL, _open("Bash", "cat plugin-demo/SKILL.md x.md || { echo x; cat other/*; }", WRAPPER_TEXT)], 0.0),
+    ([READ_SKILL, _open("Bash", "cat plugin-demo/SKILL.md x.md || (ls && cat other/*)", WRAPPER_TEXT)], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || {\ncat plugin-demo/SKILL.md\ncat other/*\n}")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || { find other 2>&1 -exec grep x {} +; }")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || echo $(<other/SKILL.md)")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || echo `grep x other/SKILL.md`")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || echo '('`grep x other/SKILL.md`')'")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || ls <(grep x other/SKILL.md)")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || ls other/* | (read f; grep x $f)")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || ls other/* 2>&1 | xargs grep x")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || (ls other/*) | xargs grep x")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || { ls other/*; } 2>&1 | xargs grep x")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || find other \\\n -exec grep x {} +")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat plugin-demo/SKILL.md || \\\n echo none")], 1.0),
+    ([READ_SKILL, _open("Bash", "cat plugin-demo/SKILL.md || ls /skills 2>/dev/null", WRAPPER_TEXT)], 1.0),
+    ([READ_SKILL, _open("Bash", "cat plugin-demo/SKILL.md || (ls); x | y || (ls) & x | y || (ls)\nx | y")], 1.0),
+    ([READ_SKILL, _open("Bash", 'cat x/plugin-demo/SKILL.md || cat "$(find other -name SKILL.md)"')], 0.0),
+    ([READ_SKILL, _open("Bash", 'cat x/plugin-demo/SKILL.md || cat "`find other -name SKILL.md`"')], 0.0),
+    ([READ_SKILL, _open("Bash", "tail plugin-demo/SKILL.md ||\ntrue || (exit 1)")], 1.0),
+    ([READ_SKILL, _open("Bash", "cat plugin-demo/SKILL.md; (x || true); x || ls & x -ok")], 1.0),
+    ([READ_SKILL, _open("Bash", "cat plugin-demo/SKILL.md || ls; x -ok || ls | wc; x -ok || ls\nx -ok")], 1.0),
+    ([READ_SKILL, _open("Bash", "ls" + "".join(f" || {v} plugin-demo/SKILL.md" for v in READERS))], 1.0),
+    ([READ_SKILL, _open("Bash", "cat plugin-demo/SKILL.md || tailor other/SKILL.md")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || find . -name SKILL.md -exec grep -n '' {} +")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || find . -name SKILL.md -ok /bin/cat {} +")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || ls other/SKILL.md | xargs -I '{}' cat '{}'")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || ls other/* | while read f; do ls; cat $f; done")], 0.0),
+    ([READ_SKILL, _open("Bash", "tail plugin-demo/SKILL.md || ls || cat plugin-demo/SKILL.md | xargs")], 1.0),
+    (
+        [
+            READ_SKILL,
+            _open("Bash", "cat x/plugin-demo/SKILL.md || find . -name SKILL.md | grep x | sort | tail | head | wc"),
+        ],
+        1.0,
+    ),
+    ([READ_SKILL, _open("Bash", "tail plugin-demo/SKILL.md || true; ls | xargs\nls | while read f; do ls; done")], 1.0),
+    ([READ_SKILL, _open("Bash", "tail plugin-demo/SKILL.md || ls\nls | xargs")], 1.0),
+    # A cd that failed leaves the shell in the folder of another skill.
+    ([READ_SKILL, _open("Bash", "cd x/plugin-demo; tail SKILL.md")], 0.0),
+    ([READ_SKILL, _open("Bash", "cd x/plugin-demo || tail 'SKILL.md'")], 0.0),
+    ([READ_SKILL, _open("Bash", "cd x/plugin-demo && cat SKILL.md || tail SKILL.md")], 0.0),
+    ([READ_SKILL, _open("Bash", "(ls && cd x/plugin-demo) && tail SKILL.md")], 0.0),
+    ([READ_SKILL, _open("Bash", "cd x/plugin-demo; tail <SKILL.md")], 0.0),
+    ([READ_SKILL, _open("Bash", "cd x/plugin-demo; F=SKILL.md; tail $F")], 0.0),
+    ([READ_SKILL, _open("Bash", "cd x/plugin-demo; echo '== plugin-demo/SKILL.md'; tail \"SKILL.md\"")], 0.0),
+    ([READ_SKILL, _open("Bash", "cd /skills/plugin-demo; cat SKILL.md", WRAPPER_TEXT)], 1.0),
+    ([READ_SKILL, _open("Bash", "cat /x/plugin-demo/SKILL.md; cd /x/plugin-demo; tail SKILL.md", WRAPPER_TEXT)], 0.0),
+    ([READ_SKILL, _open("Bash", "cd /skills/plugin-demo &&\nwc -l SKILL.md && \\\ntail SKILL.md")], 1.0),
+    # With several files, only a second cd in a row or the shell's error puts the cd in doubt.
+    ([READ_SKILL, _open("Bash", "cd other\ncd x/plugin-demo\ncat ./SKILL.md /skills/demo/SKILL.md")], 0.0),
+    ([_open("Bash", "cd x/plugin-demo; cat SKILL.md /skills/demo/SKILL.md", "zsh:cd:1: no such file")], 0.0),
+    ([_open("Bash", "cd /skills/plugin-demo; cat SKILL.md; cat /skills/demo/SKILL.md")], 1.0),
+    ([_open("Bash", "cd /skills/plugin-demo; wc -l SKILL.md; cat SKILL.md; cat /skills/demo/SKILL.md")], 1.0),
+    ([_open("Bash", "ls ci-cd; cd cd-x/plugin-demo; cat SKILL.md; cat /skills/demo/SKILL.md", "ci-cd: x")], 1.0),
+    ([_open("Bash", "cd /skills/plugin-demo; cat SKILL.md; cd ../demo; cat SKILL.md")], 1.0),
+    ([_open("Bash", "cd /x; cd /skills/plugin-demo && cat SKILL.md && cat ../demo/SKILL.md")], 1.0),
+    ([READ_SKILL, _open("Bash", "cat /skills/plugin-demo/SKILL.md ../SKILL.md", "demo")], 0.0),
+    ([READ_SKILL, _open("Bash", "cat /skills/plugin-demo/SKILL.md /skills/*/SKILL.md", "demo")], 0.0),
+    # One SKILL.md in the command, read in several folders.
+    ([READ_SKILL, _loop("other", f"{WRAPPER_TEXT}\n---\nname: other\n---\n")], 0.0),
+    ([READ_SKILL, _loop("demo", f"{WRAPPER_TEXT}\n---\nname: demo\n---\n")], 1.0),
+    ([READ_SKILL, _loop("other", f"{WRAPPER_TEXT}---\n# (c)\n# x\nname: other\n")], 0.0),
+    ([READ_SKILL, _loop("other", "---\nname: plugin-demo\n---\nabout: >\n  x\n\nname: 'Other'\n")], 0.0),
+    ([READ_SKILL, _loop("other", "1\t---\n2\tname: plugin-demo\n3\t---\n4\tx--- \n  5\tname: other\n")], 0.0),
+    ([READ_SKILL, _loop("", 'name: ci\n---\nname: "Plugin-Demo"\n---\n# demo\n \non: x\nname: ci\n')], 1.0),
+]
+
+
+@pytest.mark.parametrize(
+    ("calls", "fields", "score", "reason"),
+    [
+        *(([wrapper_call, *calls], {}, score, "Agent ") for wrapper_call in WRAPPER_CALLS for calls, score in RUNS),
+        ([READ_WRAPPER], {}, 0.0, r"Agent did not read any SKILL.md \(plugin-demo's is ignored\)"),
+        ([READ_OTHER], {}, 0.0, "Agent did not read any SKILL.md$"),
+        # A case can expect the wrapper itself, and outside a bundle run the name is just another skill.
+        *(
+            ([call], {"expected_skill": name}, 1.0, f"Agent correctly routed to {name} only")
+            for call in WRAPPER_CALLS[1:3]
+            for name in ("plugin-demo", "Plugin-Demo")
+        ),
+        ([READ_WRAPPER, _open("Read", "plugin-demo-2")], {"expected_skill": "plugin-demo-2"}, 1.0, "Agent correctly"),
+        ([READ_WRAPPER], {"acceptable_skills": ["Plugin-Demo"]}, 0.75, "Agent routed to acceptable alternate"),
+        (
+            [READ_SKILL, _loop("alt", f"{WRAPPER_TEXT}\n---\nname: alt # x\n---\n")],
+            {"acceptable_skills": ["Alt"]},
+            1.0,
+            "Agent correctly",
+        ),
+        (
+            [_open("Skill", "plugin-demo-2"), _open("Read", "helper")],
+            {"expected_skill": "helper"},
+            0.0,
+            "Agent read wrong",
+        ),
+        ([READ_WRAPPER, READ_SKILL], {"bundle_wrapper": None}, 0.0, "Agent read wrong"),
+        # A dataset can set this field, so it does not make a run a bundle run.
+        ([READ_WRAPPER, READ_SKILL], {"bundle_wrapper": None, "plugin_eval_target": "demo"}, 0.0, "Agent read wrong"),
+    ],
+)
+def test_opening_the_bundle_wrapper_does_not_change_routing(tmp_path, monkeypatch, calls, fields, score, reason):
+    entry = _case(expected_skill="demo", acceptable_skills=["alternate"], evaluated_skill="plugin-demo")
+    verifier = _verifier(tmp_path, monkeypatch, {**entry, "bundle_wrapper": "plugin-demo", **fields}, tool_calls=calls)
+    native_names = [call["action_input"]["skill"] for call in calls if call["action"] == "Skill"]
+    monkeypatch.setattr(verifier, "get_skill_tool_calls", lambda _traj: native_names)
+
+    verifier.main()
+
+    rich = _outputs(tmp_path)[1]
+    details = rich["details"]["skill_efficiency"]
+    assert details["routing"]["score"] == score
+    assert re.match(reason if score != 0.5 else "Skill routing could not be evaluated", details["routing"]["reason"])
+    assert rich["skill_efficiency"] == round((score + details["tool_efficiency"]["score"]) / 2, 4)
+
+
+@pytest.mark.parametrize(
+    ("calls", "fields", "score"),
+    [
+        ([], {}, 0.0),
+        ([READ_SKILL], {}, 1.0),
+        ([READ_SKILL], {"workspace_mode": "group"}, 1.0),
+        ([READ_ALT], {"acceptable_skills": ["alt"]}, 0.75),
+        ([READ_ALT], {}, 0.0),
+        ([UNSUPPORTED], {}, 0.5),
+    ],
+    ids=["none-read", "expected", "group", "alternate", "wrong", "unsupported"],
+)
+def test_routing_lists_the_bundle_wrapper_calls_it_ignored(calls, fields, score):
+    both = "cat /skills/plugin-demo/SKILL.md /skills/demo/SKILL.md"
+    opens = [READ_WRAPPER, _open("Bash", "cat /skills/plugin-demo/SKILL.md"), *([_open("Bash", both)] * (score == 1.0))]
+    fields = {"bundle_wrapper": "plugin-demo", **fields}
+
+    plain = checks.check_routing(calls, "demo", **fields)
+    result = checks.check_routing([*opens, *calls], "demo", skill_tool_names=["plugin-demo"], **fields)
+
+    commands = [call["action_input"]["command"] for call in opens[1:]]
+    ignored = ["/skills/plugin-demo/SKILL.md", *commands, "Skill(plugin-demo)"]
+    assert result["details"]["ignored_bundle_wrapper_reads"] == ignored
+    assert "ignored_bundle_wrapper_reads" not in plain.get("details", {})
+    assert plain["score"] == result["score"] == score
 
 
 def test_positive_case_without_tool_calls_keeps_the_zero_efficiency_penalty(tmp_path, monkeypatch):

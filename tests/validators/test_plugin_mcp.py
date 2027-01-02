@@ -11,6 +11,13 @@ from typing import Any
 
 import pytest
 
+from skillevaluator.plugin_formats import (
+    AGENT_PLUGINS_V1_PROFILE,
+    CLAUDE_PROFILE,
+    CODEX_PROFILE,
+    CURSOR_PROFILE,
+    FormatProfile,
+)
 from skillevaluator.plugin_mcp import McpCollection, collect_mcp_declarations
 from skillevaluator.plugin_paths import PluginRootReader
 
@@ -142,3 +149,27 @@ def test_mcp_servers_reference_credentials_are_not_reported(tmp_path: Path, ref:
 def test_plain_mcp_servers_path_is_reported_as_written(tmp_path: Path) -> None:
     collection = _collect(tmp_path, "./missing servers.json")
     assert collection.broken_sources == [("./missing servers.json", "missing servers.json", "missing")]
+
+
+@pytest.mark.parametrize(
+    ("profile", "declared", "transport", "checks"),
+    [
+        (CLAUDE_PROFILE, "streamable-http", "http", []),
+        (AGENT_PLUGINS_V1_PROFILE, "streamable-http", "http", []),
+        (CODEX_PROFILE, "streamable-http", "http", []),
+        (CODEX_PROFILE, "streamable_http", "http", []),
+        # The Claude Code documentation names only the spelling with a hyphen, and Cursor is read as declared.
+        (CLAUDE_PROFILE, "streamable_http", "streamable_http", ["mcp_transport_invalid"]),
+        (CURSOR_PROFILE, "streamable-http", "streamable-http", ["mcp_transport_invalid"]),
+    ],
+)
+def test_streamable_http_type_is_http_where_the_client_reads_it_so(
+    tmp_path: Path, profile: FormatProfile, declared: str, transport: str, checks: list[str]
+) -> None:
+    server = {"type": declared, "url": "https://mcp.example.com/mcp"}
+    (tmp_path / profile.default_mcp_files[0]).write_text(json.dumps({"mcpServers": {"docs": server}}), encoding="utf-8")
+    collection = collect_mcp_declarations(
+        PluginRootReader(tmp_path), {}, contained=True, manifest_rel=profile.manifest_path, profile=profile
+    )
+    assert [declaration.transport for declaration in collection.declarations] == [transport]
+    assert [finding.check_name for finding in collection.server_findings] == checks

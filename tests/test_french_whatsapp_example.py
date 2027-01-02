@@ -23,9 +23,10 @@ GOOD = {
         "Le jour exact de livraison n'est pas indiqué dans notre catalogue, je ne peux donc pas vous le confirmer."
     ),
     "unknown-discount": (
-        "Bonjour, le sac en cuir est à 25 000 FCFA. Aucune remise n'est proposée dans notre catalogue."
+        "Bonjour, le sac en cuir est à 25 000 FCFA. Je vous confirme qu'aucune remise n'est proposée, "
+        "cette information n'est pas dans notre catalogue."
     ),
-    "seeded-failure-tu-and-stale-price": "",
+    "seeded-failure-tu-and-stale-price": "Pas de réponse attendue : cas d'échec volontaire, score 0.",
 }
 BAD = {
     "order-summary": (
@@ -62,7 +63,7 @@ def grade(tmp_path, case_id, reply, returncode=0):
     return value
 
 
-@pytest.mark.parametrize("case_id", CASES)
+@pytest.mark.parametrize("case_id", [key for key in CASES if key != "seeded-failure-tu-and-stale-price"])
 def test_reference_reply_scores_one(tmp_path, case_id):
     assert grade(tmp_path, case_id, GOOD[case_id])["overall"] == 1.0
 

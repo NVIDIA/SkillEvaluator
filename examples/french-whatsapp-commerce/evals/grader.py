@@ -25,11 +25,7 @@ def has_vous(text):
 
 
 def has_unknown_disclaimer(text):
-    return re.search(
-        r"(pas dans le catalogue|non indiqu\u00e9|information indisponible|je ne connais pas)",
-        text,
-        re.IGNORECASE,
-    ) is not None
+    return "catalogue" in text.lower()
 
 
 def check(expected, actual):

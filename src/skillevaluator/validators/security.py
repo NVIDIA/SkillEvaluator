@@ -3752,11 +3752,18 @@ class SecurityValidator(ValidatorBase):
         if (references := combine_reference_summaries(reference_summaries)) is not None:
             result.metadata[REFERENCE_SUMMARY_KEY] = references
         result.metadata.update(stage_coverage)
-        if self.check_cross_skill_relay and self.hook_waivers is None and not self._is_skill_directory(skill_path):
-            from skillevaluator.validators.cross_skill_relay import CrossSkillRelayValidator
+        if self.check_cross_skill_relay:
+            if self.hook_waivers is not None:
+                result.add_warning(
+                    "Cross-skill relay check skipped because hook_waivers is set (packaged root review)."
+                )
+            else:
+                from skillevaluator.validators.cross_skill_relay import CrossSkillRelayValidator
 
-            relay_result = CrossSkillRelayValidator().validate(skill_path)
-            result.merge(relay_result)
+                relay_skill_dirs = self._find_all_skills(skill_path)
+                if len(relay_skill_dirs) >= 2:
+                    relay_result = CrossSkillRelayValidator().validate(skill_path)
+                    result.merge(relay_result)
         return result
 
     def _validate_single_skill(self, skill_path: Path) -> ValidationResult:

@@ -180,6 +180,13 @@ All notable changes to SkillEvaluator are documented in this file.
 - `harness-check --json FILE` now prints an error naming the path when the
   file cannot be written, instead of a Python traceback.
 
+- Tier 1 reports an MCP server of a Claude Code plugin that has a `url` but no
+  `type` (HIGH `mcp_transport_missing`). Claude Code reads it as a stdio server
+  and does not load it, and it refuses the whole plugin when the server is
+  inline in `plugin.json`. Such a plugin passed before. A Tier 3 run of it now
+  stops for every agent with `plugin policy blocks runtime evaluation:
+  mcp_transport_missing`. Add `"type": "http"` or `"type": "sse"`.
+
 - The plugin MCP check accepts `"type": "streamable-http"` in the `.mcp.json` or
   manifest of a Claude Code plugin, where it is an alias for `http`. It was a
   HIGH `mcp_transport_invalid` finding, although the server works.

@@ -1241,7 +1241,7 @@ def _url_bundle(root: Path) -> Path:
     _bundle(root)
     server = {"url": "https://docs.example.com/mcp", "headers": {"Authorization": "Bearer ${DOCS_TOKEN}"}}
     (root / ".claude-plugin/plugin.json").write_text(
-        json.dumps({"name": "demo", "mcpServers": {"docs": server}}), encoding="utf-8"
+        json.dumps({"name": "demo", "mcpServers": {"docs": {"type": "http", **server}}}), encoding="utf-8"
     )
     (root / "evals").mkdir()
     (root / "evals/config.yml").write_text(

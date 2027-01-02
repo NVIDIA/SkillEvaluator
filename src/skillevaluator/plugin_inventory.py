@@ -45,7 +45,7 @@ from skillevaluator.plugin_context_cost import CostRow, context_cost, member_cos
 from skillevaluator.plugin_discovery import PluginDiscovery, PluginMember, discover_plugin_members
 from skillevaluator.plugin_formats import profile_for
 from skillevaluator.plugin_manifest import PluginManifestFile, PluginManifestPathError, _read_secure_manifest_bytes
-from skillevaluator.plugin_mcp import McpCollection, McpDeclaration, mcp_pinning_summary
+from skillevaluator.plugin_mcp import McpCollection, McpDeclaration, mcp_pinning_summary, missing_type_findings
 from skillevaluator.plugin_paths import (
     PluginRootReader,
     _plugin_finding,
@@ -402,6 +402,7 @@ def _static_analysis(
                 allowed_private_hosts=allowed_private_hosts,
                 manifest_type=member.manifest_type,
             )
+            findings.extend(missing_type_findings(member.mcp, display))
         if analysis is not None:
             findings.extend(analysis.findings)
             for record in analysis.records:

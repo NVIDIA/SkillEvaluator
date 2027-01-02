@@ -29,11 +29,16 @@ PROBE_STARTED = "FAKE PROBE STARTED"
 HEADLINE = "1 of 3 URL MCP servers proven reachable"
 SERVERS = {
     "fixture": {
+        "type": "http",
         "url": "https://fixture.example.invalid/mcp",
         "headers": {"Authorization": "Bearer ${FIXTURE_TOKEN}"},
     },
-    "down": {"url": "https://down.example.invalid/mcp", "headers": {"X-Api-Key": "${DOWN_TOKEN}"}},
-    "private": {"url": "https://private.example.invalid/mcp", "headers": {"X-Shared": "${SHARED_TOKEN}"}},
+    "down": {"type": "http", "url": "https://down.example.invalid/mcp", "headers": {"X-Api-Key": "${DOWN_TOKEN}"}},
+    "private": {
+        "type": "http",
+        "url": "https://private.example.invalid/mcp",
+        "headers": {"X-Shared": "${SHARED_TOKEN}"},
+    },
 }
 GRANTS = ("FIXTURE_TOKEN=fixture.example.invalid", "DOWN_TOKEN@down", "SHARED_TOKEN")
 # What the fake trials send to the fixture server: one string argument named ``query``.

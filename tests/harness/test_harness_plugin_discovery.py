@@ -397,6 +397,20 @@ def test_mcp_provider_or_invalid_server_is_not_counted_as_delivered(tmp_path: Pa
     assert _result(tmp_path, "codex").status == "degraded"
 
 
+@pytest.mark.parametrize("harness", ["claude-code", "codex", "copilot-cli", "openclaw"])
+def test_url_server_without_a_type_does_not_change_coverage_or_status(tmp_path: Path, harness: str):
+    """Regression: the Tier 1 finding of the server read as a config source that could not be read."""
+    _manifest(tmp_path, MANIFESTS["claude"])
+    results = []
+    for server in ({"type": "http", "url": "https://example.invalid/mcp"}, {"url": "https://example.invalid/mcp"}):
+        (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": {"demo": server}}), encoding="utf-8")
+        result = _result(tmp_path, harness)
+        coverage = plugin_facts(tmp_path, harness=harness)["coverage"]
+        results.append((coverage, result.status, [finding["id"] for finding in result.findings]))
+    assert results[0] == results[1]
+    assert results[0][0] == "assessed"
+
+
 def test_broken_inline_declaration_does_not_echo_values(tmp_path: Path):
     _manifest(tmp_path, MANIFESTS["claude"], skills={"password": "private-config-canary"}, hooks=3)
     facts = plugin_facts(tmp_path, harness="claude-code")

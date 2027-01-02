@@ -81,9 +81,12 @@ class TestExtractJson:
         assert _extract_json(raw)["score"] == expected
 
     def test_invalid_inputs_raise(self):
-        for raw in ("", "no json", '[{"a": 1}]', 'Here:\n[{"a": 1}]', '{"a": 1}\n{"b": 2}', '{"a": [{"b": 1}'):
+        extra = '```json\n{"score": 90}\n```\nExample: {"score": 10}'
+        for raw in ("", "no json", extra, '[{"a": 1}]', 'Here:\n[{"a": 1}]', '{"a": 1}\n{"b": 2}', '{"a": [{"b": 1}'):
             with pytest.raises(json.JSONDecodeError):
                 _extract_json(raw)
+        with pytest.raises(ValueError, match="Duplicate JSON object member"):
+            _extract_json('{"notes": "draft", "notes": "final"}')
 
 
 class TestRubricJudge:
@@ -92,10 +95,8 @@ class TestRubricJudge:
         assert "criterion" in judge.get_system_prompt().lower()
 
     def test_user_prompt_contains_skill_content(self):
-        judge = RubricJudge()
-        prompt = judge.create_user_prompt(
-            skill_name="test-skill",
-            skill_content="# Test\nThis is a test skill.",
+        prompt = RubricJudge().create_user_prompt(
+            skill_name="test-skill", skill_content="# Test\nThis is a test skill."
         )
         assert "test-skill" in prompt
         assert "This is a test skill" in prompt
@@ -109,14 +110,10 @@ class TestRubricJudge:
         assert f"``` file=SKILL.md\n{content}\n```\n\nEvaluation Criteria:" in prompt
 
     def test_user_prompt_with_supplementary(self):
-        judge = RubricJudge()
-        prompt = judge.create_user_prompt(
+        prompt = RubricJudge().create_user_prompt(
             skill_name="test-skill",
             skill_content="# Test",
-            supplementary_content={
-                "scripts": {"main.py": "print('hello')"},
-                "references": {},
-            },
+            supplementary_content={"scripts": {"main.py": "print('hello')"}, "references": {}},
         )
         assert "main.py" in prompt
         assert "print('hello')" in prompt
@@ -1435,14 +1432,8 @@ _LAST_ID = RUBRIC_CRITERIA[-1]["id"]
 
 def _reply(checks: list[dict] | None = None) -> str:
     """Serialize a judge reply whose own totals disagree with its criterion scores."""
-    return json.dumps(
-        {
-            "overall_pass": False,
-            "score": 0,
-            "summary": "judge summary",
-            "checks": _complete_checks() if checks is None else checks,
-        }
-    )
+    evidence = _complete_checks() if checks is None else checks
+    return json.dumps({"overall_pass": False, "score": 0, "summary": "judge summary", "checks": evidence})
 
 
 def _invalid_checks(case: str) -> list[dict]:
@@ -1668,6 +1659,15 @@ class TestInvalidReplyRetry:
         assert result.passed
         assert _llm_findings(result) == []
         assert rubric["judge_attempts"] == 2
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_conflicting_answer_on_opening_fence_is_retried(self, tmp_path, reverse):
+        low = _reply([{**check, "score": 1, "pass": False} for check in _complete_checks()])
+        first, second = (_reply(), low) if reverse else (low, _reply())
+        result, requests = _validate_with(tmp_path, f"```json {first}\n{second}\n```", low)
+        assert len(requests) == 2
+        assert not result.passed
+        assert result.metadata["rubric_eval"]["overall_score"] == 10
 
     def test_valid_first_reply_is_not_retried(self, tmp_path):
         result, requests = _validate_with(tmp_path, _reply())

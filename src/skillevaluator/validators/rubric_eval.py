@@ -494,12 +494,10 @@ def _extract_json(content: str) -> dict:
     try:
         parsed = parse_single_json_reply(content)
     except json.JSONDecodeError:
-        msg = f"Could not extract valid JSON from LLM response ({len(stripped)} chars)"
-        raise json.JSONDecodeError(msg, stripped[:200], 0) from None
-
+        parsed = None
     if not isinstance(parsed, dict):
         msg = f"Could not extract valid JSON from LLM response ({len(stripped)} chars)"
-        raise json.JSONDecodeError(msg, stripped[:200], 0)
+        raise json.JSONDecodeError(msg, stripped[:200], 0) from None
     return parsed
 
 

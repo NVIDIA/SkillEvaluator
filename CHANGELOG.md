@@ -119,6 +119,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- The Tier 1 rubric judge now follows the Tier 3 single-answer rule.
+  A second answer (including one on a fence's opening line), an unclosed
+  bracket, a top-level list, a duplicate key or `NaN` prompts one retry.
+  If the second reply also cannot be parsed, evaluation fails with
+  `llm_unavailable` and no score.
 - Generated tasks and new Harbor starter tasks give the agent 900 seconds
   per attempt, up from 300. Existing task files keep their authored limits.
 - `--max-cases` now limits task preparation. Bundle runs sample across

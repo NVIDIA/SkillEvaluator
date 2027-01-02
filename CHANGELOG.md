@@ -192,9 +192,6 @@ All notable changes to SkillEvaluator are documented in this file.
 - NeMo Gym leaves only the affected attempt unscored when a verifier
   reward contains a non-finite number or an integer outside the JSON
   safe range, even in nested data. Later attempts still count.
-- LLM retry helpers now fall back to the default backoff delay on non-finite
-  `Retry-After` values (`inf`, `-inf`, `NaN`, or overflow) and match
-  `Retry-After` case-insensitively on plain header mappings.
 - Tier 3 shared and per-task builds now join continued Python requirements and ignore inline comments while preserving URL fragments.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
@@ -214,6 +211,9 @@ All notable changes to SkillEvaluator are documented in this file.
   payload. As the tolerance warning says, its baseline and uplift are not
   reported.
 
+- Direct calls to `parse_retry_after` return the fallback delay for non-finite
+  values. On plain mappings, `extract_retry_after` now matches the
+  `Retry-After` header name regardless of case.
 - Embedding requests now use a 30-second read timeout per attempt and retry
   at most once by default. A scan can send several batches. Set a separate
   job timeout to bound the whole scan.

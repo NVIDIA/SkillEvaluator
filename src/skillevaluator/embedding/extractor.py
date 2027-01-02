@@ -438,11 +438,6 @@ def _extract_from_text(
             budget.exclude(file_path, "non_string_name_or_description")
         logger.debug("Frontmatter %s or %s is not a string", name_field, description_field)
         return None
-    if not (name.strip() and description.strip()):
-        if budget is not None:
-            budget.exclude(file_path, "missing_name_or_description")
-        logger.debug("Frontmatter %s or %s is blank", name_field, description_field)
-        return None
     try:
         name = require_bounded_string(name, name_field, max_chars=MAX_FRONTMATTER_FIELD_CHARS, allow_empty=True)
         description = require_bounded_string(
@@ -450,6 +445,11 @@ def _extract_from_text(
         )
     except ValueError as exc:
         raise ValueError(f"Manifest frontmatter {exc}: {label}") from exc
+    if not (name.strip() and description.strip()):
+        if budget is not None:
+            budget.exclude(file_path, "missing_name_or_description")
+        logger.debug("Frontmatter %s or %s is blank", name_field, description_field)
+        return None
 
     return ContentEntry(
         name=name,

@@ -6986,6 +6986,15 @@ class SecurityValidator(ValidatorBase):
     )
     _URL_AUTHORITY_PREFIX_PATTERN = re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^/\s\"']*\Z")
     _IPV4_LITERAL_PATTERN = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+    # Prefix ending in a standard designation and its clause list, as in
+    # ``ISO 13485 7.5.9.2``, ``(`ISO 13485 4.2.5`, `7.5.9.2`)`` or ``clause 7.5.9.2``.
+    _STANDARD_CLAUSE_PREFIX_PATTERN = re.compile(
+        r"(?:(?<![A-Za-z])(?:ISO|IEC|IEEE|EN|ANSI|ASTM|AAMI)(?:/(?:ISO|IEC|IEEE|ASTM|TR|TS))*"
+        r"[ \t]+\d{2,6}(?:-\d+)*(?::\d{4})?"
+        r"(?:[\s`'\",;]+\d+(?:\.\d+)*)*"
+        r"|(?<![A-Za-z])(?i:clause)|§)"
+        r"[\s`'\",;(]*\Z"
+    )
     # Chromium's reduced User-Agent reports every version as ``<major>.0.0.0``
     # after a product token, as in ``Chrome/140.0.0.0`` (or ``Chrome\/140.0.0.0``
     # in JSON with escaped slashes). A ``.0.0.0`` value is never a host address,
@@ -7232,10 +7241,14 @@ class SecurityValidator(ValidatorBase):
 
     @classmethod
     def _is_version_literal(cls, match: re.Match, line: str) -> bool:
-        """Return whether an IPv4-shaped match is clearly a release version."""
+        """Return whether an IPv4-shaped match is clearly a release version or a standard's clause."""
         prefix = line[: match.start()]
         if cls._URL_AUTHORITY_PREFIX_PATTERN.search(prefix):
             return False
+
+        # A bounded window keeps the clause search cheap on long lines.
+        if cls._STANDARD_CLAUSE_PREFIX_PATTERN.search(prefix[-120:]):
+            return True
 
         if is_package_path_value(match, line):
             return True

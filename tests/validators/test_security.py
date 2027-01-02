@@ -10154,6 +10154,52 @@ class TestSpdxAndIpFalsePositiveHardening:
             for finding in result.findings
         )
 
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "Traceability (`21 CFR 211.68`, `ISO 13485 7.5.9.2`, `EU Annex 11.7`)\n",
+            "Handover (`ISO 13485 4.2.5`, `7.5.9.2`, `EU Annex 11.9`)\n",
+            "See ISO 13485:2016 7.5.9.2 for implant records.\n",
+            "ISO/IEC 27001 6.1.3.1 requires a risk treatment plan.\n",
+            "IEC 60601-1-2 8.9.1.2 covers immunity test levels.\n",
+            "Follow clause 7.5.9.2 of the standard.\n",
+            "Device history record (§ 7.5.9.2).\n",
+        ],
+    )
+    def test_standard_clause_numbers_are_not_pii(self, tmp_path: Path, line: str) -> None:
+        skill_dir = tmp_path / "standard-clause-skill"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(line, encoding="utf-8")
+
+        result = SecurityValidator().validate_pii_only(skill_dir)
+
+        assert not any(finding.check_name == "ip_addresses" for finding in result.findings)
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "ISO 13485 audit server: 8.8.8.8\n",
+            "Connect to 7.5.9.2 for the ISO 13485 portal.\n",
+            "ISO 13485 7.5.9.2 and the backup host 8.8.8.8\n",
+            "web-1,ISO 27001,52.12.34.56,prod\n",
+            "ISO 27001 185.199.108.153\n",
+            "ISO 27001 52.12.34.56:8443\n",
+            "Add the clause `52.12.34.56/32` to the policy.\n",
+            "server IEC 62443 52.12.34.56\n",
+            "web-1\tISO 27001\t52.12.34.56\tprod\n",
+            "web-1   ISO 27001   52.12.34.56   prod\n",
+            "web-1,ISO 27001 8.1,52.12.34.56,prod\n",
+        ],
+    )
+    def test_addresses_near_a_standard_remain_pii(self, tmp_path: Path, line: str) -> None:
+        skill_dir = tmp_path / "standard-address-skill"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(line, encoding="utf-8")
+
+        result = SecurityValidator().validate_pii_only(skill_dir)
+
+        assert any(finding.check_name == "ip_addresses" for finding in result.findings)
+
     def test_separate_explicit_version_labels_stay_non_pii(self, tmp_path: Path) -> None:
         skill_dir = tmp_path / "multiple-release-version-skill"
         skill_dir.mkdir()

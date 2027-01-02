@@ -188,6 +188,11 @@ All notable changes to SkillEvaluator are documented in this file.
   `See LICENSE.txt, GPL-3.0-only` or `Refer to ./LICENSE, GPL-3.0-only`.
   Previously only licenses before the pointer or in parentheses were caught,
   so those values passed when the file was missing or allowed.
+- The PII scan no longer reports a four-part number with one- or two-digit
+  parts directly after a standard's number, `clause` or `§`, such as
+  `ISO 13485 7.5.9.2`, `clause 7.5.9.2` or `§ 7.5.9.2`, as a public IP address.
+  An address that follows other words, as in
+  `ISO 13485 audit server: 8.8.8.8`, is still reported.
 
 - `harness-check --json FILE` now prints an error naming the path when the
   file cannot be written, instead of a Python traceback.
@@ -315,6 +320,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - Python API callers can reuse a finding across validation results.
   `ValidationResult.add_finding()` keeps `fail_on_medium` and `fail_on_low`
   local to the result that applies them, including after recalculation.
+- Tier 2 embedding frontmatter extraction now rejects whitespace-only `name`
+  and `description` fields as missing (`missing_name_or_description`) instead
+  of indexing or accepting them as valid explicit skills.
 - Report links for HTTPS remotes keep scoped paths, queries and fragments.
   Links to subdirectories put the branch and directory before the query
   and fragment. Reports omit sign-in details, accept uppercase `HTTPS://`
@@ -980,6 +988,13 @@ All notable changes to SkillEvaluator are documented in this file.
   hygiene checks. A BOM-prefixed requirements file no longer drops the first
   line's pin or marks `pip-audit` incomplete when line 1 starts with a pin,
   blank line, or comment.
+- Tier 1 on Windows reads Gitleaks, Semgrep, Grype, Trivy and
+  `--claude-validate` output as UTF-8. It was read in the system code page,
+  which garbled non-ASCII file names. On Chinese and Japanese Windows the
+  report could stop being valid JSON, and all its findings were lost. For files
+  with non-ASCII names, the `occurrence_id` of findings from Gitleaks, Semgrep
+  and `--claude-validate` changes once, and so does the `finding_id` of those
+  from Gitleaks and `--claude-validate`, whose text names the file.
 - Tier 3 accepts a custom Dockerfile that declares `ARG` instructions before
   its first `FROM`, as Docker allows. `tier3 validate` reported that the
   Dockerfile must start with a FROM instruction, generated tasks dropped it for

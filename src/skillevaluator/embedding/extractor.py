@@ -445,6 +445,11 @@ def _extract_from_text(
         )
     except ValueError as exc:
         raise ValueError(f"Manifest frontmatter {exc}: {label}") from exc
+    if not (name.strip() and description.strip()):
+        if budget is not None:
+            budget.exclude(file_path, "missing_name_or_description")
+        logger.debug("Frontmatter %s or %s is blank", name_field, description_field)
+        return None
 
     return ContentEntry(
         name=name,

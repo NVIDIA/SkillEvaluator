@@ -910,6 +910,20 @@ class TestBoundedFrontmatter:
                 "description exceeds the 16384-character limit",
                 id="workflows",
             ),
+            pytest.param(
+                "skill",
+                "nested/blank-name/SKILL.md",
+                '---\nname: "' + " " * 16_385 + '"\ndescription: Skill\n---\n',
+                "name exceeds the 16384-character limit",
+                id="skill-whitespace-over-limit-name",
+            ),
+            pytest.param(
+                "skill",
+                "nested/blank-desc/SKILL.md",
+                '---\nname: skill\ndescription: "' + " " * 16_385 + '"\n---\n',
+                "description exceeds the 16384-character limit",
+                id="skill-whitespace-over-limit-description",
+            ),
         ],
     )
     def test_collection_error_names_the_manifest(
@@ -1001,3 +1015,25 @@ class TestBoundedFrontmatter:
 
         assert [entry.name for entry in result.entries] == ["valid-skill"]
         assert result.exclusions == [{"path": "odd/SKILL.md", "reason": reason}]
+
+    @pytest.mark.parametrize(
+        ("frontmatter", "reason"),
+        [
+            pytest.param('name: "   "\ndescription: Odd', "missing_name_or_description", id="spaces-only-name"),
+            pytest.param('name: "\\t\\n"\ndescription: Odd', "missing_name_or_description", id="escaped-blank-name"),
+            pytest.param(
+                'name: odd\ndescription: "  \\t  "', "missing_name_or_description", id="spaces-only-description"
+            ),
+        ],
+    )
+    def test_whitespace_only_frontmatter_fields_are_excluded(
+        self, tmp_path: Path, write_skill, frontmatter: str, reason: str
+    ) -> None:
+        write_skill(tmp_path, "valid-skill", "A valid skill")
+        skill_dir = _write_skill_manifest(tmp_path, "blank", f"---\n{frontmatter}\n---\n# Body\n")
+
+        assert extract_from_skill(skill_dir) is None
+
+        result = discover_and_extract_detailed(tmp_path, "skill")
+        assert [entry.name for entry in result.entries] == ["valid-skill"]
+        assert result.exclusions == [{"path": "blank/SKILL.md", "reason": reason}]

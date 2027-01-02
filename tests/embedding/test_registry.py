@@ -109,6 +109,8 @@ def test_build_explicit_paths_rejects_outside_root_before_embedding(tmp_path: Pa
     [
         "name: 2048\ndescription: Play the game.",
         "name: yes\ndescription: Play the game.",
+        'name: "   "\ndescription: Play the game.',
+        'name: game\ndescription: "  \\t  "',
         "name: game\ndescription: [Draft]",
         "name: game\ndescription: Use when: debugging logs",
         "- name: game",

@@ -1147,6 +1147,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - The provider recipes in Configuration add a GMI Cloud tab for the
   `openai-compatible` provider: chat and OpenCode on the GMI Cloud base URL,
   with a note that Tier 2 needs a separate embedding provider.
+- The provider recipes in Configuration add a QuickSilver Pro tab for the
+  `openai-compatible` provider: chat and OpenCode on the QuickSilver Pro base
+  URL, with a note that Tier 2 needs a separate embedding provider.
 - The GitHub Actions and GitLab CI guides explain how to update pinned CI
   workflows between releases: copy every pin from one release bundle, or
   follow the stable channel. Other commits, including the commit a release

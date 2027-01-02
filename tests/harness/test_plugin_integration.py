@@ -294,6 +294,18 @@ def test_cli_plugin_alias_does_not_bypass_safe_admission(tmp_path: Path):
     assert all(row["status"] != "loads" for row in _plugin_rows(block))
 
 
+def test_harness_check_reports_an_unwritable_json_path(tmp_path: Path):
+    skill = _skill(tmp_path / "demo")
+    output = tmp_path / "missing" / "harness.json"
+    result = CliRunner().invoke(cli, ["harness-check", str(skill), "--harness", "codex", "--json", str(output)])
+
+    assert result.exit_code == 1
+    assert "Error: Cannot write harness compatibility JSON to " in result.output
+    assert str(output) in result.output
+    assert "Traceback" not in result.output
+    assert not output.exists()
+
+
 def test_validate_plugin_alias_preserves_lexical_harness_target(tmp_path: Path):
     root = _plugin(tmp_path / "example")
     alias = tmp_path / "alias"

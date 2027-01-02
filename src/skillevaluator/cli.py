@@ -3735,7 +3735,7 @@ def harness_check(
     """Show static skill and plugin compatibility with each harness (advisory; exits 0)."""
     from skillevaluator.cli_validation_scope import harness_usage_error, standalone_harness_target
     from skillevaluator.harness.overlay import profile_names
-    from skillevaluator.harness.report import run_harness_check, schema_hints
+    from skillevaluator.harness.report import run_harness_check, schema_hints, write_harness_json
     from skillevaluator.reporting.console_ui import make_view_console
 
     try:
@@ -3770,7 +3770,7 @@ def harness_check(
     for hint in schema_hints(block, target, skill_manifest):
         click.echo(hint)
     if json_path is not None:
-        json_path.write_text(json.dumps({"harness_compatibility": block}, indent=2), encoding="utf-8")
+        write_harness_json(json_path, block)
 
 
 def _split_harness_version(value: str) -> tuple[str, str]:

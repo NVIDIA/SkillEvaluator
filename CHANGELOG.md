@@ -172,6 +172,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `harness-check --json FILE` now prints an error naming the path when the
+  file cannot be written, instead of a Python traceback.
+
 - The Tier 2 skip message in `validate` now says to install
   `skillevaluator[tier2]` the same way you installed SkillEvaluator,
   instead of the unsupported `make install EXTRAS=tier2`.

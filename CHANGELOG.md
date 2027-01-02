@@ -183,6 +183,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `harness-check --harness-version` with an empty `--harness-profiles` folder now reports
+  that the folder holds no profiles, instead of `unknown harness ...; choose from` with
+  an empty list.
 - The Tier 1 license check now also fails when a blocked license appears
   after a file pointer separated by punctuation, such as
   `See LICENSE.txt, GPL-3.0-only` or `Refer to ./LICENSE, GPL-3.0-only`.

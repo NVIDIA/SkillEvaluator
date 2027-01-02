@@ -3749,9 +3749,9 @@ def harness_check(
             "headless": headless,
             "harness_versions": dict(_split_harness_version(v) for v in harness_versions),
         }
-        # A version may be given for any harness by its ``harness:`` name; a profile that won't parse can't fail this.
+        # Without any profile there is nothing to choose from; run_harness_check reports the empty folder.
         known = set(profile_names(harness_profiles))
-        if unknown := sorted(set(config["harness_versions"]) - known):
+        if known and (unknown := sorted(set(config["harness_versions"]) - known)):
             raise click.BadParameter(
                 f"unknown harness {', '.join(unknown)}; choose from {', '.join(sorted(known))}",
                 param_hint="--harness-version",

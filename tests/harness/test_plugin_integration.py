@@ -393,6 +393,23 @@ def test_custom_profiles_and_empty_profile_directory(tmp_path: Path):
     assert {finding.check_name for finding in result.findings} == {"EX-PLUGIN", "PLUGIN-TARGET-UNASSESSED"}
 
 
+def test_harness_check_with_version_reports_empty_profile_directory(tmp_path: Path):
+    skill = _skill(tmp_path / "demo")
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    result = CliRunner().invoke(
+        cli,
+        ["harness-check", str(skill), "--harness-profiles", str(profiles), "--harness-version", "codex=1.0"],
+    )
+
+    assert result.exit_code == 2
+    assert (
+        f"Error: Invalid value for --harness-profiles: No harness profiles (*.yaml) found in {profiles}"
+        in result.output
+    )
+    assert "choose from" not in result.output
+
+
 def test_reports_keep_actual_plugin_locations_and_honor_policy(tmp_path: Path):
     root = _plugin(tmp_path / "example", skills=False)
     results = run_validation(root, content_type="plugin", checks="harness", harness="hermes")

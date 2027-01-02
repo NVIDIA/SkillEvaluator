@@ -183,6 +183,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 1 license check now also fails when a blocked license appears
+  after a file pointer separated by punctuation, such as
+  `See LICENSE.txt, GPL-3.0-only` or `Refer to ./LICENSE, GPL-3.0-only`.
+  Previously only licenses before the pointer or in parentheses were caught,
+  so those values passed when the file was missing or allowed.
+
 - `harness-check --json FILE` now prints an error naming the path when the
   file cannot be written, instead of a Python traceback.
 

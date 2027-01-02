@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from skillevaluator.models.result import Severity
 from skillevaluator.plugin_formats import (
     AGENT_PLUGINS_V1_PROFILE,
     CLAUDE_PROFILE,
@@ -18,8 +19,10 @@ from skillevaluator.plugin_formats import (
     CURSOR_PROFILE,
     FormatProfile,
 )
+from skillevaluator.plugin_inventory import plugin_inventory_for_root
 from skillevaluator.plugin_mcp import McpCollection, collect_mcp_declarations
 from skillevaluator.plugin_paths import PluginRootReader
+from skillevaluator.validators.mcp_static import CATEGORY
 
 _MANIFEST = ".claude-plugin/plugin.json"
 
@@ -200,13 +203,27 @@ _URL = {"url": "https://mcp.example.com/mcp"}
 def test_url_server_without_a_type_is_reported_where_the_client_does_not_load_it(
     tmp_path: Path, profile: FormatProfile, server: dict[str, Any], declared: dict[str, Any] | None, checks: list[str]
 ) -> None:
-    (tmp_path / profile.default_mcp_files[0]).write_text(json.dumps({"mcpServers": {"docs": server}}), encoding="utf-8")
+    manifest = {"name": "demo", "mcpServers": declared} if declared else {"name": "demo"}
+    for rel, data in {profile.manifest_path: manifest, profile.default_mcp_files[0]: {"docs": server}}.items():
+        (tmp_path / rel).parent.mkdir(exist_ok=True)
+        (tmp_path / rel).write_text(json.dumps(data), encoding="utf-8")
     collection = collect_mcp_declarations(
-        PluginRootReader(tmp_path),
-        {"mcpServers": declared} if declared else {},
-        contained=True,
-        manifest_rel=profile.manifest_path,
-        profile=profile,
+        PluginRootReader(tmp_path), manifest, contained=True, manifest_rel=profile.manifest_path, profile=profile
     )
-    found = [*collection.findings, *collection.server_findings]
-    assert [f.check_name for f in found if f.check_name != "mcp_server_duplicate_name"] == checks
+    inventory = plugin_inventory_for_root(tmp_path)
+    assert inventory is not None
+    for findings in (collection.server_findings, inventory.findings):
+        found = [f for f in findings if f.category == CATEGORY and f.check_name != "mcp_server_duplicate_name"]
+        assert [f.check_name for f in found] == checks
+        assert all(f.severity is Severity.HIGH and 'Add "type": "http"' in (f.suggestion or "") for f in found)
+    # The config source itself is readable.
+    assert not [f for f in collection.findings if f.check_name != "mcp_server_duplicate_name"]
+
+
+def test_agent_plugin_yaml_server_is_not_told_to_add_a_type(tmp_path: Path) -> None:
+    """Its entries allow only 'name' and 'provider'."""
+    manifest = {"name": "demo", "mcp": [{"name": "docs", **_URL}]}
+    [server] = collect_mcp_declarations(
+        PluginRootReader(tmp_path), manifest, contained=False, manifest_rel="agent_plugin.yaml"
+    ).declarations
+    assert (server.kind, server.lacks_type) == ("url", False)

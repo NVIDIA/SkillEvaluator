@@ -58,6 +58,7 @@ from skillevaluator.validators.mcp_static import (
     CODEX_UNAPPLIED_MCP_FIELDS,
     McpPinning,
     classify_mcp_pinning,
+    mcp_finding,
     openclaw_ssl_verification_enabled,
     validate_mcp_server_declaration,
 )
@@ -90,6 +91,8 @@ class McpDeclaration:
     # Declared fields the evaluation runtime cannot apply (beyond env/headers).
     unapplied: tuple[str, ...] = ()
     source_shape: Literal["inline", "wrapped", "flat"] | None = None
+    # Claude Code does not load this URL server, because it has no ``type`` (see missing_type_findings).
+    lacks_type: bool = False
 
     @property
     def kind(self) -> str | None:
@@ -175,8 +178,23 @@ def _replaces(declaration: McpDeclaration, previous: McpDeclaration | None) -> b
 
 
 def _lacks_type(declaration: McpDeclaration) -> bool:
-    """Whether Claude Code reads a URL server as a stdio server, because it has no ``type``, and does not load it."""
     return declaration.kind == "url" and declaration.config.get("type") is None
+
+
+def missing_type_findings(declaration: McpDeclaration, file_path: str) -> list[Finding]:
+    """The finding of a server with ``lacks_type``. It is a per-server check: the config source itself is readable."""
+    if not declaration.lacks_type:
+        return []
+    return [
+        mcp_finding(
+            Severity.HIGH,
+            "mcp_transport_missing",
+            "has a 'url' but no 'type'; Claude Code reads it as a stdio server and does not load it",
+            file_path,
+            'Add "type": "http" (or "sse") to the server.',
+            name=declaration.name,
+        )
+    ]
 
 
 def has_mcp_endpoint(config: Any) -> bool:
@@ -330,6 +348,7 @@ def collect_mcp_declarations(
                 allowed_private_hosts=allowed_private_hosts,
                 manifest_type=profile.manifest_type,
             )
+            server_findings.extend(missing_type_findings(declaration, reader.display(declaration.file)))
             for finding in server_findings:
                 # Every finding here is about this one server (an invalid name included), so the
                 # inventory row of the server counts it.
@@ -717,29 +736,19 @@ def _normalize_dialect(
         raw_type = normalized.get("type")
         if isinstance(raw_type, str) and raw_type.strip() in _HTTP_TYPE_ALIASES.get(profile.mcp_dialect, ()):
             normalized["type"] = "http"
-        missing_type = None
+        if profile.mcp_dialect == "claude" and declaration.source != "agent_plugin_yaml":
+            declaration.lacks_type = _lacks_type(declaration) and (
+                declaration.source == "inline" or declaration.name not in loaded
+            )
         if profile.mcp_dialect == "agent_plugins" and "type" not in config:
-            missing_type = (
-                "must declare 'type' (stdio, streamable-http, or sse); Agent Plugins clients skip servers without it",
-                'Add "type": "stdio" (or streamable-http / sse) to the server.',
-            )
-        elif (
-            profile.mcp_dialect == "claude"
-            and _lacks_type(declaration)
-            and (declaration.source == "inline" or declaration.name not in loaded)
-        ):
-            missing_type = (
-                "has a 'url' but no 'type'; Claude Code reads it as a stdio server and does not load it",
-                'Add "type": "http" (or "sse") to the server.',
-            )
-        if missing_type:
             collection.findings.append(
                 _plugin_finding(
                     Severity.HIGH,
                     "mcp_transport_missing",
-                    f"MCP server '{declaration.name}' in '{declaration.file}' {missing_type[0]}",
+                    f"MCP server '{declaration.name}' in '{declaration.file}' must declare 'type' (stdio, "
+                    "streamable-http, or sse); Agent Plugins clients skip servers without it",
                     reader.display(declaration.file),
-                    missing_type[1],
+                    'Add "type": "stdio" (or streamable-http / sse) to the server.',
                     category=MCP_CATEGORY,
                     metadata={"mcp_server": declaration.name},
                 )

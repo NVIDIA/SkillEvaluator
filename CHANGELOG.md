@@ -172,6 +172,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The `unicode` check no longer reports an ordinary emoji such as ⚠️ as an
+  isolated invisible character, with the advice to remove it. One variation
+  selector (`U+FE0F`) directly after an emoji, or in a keycap such as 1️⃣, is
+  how that emoji is written. A second selector, any other selector, and a
+  selector next to other invisible characters are still reported.
+
 - The Tier 2 skip message in `validate` now says to install
   `skillevaluator[tier2]` the same way you installed SkillEvaluator,
   instead of the unsupported `make install EXTRAS=tier2`.

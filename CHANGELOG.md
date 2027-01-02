@@ -193,6 +193,9 @@ All notable changes to SkillEvaluator are documented in this file.
   how that emoji is written. A second selector, any other selector, and a
   selector next to other invisible characters are still reported.
 
+- GitHub annotations report zero checked skills when every check is skipped
+  or does not apply. A catalog run still counts every skill.
+
 - The Tier 2 skip message in `validate` now says to install
   `skillevaluator[tier2]` the same way you installed SkillEvaluator,
   instead of the unsupported `make install EXTRAS=tier2`.

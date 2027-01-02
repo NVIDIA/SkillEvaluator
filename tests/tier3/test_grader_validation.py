@@ -520,6 +520,113 @@ def test_behavior_expected_class_uses_suite_threshold():
     assert [(row["expected"], row["observed"]) for row in steps] == [("pass", "pass"), ("fail", "fail")]
 
 
+def test_check_suite_uses_validated_trajectory_for_overlap(suite_dir, monkeypatch):
+    load = gv._load_suite
+
+    def replace_after_validation(root):
+        suite, hashes = load(root)
+        (root / "trajectories/arithmetic.json").unlink()
+        return suite, hashes
+
+    monkeypatch.setattr(gv, "_load_suite", replace_after_validation)
+    args = ["tier3", "validate-grader", str(suite_dir), "--case", "arithmetic", "--check-suite", "--json"]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["evidence_overlap"]["repeated_trajectories"] == 0
+
+
+@pytest.mark.parametrize("change", ["selected_case", "thresholds"])
+def test_direct_qualification_refuses_edited_inputs(suite_dir, tmp_path, change):
+    suite = gv.load_suite(suite_dir)
+    case = suite["cases"][0]
+    if change == "thresholds":
+        suite = dict(suite, thresholds={"accuracy": 0.1})
+    else:
+        case = dict(case, category="edited")
+    with pytest.raises(ValueError, match="Selected suite differs"):
+        gv.qualify(suite_dir, suite, [case], tmp_path, 1, 1, 1, "assessment", None, {}, {})
+
+
+@pytest.mark.parametrize("repeat", [1, 2])
+def test_transient_trajectory_change_never_reaches_verifier(suite_dir, judge_server, tmp_path, monkeypatch, repeat):
+    output = tmp_path / "receipt"
+    path = suite_dir / "trajectories/arithmetic.json"
+    original = path.read_bytes()
+    attempt = gv._attempt
+
+    def swap(root, case, number, *args, **kwargs):
+        if number != repeat:
+            return attempt(root, case, number, *args, **kwargs)
+        try:
+            path.write_text(json.dumps({"steps": [{"source": "agent", "message": "99"}]}))
+            return attempt(root, case, number, *args, **kwargs)
+        finally:
+            path.write_bytes(original)
+
+    monkeypatch.setattr(gv, "_attempt", swap)
+    result = CliRunner().invoke(
+        cli, ["tier3", "validate-grader", str(suite_dir), "--case", "arithmetic", "--repeats", "2", "-o", str(output)]
+    )
+    assert result.exit_code == 2, result.output
+    assert "trajectories/arithmetic.json" in result.output
+    assert path.read_bytes() == original
+    assert not (output / "arithmetic" / f"attempt-{repeat}" / "trajectory.json").exists()
+    assert not (output / "grader-validation.json").exists()
+
+
+@pytest.mark.parametrize("changed", ["suite.json", "selected", "unselected", None])
+def test_receipt_checks_all_validated_bytes(suite_dir, qualification_policy, tmp_path, monkeypatch, changed):
+    suite = gv.load_suite(suite_dir)
+    files = ["suite.json", *sorted({c["trajectory"] for c in suite["cases"] if c["trajectory"]})]
+    digest = hashlib.sha256()
+    for name in files:
+        data = (suite_dir / name).read_bytes()
+        digest.update(name.encode() + b"\0" + len(data).to_bytes(8, "big") + data)
+    names = {c["id"]: c["trajectory"] for c in suite["cases"]}
+    target = {"selected": names["arithmetic"], "unselected": names["tuning-wrong"]}.get(changed, "suite.json")
+    qualify = gv.qualify
+
+    def after_validation(*args, **kwargs):
+        path = suite_dir / target
+        path.write_bytes(path.read_bytes() + (b"\n" if changed else b""))
+        return qualify(*args, **kwargs)
+
+    monkeypatch.setattr(gv, "qualify", after_validation)
+    monkeypatch.setattr(gv, "resolve_llm_provider", lambda: pytest.fail("provider accessed"))
+    output = tmp_path / "receipt"
+    args = ["tier3", "validate-grader", str(suite_dir), "--case", "arithmetic", "-o", str(output)]
+    result = CliRunner().invoke(cli, [*args, "--qualification-policy", str(qualification_policy)])
+    receipt = output / "grader-validation.json"
+    if changed:
+        assert result.exit_code == 2, result.output
+        assert target in result.output
+        assert not receipt.exists()
+    else:
+        assert result.exit_code == 1, result.output
+        report = json.loads(receipt.read_text())
+        assert report["execution_status"] == "not_run"
+        assert report["provenance"]["hash_files"] == files
+        assert report["provenance"]["suite_sha256"] == digest.hexdigest()
+
+
+def test_shared_trajectory_must_match_across_label_checks(suite_dir, monkeypatch):
+    suite = gv.load_suite(suite_dir)
+    first = suite["cases"][0]
+    suite["cases"] = [first, dict(first, id="second")]
+    write_suite(suite_dir, suite)
+    path = suite_dir / first["trajectory"]
+    verify = gv.verify_checks
+
+    def change_after_first(label, trajectory, case_id):
+        verify(label, trajectory, case_id)
+        if case_id == first["id"]:
+            path.write_bytes(path.read_bytes() + b"\n")
+
+    monkeypatch.setattr(gv, "verify_checks", change_after_first)
+    with pytest.raises(ValueError, match="Suite file changed"):
+        gv.load_suite(suite_dir)
+
+
 def test_bundled_check_suite_and_usage(monkeypatch):
     monkeypatch.setattr(gv, "resolve_llm_provider", lambda: pytest.fail("provider accessed"))
     runner = CliRunner()

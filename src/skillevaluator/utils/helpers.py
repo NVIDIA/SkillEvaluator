@@ -3,6 +3,7 @@
 
 """Helper utilities for SkillEvaluator."""
 
+import math
 import os
 import re
 import subprocess
@@ -11,12 +12,30 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 from skillevaluator.constants import SCAN_EXCLUDED_DIRS, SKILL_MANIFEST_FILE, SKILL_MANIFEST_VARIANTS
 from skillevaluator.utils.path_security import matches_filesystem_name
 from skillevaluator.utils.tier2_paths import is_link_or_reparse
+
+
+def finite_number(value: object, *, non_negative: bool = False) -> float | None:
+    """Return *value* as a finite float, or ``None`` when it is not a usable number.
+
+    Booleans, non-numbers, NaN, infinities and integers too large for a float
+    (``json.loads`` turns any long digit string into one) are rejected, as are
+    negative values when *non_negative* is set.
+    """
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (OverflowError, ValueError):
+        return None
+    if not math.isfinite(numeric) or (non_negative and numeric < 0):
+        return None
+    return numeric
 
 
 def make_timestamped_basename(prefix: str, suffix: str = "") -> str:
@@ -273,7 +292,10 @@ def resolve_git_remote_url(local_path: Path) -> str | None:
             tree_segment = "/tree/" if https_url.startswith("https://github.com/") else "/-/tree/"
             encoded_branch = quote(branch, safe="/", errors="surrogateescape")
             encoded_path = quote(rel_path, safe="/", errors="surrogateescape")
-            return f"{https_url}{tree_segment}{encoded_branch}/{encoded_path}"
+            # Insert the tree path before any query or fragment in the report link.
+            boundary = re.search(r"[?#]", https_url)
+            end = boundary.start() if boundary else len(https_url)
+            return f"{https_url[:end]}{tree_segment}{encoded_branch}/{encoded_path}{https_url[end:]}"
         return https_url
 
     except (subprocess.CalledProcessError, FileNotFoundError, OSError):
@@ -288,10 +310,31 @@ def _ssh_to_https(remote_url: str) -> str | None:
         git@host:group/repo.git            -> https://host/group/repo
         https://host/group/repo.git        -> https://host/group/repo
     """
-    url = remote_url.strip().rstrip("/")
+    url = remote_url.strip()
+    if url[:8].lower() == "https://":
+        # Reject malformed remotes before urlsplit can silently remove embedded whitespace.
+        if re.search(r"[\s\x00-\x1f\x7f]", url):
+            return None
+        try:
+            parts = urlsplit(url)
+            authority = parts.netloc.rsplit("@", 1)[-1]
+            if not re.fullmatch(r"(?:[\w.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?", authority) or parts.port == 0:
+                return None
+        except ValueError:
+            return None
+        # Raw delimiters can split sign-in details, and a proxy remote may embed another URL.
+        rest = url[8 + len(parts.netloc) :]
+        if "@" in rest and (
+            not parts.path
+            or ("." not in authority and not authority.startswith("["))
+            or re.search(r"[^/]@", parts.path)
+            or re.search(r":|//", rest[: rest.rindex("@")])
+        ):
+            return None
+        path = parts.path.rstrip("/").removesuffix(".git")
+        return parts._replace(netloc=authority, path=path).geturl()
 
-    # Remove .git suffix
-    url = url.removesuffix(".git")
+    url = url.rstrip("/").removesuffix(".git")
 
     # ssh://git@host:port/path
     match = re.match(r"ssh://[^@]+@([^:/]+)(?::\d*)?(/.*)", url)
@@ -302,13 +345,6 @@ def _ssh_to_https(remote_url: str) -> str | None:
     match = re.match(r"[^@/]+@([^:/]+):(.+)", url)
     if match:
         return f"https://{match.group(1)}/{match.group(2)}"
-
-    # Already HTTPS — strip any embedded credentials before rendering a link.
-    if url.startswith("https://"):
-        match = re.match(r"https://[^@]+@(.+)", url)
-        if match:
-            return f"https://{match.group(1)}"
-        return url
 
     return None
 

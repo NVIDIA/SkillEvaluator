@@ -110,7 +110,7 @@ from skillevaluator.reporting.presentation import (
     success_is_not_applicable,
 )
 from skillevaluator.reporting.run_status import Status, result_status, result_tier
-from skillevaluator.reporting.summary_copy import format_attempt_score, format_pass_threshold
+from skillevaluator.reporting.summary_copy import format_attempt_score, format_pass_threshold, unresolved_pass_note
 from skillevaluator.reporting.telemetry_view import build_telemetry_view
 from skillevaluator.reporting.tier2_views import is_catalog_setup_record, tier2_scope_views, tier2_target_label
 from skillevaluator.reporting.tier3_coverage import partial_comparison_message
@@ -942,6 +942,7 @@ def _sanitize_tier3_pass_at_k(value: object) -> dict[str, Any]:
     else:
         lift.pop("paired_comparison", None)
     pass_at_k["lift"] = lift
+    pass_at_k["unresolved_note"] = unresolved_pass_note(lift) if delta is None else ""
     return pass_at_k
 
 

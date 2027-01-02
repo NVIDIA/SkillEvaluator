@@ -1320,6 +1320,24 @@ description: Multiple files with SPDX
         assert result.passed
         assert "MIT" in result.metadata.get("license", "")
 
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_blocked_header_fails_beside_more_common_allowed_headers(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reverse: bool
+    ):
+        """Two Apache-2.0 files must not hide a GPL one, and the file named is the first by path."""
+        skill_dir = tmp_path / "mixed-spdx"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text("---\nname: mixed-spdx\ndescription: Mixed SPDX headers\n---\n\n# Mixed\n")
+        for name, license_id in zip("abcd", ("Apache-2.0", "Apache-2.0", "GPL-3.0-only", "LGPL-2.1-only"), strict=True):
+            (skill_dir / f"{name}.py").write_text(f"# SPDX-License-Identifier: {license_id}\n")
+        listing = sorted(skill_dir.iterdir(), reverse=reverse)
+        monkeypatch.setattr("skillevaluator.validators.license.iter_scannable_files", lambda *_args: listing)
+
+        result = LicenseValidator().validate(skill_dir)
+
+        assert not result.passed
+        assert [(f.check_name, f.file_path) for f in result.findings] == [("blocked_license", "c.py")]
+
     def test_spdx_or_expression_with_gpl_is_blocked(self, tmp_path: Path):
         """MIT OR GPL-3.0 in an SPDX header must not be truncated to allowed MIT (#86)."""
         skill_dir = tmp_path / "spdx-or-gpl"

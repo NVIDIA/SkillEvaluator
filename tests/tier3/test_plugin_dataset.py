@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -112,6 +113,49 @@ def test_colliding_fixtures_from_two_members_are_refused_and_rolled_back(tmp_pat
         stage_wrapper_skill(_package(root), out)
     assert not out.exists()
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".out")]
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "match"),
+    [
+        ("skills/plugin-demo-plugin/SKILL.md", _skill("b"), "folder 'plugin-demo-plugin'"),
+        ("skills/Plugin-Demo-Plugin/SKILL.md", _skill("b"), "folder 'Plugin-Demo-Plugin'"),
+        ("skills/plugin-demo-plugin/skill.md", _skill("b"), "folder 'plugin-demo-plugin'"),
+        ("skills/b/SKILL.md", _skill("plugin-demo-plugin"), "frontmatter name 'plugin-demo-plugin'"),
+        ("skills/b/SKILL.md", _skill('"Plugin-Demo-Plugin" # quoted'), "frontmatter name 'Plugin-Demo-Plugin'"),
+        (
+            "skills/b/SKILL.md",
+            "---\nx: &x plugin-demo-plugin\nname: *x\n---\n",
+            "frontmatter name 'plugin-demo-plugin'",
+        ),
+        ("skills/b/SKILL.md", "Intro.\n" + _skill("plugin-demo-plugin"), "frontmatter name 'plugin-demo-plugin'"),
+        # Not one of the bundle's skills itself, but staged with the declared skill it sits in.
+        ("more/c/extra/plugin-demo-plugin/SKILL.md", _skill("b"), "folder 'plugin-demo-plugin'"),
+        ("more/c/extra/ plugin-demo-plugin/SKILL.md", _skill("b"), "folder ' plugin-demo-plugin'"),
+        ("more/c/extra/latin-1/SKILL.md", _skill("caf\xe9"), None),
+        ("skills/b/SKILL.md", _skill("plugin-demo-plugin-2"), None),
+        ("skills/b/SKILL.md", _skill("b") + "name: plugin-demo-plugin\n", None),
+        ("skills/a/plugin-demo-plugin/NOTES.md", "Not a skill.", None),
+        ("skills/a/evals/files/plugin-demo-plugin/SKILL.md", _skill("b"), None),
+    ],
+)
+def test_a_skill_with_the_wrapper_name_is_refused(tmp_path: Path, path: str, text: str, match: str | None) -> None:
+    files = {
+        ".claude-plugin/plugin.json": {"name": "Demo Plugin", "skills": ["./more/c"]},
+        "more/c/SKILL.md": _skill("c"),
+        "skills/a/SKILL.md": _skill("a"),
+        "skills/a/evals/evals.json": [{"prompt": "1"}],
+    }
+    root, out = _plugin(tmp_path, {**files, path: ""}), tmp_path / "out"
+    (root / path).write_bytes(text.encode("latin-1"))
+    package = _package(root)
+    if match is None:
+        assert stage_wrapper_skill(package, out).name == "plugin-demo-plugin"
+        return
+    message = f"Refusing to stage '{path}': its {match} matches 'plugin-demo-plugin', the skill generated"
+    with pytest.raises(PreparationError, match=re.escape(message)):
+        stage_wrapper_skill(package, out)
+    assert [entry.name for entry in tmp_path.iterdir()] == ["plugin"]
 
 
 def test_no_dataset_is_refused(tmp_path: Path) -> None:

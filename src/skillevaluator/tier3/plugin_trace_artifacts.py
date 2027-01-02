@@ -14,6 +14,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
+from skillevaluator.tier3.dataset_utils import split_jsonl_records
 from skillevaluator.tier3.harbor.collector import (
     _materialized_trial_trajectory,
     _read_bounded_text,
@@ -48,7 +49,7 @@ def _codex_json_lines(path: Path) -> list[Any]:
     if not text or "mcp" not in text.casefold():
         return []
     events: list[Any] = []
-    for line in text.splitlines():
+    for line in split_jsonl_records(text):
         if "mcp" not in line.casefold():
             continue
         try:
@@ -348,7 +349,7 @@ def _opencode_call_errors(trial_root: Path) -> dict[str, str]:
 
     text = _read_bounded_text(trial_root / "agent" / "opencode.txt", max_bytes=_OPENCODE_LOG_MAX_BYTES)
     errors: dict[str, str] = {}
-    for line in text.splitlines() if text and "tool_use" in text else ():
+    for line in split_jsonl_records(text) if text and "tool_use" in text else ():
         if "tool_use" not in line or "error" not in line:
             continue
         try:

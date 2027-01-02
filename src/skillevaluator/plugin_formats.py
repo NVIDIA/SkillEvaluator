@@ -141,7 +141,7 @@ class FormatProfile:
     # Reference text used in finding suggestions.
     reference: str = "plugin manifest reference"
     # MCP config dialect: how server entries are normalized before the static policy.
-    mcp_dialect: Literal["claude", "codex", "agent_plugins", "openclaw"] = "claude"
+    mcp_dialect: Literal["claude", "cursor", "codex", "agent_plugins", "openclaw"] = "claude"
 
 
 _CLAUDE_COMPONENT_FIELDS = frozenset(
@@ -221,6 +221,7 @@ CURSOR_PROFILE = FormatProfile(
     default_hooks_file="hooks/hooks.json",
     default_mcp_files=("mcp.json",),
     stage_from_inventory=True,
+    mcp_dialect="cursor",
     reference="Cursor plugins reference",
 )
 

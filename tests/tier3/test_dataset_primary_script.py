@@ -35,7 +35,7 @@ def _write_skill(tmp_path: Path, scripts: dict[str, str], skill_md_body: str = "
 
 
 def _parse_in_order(skill_path: Path, order: tuple[str, ...]) -> dict[str, Any]:
-    """Parse a skill, then list its scripts in `order`, because the directory listing order is not defined."""
+    """Parse a skill, then list its scripts in `order`, to check the pick for any order."""
     parsed = generate_dataset._parse_skill(skill_path)
     assert sorted(parsed["scripts"]) == sorted(order)
     parsed["scripts"] = list(order)
@@ -97,6 +97,15 @@ def test_generated_cases_expect_the_entry_point_not_the_helper(generate: Any) ->
             "type Row = dict[str, str]\n\n\ndef first(rows: list[Row]) -> Row:\n    return rows[0]\n",
             id="type-alias",
         ),
+        pytest.param(
+            "import contextlib\n\nwith contextlib.suppress(ImportError):\n    import yaml\n\n\n"
+            "def load(text):\n    return yaml.safe_load(text)\n",
+            id="import-fallback-with-suppress",
+        ),
+        pytest.param(
+            "import json\n\nwith open('defaults.json') as f:\n    DEFAULTS = json.load(f)\n",
+            id="constants-read-in-a-with-block",
+        ),
     ],
 )
 def test_import_only_modules_are_skipped_in_any_position(tmp_path: Path, helper: str) -> None:
@@ -125,6 +134,32 @@ def test_import_only_modules_are_skipped_in_any_position(tmp_path: Path, helper:
             "def main():\n    print('hi')\n\n\ntry:\n    main()\nexcept* OSError:\n    pass\n",
             id="top-level-call-inside-except-star-try",
         ),
+        pytest.param(
+            "import tempfile\n\n\ndef main(path):\n    print(path)\n\n\n"
+            "with tempfile.TemporaryDirectory() as tmp:\n    main(tmp)\n",
+            id="top-level-call-inside-with",
+        ),
+        pytest.param(
+            "import sys\n\nwith open(sys.argv[1]) as f:\n    TEXT = f.read()\n",
+            id="with-block-reads-argv",
+        ),
+        pytest.param(
+            "import contextlib\n\n\n@contextlib.contextmanager\ndef session():\n    yield\n\n\n"
+            "with session():\n    pass\n",
+            id="with-block-calls-a-local-function",
+        ),
+        pytest.param(
+            "import subprocess\n\nwith subprocess.Popen(['make', 'deploy']):\n    pass\n",
+            id="with-block-for-its-context-manager-only",
+        ),
+        pytest.param(
+            "import subprocess\n\nwith subprocess.Popen(['make', 'deploy']) as proc:\n    ...\n",
+            id="with-block-with-ellipsis-body",
+        ),
+        pytest.param(
+            "import subprocess\n\nwith subprocess.Popen(['make', 'deploy']):\n    '''Run the deploy.'''\n",
+            id="with-block-with-docstring-body",
+        ),
         pytest.param("print('hello')\n", id="print"),
         pytest.param("def broken(:\n", id="syntax-error-is-not-assumed-a-helper"),
     ],
@@ -140,6 +175,24 @@ def test_scripts_that_are_all_entry_points_keep_listing_order(tmp_path: Path) ->
 
     for order in (("a.py", "b.py"), ("b.py", "a.py")):
         assert generate_dataset._pick_primary_script(_parse_in_order(skill, order)) == order[0]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_scripts_are_listed_by_name_whatever_the_listing_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reverse: bool
+) -> None:
+    """scripts/ comes before tools/, each sorted by name, so the pick does not depend on the file system."""
+    scripts = ("scripts/zeta.py", "scripts/alpha.py", "scripts/Beta.py", "tools/gamma.py", "tools/alpha.py")
+    skill = _write_skill(tmp_path, dict.fromkeys(scripts, GUARDED_ENTRY))
+    glob = Path.glob
+    monkeypatch.setattr(
+        Path, "glob", lambda self, *args, **kwargs: sorted(glob(self, *args, **kwargs), reverse=reverse)
+    )
+
+    parsed = generate_dataset._parse_skill(skill)
+
+    assert parsed["scripts"] == ["Beta.py", "alpha.py", "zeta.py", "gamma.py"]
+    assert generate_dataset._pick_primary_script(parsed) == "Beta.py"
 
 
 def test_single_import_only_script_is_still_the_expected_script(tmp_path: Path) -> None:
@@ -193,3 +246,17 @@ def test_unreadable_script_is_not_assumed_to_be_a_helper(tmp_path: Path) -> None
     parsed = _parse_in_order(skill, ("helper.py", "binary.py"))
 
     assert generate_dataset._pick_primary_script(parsed) == "binary.py"
+
+
+def test_deploy_script_with_only_a_popen_block_beats_a_helper_listed_first(tmp_path: Path) -> None:
+    deploy = "import subprocess\n\nwith subprocess.Popen(['make', 'deploy']):\n    pass\n"
+    skill = _write_skill(tmp_path, {"scripts/a_urls.py": HELPER, "scripts/deploy.py": deploy})
+
+    assert generate_dataset._pick_primary_script(_parse_in_order(skill, ("a_urls.py", "deploy.py"))) == "deploy.py"
+
+
+def test_with_block_that_assigns_a_result_stays_import_only(tmp_path: Path) -> None:
+    helper = "import subprocess\n\nwith subprocess.Popen(['true']) as proc:\n    RC = proc.wait()\n"
+    skill = _write_skill(tmp_path, {"scripts/helper.py": helper, "scripts/run.py": GUARDED_ENTRY})
+
+    assert generate_dataset._pick_primary_script(_parse_in_order(skill, ("helper.py", "run.py"))) == "run.py"

@@ -1167,10 +1167,8 @@ def test_complete_low_score_is_execution_success(tmp_path: Path) -> None:
     trial_name = "case-001__attempt"
     trial_dir = job_dir / trial_name
     (trial_dir / "verifier").mkdir(parents=True)
-    (trial_dir / "verifier" / "reward.json").write_text(
-        json.dumps({"overall": 0.1, "entry_id": "case-001"}),
-        encoding="utf-8",
-    )
+    reward = json.dumps({"overall": 0.1, "entry_id": "case-001"})
+    (trial_dir / "verifier" / "reward.json").write_text(reward, encoding="utf-8")
     _write_complete_job_result(job_dir, [trial_name])
 
     results = collect_harbor_results(
@@ -1186,7 +1184,9 @@ def test_complete_low_score_is_execution_success(tmp_path: Path) -> None:
     )
 
     condition = results["agents"]["opencode"]["conditions"]["with_skill"]
+    summary = json.loads((tmp_path / "results/opencode/with-skill/summary.json").read_bytes())
     assert condition == {
+        "reward_rows_digest": summary["reward_rows_digest"],
         "execution_status": "succeeded",
         "execution_errors": [],
         "execution_error_details_total": 0,

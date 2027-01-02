@@ -463,6 +463,31 @@ def test_credential_detected_in_one_skill_is_redacted_from_another_skill(tmp_pat
             _assert_no_secret(path.read_bytes())
 
 
+@pytest.mark.parametrize("password", ["pass", "line", "generate-a-random-secret", "discover-discover"])
+def test_placeholder_password_in_one_skill_leaves_every_report_readable(tmp_path, password):
+    workspace, reports = tmp_path / "workspace", tmp_path / "reports"
+    url = f"postgresql://user:{password}@db.local/app"
+    for name, text in (("clean", "Formats text."), ("db", f"Set `DATABASE_URL={url}`.")):
+        skill = workspace / "skills" / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Formats text.\n---\n{text}\n")
+
+    def fake_cli(argv, **kwargs):
+        result = SecurityValidator(use_llm=False).validate_pii_only(Path(argv[2]))
+        result.validator_name = "PII Scan"
+        result.validator_description = "Detect sensitive identifiers"
+        result.add_warning(f"Another scanner echoed {url}")
+        target = Path(argv[argv.index("-o") + 1])
+        (target / "skillevaluator-tier1.json").write_text(JSONReporter().render_all([result]))
+        return subprocess.CompletedProcess(argv, int(not result.passed))
+
+    runner.run(workspace, reports, {"SKILL_PATHS": "skills"}, execute=fake_cli)
+    documents = [json.loads(path.read_text()) for path in sorted(reports.glob("*/skillevaluator-tier1.json"))]
+    assert [document["overall_status"] for document in documents] == ["passed", "failed"]
+    assert documents[1]["results"][0]["findings"][0]["check_name"] == "database_credentials"
+    assert f":{password}@" not in json.dumps(documents)
+
+
 def test_detected_credential_in_skill_path_never_reaches_summary_or_log(tmp_path, capsys):
     workspace, reports = tmp_path / "workspace", tmp_path / "reports"
     skill = workspace / "skills" / _fixture_value()
@@ -488,8 +513,20 @@ def test_redactor_removes_numeric_secret_from_json_number():
 def test_redactor_refuses_to_change_schema_keys():
     from skillevaluator.utils.secret_redaction import Redactor
 
-    with pytest.raises(ValueError, match="report keys"):
-        Redactor({"occurrence-secret-value"}).object({"occurrence_count": 1})
+    tokens = {_fixture_value(), "ab9" * 8, "correcthorsebattery", "occurrence-secret-value", "skill_name_goes_here"}
+    redactor = Redactor(tokens | {"pass", "line", "trial", "default", "password", "Hunter"})
+    for key in (_fixture_value()[:20], "ab9" * 4, "correcthorsebattery", "mysql://svc:pw1@db", "root:pass"):
+        with pytest.raises(ValueError, match="report keys"):
+            redactor.object({key: 1})
+    # A field name that shares letters with a credential does not hold it.
+    report = {"occurrence_count": 1, "RULE.skill_name": "low", "passed": True, "_trial_root_name": "1", "1": 7}
+    assert redactor.object(report) == report
+    # Only a lower-case word of up to seven letters can be a part of another word.
+    text = "bypass defaults: pass, user%3Apass%40db, svcHunter, mypassword"
+    assert redactor.text(text) == "bypass defaults: [REDACTED], user%3A[REDACTED]%40db, svc[REDACTED], my[REDACTED]"
+    # The letter of a flag or an escape is not a part of the password's word.
+    for before in ("mysql -uroot -p", "mysql%3a%2f%2froot%3a", r'"a\n', r"root\u003a", r"root\x3a", "\x1b[1m"):
+        assert redactor.text(f"{before}pass app") == f"{before}[REDACTED] app"
 
 
 def test_pii_source_masks_multiple_credentials_in_one_line(tmp_path):
@@ -601,6 +638,11 @@ def test_credential_preflight_scans_dot_env_and_credential_inside_comments(tmp_p
     (skill / ".env").write_text('# API_KEY = "' + token + '"\n')
     if token not in collect_sensitive_values(skill):
         pytest.fail("Credential preflight did not scan a dotenv comment.")
+    # An embedded image or a minified file is one long line.
+    other = "J7m" * 16
+    (skill / "logo.svg").write_text('<image href="data:image/png;base64,' + "iVBO" * 15000 + f'" api_key="{other}"/>')
+    if other not in collect_sensitive_values(skill):
+        pytest.fail("Credential preflight did not scan the end of a long line.")
 
 
 def test_optional_provider_key_is_redacted_from_scanner_output(tmp_path, capsys):
@@ -636,7 +678,7 @@ def test_optional_provider_key_is_redacted_from_scanner_output(tmp_path, capsys)
 def test_preflight_rejects_extremely_long_lines_before_scanning(tmp_path, capsys):
     workspace, reports = tmp_path / "workspace", tmp_path / "reports"
     skill = _skill(workspace)
-    (skill / "source.py").write_text("connection" * 2000 + _fixture_value() + "\n")
+    (skill / "source.py").write_text("connection" * 7000 + _fixture_value() + "\n")
     called = []
 
     def execute(*_args, **_kwargs):
@@ -649,11 +691,141 @@ def test_preflight_rejects_extremely_long_lines_before_scanning(tmp_path, capsys
     _assert_no_secret((reports / "summary.json").read_bytes())
 
 
+CLASH = "A credential is also a part of a skill path or of other run details."
+TOO_MANY = "There are too many or too long credentials to redact."
+# Passwords in quotes and in JDBC URLs. Only with both, LONG is within the limits, and SHARED matches no path.
+LONG = ["\n".join(t % (c * 400) for c in "abcdefghijklmnopqrst") for t in ('pwd = "%s"', "jdbc:h2:mem:a;PASSWORD=%s")]
+SHARED = ['password = "postgres-postgres"', "jdbc:h2:mem:app;PASSWORD=postgres-postgres"]
+MANY_URLS = "\n".join(f"jdbc:h2:mem:app;PASSWORD={'x1' * 500}{number}" for number in range(300))
+
+
+@pytest.mark.parametrize(
+    ("limit", "content", "reason"),
+    [
+        (None, "x" * 70000, "A line exceeds the limit of 65,536 characters."),
+        (None, "\n" * (32 * 1024**2 + 1), "A file exceeds the limit of 32 MiB or could not be read safely."),
+        (("MAX_FILES", 1), "", "There are more than 1 files."),
+        (("MAX_TOTAL_BYTES", 99), "\n" * 99, "There are more than 10,000 files, 32 MiB in a file or 0 MiB in total."),
+        (("SCAN_TIMEOUT_SECONDS", -1), "", "The scan time limit was reached."),
+        (None, "| -----BEGIN RSA PRIVATE KEY----- |", "A private key header has no matching end line."),
+        (None, "\n".join(f'password="sample-{number:014}"' for number in range(2100)), TOO_MANY),
+        (None, LONG[0], TOO_MANY),
+        (None, "jdbc:h2:mem:app;PASSWORD=ab1", "A credential has fewer than 4 characters, too short to redact."),
+        (None, 'password="second-skill-folder"', CLASH),
+        (None, "jdbc:h2:mem:app;PASSWORD=selection", CLASH),
+    ],
+    ids=("line", "size", "files", "total", "time", "key", "many", "long", "short", "path", "report-key"),
+)
+def test_stopped_preflight_names_the_reason_and_the_skill_number(tmp_path, capsys, monkeypatch, limit, content, reason):
+    from ci.comment_summary import _cell_text
+
+    from ci import secret_redaction
+
+    if limit:
+        monkeypatch.setattr(runner if limit[0].startswith("SCAN") else secret_redaction, *limit)
+    workspace, reports = tmp_path / "workspace", tmp_path / "reports"
+    for name in ("first", "second-skill-folder", "third"):
+        skill = workspace / "skills" / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Formats text.\n---\n# Demo\n")
+    (workspace / "skills/second-skill-folder/notes.md").write_text(content + "\n")
+    assert runner.run(workspace, reports, {"SKILL_PATHS": "skills"}) == 1
+    error = json.loads((reports / "summary.json").read_text())["error"]
+    where = "" if "time limit" in reason else "Skill 2 of 3, sorted by path: "
+    assert error.startswith(f"{where}{reason} Credential preflight could not safely prepare")
+    assert "Correct the skill or the workflow configuration and rerun" in (reports / "summary.md").read_text()
+    # The pull request comment of all tiers cuts a long text.
+    assert reason in _cell_text("incomplete", "issues unknown", error.replace("2 of 3", "100 of 100"))
+    # A path or a value could be a credential.
+    for text in (capsys.readouterr().out, *(path.read_text() for path in reports.rglob("*") if path.is_file())):
+        assert "second-skill" not in text
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "third", "key", "number", "reason"),
+    [
+        (*SHARED, "", "", 0, ""),
+        (*SHARED, "jdbc:h2:mem:postgres-postgres;password=third-2026x", "", 3, CLASH),
+        # This one is a part of the path of the first skill.
+        (*SHARED, 'api_key = "apps-tuning-apps"', "", 3, CLASH),
+        # The first password is also a word in the URL of the second skill, or the same but too short to match a part.
+        ("postgres://app:password@db.example/app", "jdbc:h2:mem:app;password=spring-setup", "", "", 2, CLASH),
+        ("postgres://app:third-2026x@db.example/app", "jdbc:h2:mem:app;password=third-2026x", "", "", 2, CLASH),
+        # A part of a field name, such as "execution", is no clash.
+        ('pwd="execution-spring"', 'pwd="execution-spring-setup"', "", "", 2, CLASH),
+        (*LONG, "", "", 0, ""),
+        (*LONG, 'api_key = "third-2026-third"', "", 3, CLASH),
+        ("", MANY_URLS, "", "", 2, TOO_MANY),
+        # The provider key belongs to no skill.
+        (*SHARED, "", "spring-setup", 0, "Credential preflight could not safely prepare the scan;"),
+    ],
+    ids=("shared", "own-path", "same-path", "word", "short", "field-name", "long", "long-clash", "many-urls", "key"),
+)
+def test_all_credentials_together_decide_if_the_run_stops(tmp_path, first, second, third, key, number, reason):
+    workspace, reports = tmp_path / "workspace", tmp_path / "reports"
+    for name, text in (("postgres-tuning", first), ("spring-setup", second), ("third-2026", third)):
+        (workspace / "skills" / name).mkdir(parents=True)
+        (workspace / "skills" / name / "SKILL.md").write_text(f"---\nname: demo\n---\n{text}\n")
+    environment = {"SKILL_PATHS": "skills"}
+    environment |= {"LLM_ENABLED": "true", "LLM_PROVIDER": "openai", "LLM_API_KEY": key} if key else {}
+    runner.run(workspace, reports, environment, execute=lambda argv, **_: subprocess.CompletedProcess(argv, 1))
+    summary = json.loads((reports / "summary.json").read_text())
+    assert len(summary["skills"]) == (0 if reason else 3)
+    where = f"Skill {number} of 3, sorted by path: " if number else ""
+    assert (summary.get("error") or "").startswith(where + reason)
+
+
+def test_preflight_scans_a_signed_skill_with_a_long_signature_line(tmp_path):
+    from ci.secret_redaction import collect_sensitive_values
+
+    skill = _skill(tmp_path)
+    signature = '{"dsseEnvelope": {"payload": "' + "abcd" * 17000 + '"}}'
+    (skill / "skill.oms.sig").write_text(signature)
+    assert _fixture_value() in collect_sensitive_values(skill)
+    # Tier 3 leaves out only the signature at the root.
+    (skill / "nested").mkdir()
+    (skill / "nested" / "skill.oms.sig").write_text(signature)
+    with pytest.raises(ValueError, match="A line exceeds the limit"):
+        collect_sensitive_values(skill)
+
+
 def test_database_password_is_collected_in_decoded_form():
-    from skillevaluator.utils.secret_redaction import sensitive_values
+    from skillevaluator.utils.secret_redaction import Redactor, sensitive_values
 
     matched = "postgres://user:encoded%2Fpassword@host.local/db"
     assert "encoded/password" in sensitive_values("database_credentials", matched)
+    call = 'getConnection("jdbc:h2:mem:orders", "sa", "'
+    for word in ("sa1", "postgres", "1234567"):
+        assert sensitive_values("database_credentials", call + word) == {call + word}
+    for password in ("HxHxHxHx", "HUNTER", "Hunter", "postgress", "12345678"):
+        assert sensitive_values("database_credentials", call + password) == {call + password, password}
+    assert Redactor({call + "HunterBunny"}).text("nterBunny app") == "[REDACTED] app"
+    assert Redactor({call + "YourPassword"}).text("Password") == "Password"
+    url = "jdbc:h2:mem:orders;PASSWORD=postgres"
+    other = "${KEYSTORE_PASSWORD:-3k4k5k}"
+    line = f"{url} -Djavax.net.ssl.keyStorePassword={other}"
+    assert sensitive_values("database_credentials", url, line) == {url, "postgres", other}
+    redactor = Redactor({call + password for password in ("3k4k", "3k4k5k6k7k", "2k3k", "4k5k", "9k8k")})
+    assert redactor.text(call + "3k4k5k6...") == "[REDACTED]..."
+    assert redactor.text(call + '3k4k")') == '[REDACTED]")'
+    # Masking a part of one password must not hide the start of another credential.
+    other = "jdbc:h2:mem:old;PASSWORD=post-it-9-note"
+    redactor = Redactor({call + "post-it-9", "post-it-9", other, "post-it-9-note", "pages", "x;PASSWORD=pony-two"})
+    assert redactor.text(call + 'postgres://svc:hunter2@db/x"') == call + '[REDACTED]gres://[REDACTED]@db/x"'
+    assert redactor.text(call + "post-it-9-note)") == "[REDACTED])"
+    assert redactor.text(call + 'pages"') == call + '[REDACTED]"'
+    assert redactor.text("x;PASSWORD=pony-two") == "[REDACTED]"
+    assert Redactor({"MY_REDACTED_VALUE"}).text("a [REDACTED] note") == "a [REDACTED] note"
+    # The publisher refuses an older report if the match is the only value.
+    url = "jdbc:postgresql://db/app?password=REDACTED"
+    assert sensitive_values("database_credentials", url) == {url, "REDACTED"}
+    redactor = Redactor({call + "postgres"})
+    assert redactor.text('", "sa", "postgres") in postgr...') == '", "sa", "[REDACTED]") in postgr...'
+    redactor = Redactor({"jdbc:h2:mem:orders;PASSWORD=scratch", "scratch"})
+    assert redactor.text("in the scratchpad or scratch") == "in the scratchpad or [REDACTED]"
+    values = sensitive_values("database_credentials", call + "my-password")
+    assert values == {call + "my-password", "my-password"}
+    assert Redactor(values).text("my-password is a password") == "[REDACTED] is a password"
 
 
 def _assert_no_fragment(value: str | bytes, secret: str) -> None:
@@ -776,6 +948,117 @@ def test_redactor_masks_a_short_database_password_when_the_text_starts_inside_it
         assert "db.local/app" in safe
     ordinary = "Send the export to reporting@db.local after the run."
     assert redactor.text(ordinary) == ordinary
+
+
+JDBC_LINES = (
+    "jdbc:oracle:thin:@//db{n}.internal:1521/orders?user=svc&password={password}",
+    "flyway -url=jdbc:oracle:thin:@db{n}.internal:1521:ORCL -password={password} migrate",
+    "jdbc:h2:mem:orders{n};USER=sa;PASSWORD={password};MODE=Oracle",
+    "jdbc:sqlserver://db{n}.internal:1433;accessToken={password}",
+    'getConnection("jdbc:postgresql://db{n}.internal/orders", "svc", "{password}")',
+    '{{"url": "jdbc:oracle:thin:@db{n}.internal:1521:ORCL", "password": "{password}"}}',
+    "sqoop import --connect jdbc:mysql://db{n}.internal/orders --password {password} --table t",
+    'sqoop import --connect jdbc:oracle:thin:@db{n}.internal:1521:ORCL --password "{password}" --table t',
+    "jdbc:sqlserver://db{n}.internal:1433;user=sa;pwd={password};encrypt=true",
+    "jdbc:mysql://db{n}.internal/orders?user=svc&passwd={password}",
+    "jdbc:oracle:thin:@db{n}.internal:1521:ORCL?clientId=svc&clientSecret={password}",
+    "sqoop import --connect jdbc:oracle:thin:@db{n}.internal:1521:ORCL --password ${{DB_PASSWORD:-{password}}}",
+    "flyway -url=jdbc:oracle:thin:@db{n}.internal:1521:ORCL -password=${{DB_PASSWORD:={password}}}",
+    "flyway -url=jdbc:oracle:thin:@db{n}.internal:1521:ORCL -password=${{DB_CREDENTIAL-{password}}}",
+    "jdbc:mysql://db{n}.internal/orders?user=svc&password=${{DB_CREDENTIAL:={password}}}",
+    "url: ${{DB_URL:jdbc:h2:mem:orders{n};USER=sa;PASSWORD=${{DB_CREDENTIAL:{password}}}}}",
+)
+
+
+@pytest.mark.parametrize("line", JDBC_LINES)
+def test_pii_scan_reports_many_jdbc_passwords_without_exposing_them(tmp_path, line):
+    skill, password = _skill(tmp_path), "Gh7" * 4
+    lines = [line.format(n=n, password=f"{password}{n}") for n in range(400)]
+    lines[0] += " in /Users/mreyes/production/passwords"
+    (skill / "connections.md").write_text("\n".join(lines) + "\n")
+    result = SecurityValidator(use_llm=False).validate_pii_only(skill)
+    assert sum(finding.check_name == "database_credentials" for finding in result.findings) == 400
+    path = next(finding for finding in result.findings if finding.check_name == "personal_paths")
+    # Words of the connection, such as "password" and "internal", are not secrets.
+    assert path.line_content.endswith(" in /Users/mreyes/production/passwords")
+    _assert_no_fragment(JSONReporter().render_all([result]), password)
+
+
+def test_preflight_collects_a_default_value_but_no_variable_name():
+    from ci.secret_redaction import collect_sensitive_bytes
+
+    # Parts of a collected value are masked in reports, and one in a skill path stops the run.
+    assert not collect_sensitive_bytes([b'api_key="${discovered_ngc_api_key}" password="$POSTGRES_PASSWORD"'])
+    assert collect_sensitive_bytes([b'password="${DB_PASSWORD:-hunter2hunter2}"'])
+
+
+@pytest.mark.parametrize("line", JDBC_LINES)
+def test_redactor_masks_a_short_jdbc_password_in_cut_text(line):
+    from ci.secret_redaction import collect_sensitive_bytes
+
+    from skillevaluator.utils.secret_redaction import Redactor
+
+    # A report is masked more than once, so no value may match inside a marker.
+    for placeholder in ("REDACTED", "ACTED", "REDACTED_PASSWORD", "[RED9x8y7z"):
+        example = line.format(n=1, password=placeholder)
+        key = f"-----BEGIN PRIVATE KEY-----\n{placeholder}\n-----END PRIVATE KEY-----"
+        redactor = Redactor(collect_sensitive_bytes([example.encode(), key.encode()]))
+        safe = redactor.text(f"{example} and {example[:-5]}...")
+        assert redactor.text(safe) == safe
+    password = "".join(f"{digit}k" for digit in range(3, 10))
+    line = line.format(n=1, password=password)
+    other = "DATABASE_URL=postgres://svc:3-Hunt-3@prod.internal/orders"
+    tokens = collect_sensitive_bytes([f"{line}\n{other}".encode()])
+    before, after = line.split(password)
+    assert Redactor(tokens).text(before[-10:] + "3-Hunt-3" + after) == before[-10:] + "[REDACTED]" + after
+    for cut in range(1, len(password) - 7):
+        for start, end in (("Not jdbc:h2:mem:x, but\n", ""), ("", "..."), ("Found '", "\u2026' in SKILL.md")):
+            safe = Redactor(tokens).text(start + before + password[:-cut] + end)
+            assert safe == start + before + "[REDACTED]" + end
+        assert Redactor(tokens).text(before[-10:] + password[:cut]) == before[-10:] + "[REDACTED]"
+        assert Redactor(tokens).text(html.escape(before) + password[:-cut]) == html.escape(before) + "[REDACTED]"
+        assert Redactor(tokens).text(password[cut:] + after + "\nnext") == "[REDACTED]" + after + "\nnext"
+        assert Redactor(tokens).text(password[cut : cut + 8]) == "[REDACTED]"
+    assert Redactor(tokens).text("DB_PWD=" + password) == "DB_PWD=[REDACTED]"
+    for ordinary in (before + "${DB_PASSWORD}", "Hardcoded password: move the internal orders password to a vault."):
+        assert Redactor(tokens).text(ordinary) == ordinary
+
+
+@pytest.mark.parametrize(
+    ("password", "path"),
+    [
+        ("postgres_password", "skills/postgres-helper"),
+        ("change-me-in-production", "skills/changelog-writer"),
+        ("your_password_here", "skills/password-reset"),
+        ("my-secret-password-123", "skills/password-reset"),
+    ],
+)
+def test_placeholder_jdbc_password_does_not_match_a_skill_path(tmp_path, password, path):
+    from ci.secret_redaction import collect_sensitive_values
+
+    from skillevaluator.utils.secret_redaction import Redactor
+
+    skill = _skill(tmp_path)
+    (skill / "source.py").write_text(f'getConnection("jdbc:postgresql://localhost/app", "postgres", "{password}")\n')
+    redactor = Redactor(collect_sensitive_values(skill))
+    assert redactor.text(path) == path
+    assert redactor.text(f"PGPASSWORD={password}") == "PGPASSWORD=[REDACTED]"
+    options = ("--password ", "--db-passwd ", "--pwd ", "--token ", "--client-secret ", "mysql -p", "PASSWORD ")
+    options += ("Authorization: Bearer ", "DB='", "DB=`", "<password>")
+    for cut in (password[:5], password[:-3]):
+        texts = [
+            f'DB = "{cut}...',
+            f"Set up {cut}\u2026 in SKILL.md",
+            f"{cut} \u2026[clipped]",
+            f"{cut}<truncated>",
+            f"password: {cut}\nnext",
+        ]
+        texts += [f"(matcher 'DB=\"{cut}')", f'(matcher "DB={cut}")', f"`DB={cut}` in SKILL.md", f"DB={cut}\r\nnext"]
+        for text in (*texts, *(option + cut for option in options)):
+            assert redactor.text(text) == text.replace(cut, "[REDACTED]")
+        # The same words are ordinary text where nothing is cut.
+        for text in (f"DB={cut} is set", f"Set up {cut}"):
+            assert redactor.text(text) == text
 
 
 def test_retained_markdown_and_sarif_are_rendered_from_redacted_json(tmp_path):

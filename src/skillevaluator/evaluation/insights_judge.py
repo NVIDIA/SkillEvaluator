@@ -17,7 +17,6 @@ deterministic conclusions and recommendations from
 from __future__ import annotations
 
 import json
-import math
 import re
 from collections.abc import Iterable
 from typing import Any
@@ -36,6 +35,7 @@ from skillevaluator.inference.client import LLMClient
 from skillevaluator.inference.diagnostics import safe_llm_model
 from skillevaluator.inference.json_span import parse_single_json_reply
 from skillevaluator.logging_config import get_logger
+from skillevaluator.utils.helpers import finite_number
 
 logger = get_logger(__name__)
 
@@ -384,16 +384,6 @@ def _strict_bool(value: Any) -> bool | None:
     return value if type(value) is bool else None
 
 
-def _finite_numeric(value: Any) -> float | None:
-    if not isinstance(value, int | float) or isinstance(value, bool):
-        return None
-    try:
-        numeric = float(value)
-    except OverflowError:
-        return None
-    return numeric if math.isfinite(numeric) else None
-
-
 def _trial_negative_control_failure(trial: dict) -> bool | None:
     """Interpret one trial, preferring strict invocation evidence over legacy scores."""
     if trial.get("invocation_evidence_source") == "trajectory":
@@ -417,7 +407,7 @@ def _trial_negative_control_failure(trial: dict) -> bool | None:
             trial.get("skill_execution"),
             trial.get("skill_routing"),
         )
-        if (numeric := _finite_numeric(value)) is not None
+        if (numeric := finite_number(value)) is not None
     ]
     if not numeric_scores:
         return None

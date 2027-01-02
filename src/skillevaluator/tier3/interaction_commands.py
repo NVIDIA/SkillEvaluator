@@ -11,6 +11,7 @@ from typing import Any
 import click
 
 from skillevaluator.cli_help import RichCommand
+from skillevaluator.tier3.extras import require_harbor
 from skillevaluator.tier3_environments import all_env_modes
 
 
@@ -93,6 +94,7 @@ def interact_command(
     from skillevaluator.tier3.harbor.progress import create_progress_reporter
     from skillevaluator.tier3.interactions import run_interaction
 
+    require_harbor()
     try:
         with redirect_stdout(click.get_text_stream("stderr")):
             report = run_interaction(

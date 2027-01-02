@@ -253,9 +253,11 @@ class ReservedNameRule(TypedDict):
 class CorrectnessConfig(TypedDict):
     """Correctness rules; a rule with points 0 is skipped."""
 
+    name_format: FixedCheckRule
     reserved_name: ReservedNameRule
     readme_link: FixedCheckRule
     windows_paths: FixedCheckRule
+    competing_output_formats: FixedCheckRule
     resource_docs: TermsRule
     lib_resource_docs: TermsRule
     examples: MarkedSectionRule
@@ -473,9 +475,11 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
         "name_convention": {},
     },
     "correctness": {
+        "name_format": {},
         "reserved_name": {"terms": _validate_reserved_terms},
         "readme_link": {},
         "windows_paths": {},
+        "competing_output_formats": {},
         "resource_docs": _TERMS,
         "lib_resource_docs": _TERMS,
         "examples": {**_MARKERS, "headings": _validate_headings},

@@ -586,7 +586,7 @@ unfinished scanner is a warning, and the run ends with one `::notice`
 summary (skills checked, passed, failed, incomplete). The summary follows the
 required validation gate, like the JSON `overall_status` and the exit code, so
 a failed advisory group (such as Tier 2 dedup with `--no-block-on-dedup`) does
-not count the skill as failed.
+not count the skill as failed. When every check is skipped or does not apply, the summary reports 0 skills checked. A catalog run still counts every skill.
 
 GitHub shows at most 10 error, 10 warning, and 10 notice annotations per
 step (50 per job). This format emits the most severe first, in a
@@ -958,7 +958,9 @@ completed run directly:
 - **Baseline provenance** — `result.json` and `run_config.json` include a
   `baseline` block with mode `fresh`, `reused`, or `skipped`. Reused baselines
   record `source_run_id`, `source_evaluated_at`, `source_run_dir`, and
-  `source_identity`. A `latest` fallback records bounded `rejected_candidates`
+  `source_identity`. The `source_reward_digests` map records each agent's
+  selected baseline digest so collection can verify the rewards it reuses.
+  A `latest` fallback records bounded `rejected_candidates`
   and a `reuse_reason`. `comparison_identity` separates baseline configuration
   from skill revision. Each agent's `execution_counts` and `measured_usage`
   distinguish fresh execution from reused evidence (not new spend). Missing
@@ -1331,11 +1333,13 @@ the files on this page:
 scored tool calls that did productive work. For Claude Code, Codex and OpenCode
 tool names, these calls are productive: reading, searching, listing, writing,
 editing or patching files (`Write`, `Edit`, `MultiEdit`, `apply_patch`, `LS`,
-OpenCode `list`, Codex `list_dir` and `grep_files`, and similar), running
-commands and activating a skill. MCP tools named `mcp__server__tool`, as Claude
-Code records them, are productive too. When a missing or empty Harbor trajectory
-is rebuilt from `codex.txt`, the recorded `server` and `tool` fields produce the
-same MCP name and remain separate, so `__` inside a server name does not change
+OpenCode `list`, Codex `list_dir` and `grep_files`, and similar), searching the
+web or fetching a page (`WebSearch`, `WebFetch`, Codex `web_search_call` and
+`web_search`), Codex `view_image`, running commands and activating a skill. MCP
+tools named `mcp__server__tool`, as Claude Code records them, are productive
+too. When a missing or empty Harbor trajectory is rebuilt from `codex.txt`, the
+recorded `server` and `tool` fields produce the same MCP name and remain
+separate, so `__` inside a server name does not change
 its identity. Codex MCP calls in Harbor's existing graded trajectory are not yet
 recognized as MCP; their bare names and OpenCode names such as `server_tool` are
 classified like any other tool, and most such names count as wasted. A Codex name
@@ -1343,7 +1347,12 @@ with a namespace, such as `functions.apply_patch`, is classified by the part
 after the last dot. Help, version and install commands are wasted, whether
 written as text or recorded as an argument list, as is any tool outside these
 classes. Only commands are checked for help, version and install words, so a
-file path or patch text that mentions `pip install` is not waste.
+file path or patch text that mentions `pip install` is not waste. Neither is a
+comment, a here-document body or quoted text inside a command, such as a
+report written with `cat > report.md <<'EOF'`; a `sh -c` command and
+a `$(...)` substitution are still checked. Setup commands passed in another way,
+such as in a here-document body, through `su -c`, piped to `sh`, or after a long
+shell option (`bash --norc -c`), are not checked.
 
 Planning and bookkeeping calls are neutral and left out of the score:
 `TodoWrite`, `update_plan`, task lists (`TaskCreate`, `TaskUpdate`, `TaskList`,
@@ -2001,7 +2010,7 @@ Comparing pass@k across arms (in
 `pass_at_k_lift.json`) tells you
 whether the skill makes success more *repeatable*, not just whether the average
 score moved. Each arm also records a case-level 95% Wilson score interval for
-its pass rate; the paired value is the pass-rate difference. When both arms contain the same identified cases,
+its pass rate; the paired value is the pass-rate difference. When both arms have resolved outcomes for the same identified cases,
 `pass_at_k_lift.json` records the paired outcome counts — skill-only passes,
 baseline-only passes, both-pass, and neither-pass — plus a two-sided exact
 McNemar diagnostic over the discordant pairs. Partial or unidentified pairing

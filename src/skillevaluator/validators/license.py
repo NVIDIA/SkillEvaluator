@@ -712,19 +712,19 @@ class LicenseValidator(ValidatorBase):
         """
         found_licenses: dict[str, list[str]] = {}
 
-        for file_path in iter_scannable_files(asset_path, LICENSE_HEADER_EXTENSIONS):
+        for file_path in sorted(iter_scannable_files(asset_path, LICENSE_HEADER_EXTENSIONS)):
             if license_id := self._extract_spdx_from_file(file_path):
                 found_licenses.setdefault(license_id, []).append(str(file_path.relative_to(asset_path)))
 
         if not found_licenses:
             return None
 
-        # Return the most common license
-        most_common = max(found_licenses, key=lambda k: len(found_licenses[k]))
-        files = found_licenses[most_common]
+        # Return a blocked license before any other, then the most common one. In a tie, the first by path.
+        chosen = max(found_licenses, key=lambda k: (self._license_bucket(k) == "blocked", len(found_licenses[k])))
+        files = found_licenses[chosen]
 
         return LicenseDetection(
-            license_id=most_common,
+            license_id=chosen,
             source="spdx_header",
             confidence="high" if len(files) > 1 else "medium",
             file_path=files[0],

@@ -77,22 +77,24 @@ def _probe_run_options(command: str) -> dict[str, Any]:
     return {}
 
 
-def _missing_without_download(tool: Any, found: str, result: Any) -> str | None:
+def _missing_without_download(tool: Any, result: Any) -> str | None:
     """Say what a probe with ``--no-download`` left out, or None when a download is not what it lacked."""
     from skillevaluator.utils.scanner_install import NOT_INSTALLED
 
-    if result.error_message == NOT_INSTALLED:
-        # A changed path means the probe rejected the SkillSpector on PATH and selected the managed one.
-        return NOT_INSTALLED if tool.path == found else f"{NOT_INSTALLED} in a supported version (found {found})"
     # Older uv releases wrap these messages.
     stderr = " ".join(result.stderr.split())
-    if (
+    missing = None
+    if result.error_message == NOT_INSTALLED:
+        missing = NOT_INSTALLED
+    elif (
         result.exit_code != 0
         and tool.resolution_source == "uv tool run"
         and any(error in stderr for error in _UV_OFFLINE_ERRORS)
     ):
-        return f"{NOT_INSTALLED} (uv needs a download to run it)"
-    return None
+        missing = f"{NOT_INSTALLED} (uv needs a download to run it)"
+    if missing and tool.rejected_candidate:
+        return f"pinned release {missing}. {tool.rejected_candidate}"
+    return missing
 
 
 def _scanner_row(tool: Any, timeout: float, no_download: bool = False) -> Row:
@@ -103,7 +105,6 @@ def _scanner_row(tool: Any, timeout: float, no_download: bool = False) -> Row:
     if not tool.is_available:
         return (label, "fail", f"not installed. {tool.get_install_hint()}")
     version_args = ["version"] if tool.command == "gitleaks" else ["--version"]
-    found = tool.path
     result = tool.run(
         version_args,
         timeout=timeout,
@@ -111,7 +112,7 @@ def _scanner_row(tool: Any, timeout: float, no_download: bool = False) -> Row:
         download=not no_download,
         **_probe_run_options(tool.command),
     )
-    if no_download and (missing := _missing_without_download(tool, found, result)):
+    if no_download and (missing := _missing_without_download(tool, result)):
         note = "A run without --no-download sets up the pinned release"
         return (label, "fail", f"{missing}. {note}. {tool.get_install_hint()}")
     if result.error_message:

@@ -58,9 +58,11 @@ def parse_retry_after(header_value: str | None, fallback_delay: float) -> float:
         return fallback_delay
     clean_val = str(header_value).strip()
     try:
-        return max(0.0, float(clean_val))
+        delay = float(clean_val)
     except ValueError:
         pass
+    else:
+        return max(0.0, delay) if math.isfinite(delay) else fallback_delay
     try:
         target = parsedate_to_datetime(clean_val)
         if target.tzinfo is None:
@@ -162,6 +164,22 @@ def _valid_retry_after(value: str) -> bool:
     return math.isfinite(delay) and delay >= 0
 
 
+def _lookup_retry_after_header(headers: object) -> object:
+    """Read Retry-After case-insensitively from any header mapping."""
+    if isinstance(headers, Mapping):
+        direct = headers.get("retry-after") or headers.get("Retry-After")
+        if direct:
+            return direct
+        for key, val in headers.items():
+            if isinstance(key, str) and key.lower() == "retry-after" and val:
+                return val
+        return None
+    getter = getattr(headers, "get", None)
+    if callable(getter):
+        return getter("retry-after") or getter("Retry-After")
+    return None
+
+
 def extract_retry_after(exc: BaseException) -> str | None:
     """Retain the innermost valid Retry-After along the HTTP status's causal chain."""
     retry_after = None
@@ -172,7 +190,7 @@ def extract_retry_after(exc: BaseException) -> str | None:
         response = getattr(current, "response", None)
         headers = current.headers if isinstance(current, urllib.error.HTTPError) else getattr(response, "headers", None)
         if headers:
-            value = headers.get("retry-after") or headers.get("Retry-After")
+            value = _lookup_retry_after_header(headers)
             if value and _valid_retry_after(value):
                 retry_after = value
         current = _exception_cause(current)

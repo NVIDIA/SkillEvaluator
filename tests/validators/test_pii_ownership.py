@@ -187,3 +187,62 @@ def test_tier1_rejects_missing_policy_before_scanning(tmp_path):
     skill, _ = scan(tmp_path, f"metadata:\n  pic: {ADDRESS}")
     result = CliRunner().invoke(cli, ["tier1", str(skill), "--policy", str(tmp_path / "missing.yaml")])
     assert result.exit_code == 2
+
+
+AUTHOR = f'"author": {{"name": "Jane", "email": "{ADDRESS}"}}'
+AGENT_PLUGINS = '"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"'
+
+
+def scan_manifest(tmp_path: Path, name: str, text: str):
+    manifest = tmp_path / "bundle" / name
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(text, encoding="utf-8")
+    result = SecurityValidator(submitter_usernames=[]).validate_pii_only(tmp_path / "bundle")
+    return [(f.metadata["matched_value"], f.line_number) for f in result.findings]
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        (".claude-plugin/plugin.json", f'{{\n\t"name": "notes",\n\t{AUTHOR}\n}}\n'),
+        (".codex-plugin/plugin.json", f"{{{AUTHOR}}}"),
+        (".cursor-plugin/plugin.json", f"{{{AUTHOR}}}"),
+        ("plugin.json", f"{{{AGENT_PLUGINS},\n{AUTHOR}}}"),
+        ("agent_plugin.yaml", f"name: notes\nauthor:\n  email: {ADDRESS}\n"),
+        ("agent_plugin.yml", f"name: notes\nauthor: {{email: {ADDRESS}}}\n"),
+    ],
+)
+def test_plugin_manifest_author_email_is_attribution(tmp_path, name, text):
+    assert scan_manifest(tmp_path, name, text) == []
+    assert SecurityValidator(submitter_usernames=[]).validate_pii_only(tmp_path / "bundle" / name).passed
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "value", "line"),
+    [
+        # Not the manifest of this plugin, one without an author field, or one that does not parse.
+        ("plugin.json", f"{{{AUTHOR}}}", ADDRESS, 1),
+        ("plugins/notes/.claude-plugin/plugin.json", f"{{{AUTHOR}}}", ADDRESS, 1),
+        ("openclaw.plugin.json", f"{{{AUTHOR}}}", ADDRESS, 1),
+        (".claude-plugin/plugin.json", f"{{{AUTHOR},}}", ADDRESS, 1),
+        (".claude-plugin/marketplace.json", f"{{{AUTHOR}}}", ADDRESS, 1),
+        # Another field of the manifest.
+        (".claude-plugin/plugin.json", f'{{{AUTHOR},\n"support": "{ADDRESS}"}}', ADDRESS, 2),
+        (".claude-plugin/plugin.json", f'{{"support": "{ADDRESS}.org", {AUTHOR}}}', f"{ADDRESS}.org", 1),
+        (".claude-plugin/plugin.json", f'{{"owner": {{"email": "{ADDRESS}"}}}}', ADDRESS, 1),
+        (".claude-plugin/plugin.json", f'{{"author": {{"name": "{ADDRESS}", "email": ""}}}}', ADDRESS, 1),
+        (".claude-plugin/plugin.json", f'{{"author": "Jane <{ADDRESS}>"}}', ADDRESS, 1),
+        (".claude-plugin/plugin.json", f'{{"author": {{"email": "{ADDRESS}, joe@company.com"}}}}', ADDRESS, 1),
+        # Only an address is accepted there, a credential is not.
+        (".claude-plugin/plugin.json", '{"author": {"email": "redis://svc:hunter2@db.company.com"}}', "[REDACTED]", 1),
+        # YAML ends a line at U+2028, JSON and the scan do not.
+        (
+            ".claude-plugin/plugin.json",
+            '{"description": "a\u2028b", "author": {"email": "jane@company.com"}, "support": "josh@company.com"}',
+            "josh@company.com",
+            1,
+        ),
+    ],
+)
+def test_other_values_in_a_plugin_are_still_reported(tmp_path, name, text, value, line):
+    assert scan_manifest(tmp_path, name, text) == [(value, line)]

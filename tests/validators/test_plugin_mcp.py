@@ -11,8 +11,18 @@ from typing import Any
 
 import pytest
 
+from skillevaluator.models.result import Severity
+from skillevaluator.plugin_formats import (
+    AGENT_PLUGINS_V1_PROFILE,
+    CLAUDE_PROFILE,
+    CODEX_PROFILE,
+    CURSOR_PROFILE,
+    FormatProfile,
+)
+from skillevaluator.plugin_inventory import plugin_inventory_for_root
 from skillevaluator.plugin_mcp import McpCollection, collect_mcp_declarations
 from skillevaluator.plugin_paths import PluginRootReader
+from skillevaluator.validators.mcp_static import CATEGORY
 
 _MANIFEST = ".claude-plugin/plugin.json"
 
@@ -142,3 +152,78 @@ def test_mcp_servers_reference_credentials_are_not_reported(tmp_path: Path, ref:
 def test_plain_mcp_servers_path_is_reported_as_written(tmp_path: Path) -> None:
     collection = _collect(tmp_path, "./missing servers.json")
     assert collection.broken_sources == [("./missing servers.json", "missing servers.json", "missing")]
+
+
+@pytest.mark.parametrize(
+    ("profile", "declared", "transport", "checks"),
+    [
+        (CLAUDE_PROFILE, "streamable-http", "http", []),
+        (AGENT_PLUGINS_V1_PROFILE, "streamable-http", "http", []),
+        (CODEX_PROFILE, "streamable-http", "http", []),
+        (CODEX_PROFILE, "streamable_http", "http", []),
+        # The Claude Code documentation names only the spelling with a hyphen, and Cursor is read as declared.
+        (CLAUDE_PROFILE, "streamable_http", "streamable_http", ["mcp_transport_invalid"]),
+        (CURSOR_PROFILE, "streamable-http", "streamable-http", ["mcp_transport_invalid"]),
+    ],
+)
+def test_streamable_http_type_is_http_where_the_client_reads_it_so(
+    tmp_path: Path, profile: FormatProfile, declared: str, transport: str, checks: list[str]
+) -> None:
+    server = {"type": declared, "url": "https://mcp.example.com/mcp"}
+    (tmp_path / profile.default_mcp_files[0]).write_text(json.dumps({"mcpServers": {"docs": server}}), encoding="utf-8")
+    collection = collect_mcp_declarations(
+        PluginRootReader(tmp_path), {}, contained=True, manifest_rel=profile.manifest_path, profile=profile
+    )
+    assert [declaration.transport for declaration in collection.declarations] == [transport]
+    assert [finding.check_name for finding in collection.server_findings] == checks
+
+
+_URL = {"url": "https://mcp.example.com/mcp"}
+
+
+@pytest.mark.parametrize(
+    ("profile", "server", "declared", "checks"),
+    [
+        (CLAUDE_PROFILE, _URL, None, ["mcp_transport_missing"]),
+        (CLAUDE_PROFILE, {**_URL, "type": None}, None, ["mcp_transport_missing"]),
+        # Claude Code does not read 'transport'.
+        (CLAUDE_PROFILE, {**_URL, "transport": "http"}, None, ["mcp_transport_missing"]),
+        (CLAUDE_PROFILE, {**_URL, "type": "sse"}, None, []),
+        (CLAUDE_PROFILE, _VALID, None, []),
+        # The file server is dropped. It is missing only when no declaration of the same name loads, and Claude
+        # Code refuses a plugin with such a server inline.
+        (CLAUDE_PROFILE, _URL, {"docs": {**_URL, "type": "http"}}, []),
+        (CLAUDE_PROFILE, _URL, {"other": {**_URL, "type": "http"}}, ["mcp_transport_missing"]),
+        (CLAUDE_PROFILE, {**_URL, "type": "http"}, {"docs": _URL}, ["mcp_transport_missing"]),
+        # These clients load the server.
+        (CODEX_PROFILE, _URL, None, []),
+        (CURSOR_PROFILE, _URL, None, []),
+    ],
+)
+def test_url_server_without_a_type_is_reported_where_the_client_does_not_load_it(
+    tmp_path: Path, profile: FormatProfile, server: dict[str, Any], declared: dict[str, Any] | None, checks: list[str]
+) -> None:
+    manifest = {"name": "demo", "mcpServers": declared} if declared else {"name": "demo"}
+    for rel, data in {profile.manifest_path: manifest, profile.default_mcp_files[0]: {"docs": server}}.items():
+        (tmp_path / rel).parent.mkdir(exist_ok=True)
+        (tmp_path / rel).write_text(json.dumps(data), encoding="utf-8")
+    collection = collect_mcp_declarations(
+        PluginRootReader(tmp_path), manifest, contained=True, manifest_rel=profile.manifest_path, profile=profile
+    )
+    inventory = plugin_inventory_for_root(tmp_path)
+    assert inventory is not None
+    for findings in (collection.server_findings, inventory.findings):
+        found = [f for f in findings if f.category == CATEGORY and f.check_name != "mcp_server_duplicate_name"]
+        assert [f.check_name for f in found] == checks
+        assert all(f.severity is Severity.HIGH and 'Add "type": "http"' in (f.suggestion or "") for f in found)
+    # The config source itself is readable.
+    assert not [f for f in collection.findings if f.check_name != "mcp_server_duplicate_name"]
+
+
+def test_agent_plugin_yaml_server_is_not_told_to_add_a_type(tmp_path: Path) -> None:
+    """Its entries allow only 'name' and 'provider'."""
+    manifest = {"name": "demo", "mcp": [{"name": "docs", **_URL}]}
+    [server] = collect_mcp_declarations(
+        PluginRootReader(tmp_path), manifest, contained=False, manifest_rel="agent_plugin.yaml"
+    ).declarations
+    assert (server.kind, server.lacks_type) == ("url", False)

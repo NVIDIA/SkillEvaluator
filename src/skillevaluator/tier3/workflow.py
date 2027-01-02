@@ -18,6 +18,8 @@ from typing import Any, TypedDict
 
 import click
 
+from skillevaluator.tier3.extras import require_harbor
+
 
 def _require_regular_file(path: Path, *, optional: bool = False) -> None:
     """Reject linked or special authored files before a parser can open them."""
@@ -553,6 +555,7 @@ def build_tier3_workflow(evaluate_command: click.Command) -> click.Command:
         raise ValueError("The Tier 3 evaluation command must have a callback.")
 
     def workflow(**params: Any) -> Any:
+        require_harbor()
         try:
             _validate_skill_root(params["skill_path"])
             params["skill_path"] = params["skill_path"].resolve()

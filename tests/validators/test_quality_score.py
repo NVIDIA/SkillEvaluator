@@ -1630,22 +1630,20 @@ class TestReliabilityErrorHandlingConfig:
 
         assert not [message for message, _ in _reliability_issues(result) if message.startswith("Scripts may lack")]
 
-    def test_lib_finding_lists_at_most_three_modules(self, tmp_path: Path):
+    def test_lib_finding_lists_three_modules_of_the_first_package_in_name_order(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
         skill_dir = _write_issue_skill(tmp_path)
-        module = skill_dir / "probe"
-        module.mkdir()
-        (module / "__init__.py").write_text("")
-        for name in ("a", "b", "c", "d"):
-            (module / f"{name}.py").write_text("VALUE = 1\n")
+        for package, names, code in (("probe", "abcd", "VALUE = 1\n"), ("zeta", "x", "raise ValueError\n")):
+            (skill_dir / package).mkdir()
+            for name in ("__init__", *names):
+                (skill_dir / package / f"{name}.py").write_text(code)
+        _list_in_reverse_name_order(monkeypatch)
 
         result = _validate_with(skill_dir, tmp_path)
 
-        lib_issues = [
-            (m, d) for m, d in _reliability_issues(result) if m.startswith("Lib modules may lack error handling: ")
-        ]
-        assert len(lib_issues) == 1 and lib_issues[0][1] == 5
-        names = lib_issues[0][0].removeprefix("Lib modules may lack error handling: ").split(", ")
-        assert len(names) == 3 and set(names) < {"a.py", "b.py", "c.py", "d.py"}
+        lib_issues = [issue for issue in _reliability_issues(result) if issue[0].startswith("Lib modules")]
+        assert lib_issues == [("Lib modules may lack error handling: a.py, b.py, c.py", 5)]
 
     def test_lib_markers_come_from_config(self, tmp_path: Path):
         skill_dir = _write_issue_skill(tmp_path)
@@ -2021,17 +2019,16 @@ def _finding_ids(result, text: str) -> list[str]:
     return [finding.finding_id for finding in result.findings if text in finding.message]
 
 
-def _list_references_in_reverse_name_order(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make references/ list its files in reverse name order, as some file systems may."""
-    iterdir, glob = Path.iterdir, Path.glob
+def _list_in_reverse_name_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every directory list its entries in reverse name order, as some file systems may."""
+    iterdir, glob, rglob = Path.iterdir, Path.glob, Path.rglob
 
-    def reverse(path: Path, entries: list[Path]) -> Iterator[Path]:
-        if path.name == "references":
-            entries.sort(key=lambda entry: entry.name, reverse=True)
-        return iter(entries)
+    def reverse(entries: Iterator[Path]) -> Iterator[Path]:
+        return iter(sorted(entries, key=lambda entry: entry.name, reverse=True))
 
-    monkeypatch.setattr(Path, "iterdir", lambda self: reverse(self, list(iterdir(self))))
-    monkeypatch.setattr(Path, "glob", lambda self, *args, **kwargs: reverse(self, list(glob(self, *args, **kwargs))))
+    monkeypatch.setattr(Path, "iterdir", lambda self: reverse(iterdir(self)))
+    monkeypatch.setattr(Path, "glob", lambda self, *args, **kwargs: reverse(glob(self, *args, **kwargs)))
+    monkeypatch.setattr(Path, "rglob", lambda self, *args, **kwargs: reverse(rglob(self, *args, **kwargs)))
 
 
 _NESTED_NOTES = {"notes.md": "See [details](details.md).\n"}
@@ -2068,7 +2065,7 @@ class TestEfficiencyNestedReferencesConfig:
     ):
         links = {"a.md": "See [z](z.md).\n", "z.md": "See [a](a.md).\n"}
         skill_dir = _write_reference_skill(tmp_path, links)
-        _list_references_in_reverse_name_order(monkeypatch)
+        _list_in_reverse_name_order(monkeypatch)
 
         result = _validate_with(skill_dir, tmp_path)
 
@@ -2125,7 +2122,7 @@ class TestEfficiencyNonDocReferenceConfig:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
         skill_dir = _write_reference_skill(tmp_path, {"a.py": "x\n", "z.sh": "x\n"})
-        _list_references_in_reverse_name_order(monkeypatch)
+        _list_in_reverse_name_order(monkeypatch)
 
         result = _validate_with(skill_dir, tmp_path)
 

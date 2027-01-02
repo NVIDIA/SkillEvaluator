@@ -252,6 +252,52 @@ class TestScriptLintValidator:
         result = ScriptLintValidator().validate(skill_with_scripts)
         assert {f.check_name for f in result.findings} == expected
 
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "import storage",
+            "from storage import LIMIT",
+            "from . import storage",
+            "from .storage import LIMIT",
+            "from scripts import storage",
+            "from scripts.storage import LIMIT",
+        ],
+    )
+    def test_imported_helper_gets_no_command_line_findings(self, skill_with_scripts, statement):
+        scripts = skill_with_scripts / "scripts"
+        (scripts / "run.py").write_text(f"#!/usr/bin/env python3\nimport argparse\n{statement}\ndef main(): ...\n")
+        # A use of __name__ that is not a main guard does not make the helper a script.
+        (scripts / "storage.py").write_text(
+            "import logging\nLIMITS = dict(a=45)\nif logging.getLogger(__name__).isEnabledFor(10): ...\n"
+        )
+        result = ScriptLintValidator().validate(skill_with_scripts)
+        assert {(Path(f.file_path).name, f.check_name) for f in result.findings} == {("storage.py", "magic_numbers")}
+
+    @pytest.mark.parametrize(
+        ("statement", "source"),
+        [
+            ("import json", "print(1)\n"),
+            ("from google.cloud import storage", "print(1)\n"),
+            ("from .. import storage", "print(1)\n"),
+            ("import storage", "if __name__ == '__main__':\n    print(1)\n"),
+            (
+                "import storage",
+                "try:\n    if __name__ == '__main__':\n        print(1)\nexcept KeyboardInterrupt: ...\n",
+            ),
+        ],
+        ids=["not-imported", "other-package", "parent-package", "main-guard", "main-guard-in-try"],
+    )
+    def test_script_that_can_be_run_keeps_command_line_findings(self, skill_with_scripts, statement, source):
+        scripts = skill_with_scripts / "scripts"
+        (scripts / "run.py").write_text(f"#!/usr/bin/env python3\nimport argparse\n{statement}\ndef main(): ...\n")
+        (scripts / "storage.py").write_text(source)
+        result = ScriptLintValidator().validate(skill_with_scripts)
+        assert {(Path(f.file_path).name, f.check_name) for f in result.findings} == {
+            ("storage.py", "flat_script"),
+            ("storage.py", "missing_shebang"),
+            ("storage.py", "no_input_validation"),
+        }
+
     def test_clean_script_no_findings(self, skill_with_scripts):
         scripts = skill_with_scripts / "scripts"
         (scripts / "clean.py").write_text(

@@ -762,9 +762,20 @@ agent process killed is the classic out-of-memory symptom; raise
 Declare system tools in `scripts/apt-packages.txt` and Python packages in
 `scripts/requirements.txt` anywhere under the skill directory. These files are
 auto-installed only when there is no custom `evals/environment/Dockerfile`.
+Python requirements can span lines with a trailing backslash. Use whitespace
+before an inline `#` comment so URL fragments remain part of the requirement.
+Each joined requirement is passed to pip as a single argument. Options such
+as `--hash` (including output from `pip-compile --generate-hashes`), `-r`,
+`-c` and `-e` are unsupported. Use a custom Dockerfile for these files.
+
 With a custom Dockerfile, install those dependencies there yourself. A required
 tool or module that is unavailable makes the case `environment_invalid` and
 UNSCORED, not a skill defect; the report names the missing dependency and fix.
+A missing `python` does not count when `python3` did its job, or the other way
+around. Within the next five commands, most successful `python3` commands count.
+Further away, the command must run the same script or module (any inline code
+can replace inline code), and its exit code must show that it worked. No other
+missing program can be replaced this way.
 When an import or executable name differs from its package name, the report
 asks you to install the package that provides it or ship it with the skill.
 

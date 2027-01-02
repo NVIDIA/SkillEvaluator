@@ -96,6 +96,9 @@ def test_wrapper_mcp_reaches_with_task_and_never_baseline(tmp_path, agent):
         mcp_servers=({"name": "demo", "command": "python", "args": ["-m", "example"], "env": {"SAFE_FLAG": "yes"}},),
     )
     wrapper = stage_wrapper_skill(package, tmp_path / "wrapper")
+    # The verifier trusts bundle_wrapper, so generation drops an authored one and the hooks write their own.
+    dataset = wrapper.path / "evals" / "evals.json"
+    dataset.write_text(json.dumps([{**case, "bundle_wrapper": "a"} for case in json.loads(dataset.read_text())]))
     with_tasks = adapter.generate_harbor_tasks(wrapper.path, tmp_path / "with", with_skill=True)
     without_tasks = adapter.generate_harbor_tasks(wrapper.path, tmp_path / "without", with_skill=False)
     hooks = px.NativeRuntimeHooks(source, native.resolve_plugin_load("wrapper", [agent], env_mode="docker"))
@@ -112,7 +115,9 @@ def test_wrapper_mcp_reaches_with_task_and_never_baseline(tmp_path, agent):
             }
         ]
         assert json.loads((task / "mcp_servers.json").read_text()) == servers
+        assert json.loads((task / "tests" / "entry.json").read_text())["bundle_wrapper"] == wrapper.name
     for task in without_tasks:
+        assert "bundle_wrapper" not in json.loads((task / "tests" / "entry.json").read_text())
         assert not tomllib.loads((task / "task.toml").read_text())["environment"].get("mcp_servers")
 
 

@@ -160,6 +160,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- The Tier 1 rubric judge now follows the Tier 3 single-answer rule.
+  A second answer (including one on a fence's opening line), an unclosed
+  bracket, a top-level list, a duplicate key or `NaN` prompts one retry.
+  If the second reply also cannot be parsed, evaluation fails with
+  `llm_unavailable` and no score.
 - Generated tasks and new Harbor starter tasks give the agent 900 seconds
   per attempt, up from 300. Existing task files keep their authored limits.
 - `--max-cases` now limits task preparation. Bundle runs sample across
@@ -175,6 +180,26 @@ All notable changes to SkillEvaluator are documented in this file.
 - `harness-check --json FILE` now prints an error naming the path when the
   file cannot be written, instead of a Python traceback.
 
+- The plugin MCP check accepts `"type": "streamable-http"` in the `.mcp.json` or
+  manifest of a Claude Code plugin, where it is an alias for `http`. It was a
+  HIGH `mcp_transport_invalid` finding, although the server works.
+
+- The PII check no longer reports `author.email` in the manifest of the plugin
+  it scans, such as `.claude-plugin/plugin.json`. `agent_plugin.yaml` requires
+  that field, so a bundle with a real address could not pass. The same address
+  anywhere else, or in the manifest of a plugin in a subfolder, is still reported.
+
+- The PII check no longer reports a database URL whose password is a name in
+  square brackets, such as `[YOUR-DATABASE-PASSWORD]` in the connection strings
+  of Supabase, or is masked as `****`. It now reports a password that goes on
+  after a variable and an "@", such as `$DB_PASSWORD@hunter2@db.internal`.
+
+- The `unicode` check no longer reports an ordinary emoji such as ⚠️ as an
+  isolated invisible character, with the advice to remove it. One variation
+  selector (`U+FE0F`) directly after an emoji, or in a keycap such as 1️⃣, is
+  how that emoji is written. A second selector, any other selector, and a
+  selector next to other invisible characters are still reported.
+
 - The Tier 2 skip message in `validate` now says to install
   `skillevaluator[tier2]` the same way you installed SkillEvaluator,
   instead of the unsupported `make install EXTRAS=tier2`.
@@ -187,11 +212,22 @@ All notable changes to SkillEvaluator are documented in this file.
   when ..." as a description trigger. Previously, descriptions using that
   phrase needed another recognized trigger, such as "when the user".
 
+- The bundled `task-list` helper rejects starting a second task while one is
+  already in progress, keeping the one-active-task workflow its skill describes.
+
 - Tier 3 tool efficiency counts web searches, page fetches and Codex
   `view_image` calls as work. `WebSearch`, `WebFetch` and Codex
   `web_search_call` and `web_search` were counted as wasted, so a skill that
   researches on the web lost credit for every lookup. Affected
   `skill_efficiency` scores rise.
+
+- The base install can now create datasets with `--no-llm`, validate them
+  and scaffold Tier 3 tasks without importing the optional Harbor backends.
+  When Harbor is missing, `validate` and `tier3 interact` show how to install it.
+  Combined validation skips live evaluation without writing a starter dataset.
+  The JSON report uses `tier3_extra_missing` when Harbor is absent and
+  `harbor_import_error` when an installed Harbor fails to load. In both
+  cases Tier 1 still runs.
 
 - Tier 3 tool efficiency no longer counts a command as wasted because its
   text contains a help, version, lookup or install word. Comments,
@@ -227,10 +263,25 @@ All notable changes to SkillEvaluator are documented in this file.
   reports of a CI run from being published.
 - A file with a line over 8,192 characters, such as an SVG with an embedded image,
   no longer stops a CI run without reports. The limit is now 65,536 characters.
+- When a skill makes the credential preflight stop a CI run, the error gives the
+  reason and the number of the skill, such as `Skill 12 of 44, sorted by path`.
+  Tier 2 and Tier 3 give the reason for the skill too.
+- The PII check no longer reports a quoted value as a hardcoded secret when it is
+  only a variable, such as `PGPASSWORD="$POSTGRES_PASSWORD"`, `"{{ db_password }}"`
+  or `"<database_password>"`, or a reference to a secrets manager, such as
+  `"op://vault/item/field"` or `"projects/<project>/secrets/<name>"`. It failed the
+  skill as a CRITICAL. A value that is partly literal is still reported.
 
 - NeMo Gym leaves only the affected attempt unscored when a verifier
   reward contains a non-finite number or an integer outside the JSON
   safe range, even in nested data. Later attempts still count.
+- Python API callers can reuse a finding across validation results.
+  `ValidationResult.add_finding()` keeps `fail_on_medium` and `fail_on_low`
+  local to the result that applies them, including after recalculation.
+- Report links for HTTPS remotes keep scoped paths, queries and fragments.
+  Links to subdirectories put the branch and directory before the query
+  and fragment. Reports omit sign-in details, accept uppercase `HTTPS://`
+  and use the local path for missing hosts, invalid ports or ambiguous `@` signs.
 - Tier 3 shared and per-task builds now join continued Python requirements and ignore inline comments while preserving URL fragments.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
@@ -254,6 +305,9 @@ All notable changes to SkillEvaluator are documented in this file.
   payload. As the tolerance warning says, its baseline and uplift are not
   reported.
 
+- Direct calls to `parse_retry_after` return the fallback delay for non-finite
+  values. On plain mappings, `extract_retry_after` now matches the
+  `Retry-After` header name regardless of case.
 - Embedding requests now use a 30-second read timeout per attempt and retry
   at most once by default. A scan can send several batches. Set a separate
   job timeout to bound the whole scan.
@@ -282,6 +336,8 @@ All notable changes to SkillEvaluator are documented in this file.
   generating a starter dataset. In local mode, both the shortcut and
   `tier3 evaluate --autopilot` check the installed agent CLI version against
   the selected model before making a paid generation request.
+- Tier 3 plugin reports now count Codex MCP calls and OpenCode tool errors
+  even when a JSON string contains U+2028, U+2029, or U+0085.
 - Tier 1 now locates SkillSpector TP4 findings at the scanned helper or
   code block when older reports point to `SKILL.md:1` and include a valid
   source range. A mismatch stays in scope even if the code is in a guide.
@@ -417,6 +473,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `missing_shebang` and `no_input_validation`) and lose 5 Reliability points with
   "Scripts may lack error handling: `__init__.py`".
   Script lint still checks it for deep nesting and magic numbers.
+- Script lint no longer reports `flat_script`, `missing_shebang` or
+  `no_input_validation` for a helper such as `scripts/_utils.py` that another
+  script in the same directory imports. A helper with an
+  `if __name__ == "__main__"` block can also be run, so it is still checked.
 - Script lint no longer reports `magic_numbers` for a value made only of
   literals, arithmetic on them and literal tuples, lists, sets or dicts and
   assigned to an UPPER_CASE name, or to several by unpacking, at module or
@@ -518,6 +578,9 @@ All notable changes to SkillEvaluator are documented in this file.
   with-skill weights, so a baseline missing one source was understated and a
   with-skill arm missing one could give a baseline above 1.0, which skewed the
   dimension lift.
+- The dimension judge now displays an unavailable composite lift as `N/A`.
+  Passing `None` to `compute_dimensions` used to skip the judge even when
+  individual evaluators had scores. A real zero still displays as `+0.00`.
 - The standalone Harbor scorer now recognizes nested metrics when inferring
   the metric set. A nested security score of zero could previously be ignored,
   and rewards with all scores under `metrics` could fail to aggregate. Each
@@ -882,6 +945,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - The requirements audit no longer warns `Unpinned: https` or `Unpinned: git` for
   a line that is only an archive or VCS URL. It treats the line as a direct
   reference, as it already does for `name @ URL`.
+- Tier 1 retains Bandit and Semgrep findings with missing, blank or non-text
+  severity and marks the scan incomplete once per tool. Bandit counts these
+  findings as medium. Saved reports use null for unavailable line numbers.
+  A single CWE or OWASP reference from Semgrep is shown in full.
 - The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
   without an extension whose `#!` line names Python, such as
   `#!/usr/bin/env python3`. A skill whose only Python was in such a file was
@@ -1030,6 +1097,14 @@ All notable changes to SkillEvaluator are documented in this file.
   `SKILL_EVAL_LLM_API_KEY`. A key with a trailing space or newline used to fail
   every LLM call with `LLM connection failed` while embeddings with the same
   key worked.
+
+- The Tier 1 secrets scan no longer crashes when a Gitleaks finding has `null`
+  or non-string `Tags`, `RuleID`, `File`, `Description`, or `StartLine`; it
+  still reports the finding and records invalid or non-positive line numbers
+  as `null` so saved reports round-trip cleanly.
+
+- `harbor.runtime_env` and its `passthrough_env` alias reject a variable name
+  that ends in a newline.
 
 ### Documentation
 

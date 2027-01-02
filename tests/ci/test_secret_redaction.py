@@ -691,6 +691,90 @@ def test_preflight_rejects_extremely_long_lines_before_scanning(tmp_path, capsys
     _assert_no_secret((reports / "summary.json").read_bytes())
 
 
+CLASH = "A credential is also a part of a skill path or of other run details."
+TOO_MANY = "There are too many or too long credentials to redact."
+# Passwords in quotes and in JDBC URLs. Only with both, LONG is within the limits, and SHARED matches no path.
+LONG = ["\n".join(t % (c * 400) for c in "abcdefghijklmnopqrst") for t in ('pwd = "%s"', "jdbc:h2:mem:a;PASSWORD=%s")]
+SHARED = ['password = "postgres-postgres"', "jdbc:h2:mem:app;PASSWORD=postgres-postgres"]
+MANY_URLS = "\n".join(f"jdbc:h2:mem:app;PASSWORD={'x1' * 500}{number}" for number in range(300))
+
+
+@pytest.mark.parametrize(
+    ("limit", "content", "reason"),
+    [
+        (None, "x" * 70000, "A line exceeds the limit of 65,536 characters."),
+        (None, "\n" * (32 * 1024**2 + 1), "A file exceeds the limit of 32 MiB or could not be read safely."),
+        (("MAX_FILES", 1), "", "There are more than 1 files."),
+        (("MAX_TOTAL_BYTES", 99), "\n" * 99, "There are more than 10,000 files, 32 MiB in a file or 0 MiB in total."),
+        (("SCAN_TIMEOUT_SECONDS", -1), "", "The scan time limit was reached."),
+        (None, "| -----BEGIN RSA PRIVATE KEY----- |", "A private key header has no matching end line."),
+        (None, "\n".join(f'password="sample-{number:014}"' for number in range(2100)), TOO_MANY),
+        (None, LONG[0], TOO_MANY),
+        (None, "jdbc:h2:mem:app;PASSWORD=ab1", "A credential has fewer than 4 characters, too short to redact."),
+        (None, 'password="second-skill-folder"', CLASH),
+        (None, "jdbc:h2:mem:app;PASSWORD=selection", CLASH),
+    ],
+    ids=("line", "size", "files", "total", "time", "key", "many", "long", "short", "path", "report-key"),
+)
+def test_stopped_preflight_names_the_reason_and_the_skill_number(tmp_path, capsys, monkeypatch, limit, content, reason):
+    from ci.comment_summary import _cell_text
+
+    from ci import secret_redaction
+
+    if limit:
+        monkeypatch.setattr(runner if limit[0].startswith("SCAN") else secret_redaction, *limit)
+    workspace, reports = tmp_path / "workspace", tmp_path / "reports"
+    for name in ("first", "second-skill-folder", "third"):
+        skill = workspace / "skills" / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Formats text.\n---\n# Demo\n")
+    (workspace / "skills/second-skill-folder/notes.md").write_text(content + "\n")
+    assert runner.run(workspace, reports, {"SKILL_PATHS": "skills"}) == 1
+    error = json.loads((reports / "summary.json").read_text())["error"]
+    where = "" if "time limit" in reason else "Skill 2 of 3, sorted by path: "
+    assert error.startswith(f"{where}{reason} Credential preflight could not safely prepare")
+    assert "Correct the skill or the workflow configuration and rerun" in (reports / "summary.md").read_text()
+    # The pull request comment of all tiers cuts a long text.
+    assert reason in _cell_text("incomplete", "issues unknown", error.replace("2 of 3", "100 of 100"))
+    # A path or a value could be a credential.
+    for text in (capsys.readouterr().out, *(path.read_text() for path in reports.rglob("*") if path.is_file())):
+        assert "second-skill" not in text
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "third", "key", "number", "reason"),
+    [
+        (*SHARED, "", "", 0, ""),
+        (*SHARED, "jdbc:h2:mem:postgres-postgres;password=third-2026x", "", 3, CLASH),
+        # This one is a part of the path of the first skill.
+        (*SHARED, 'api_key = "apps-tuning-apps"', "", 3, CLASH),
+        # The first password is also a word in the URL of the second skill, or the same but too short to match a part.
+        ("postgres://app:password@db.example/app", "jdbc:h2:mem:app;password=spring-setup", "", "", 2, CLASH),
+        ("postgres://app:third-2026x@db.example/app", "jdbc:h2:mem:app;password=third-2026x", "", "", 2, CLASH),
+        # A part of a field name, such as "execution", is no clash.
+        ('pwd="execution-spring"', 'pwd="execution-spring-setup"', "", "", 2, CLASH),
+        (*LONG, "", "", 0, ""),
+        (*LONG, 'api_key = "third-2026-third"', "", 3, CLASH),
+        ("", MANY_URLS, "", "", 2, TOO_MANY),
+        # The provider key belongs to no skill.
+        (*SHARED, "", "spring-setup", 0, "Credential preflight could not safely prepare the scan;"),
+    ],
+    ids=("shared", "own-path", "same-path", "word", "short", "field-name", "long", "long-clash", "many-urls", "key"),
+)
+def test_all_credentials_together_decide_if_the_run_stops(tmp_path, first, second, third, key, number, reason):
+    workspace, reports = tmp_path / "workspace", tmp_path / "reports"
+    for name, text in (("postgres-tuning", first), ("spring-setup", second), ("third-2026", third)):
+        (workspace / "skills" / name).mkdir(parents=True)
+        (workspace / "skills" / name / "SKILL.md").write_text(f"---\nname: demo\n---\n{text}\n")
+    environment = {"SKILL_PATHS": "skills"}
+    environment |= {"LLM_ENABLED": "true", "LLM_PROVIDER": "openai", "LLM_API_KEY": key} if key else {}
+    runner.run(workspace, reports, environment, execute=lambda argv, **_: subprocess.CompletedProcess(argv, 1))
+    summary = json.loads((reports / "summary.json").read_text())
+    assert len(summary["skills"]) == (0 if reason else 3)
+    where = f"Skill {number} of 3, sorted by path: " if number else ""
+    assert (summary.get("error") or "").startswith(where + reason)
+
+
 def test_preflight_scans_a_signed_skill_with_a_long_signature_line(tmp_path):
     from ci.secret_redaction import collect_sensitive_values
 
@@ -701,7 +785,7 @@ def test_preflight_scans_a_signed_skill_with_a_long_signature_line(tmp_path):
     # Tier 3 leaves out only the signature at the root.
     (skill / "nested").mkdir()
     (skill / "nested" / "skill.oms.sig").write_text(signature)
-    with pytest.raises(ValueError, match="line length limit"):
+    with pytest.raises(ValueError, match="A line exceeds the limit"):
         collect_sensitive_values(skill)
 
 
@@ -898,6 +982,14 @@ def test_pii_scan_reports_many_jdbc_passwords_without_exposing_them(tmp_path, li
     # Words of the connection, such as "password" and "internal", are not secrets.
     assert path.line_content.endswith(" in /Users/mreyes/production/passwords")
     _assert_no_fragment(JSONReporter().render_all([result]), password)
+
+
+def test_preflight_collects_a_default_value_but_no_variable_name():
+    from ci.secret_redaction import collect_sensitive_bytes
+
+    # Parts of a collected value are masked in reports, and one in a skill path stops the run.
+    assert not collect_sensitive_bytes([b'api_key="${discovered_ngc_api_key}" password="$POSTGRES_PASSWORD"'])
+    assert collect_sensitive_bytes([b'password="${DB_PASSWORD:-hunter2hunter2}"'])
 
 
 @pytest.mark.parametrize("line", JDBC_LINES)

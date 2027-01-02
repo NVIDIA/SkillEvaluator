@@ -17,7 +17,7 @@ from skillevaluator.reporting.finding_summary import refresh_finding_identities
 from skillevaluator.reporting.retained import retained_results
 from skillevaluator.utils.path_security import matches_filesystem_name
 from skillevaluator.utils.secret_redaction import SENSITIVE_PII_CATEGORIES, Redactor, sensitive_values
-from skillevaluator.utils.secure_fs import SecureRoot
+from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
 from skillevaluator.validators.security import SecurityValidator
 
 MAX_FILE_BYTES = 32 * 1024 * 1024
@@ -42,6 +42,10 @@ UNQUOTED_VALUES = (
 )
 
 
+class PreflightError(ValueError):
+    """Why the preflight stopped, in a fixed text that is safe to report. It never quotes a path or a value."""
+
+
 def collect_sensitive_values(skill: Path) -> set[str]:
     """Find credential literals using the same patterns as the PII scanner.
 
@@ -51,17 +55,23 @@ def collect_sensitive_values(skill: Path) -> set[str]:
     files = []
 
     def inaccessible(_error):
-        raise ValueError("The credential preflight could not read a directory.")
+        raise PreflightError("A directory could not be read.")
 
     for directory, _directories, names in os.walk(skill, followlinks=False, onerror=inaccessible):
         files.extend(Path(directory) / name for name in names)
         if len(files) > MAX_FILES:
-            raise ValueError("The credential preflight exceeded its file limit.")
+            raise PreflightError(f"There are more than {MAX_FILES:,} files.")
     # No report quotes the generated signature of the skill, a single line that
     # lists every signed file and soon exceeds the line length limit.
     files = [path for path in files if path.parent != skill or not matches_filesystem_name(path, {"skill.oms.sig"})]
-    with SecureRoot(skill) as root:
-        return collect_sensitive_bytes(root.read_bytes(path.relative_to(skill), MAX_FILE_BYTES)[0] for path in files)
+    try:
+        with SecureRoot(skill) as root:
+            return collect_sensitive_bytes(
+                root.read_bytes(path.relative_to(skill), MAX_FILE_BYTES)[0] for path in files
+            )
+    except SecurePathError as exc:
+        limit = MAX_FILE_BYTES // 1024**2
+        raise PreflightError(f"A file exceeds the limit of {limit} MiB or could not be read safely.") from exc
 
 
 def collect_sensitive_bytes(contents: Iterable[bytes]) -> set[str]:
@@ -73,7 +83,10 @@ def collect_sensitive_bytes(contents: Iterable[bytes]) -> set[str]:
     for index, raw in enumerate(contents, 1):
         total += len(raw)
         if index > MAX_FILES or len(raw) > MAX_FILE_BYTES or total > MAX_TOTAL_BYTES:
-            raise ValueError("The credential preflight exceeded its file or size limit.")
+            raise PreflightError(
+                f"There are more than {MAX_FILES:,} files, {MAX_FILE_BYTES // 1024**2} MiB in a file "
+                f"or {MAX_TOTAL_BYTES // 1024**2} MiB in total."
+            )
         text = (
             raw.decode("utf-16", errors="ignore")
             if raw.startswith((b"\xff\xfe", b"\xfe\xff"))
@@ -83,7 +96,7 @@ def collect_sensitive_bytes(contents: Iterable[bytes]) -> set[str]:
         # can sit inside a quoted credential and must not split its evidence.
         for line in re.split(r"\r\n?|\n", text):
             if len(line) > MAX_LINE_CHARS:
-                raise ValueError("The credential preflight exceeded its line length limit.")
+                raise PreflightError(f"A line exceeds the limit of {MAX_LINE_CHARS:,} characters.")
             for category, pattern, _exceptions, _definition in patterns:
                 for match in pattern.finditer(line):
                     tokens.update(sensitive_values(category, match.group(), line))
@@ -98,16 +111,16 @@ def collect_sensitive_bytes(contents: Iterable[bytes]) -> set[str]:
         if "PRIVATE KEY-----" in text:
             blocks = re.findall(r"-----BEGIN [^\r\n]*PRIVATE KEY-----[\s\S]*?-----END [^\r\n]*PRIVATE KEY-----", text)
             if not blocks:
-                raise ValueError("A private key could not be safely redacted.")
+                raise PreflightError("A private key header has no matching end line.")
             for block in blocks:
                 tokens.add(block)
                 tokens.update(line.strip() for line in block.splitlines()[1:-1] if line.strip())
         if len(tokens) > MAX_TOKENS or any(len(token.encode("utf-8")) > MAX_TOKEN_BYTES for token in tokens):
-            raise ValueError("The credential preflight exceeded its redaction limit.")
+            raise PreflightError("There are too many or too long credentials to redact.")
     # Replacing a very short secret throughout a report can corrupt schema keys
     # and identities. Fail closed rather than risk emitting it or a false verdict.
     if any(len(token) < 4 for token in tokens):
-        raise ValueError("A credential value is too short for safe report redaction.")
+        raise PreflightError("A credential has fewer than 4 characters, too short to redact.")
     return tokens
 
 

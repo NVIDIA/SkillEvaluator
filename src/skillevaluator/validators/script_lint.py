@@ -94,6 +94,9 @@ def _nested_bodies(stmt: ast.stmt) -> list[list[ast.stmt]]:
     return [block for block in blocks if isinstance(block, list)]
 
 
+# Checks for a script that is run from the command line. They do not apply to an imported helper.
+_COMMAND_LINE_CHECKS = frozenset({"flat_script", "missing_shebang", "no_input_validation"})
+
 # Nodes a constant expression is built from: literals, arithmetic and literal containers.
 _CONSTANT_EXPRESSION_NODES = (
     ast.Constant,
@@ -159,6 +162,34 @@ def _has_magic_numbers(tree: ast.AST) -> bool:
 def _count_functions(tree: ast.AST) -> int:
     """Count function definitions in the AST."""
     return sum(1 for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)))
+
+
+def _has_main_guard(tree: ast.Module) -> bool:
+    """Whether *tree* has an ``if __name__ == "__main__"`` block."""
+    return any(
+        isinstance(stmt, ast.If)
+        and any(isinstance(node, ast.Name) and node.id == "__name__" for node in ast.walk(stmt.test))
+        and any(isinstance(node, ast.Constant) and node.value == "__main__" for node in ast.walk(stmt.test))
+        for stmt in ast.walk(tree)
+    )
+
+
+def _same_directory_imports(tree: ast.Module, script: Path) -> set[Path]:
+    """Return the paths of the modules that *script*, parsed as *tree*, can import from its own directory.
+
+    Counts ``import helper``, ``from helper import x``, ``from .helper import x``, ``from . import helper``
+    and the same through the directory name (``from scripts.helper import x``). Other dotted names, such
+    as ``from google.cloud import storage``, belong to a package elsewhere. The files may not exist.
+    """
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level <= 1:
+            prefix = f"{node.module}." if node.module else ""
+            names.update([node.module or "", *(prefix + alias.name for alias in node.names)])
+    names = {name.removeprefix(f"{script.parent.name}.") for name in names} - {"", script.stem}
+    return {script.with_name(f"{name}.py") for name in names if "." not in name}
 
 
 def _has_input_validation(content: str) -> bool:
@@ -243,7 +274,16 @@ class ScriptLintValidator(ValidatorBase):
                 result.add_success(check_name="lint", message=f"No Python scripts found in scripts/ or tools/{suffix}")
             return result
 
-        unparsed = [script for script in py_files if not self._lint_script(script, result)]
+        # Whether a script is a helper is known only once every script has been read, so its
+        # command-line findings are left out afterwards. No text or syntax tree is kept until then.
+        linted = ValidationResult()
+        imported: set[Path] = set()
+        guarded: set[Path] = set()
+        unparsed = [script for script in py_files if not self._lint_script(script, linted, imported, guarded)]
+        helpers = {str(script) for script in imported - guarded}
+        for finding in linted.findings:
+            if finding.check_name not in _COMMAND_LINE_CHECKS or finding.file_path not in helpers:
+                result.add_finding(finding)
         unparsed_paths = ", ".join(script.relative_to(skill_path).as_posix() for script in unparsed)
 
         if not result.findings:
@@ -280,8 +320,12 @@ class ScriptLintValidator(ValidatorBase):
             )
         return result
 
-    def _lint_script(self, script: Path, result: ValidationResult) -> bool:
-        """Run lint checks and return False only for a syntax error."""
+    def _lint_script(self, script: Path, result: ValidationResult, imported: set[Path], guarded: set[Path]) -> bool:
+        """Run lint checks and return False only for a syntax error.
+
+        Adds the modules that the script imports from its directory to *imported*, and the script
+        itself to *guarded* when it has a main guard.
+        """
         try:
             content = script.read_text(encoding="utf-8")
         except Exception as e:
@@ -313,6 +357,10 @@ class ScriptLintValidator(ValidatorBase):
                 )
             )
             return True
+
+        imported |= _same_directory_imports(tree, script)
+        if _has_main_guard(tree):
+            guarded.add(script)
 
         fname = script.name
         # A package's __init__.py is imported, not run, so the command-line checks do not apply.

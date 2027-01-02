@@ -94,6 +94,10 @@ def test_iter_json_spans_skips_each_span_whole_and_stops_at_an_unclosed_one() ->
     [
         pytest.param('{"a": 1}', {"a": 1}, id="bare"),
         pytest.param('\ufeff```json\n{"a": 1}\n```', {"a": 1}, id="whole-reply-fence"),
+        pytest.param('```JSON \r\n{"a": 1}\r\n```', {"a": 1}, id="uppercase-tag-crlf"),
+        pytest.param('```json {"a": 1}\n```', {"a": 1}, id="only-answer-on-opening-line"),
+        pytest.param('```json {"a": 1}\n{"a": 2}\n```', None, id="answer-on-opening-line"),
+        pytest.param('``` [{"a": 1}]\n{"a": 2}\n```', None, id="list-on-opening-line"),
         pytest.param('Answer:\n{"a": 1}', {"a": 1}, id="prose-before"),
         pytest.param('See [1] and [the table]:\n{"a": 1}', {"a": 1}, id="citation-and-note"),
         pytest.param('Dimensions:\n[{"a": 1}, {"b": 2}]', [{"a": 1}, {"b": 2}], id="list-of-objects"),

@@ -8,6 +8,8 @@ Focuses on severity tallying, error/warning classification, and the
 flow (validators/security.py, validators/policy.py).
 """
 
+import json
+
 import pytest
 
 from skillevaluator.models.result import (
@@ -200,6 +202,98 @@ class TestRecalculateFromFindings:
         # files_scanned / checks_performed are not rebuilt, so compare the rest.
         for key in ("errors", "warnings", "critical_count", "high_count", "medium_count", "low_count"):
             assert before[key] == after[key]
+
+    def test_add_finding_respects_finding_is_blocking_policy_metadata(self):
+        result = ValidationResult()
+        medium = Finding("DEP", Severity.MEDIUM, "v", "CVE-1", "req.txt", 3, metadata={"fail_on_medium": True})
+        low = Finding("DEP", Severity.LOW, "v", "CVE-2", "req.txt", 6, metadata={"fail_on_low": True})
+        non_bool = Finding(
+            "DEP", Severity.MEDIUM, "v", "CVE-3", "req.txt", 7, metadata={"fail_on_medium": "true", "fail_on_low": 1}
+        )
+        assert medium.is_blocking and low.is_blocking and not non_bool.is_blocking
+
+        for item in (medium, low, non_bool):
+            result.add_finding(item)
+        assert result.passed is False
+        assert result.errors == [medium.to_legacy_string(), low.to_legacy_string()]
+        assert result.warnings == [non_bool.to_legacy_string()]
+        before = result.summary.to_dict()
+        result.recalculate_from_findings()
+        assert result.passed is False and result.summary.to_dict() == before
+        assert result.errors == [medium.to_legacy_string(), low.to_legacy_string()]
+
+    @pytest.mark.parametrize(("severity", "flag"), [(Severity.MEDIUM, "fail_on_medium"), (Severity.LOW, "fail_on_low")])
+    @pytest.mark.parametrize("strict_first", [False, True])
+    def test_add_finding_keeps_policy_local_to_result(self, severity, flag, strict_first):
+        metadata = {"source": "pip-audit"}
+        shared = Finding("DEP", severity, "v", "CVE-4", "req.txt", 4, metadata=metadata)
+        default, strict = ValidationResult(), ValidationResult()
+        calls = [(default, {}), (strict, {flag: True})]
+        if strict_first:
+            calls.reverse()
+        for result, flags in calls:
+            result.add_finding(shared, **flags)
+
+        assert default.passed and not strict.passed
+        default.recalculate_from_findings()
+        strict.recalculate_from_findings()
+        assert default.passed and default.warnings == [shared.to_legacy_string()]
+        assert not strict.passed and strict.errors == [shared.to_legacy_string()]
+        assert shared.metadata is metadata and metadata == {"source": "pip-audit"}
+        assert default.findings[0] is shared and not shared.is_blocking
+        promoted = strict.findings[0]
+        assert promoted is not shared and promoted.metadata == {**metadata, flag: True}
+
+        data = json.loads(json.dumps(strict.to_dict()))["findings"][0]
+        data.pop("finding_id")
+        data.pop("occurrence_id")
+        assert Finding(**data).is_blocking
+
+        promoted.severity = Severity.LOW if severity is Severity.MEDIUM else Severity.INFO
+        strict.recalculate_from_findings()
+        assert strict.passed and strict.summary.warnings == 1
+        assert shared.severity is severity
+
+    @pytest.mark.parametrize(
+        ("severity", "fail_on_medium", "fail_on_low", "expected"),
+        [
+            (Severity.CRITICAL, False, False, True),
+            (Severity.HIGH, True, False, True),
+            (Severity.MEDIUM, False, False, False),
+            (Severity.MEDIUM, True, False, True),
+            (Severity.MEDIUM, False, True, False),
+            (Severity.LOW, False, False, False),
+            (Severity.LOW, True, False, False),
+            (Severity.LOW, False, True, True),
+            (Severity.LOW, True, True, True),
+            (Severity.INFO, True, True, False),
+        ],
+    )
+    def test_add_finding_policy_matrix_matches_recalculate(
+        self, severity: Severity, fail_on_medium: bool, fail_on_low: bool, expected: bool
+    ) -> None:
+        result = ValidationResult()
+        finding = Finding("POLICY", severity, "check", "msg", "SKILL.md", 1, metadata={"collection_skill": "demo"})
+        result.add_finding(finding, fail_on_medium=fail_on_medium, fail_on_low=fail_on_low)
+        assert result.passed is (not expected)
+        stored = result.findings[0]
+        assert stored.is_blocking is expected and stored.is_passing_advisory is (not expected)
+
+        want_meta = {"collection_skill": "demo"}
+        if severity is Severity.MEDIUM and fail_on_medium:
+            want_meta["fail_on_medium"] = True
+        elif severity is Severity.LOW and fail_on_low:
+            want_meta["fail_on_low"] = True
+        assert stored.metadata == want_meta
+
+        before = result.summary.to_dict()
+        result.recalculate_from_findings()
+        assert result.passed is (not expected) and result.summary.to_dict() == before
+        result.add_warning("note")
+        ind_e, ind_w = result.independent_errors(), result.independent_warnings()
+        stored.severity = Severity.INFO
+        result.recalculate_keeping_independent(ind_e, ind_w)
+        assert result.passed is True and result.warnings == [stored.to_legacy_string(), "note"]
 
 
 class TestRecalculateKeepingIndependent:

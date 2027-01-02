@@ -37,7 +37,7 @@ try:
     from github_api import strict_json
     from model_config import CREDENTIAL_KEYS, agent_model_overrides, model_environment, required_credentials
     from run_tier1 import discover_skills
-    from secret_redaction import collect_sensitive_values
+    from secret_redaction import PreflightError, collect_sensitive_values
     from select_changed_skills import (
         SelectionError,
         _git,
@@ -51,7 +51,7 @@ except ModuleNotFoundError:
     from ci.github_api import strict_json
     from ci.model_config import CREDENTIAL_KEYS, agent_model_overrides, model_environment, required_credentials
     from ci.run_tier1 import discover_skills
-    from ci.secret_redaction import collect_sensitive_values
+    from ci.secret_redaction import PreflightError, collect_sensitive_values
     from ci.select_changed_skills import (
         SelectionError,
         _git,
@@ -608,7 +608,7 @@ def evaluate(tier: int, workspace: Path, reports: Path, env: dict[str, str]) -> 
                 # An earlier specific diagnostic, such as the time budget, explains the missing report better.
                 skill_row["error"] = skill_row.get("error") or (
                     str(exc)
-                    if isinstance(exc, ConfigurationError)
+                    if isinstance(exc, (ConfigurationError, PreflightError))
                     else "Evaluation evidence could not be safely retained; check the runtime and provider."
                 )
             finally:

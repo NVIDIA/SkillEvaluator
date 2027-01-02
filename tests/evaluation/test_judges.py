@@ -44,6 +44,41 @@ def evaluators() -> dict:
     }
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, "N/A"),
+        (True, "N/A"),
+        (False, "N/A"),
+        ("error", "N/A"),
+        (float("nan"), "N/A"),
+        (float("inf"), "N/A"),
+        (float("-inf"), "N/A"),
+        pytest.param(10**400, "N/A", id="overflow"),
+        (0, "+0.00"),
+        (0.25, "+0.25"),
+        (-0.5, "-0.50"),
+    ],
+)
+def test_dimension_prompt_shows_composite_lift(value: object, expected: str) -> None:
+    prompt = DimensionJudge().create_user_prompt(evaluators={}, composite_lift=value)
+    assert f"\nComposite Lift: {expected}\n" in prompt
+
+
+def test_missing_composite_lift_preserves_scored_and_unscored_dimensions() -> None:
+    evaluators = {"security": {"with_skill": 0.0}, "accuracy": {"with_skill": None, "baseline": 0.7}}
+    with patch.object(DimensionJudge, "completions", return_value=_dimension_reply(list(DIMENSION_MAPPING))) as calls:
+        dimensions = compute_dimensions(evaluators, [], None)
+
+    calls.assert_called_once()
+    assert "\nComposite Lift: N/A\n" in calls.call_args.args[1]
+    assert "\nComposite Lift: +0.00\n" in DimensionJudge().create_user_prompt(evaluators=evaluators)
+    by_id = {dim["id"]: dim for dim in dimensions}
+    assert by_id["security"]["score"] == 0.9
+    assert by_id["correctness"]["score"] is None
+    assert by_id["correctness"]["verdict"] is None
+
+
 class TestDimensionJudgeDeterministic:
     def test_produces_all_five_dimensions(self, evaluators: dict) -> None:
         dims = compute_dimensions_deterministic(evaluators)
@@ -303,6 +338,7 @@ _ACCEPTED_REPLY_SHAPES = (
 _REJECTED_REPLY_SHAPES = (
     "second object",
     "fenced draft",
+    "answer on opening line",
     "stray bracket",
     "list after draft",
     "wrapped final",
@@ -327,6 +363,7 @@ def test_judges_parse_one_json_object_after_prose(evaluators: dict, judge: type,
         "fenced then sentence": f"```json\n{answer}\n```\nLet me know if you need more.",
         "prose": f"Here is the assessment:\n```json\n{answer}\n```",
         "second object": f'Here is the assessment:\n```json\n{answer}\n```\n{{"draft": true}}',
+        "answer on opening line": f'```json {{"draft": true}}\n{answer}\n```',
         # A fenced draft followed by a final answer is ambiguous.
         "fenced draft": f"```text\nDraft:\n{answer}\n```\nFinal answer\n{answer}",
         # A citation such as [1] is not an answer.

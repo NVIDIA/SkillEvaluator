@@ -17,7 +17,7 @@ render validation results in various formats.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from skillevaluator.skillspector_diagnostics import merge_completeness
@@ -136,11 +136,13 @@ class Finding:
     def is_blocking(self) -> bool:
         """Whether this finding fails a result.
 
-        HIGH and CRITICAL do, and so does a MEDIUM whose metadata sets ``fail_on_medium``.
+        HIGH and CRITICAL do, and so do MEDIUM or LOW findings whose metadata sets
+        ``fail_on_medium`` or ``fail_on_low``.
         """
         severity = self.severity if isinstance(self.severity, Severity) else Severity(str(self.severity).lower())
         fail_on_medium = isinstance(self.metadata, dict) and self.metadata.get("fail_on_medium") is True
-        return severity.is_error(fail_on_medium=fail_on_medium)
+        fail_on_low = isinstance(self.metadata, dict) and self.metadata.get("fail_on_low") is True
+        return severity.is_error(fail_on_medium=fail_on_medium, fail_on_low=fail_on_low)
 
     @property
     def is_passing_advisory(self) -> bool:
@@ -528,6 +530,10 @@ class ValidationResult:
         2. Legacy positional: add_finding(tag, severity, message)
         3. Legacy keyword: add_finding(tag="CVE", severity=..., message=...)
 
+        When a flag promotes a structured finding to an error, this result
+        stores a copy with the flag set in its metadata. The caller's finding
+        and other results that share it keep their original policy.
+
         Args:
             finding_or_tag: Either a Finding object (new style) or a tag string (legacy)
             severity: Severity level (only for legacy style)
@@ -557,13 +563,19 @@ class ValidationResult:
 
         # New style - finding is a Finding object
         finding = finding_or_tag
+        sev = finding.severity if isinstance(finding.severity, Severity) else Severity(str(finding.severity).lower())
+        blocking = finding.is_blocking
+        is_error = blocking or sev.is_error(fail_on_medium=fail_on_medium, fail_on_low=fail_on_low)
+        if is_error and not blocking:
+            metadata = dict(finding.metadata) if isinstance(finding.metadata, dict) else {}
+            if sev is Severity.MEDIUM and fail_on_medium:
+                metadata["fail_on_medium"] = True
+            elif sev is Severity.LOW and fail_on_low:
+                metadata["fail_on_low"] = True
+            finding = replace(finding, metadata=metadata)
+
         self.findings.append(finding)
-
-        self.summary.tally_severity(finding.severity)
-
-        # Determine if this is an error or warning
-        is_error = finding.severity.is_error(fail_on_medium=fail_on_medium, fail_on_low=fail_on_low)
-
+        self.summary.tally_severity(sev)
         if is_error:
             self.passed = False
             self.summary.errors += 1
@@ -630,8 +642,10 @@ class ValidationResult:
         Call after mutating finding severities (e.g. LLM verification downgrade)
         so that result state is consistent with the actual finding objects.
         Independent gate failures remain errors regardless of those severities.
-        HIGH and CRITICAL findings are errors, and so is a MEDIUM finding whose
-        metadata sets ``fail_on_medium`` (a dependency audit with that option).
+        HIGH and CRITICAL findings are errors. MEDIUM and LOW findings are
+        errors when their metadata sets ``fail_on_medium`` or ``fail_on_low``,
+        respectively. :meth:`add_finding` records the promoting flag on the
+        copy in ``self.findings``.
         """
         self.errors.clear()
         self.warnings.clear()

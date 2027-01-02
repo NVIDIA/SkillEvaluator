@@ -158,13 +158,14 @@ class DimensionJudge(LLMClient):
     def create_user_prompt(self, **kwargs: Any) -> str:
         evaluators: dict = kwargs["evaluators"]
         cases: list[dict] = kwargs.get("cases", [])
-        composite_lift: float = kwargs.get("composite_lift", 0.0)
+        composite_lift = _finite_numeric(kwargs.get("composite_lift", 0.0))
 
         lines: list[str] = ["=== RAW EVALUATOR SCORES ==="]
         for name, scores in evaluators.items():
             lines.append(_format_evaluator_line(name, scores))
 
-        lines.append(f"\nComposite Lift: {composite_lift:+.2f}")
+        lift_text = f"{composite_lift:+.2f}" if composite_lift is not None else "N/A"
+        lines.append(f"\nComposite Lift: {lift_text}")
         lines.append(f"\n=== PER-CASE EVIDENCE ({len(cases)} cases) ===")
 
         for case in cases[:10]:
@@ -489,7 +490,7 @@ def _strongest_signal(parts: list[str], *, weakest: bool = False) -> str | None:
 def compute_dimensions(
     evaluators: dict,
     cases: list[dict],
-    composite_lift: float,
+    composite_lift: float | None,
     *,
     use_llm: bool = True,
 ) -> list[dict]:

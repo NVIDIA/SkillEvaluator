@@ -492,6 +492,7 @@ class TestFrontmatterDetection:
         [
             ("GPL-3.0-only, see LICENSE.txt", "GPL-3.0-only"),
             ("GPL-3.0-only (see LICENSE.txt)", "GPL-3.0-only"),
+            ("LGPL-2.1+, see LICENSE.txt", "LGPL-2.1+"),
             ("See LICENSE.txt (GPL-3.0-only)", "GPL-3.0-only"),
             ("MIT OR AGPL-3.0; refer to COPYING", "AGPL-3.0"),
             ("Proprietary. LICENSE.txt has complete terms", "Proprietary"),

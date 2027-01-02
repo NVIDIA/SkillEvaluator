@@ -178,7 +178,7 @@ def _parse_expression_items(items: list[tuple[str, str]]) -> _LicenseExpression:
 _FILE_REFERENCE_KEYWORDS = frozenset(["see ", "refer to ", "license.txt", "license.md", "copying"])
 # Where the file reference starts, with the separator before it: ", see " in "GPL-3.0-only, see LICENSE"
 _FILE_REFERENCE_START = re.compile(
-    rf"\W{{1,3}}(?:{'|'.join(map(re.escape, sorted(_FILE_REFERENCE_KEYWORDS)))})", re.IGNORECASE
+    rf"[^\w+]\W{{0,2}}(?:{'|'.join(map(re.escape, sorted(_FILE_REFERENCE_KEYWORDS)))})", re.IGNORECASE
 )
 _LICENSE_DECLARATION_STEMS = frozenset({"license", "licence", "copying"})
 _TERMINAL_LICENSE_STATUSES = frozenset({"conflict", "unrecognized"})

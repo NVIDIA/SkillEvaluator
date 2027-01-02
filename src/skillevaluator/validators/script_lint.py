@@ -169,6 +169,7 @@ def _has_main_guard(tree: ast.Module) -> bool:
     return any(
         isinstance(stmt, ast.If)
         and any(isinstance(node, ast.Name) and node.id == "__name__" for node in ast.walk(stmt.test))
+        and any(isinstance(node, ast.Constant) and node.value == "__main__" for node in ast.walk(stmt.test))
         for stmt in ast.walk(tree)
     )
 

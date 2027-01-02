@@ -266,7 +266,10 @@ class TestScriptLintValidator:
     def test_imported_helper_gets_no_command_line_findings(self, skill_with_scripts, statement):
         scripts = skill_with_scripts / "scripts"
         (scripts / "run.py").write_text(f"#!/usr/bin/env python3\nimport argparse\n{statement}\ndef main(): ...\n")
-        (scripts / "storage.py").write_text("LIMITS = dict(a=45)\n")
+        # A use of __name__ that is not a main guard does not make the helper a script.
+        (scripts / "storage.py").write_text(
+            "import logging\nLIMITS = dict(a=45)\nif logging.getLogger(__name__).isEnabledFor(10): ...\n"
+        )
         result = ScriptLintValidator().validate(skill_with_scripts)
         assert {(Path(f.file_path).name, f.check_name) for f in result.findings} == {("storage.py", "magic_numbers")}
 

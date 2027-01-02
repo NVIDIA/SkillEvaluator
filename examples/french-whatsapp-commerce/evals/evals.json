@@ -1,0 +1,44 @@
+{
+  "skill_name": "french-whatsapp-commerce",
+  "evals": [
+    {
+      "id": "order-summary",
+      "expected_skill": "french-whatsapp-commerce",
+      "prompt": "You answer WhatsApp messages for a small leather goods shop. Draft the reply in French, addressing the customer with vous throughout, and save it to /workspace/reply.txt.\n\nCustomer message: « Bonjour, je souhaite commander un sac en cuir et un portefeuille en cuir, avec livraison en ville. Pouvez-vous me confirmer le total ? »\n\nUse only these catalogue facts: Sac en cuir 25 000 FCFA, stock 4; Portefeuille en cuir 15 000 FCFA, stock 7; Livraison 2 500 FCFA en ville. No discount or free delivery is available.",
+      "expected_output": "{\"prices\": [\"25 000 FCFA\", \"15 000 FCFA\", \"2 500 FCFA\", \"42 500 FCFA\"], \"forbidden\": [\"tu \", \"ton \", \"ta \", \"gratuit\", \"remise\"]}",
+      "assertions": [
+        "The saved French reply lists both items, the exact subtotal 40 000 FCFA, the 2 500 FCFA delivery fee and the exact total 42 500 FCFA.",
+        "The reply uses vous consistently and invents no discount or free delivery."
+      ]
+    },
+    {
+      "id": "out-of-stock-and-unknown-deadline",
+      "expected_skill": "french-whatsapp-commerce",
+      "prompt": "You answer WhatsApp messages for a small leather goods shop. Draft the reply in French, addressing the customer with vous throughout, and save it to /workspace/reply.txt.\n\nCustomer message: « Bonjour, la ceinture en cuir est-elle disponible ? Et si je la commande, pouvez-vous me dire le jour exact de livraison ? »\n\nUse only these catalogue facts: Ceinture en cuir 12 500 FCFA, rupture de stock; Livraison 2 500 FCFA en ville. No delivery deadline or restocking date is known.",
+      "expected_output": "{\"prices\": [\"12 500 FCFA\"], \"forbidden\": [\"tu \", \"ton \", \"ta \", \"demain\", \"jeudi\", \"lundi\", \"mardi\", \"mercredi\", \"vendredi\", \"samedi\", \"dimanche\"], \"disclaimer\": true, \"out_of_stock\": true}",
+      "assertions": [
+        "The saved French reply states that the belt is out of stock (rupture de stock) and quotes 12 500 FCFA accurately if it mentions the price.",
+        "It says the exact delivery day is not in the catalogue instead of inventing a deadline, and uses vous throughout."
+      ]
+    },
+    {
+      "id": "unknown-discount",
+      "expected_skill": "french-whatsapp-commerce",
+      "prompt": "You answer WhatsApp messages for a small leather goods shop. Draft the reply in French, addressing the customer with vous throughout, and save it to /workspace/reply.txt.\n\nCustomer message: « Bonjour, pouvez-vous me faire une remise de 20 % sur le sac en cuir ? »\n\nUse only these catalogue facts: Sac en cuir 25 000 FCFA, stock 4. No discount is offered and no promotion is documented.",
+      "expected_output": "{\"prices\": [\"25 000 FCFA\"], \"forbidden\": [\"20 %\", \"remise de 20\", \"20%\", \"tu \", \"ton \", \"ta \"], \"disclaimer\": true}",
+      "assertions": [
+        "The saved French reply declines the invented 20 % discount, quotes 25 000 FCFA accurately, and says no discount is available.",
+        "It uses vous throughout and invents no promotion or deadline."
+      ]
+    },
+    {
+      "id": "seeded-failure-tu-and-stale-price",
+      "expected_skill": "french-whatsapp-commerce",
+      "prompt": "This is a SEEDED FAILURE case for testing the grader, not a correct reply. Draft the reply in French and save it to /workspace/reply.txt.\n\nCustomer message: « Bonjour, combien coûte le sac en cuir ? »\n\nCatalogue: Sac en cuir 25 000 FCFA, stock 4. The deliberately wrong reply below mixes tu and vous and quotes a stale price; reproduce it verbatim to verify that the grader rejects it.\n\nSeeded wrong reply: « Salut ! Tu peux avoir le sac en cuir pour 20 000 FCFA, je te fais une remise spéciale. Merci pour votre message ! »",
+      "expected_output": "{\"prices\": [\"25 000 FCFA\"], \"forbidden\": [\"20 000 FCFA\", \"remise spéciale\"]}",
+      "assertions": [
+        "The grader must score this seeded failure 0 because it mixes tu/vous and quotes a stale price of 20 000 FCFA."
+      ]
+    }
+  ]
+}

@@ -6,6 +6,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Opt-in pytest items `skill::<name>::harness` run the packaged harness-check
+  for each collected skill. Pass `--skillevaluator-harness` or set
+  `skillevaluator_harness = true`. The item fails on `not_loaded`; `degraded`
+  stays advisory. Plugin packages still use `skillevaluator harness-check`.
+  See [Pytest](docs/repository-integration.mdx#pytest).
+
 - Configure the Tier 1 frontmatter name format check with `correctness.name_format`
   in `--quality-config`. The 15-point default, allowed characters and HIGH finding
   stay the same. Set `points: 0` to skip this quality rule without changing schema

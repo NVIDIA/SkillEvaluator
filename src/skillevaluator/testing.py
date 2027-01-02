@@ -4,8 +4,9 @@
 """Explicit offline skill checks for test authors.
 
 ``assert_skill`` runs the same schema, quality, and script-lint checks as the
-pre-commit hooks. This module does not import pytest; the opt-in plugin lives
-in :mod:`skillevaluator.pytest_plugin` and is loaded only by pytest.
+pre-commit hooks. ``harness_not_loaded_lines`` evaluates packaged harness
+profiles for one skill. This module does not import pytest; the opt-in plugin
+lives in :mod:`skillevaluator.pytest_plugin` and is loaded only by pytest.
 """
 
 from __future__ import annotations
@@ -384,6 +385,45 @@ def offline_check_lines(skill_root: Path, *, min_score: int) -> tuple[list[str],
             lines.extend(format_lint_findings(results))
         if not all(result.passed for result in results):
             failing.append(check)
+    return failing, lines
+
+
+def _not_loaded_row_message(row: dict) -> str:
+    """Return a profile finding message for a dropped harness, never skill body text."""
+    findings = [finding for finding in (row.get("findings") or ()) if isinstance(finding, dict)]
+    for finding in findings:
+        if finding.get("effect") == "not_loaded" and finding.get("message"):
+            return str(finding["message"])
+    for finding in findings:
+        if finding.get("message"):
+            return str(finding["message"])
+    return ""
+
+
+def harness_not_loaded_lines(skill_root: Path) -> tuple[list[str], list[str]]:
+    """Return ``(failing_harnesses, lines)`` for packaged harnesses that drop *skill_root*.
+
+    Uses :func:`skillevaluator.harness.overlay.load_profiles` with ``("all", None)``
+    and :func:`skillevaluator.harness.evaluation.evaluate_target`. A row fails
+    when ``status == "not_loaded"``. ``loads``, ``degraded``, ``pending``, and
+    advisory notes do not fail. Each line is ``"<harness>  not loaded  <message>"``
+    from the profile finding, not the console renderer.
+    """
+    from skillevaluator.harness.evaluation import evaluate_target
+    from skillevaluator.harness.overlay import load_profiles
+
+    block = evaluate_target(skill_root, load_profiles("all", None))
+    failing: list[str] = []
+    lines: list[str] = []
+    for rows in block.values():
+        for row in rows:
+            if row.get("artifact_type", "skill") != "skill" or row.get("status") != "not_loaded":
+                continue
+            harness = row.get("harness")
+            if not isinstance(harness, str) or not harness or harness in failing:
+                continue
+            failing.append(harness)
+            lines.append(f"{harness}  not loaded  {_not_loaded_row_message(row)}")
     return failing, lines
 
 

@@ -209,6 +209,14 @@ All notable changes to SkillEvaluator are documented in this file.
   researches on the web lost credit for every lookup. Affected
   `skill_efficiency` scores rise.
 
+- The base install can now create datasets with `--no-llm`, validate them
+  and scaffold Tier 3 tasks without importing the optional Harbor backends.
+  When Harbor is missing, `validate` and `tier3 interact` show how to install it.
+  Combined validation skips live evaluation without writing a starter dataset.
+  The JSON report uses `tier3_extra_missing` when Harbor is absent and
+  `harbor_import_error` when an installed Harbor fails to load. In both
+  cases Tier 1 still runs.
+
 - Tier 3 tool efficiency no longer counts a command as wasted because its
   text contains a help, version, lookup or install word. Comments,
   here-document bodies and quoted text are data, so writing

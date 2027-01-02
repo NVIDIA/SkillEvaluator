@@ -1119,6 +1119,17 @@ All notable changes to SkillEvaluator are documented in this file.
   `SKILL_EVAL_LLM_API_KEY`. A key with a trailing space or newline used to fail
   every LLM call with `LLM connection failed` while embeddings with the same
   key worked.
+- In a bundle run, Tier 3 routing ignores calls that open the generated
+  `plugin-<bundle>` skill by name, unless the case expects it: the other calls
+  score as if they were the whole run. Opening that skill used to score 0 even
+  when the agent went on to the right one. A read such as
+  `sed -n '5,40p' plugin-<bundle>/SKILL.md`, which shows only its list of skills,
+  used to score 1.0, and now scores 0. When the grader can see that a command may
+  have read another skill, as in `(cd x && cat SKILL.md)` or
+  `cat x/SKILL.md || tail y/SKILL.md`, the command scores as before. The routing
+  details list the ignored calls. A bundle run, in any loading mode, now stops
+  before any trial when a skill in the bundle has that name as its folder or
+  frontmatter `name`: rename that skill.
 
 - The Tier 1 secrets scan no longer crashes when a Gitleaks finding has `null`
   or non-string `Tags`, `RuleID`, `File`, `Description`, or `StartLine`; it

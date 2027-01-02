@@ -486,6 +486,39 @@ class TestFrontmatterDetection:
         assert any("LICENSE" in m for m in result.messages)
         assert all(f.check_name != "frontmatter_license_mismatch" for f in result.findings)
 
+    @pytest.mark.parametrize("license_file", [None, MIT_LICENSE_TEXT], ids=["no-file", "mit-file"])
+    @pytest.mark.parametrize(
+        ("declared", "blocked"),
+        [
+            ("GPL-3.0-only, see LICENSE.txt", "GPL-3.0-only"),
+            ("GPL-3.0-only (see LICENSE.txt)", "GPL-3.0-only"),
+            ("LGPL-2.1+, see LICENSE.txt", "LGPL-2.1+"),
+            ("See LICENSE.txt (GPL-3.0-only)", "GPL-3.0-only"),
+            ("MIT OR AGPL-3.0; refer to COPYING", "AGPL-3.0"),
+            ("Proprietary. LICENSE.txt has complete terms", "Proprietary"),
+            ("MIT, see LICENSE.txt", None),
+            ("MIT (not GPL-3.0), see LICENSE.txt", None),
+            ("Free for personal, commercial and other use. See LICENSE.txt", None),
+        ],
+    )
+    def test_blocked_license_beside_file_reference_fails(
+        self, tmp_path: Path, declared: str, blocked: str | None, license_file: str | None
+    ):
+        """A missing or allowed license file must not hide the blocked license named beside the reference."""
+        skill_dir = create_skill_with_declared_license(tmp_path, "file-reference", declared)
+        if license_file:
+            (skill_dir / "LICENSE.txt").write_text(license_file)
+
+        result = LicenseValidator().validate(skill_dir)
+
+        findings = [(f.check_name, f.file_path, f.message) for f in result.findings]
+        if blocked:
+            message = f"License '{blocked}' is not allowed (restrictive/copyleft)"
+            assert findings == [("blocked_license", "SKILL.md", message)]
+        else:
+            assert result.passed and not findings
+            assert result.metadata.get("license") == ("MIT" if license_file else None)
+
     def test_direct_frontmatter_license_matches_license_file(self, skill_with_mit_license: Path):
         """Matching SKILL.md and LICENSE declarations should pass."""
         result = LicenseValidator().validate(skill_with_mit_license)

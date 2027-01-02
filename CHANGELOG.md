@@ -1185,6 +1185,11 @@ All notable changes to SkillEvaluator are documented in this file.
   result depended on the file system's listing order. Headers are still read
   only when neither the frontmatter nor a license file gives a license.
 
+- The Tier 1 license check now fails a skill whose frontmatter names a blocked
+  license beside a pointer to a file, such as `GPL-3.0-only, see LICENSE.txt` or
+  `Proprietary. LICENSE.txt has complete terms`. Only the file was judged, so
+  the skill passed when the file was missing or had an allowed license.
+
 ### Documentation
 
 - The `openai-compatible` provider recipes in Configuration also unset

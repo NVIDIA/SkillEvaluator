@@ -1463,6 +1463,65 @@ class TestPIIValidatorStructuredFindings:
         assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
         assert result.passed is (reported is None)
 
+    @pytest.mark.parametrize(
+        ("line", "reported"),
+        [
+            ('curl "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=5"', None),
+            ("See [SCIM](https://developers.cloudflare.com/team/users/scim/index.md).", None),
+            ("curl http://localhost:4002/v1/users/me/drafts/1", None),
+            ("GET HTTPS://api.company.com/users/octocat/repos", None),
+            ("url=https://${API_HOST}/{version}/users/me/orders", None),
+            ("https://a.company.com/users/1/x https://b.company.com/users/2/y", None),
+            # A URL no longer hides the path after it, and a path next to a URL is not part of it.
+            ("curl https://api.company.com/users/me/export -o /Users/alice/out.json", "/Users/alice/"),
+            ("(https://company.com) /users/alice/notes", "/users/alice/"),
+            ("[a](https://company.com/a)/users/alice/notes", "/users/alice/"),
+            ("https://company.com/open?path=/users/alice/notes", "/users/alice/"),
+            ("https://company.com/app#/users/alice/notes", "/users/alice/"),
+            ("https://company.com/a /users/alice/notes", "/users/alice/"),
+            # The URL ends right after the id, so the pattern runs on to the first slash of the next path.
+            ('{"url":"https://api.company.com/users/me","out":"/Users/alice/out.json"}', "/Users/alice/"),
+            ("1,https://api.company.com/users/42,/Users/alice/a.csv", "/Users/alice/"),
+            ("[me](https://api.company.com/users/me),[log](/Users/alice/out.log)", "/Users/alice/"),
+            ("https://api.company.com/users/me?out=/Users/alice/out.json", "/Users/alice/"),
+            # macOS writes the folder with a capital letter.
+            ("http://localhost:8000/Users/alice/Documents/a.html", "/Users/alice/"),
+            ("https://company.com/users/me/../../Users/alice/a", "/Users/alice/"),
+            # Only an http(s) URL has routes, and a route without its host looks like a file path.
+            ("file:///users/alice/notes", "/users/alice/"),
+            ("ssh://mac.company.com/users/alice/repo.git", "/users/alice/"),
+            ("xhttp://mac.company.com/users/alice/repo", "/users/alice/"),
+            ("git+http://mac.company.com/users/alice/repo", "/users/alice/"),
+            ("open c:/users/alice/notes", "/users/alice/"),
+            ("GET /v1/users/me/messages", "/users/me/"),
+            ("https://<your-domain>/api/v1/users/me/factors", "/users/me/"),
+            # No other check reports an email address in a URL.
+            ("https://graph.microsoft.com/v1.0/users/jane@company.com/messages", "/users/jane@company.com/"),
+            ("https://graph.microsoft.com/v1.0/users/jane%40company.com/messages", "/users/jane%40company.com/"),
+        ],
+    )
+    def test_users_route_in_a_web_url_is_not_a_personal_path(self, tmp_path: Path, line: str, reported: str | None):
+        from skillevaluator.validators.security import SecurityValidator
+
+        document = tmp_path / "guide.md"
+        document.write_text(f"{line}\n", encoding="utf-8")
+
+        result = SecurityValidator(use_llm=False).validate_pii_only(document)
+
+        assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
+        assert result.passed is (reported is None)
+
+    def test_path_after_a_users_route_in_a_csv_row_with_an_excepted_field_is_reported(self, tmp_path: Path):
+        from skillevaluator.validators.security import SecurityValidator
+
+        table = tmp_path / "calls.csv"
+        row = "GET /users/bob/x,https://api.company.com/users/42,/Users/alice/a.csv"
+        table.write_text(f"route,url,file\n{row}\n", encoding="utf-8")
+
+        result = SecurityValidator(use_llm=False).validate_pii_only(table)
+
+        assert [finding.metadata["matched_value"] for finding in result.findings] == ["/Users/alice/"]
+
     def test_pii_scan_creates_structured_findings(self, tmp_path: Path):
         """Test that PII scan creates Finding objects with full context."""
         from skillevaluator.validators.security import SecurityValidator

@@ -14,6 +14,12 @@ All notable changes to SkillEvaluator are documented in this file.
   CodeClimate engine template is deprecated; importing this JSON report is
   the supported path.
 
+- Configure the Tier 1 frontmatter name format check with `correctness.name_format`
+  in `--quality-config`. The 15-point default, allowed characters and HIGH finding
+  stay the same. Set `points: 0` to skip this quality rule without changing schema
+  validation. The packaged `quality_config` digest changes. Existing custom
+  configurations keep their digest.
+
 - Configure the Tier 1 `metadata.author` and `metadata.tags` warnings with
   `correctness.metadata_author` and `correctness.metadata_tags` in
   `--quality-config`. The default five-point deduction, messages, suggestions
@@ -573,6 +579,14 @@ All notable changes to SkillEvaluator are documented in this file.
   import-only, so it is no longer picked as a case's `expected_script` over a
   script that the skill runs. A call, `argv` read or main guard inside a
   `try`/`except*` block still marks the file as a script.
+- Tier 3 dataset generation now treats a helper module whose top-level `with`
+  block only defines names, such as
+  `with contextlib.suppress(ImportError): import yaml`, as import-only, so it
+  is no longer picked as a case's `expected_script`. A bare call statement in
+  the block, an `argv` read or a call to a function from the same file in the
+  block or its context managers, or a block whose body defines nothing (only
+  `pass` or constants, such as `with subprocess.Popen([...]): pass`) still
+  marks the file as a script.
 - Script lint's `deep_nesting` check now counts `match` statements and
   `try`/`except*` blocks as nesting levels, as it does `if` and a plain
   `try`. Code nested inside them was measured one level too shallow per
@@ -1172,6 +1186,17 @@ All notable changes to SkillEvaluator are documented in this file.
   in `Lib modules may lack error handling`. They came in the file system's
   listing order, so the score, the named files and the `finding_id` could
   differ between machines. On some machines they change once for such skills.
+
+- The Tier 1 license check now fails a skill when any SPDX header it reads names
+  a blocked license. It used only the most common header, so one `GPL-3.0-only`
+  file beside two `Apache-2.0` files passed, and with one file of each the
+  result depended on the file system's listing order. Headers are still read
+  only when neither the frontmatter nor a license file gives a license.
+
+- The Tier 1 license check now fails a skill whose frontmatter names a blocked
+  license beside a pointer to a file, such as `GPL-3.0-only, see LICENSE.txt` or
+  `Proprietary. LICENSE.txt has complete terms`. Only the file was judged, so
+  the skill passed when the file was missing or had an allowed license.
 
 ### Documentation
 

@@ -244,6 +244,7 @@ class ReservedNameRule(TypedDict):
 class CorrectnessConfig(TypedDict):
     """Correctness rules; a rule with points 0 is skipped."""
 
+    name_format: FixedCheckRule
     reserved_name: ReservedNameRule
     readme_link: FixedCheckRule
     windows_paths: FixedCheckRule
@@ -463,6 +464,7 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
         "name_convention": {},
     },
     "correctness": {
+        "name_format": {},
         "reserved_name": {"terms": _validate_reserved_terms},
         "readme_link": {},
         "windows_paths": {},

@@ -888,7 +888,9 @@ def test_runtime_env_rejects_trailing_newline_in_env_name(tmp_path, snippet: str
         load_evals_config(skill)
 
     _kind, results = validate_tier3_source(skill)
-    assert any(result.status == "error" for result in results)
+    assert [(result.status, "harbor.runtime_env" in result.message) for result in results] == [("error", True)]
 
+
+def test_validate_environment_kwargs_rejects_trailing_newline() -> None:
     with pytest.raises(ValueError, match="valid Python keyword names"):
         validate_environment_kwargs({"FOO\n": "1"})

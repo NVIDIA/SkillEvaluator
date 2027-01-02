@@ -777,6 +777,9 @@ All notable changes to SkillEvaluator are documented in this file.
   exactly the limit, such as $0.10 and $0.20 under $0.30, is no longer reported
   as "Budget overrun observed".
 
+- `harbor.runtime_env` and its `passthrough_env` alias reject a variable name
+  that ends in a newline.
+
 ### Documentation
 
 - The provider recipes in Configuration add a MartLLM tab for the

@@ -187,6 +187,11 @@ All notable changes to SkillEvaluator are documented in this file.
   stops for every agent with `plugin policy blocks runtime evaluation:
   mcp_transport_missing`. Add `"type": "http"` or `"type": "sse"`.
 
+- The PII scan no longer reports a 16-digit number that starts with `0` or `1`,
+  such as the epoch-microsecond timestamp `1759178010641129`, as a credit card
+  number. Numbers that start with `1946`, a card range used in Indonesia, are
+  still checked.
+
 - Tier 3 Harbor Dockerfiles strip inline `#` comments from `apt-packages.txt`
   when building task, base, and default environment images. Previously, an
   inline comment such as `jq=1.7 # JSON` was interpolated into the shell-form
@@ -1149,6 +1154,12 @@ All notable changes to SkillEvaluator are documented in this file.
   and then `tools/`. They were listed in file system order, so the same skill
   could get a different `expected_script` and a different script list in the
   generation prompt on another machine.
+
+- The Tier 1 quality check now reads a lib-based skill's Python package in name
+  order: the first package when there are several, and the first three modules
+  in `Lib modules may lack error handling`. They came in the file system's
+  listing order, so the score, the named files and the `finding_id` could
+  differ between machines. On some machines they change once for such skills.
 
 ### Documentation
 

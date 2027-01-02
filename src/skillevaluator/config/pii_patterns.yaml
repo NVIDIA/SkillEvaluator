@@ -154,7 +154,7 @@ ip_addresses:
 # and needs a word such as "pass" and no digit, because a password can start with "$".
 database_credentials:
   # Not reported: a password that is only a variable or a name in brackets, or has no letter or digit (****).
-  - pattern: '(postgres|postgresql|mysql|mariadb|mongodb|rediss?)(?:\+\w+)?://[^:]*:(?!(?:\$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32})|\$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["'']\w+["'']\]|\((?:[\w.]+|["''](?-i:[A-Z][A-Z0-9_]*)["''])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w -]+>|\[[\w-]+\]|[^\w{}]+)@(?![^\s/@]*@))(?:[^@]+@[^/\s]+|[^@/\s]+@/)'
+  - pattern: '(postgres|postgresql|mysql|mariadb|mongodb|rediss?)(?:\+\w+)?://[^:]*:(?!(?:\$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32})|\$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["'']\w+["'']\]|\((?:[\w.]+|["''](?-i:[A-Z][A-Z0-9_]*)["''])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w -]+>|\[[\w-]+\]|[^\w{}]+)@(?![\w.!$%^*+~-]*@))(?:[^@]+@[^/\s]+|[^@/\s]+@/)'
     severity: critical
     description: Database connection string with credentials
     suggestion: "Use environment variable like $DATABASE_URL or config file reference"

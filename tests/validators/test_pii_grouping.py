@@ -209,7 +209,7 @@ class TestPiiGroupingByValue:
             "postgresql://svc:[prefix]hunter2@db.internal/app",
             "postgresql://svc:****hunter2@db.internal/app",
             "postgresql://svc:***@hunter2@db.internal/app",
-            "postgresql://svc:$DB_PASSWORD@hunter2@db.internal/app",
+            "postgresql://svc:$DB_PASSWORD@hunt.!$%^*+~-er2@db.internal/app",
             "postgresql://svc:{{ .Values.password | default 'hunter2' }}@db.internal/app",
             # The value of a positional template can sit on the same line.
             "postgresql://svc:%s@db.internal/app' % 'hunter2'",
@@ -284,7 +284,9 @@ class TestPiiGroupingByValue:
     )
     def test_database_url_whose_password_is_a_variable_is_clean(self, tmp_path, password):
         text = f"Use postgresql://app:{password}@db.internal/app or postgresql://app:{password}@/app?host=/run/db\n"
-        text += f"Or postgresql://app:{password}@db/app?as=svc@web, or postgresql://app:{password}@db as svc@web\n"
+        text += f'{{"url":"postgresql://app:{password}@db","owner":"svc@web"}}\n'
+        # The URL ends here, so the next "@" is not a part of it.
+        text += "".join(f"postgresql://app:{password}@db{end}svc@web\n" for end in "/?#&,;:='`|<>()[]{}\\ ")
         text += "Find them with grep -E 'postgres://[^:]+:[^@]+@' .env\n"
         # Without a password, a JDBC URL is only an address.
         text += (

@@ -1138,7 +1138,7 @@ class TestExternalTool:
             f"sys.stdout.buffer.write(bytes.fromhex('{stdout.hex()}'));"
             f"sys.stderr.buffer.write(bytes.fromhex('{stderr.hex()}'))"
         )
-        tool = ExternalTool(command, override_env="SKILLEVAL_TEST_PYTHON")
+        tool = ExternalTool(f"{command} tool", command, override_env="SKILLEVAL_TEST_PYTHON")
         return tool.run(["-I", "-c", code], log_command=False)
 
     def test_run_decodes_non_utf8_output_tolerantly(self, monkeypatch: pytest.MonkeyPatch):
@@ -1158,7 +1158,7 @@ class TestExternalTool:
         assert result.stdout == '{"ok": true}'
         assert result.stderr == "WARNING path � not utf-8\n"
 
-    @pytest.mark.parametrize("command", ["python", "semgrep", "gitleaks", "grype", "claude"])
+    @pytest.mark.parametrize("command", ["python", "semgrep", "gitleaks", "grype", "trivy", "claude"])
     def test_run_decodes_the_codec_each_tool_writes(self, monkeypatch: pytest.MonkeyPatch, command: str):
         """In a non-UTF-8 locale Python tools write in its codec, the others and Semgrep on Windows still in UTF-8."""
         codec = "gb18030" if command == "python" or (command == "semgrep" and os.name != "nt") else "utf-8"

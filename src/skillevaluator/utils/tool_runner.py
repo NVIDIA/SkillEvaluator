@@ -59,8 +59,8 @@ CVSS_THRESHOLDS: dict[Severity, float] = {
 # Every invocation overrides the findings code so those states are distinct.
 GITLEAKS_FINDINGS_EXIT_CODE = 10
 
-# Gitleaks, Grype and Claude Code write UTF-8 in every locale, Semgrep does on Windows.
-_UTF8_OUTPUT_COMMANDS = {"gitleaks", "grype", "claude"} | ({"semgrep"} if os.name == "nt" else set())
+# Gitleaks, Grype, Trivy and Claude Code write UTF-8 in every locale, Semgrep does on Windows.
+_UTF8_OUTPUT_COMMANDS = {"gitleaks", "grype", "trivy", "claude"} | ({"semgrep"} if os.name == "nt" else set())
 
 _MIN_SKILLSPECTOR_VERSION = Version(SKILLSPECTOR_VERSION)
 

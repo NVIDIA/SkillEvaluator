@@ -71,7 +71,12 @@ _CASES = [
     pytest.param("# tools\njq=1.7 # JSON\ntree\n", [*_BASE_PACKAGES, "jq=1.7", "tree"], id="inline-comment"),
     pytest.param("jq=1.7#JSON\ntree\n", [*_BASE_PACKAGES, "jq=1.7", "tree"], id="inline-comment-no-space"),
     pytest.param(
-        "  # tools\nzstd tree # utils\n", [*_BASE_PACKAGES, "tree", "zstd"], id="multi-package-inline-comment"
+        "  # tools\nzstd tree # utils\n", [*_BASE_PACKAGES, "zstd", "tree"], id="multi-package-inline-comment"
+    ),
+    pytest.param(
+        "-t bookworm-backports golang # newer\nbat\n",
+        [*_BASE_PACKAGES, "-t", "bookworm-backports", "golang", "bat"],
+        id="option-line-keeps-its-order",
     ),
 ]
 

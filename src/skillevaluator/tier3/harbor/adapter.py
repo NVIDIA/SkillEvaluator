@@ -1510,13 +1510,9 @@ def _pip_requirements(path: Path) -> list[str]:
 
 
 def _apt_packages(path: Path) -> list[str]:
-    """Collect apt package specs, stripping full-line and inline ``#`` comments."""
-    packages: list[str] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        cleaned = line.split("#", 1)[0].strip()
-        if cleaned:
-            packages.extend(cleaned.split())
-    return packages
+    """Collect the lines without ``#`` comments. ``-t <release> <package>`` needs its order, so a line stays whole."""
+    lines = (line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines())
+    return [line for line in lines if line]
 
 
 def _collect_all_skill_deps(
@@ -2576,16 +2572,7 @@ def _collect_txt_deps(skills_dir: Path, filename: str) -> list[str]:
     """Collect non-comment lines from all instances of ``filename`` inside skill dirs."""
     deps: list[str] = []
     for dep_file in skills_dir.rglob(filename):
-        if filename == "requirements.txt":
-            deps.extend(_pip_requirements(dep_file))
-            continue
-        if filename == "apt-packages.txt":
-            deps.extend(_apt_packages(dep_file))
-            continue
-        for line in dep_file.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line and not line.startswith("#"):
-                deps.append(line)
+        deps.extend(_pip_requirements(dep_file) if filename == "requirements.txt" else _apt_packages(dep_file))
     return sorted(set(deps))
 
 

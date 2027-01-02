@@ -1165,6 +1165,12 @@ All notable changes to SkillEvaluator are documented in this file.
   listing order, so the score, the named files and the `finding_id` could
   differ between machines. On some machines they change once for such skills.
 
+- The Tier 1 license check now fails a skill when any SPDX header it reads names
+  a blocked license. It used only the most common header, so one `GPL-3.0-only`
+  file beside two `Apache-2.0` files passed, and with one file of each the
+  result depended on the file system's listing order. Headers are still read
+  only when neither the frontmatter nor a license file gives a license.
+
 ### Documentation
 
 - The `openai-compatible` provider recipes in Configuration also unset

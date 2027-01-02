@@ -3737,8 +3737,7 @@ def harness_check(
 ) -> None:
     """Show static skill and plugin compatibility with each harness (advisory; exits 0)."""
     from skillevaluator.cli_validation_scope import harness_usage_error, standalone_harness_target
-    from skillevaluator.harness.overlay import profile_names
-    from skillevaluator.harness.report import run_harness_check, schema_hints, write_harness_json
+    from skillevaluator.harness.report import harness_version_names, run_harness_check, schema_hints, write_harness_json
     from skillevaluator.reporting.console_ui import make_view_console
 
     try:
@@ -3750,7 +3749,7 @@ def harness_check(
             "harness_versions": dict(_split_harness_version(v) for v in harness_versions),
         }
         # A version may be given for any harness by its ``harness:`` name; a profile that won't parse can't fail this.
-        known = set(profile_names(harness_profiles))
+        known = harness_version_names(harness_profiles)
         if unknown := sorted(set(config["harness_versions"]) - known):
             raise click.BadParameter(
                 f"unknown harness {', '.join(unknown)}; choose from {', '.join(sorted(known))}",

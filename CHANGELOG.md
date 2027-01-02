@@ -177,6 +177,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `harness-check --harness-version` with an empty `--harness-profiles` folder now reports
+  that the folder holds no profiles, instead of `unknown harness ...; choose from` with
+  an empty list.
+
 - `harness-check --json FILE` now prints an error naming the path when the
   file cannot be written, instead of a Python traceback.
 

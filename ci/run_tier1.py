@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 from skillevaluator.reporting.html import _validated_ci_context
-from skillevaluator.utils.secret_redaction import Redactor
+from skillevaluator.utils.secret_redaction import Redactor, _split_jdbc
 
 try:
     from security_baselines import BaselineConfigurationError, load_security_baselines
@@ -549,34 +549,33 @@ def evaluate_skill(
     return fields, data, False
 
 
-def _redaction_changes(credentials: set[str], metadata: dict) -> bool:
-    """Return whether redaction would change the run details. Too many credentials raise a ValueError."""
-    redactor = Redactor(credentials)
+def _preflight_problem(credentials: set[str], metadata: dict) -> str | None:
+    """Return why reports cannot be redacted with these credentials."""
     try:
-        return redactor.object(metadata) != metadata
-    except ValueError:  # A credential is a field name.
-        return True
+        redactor = Redactor(credentials)
+    except ValueError:
+        return "There are too many or too long credentials to redact."
+    with contextlib.suppress(ValueError):  # A credential is a field name.
+        if redactor.object(metadata) == metadata:
+            return None
+    return "A credential is also a part of a skill path or of other run details."
 
 
 def _check_run_details(tokens: set[str], found: list[set[str]], metadata: dict) -> None:
     """Stop the run if redaction would change details that every report shows, and name the first skill that causes it.
 
-    Only all credentials together decide that. A skill alone can differ: if another one has the same password in a
-    JDBC URL, it is matched more strictly, so that URL is added.
+    Only all credentials together decide that. A skill alone can have a problem that they do not have: if another
+    skill has the same password in a JDBC URL, it is matched more strictly. So check the skill with that URL too.
     """
-    with contextlib.suppress(ValueError):
-        if not _redaction_changes(tokens, metadata):
-            return
+    if not _preflight_problem(tokens, metadata):
+        return
+    urls = {jdbc[1]: token for token in tokens if (jdbc := _split_jdbc(token))}
     for number, credentials in enumerate(found, 1):
-        urls = {token for token in tokens if "jdbc:" in token.lower() and any(value in token for value in credentials)}
-        reason = None
-        try:
-            if _redaction_changes(credentials | urls, metadata):
-                reason = "A credential is also a part of a skill path or of other run details."
-        except ValueError:
-            reason = "There are too many or too long credentials to redact."
-        if reason:
-            raise PreflightError(f"Skill {number} of {len(found)}, sorted by path: {reason}")
+        shared = {urls[value] for value in credentials if value in urls}
+        if _preflight_problem(credentials, metadata) and (
+            problem := _preflight_problem(credentials | shared, metadata)
+        ):
+            raise PreflightError(f"Skill {number} of {len(found)}, sorted by path: {problem}")
     raise ValueError("A credential is present in report context.")
 
 

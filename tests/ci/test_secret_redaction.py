@@ -693,8 +693,7 @@ def test_preflight_rejects_extremely_long_lines_before_scanning(tmp_path, capsys
 
 CLASH = "A credential is also a part of a skill path or of other run details."
 TOO_MANY = "There are too many or too long credentials to redact."
-# A password in quotes and in a JDBC URL. Only together, the first two are within the limits, and the other two
-# do not match the path of the first skill.
+# Passwords in quotes and in JDBC URLs. Only with both, LONG is within the limits, and SHARED matches no path.
 LONG = ["\n".join(t % (c * 400) for c in "abcdefghijklmnopqrst") for t in ('pwd = "%s"', "jdbc:h2:mem:a;PASSWORD=%s")]
 SHARED = ['password = "postgres-postgres"', "jdbc:h2:mem:app;PASSWORD=postgres-postgres"]
 MANY_URLS = "\n".join(f"jdbc:h2:mem:app;PASSWORD={'x1' * 500}{number}" for number in range(300))
@@ -743,35 +742,37 @@ def test_stopped_preflight_names_the_reason_and_the_skill_number(tmp_path, capsy
 
 
 @pytest.mark.parametrize(
-    ("first", "second", "third", "provider_key", "error"),
+    ("first", "second", "third", "key", "number", "reason"),
     [
-        (*SHARED, "", "", ""),
-        (*SHARED, 'api_key = "third-skill-third"', "", f"Skill 3 of 3, sorted by path: {CLASH}"),
+        (*SHARED, "", "", 0, ""),
+        (*SHARED, "jdbc:h2:mem:postgres-postgres;password=third-2026x", "", 3, CLASH),
         # This one is a part of the path of the first skill.
-        (*SHARED, 'api_key = "apps-tuning-apps"', "", f"Skill 3 of 3, sorted by path: {CLASH}"),
-        ("", "jdbc:h2:mem:app;PASSWORD=spring-setup", "", "", f"Skill 2 of 3, sorted by path: {CLASH}"),
+        (*SHARED, 'api_key = "apps-tuning-apps"', "", 3, CLASH),
+        # The first password is also a word in the URL of the second skill, or the same but too short to match a part.
+        ("postgres://app:password@db.example/app", "jdbc:h2:mem:app;password=spring-setup", "", "", 2, CLASH),
+        ("postgres://app:third-2026x@db.example/app", "jdbc:h2:mem:app;password=third-2026x", "", "", 2, CLASH),
         # A part of a field name, such as "execution", is no clash.
-        ('pwd="execution-spring"', 'pwd="execution-spring-setup"', "", "", f"Skill 2 of 3, sorted by path: {CLASH}"),
-        (*LONG, "", "", ""),
-        (*LONG, 'api_key = "third-skill-third"', "", f"Skill 3 of 3, sorted by path: {CLASH}"),
-        ("", MANY_URLS, "", "", f"Skill 2 of 3, sorted by path: {TOO_MANY}"),
+        ('pwd="execution-spring"', 'pwd="execution-spring-setup"', "", "", 2, CLASH),
+        (*LONG, "", "", 0, ""),
+        (*LONG, 'api_key = "third-2026-third"', "", 3, CLASH),
+        ("", MANY_URLS, "", "", 2, TOO_MANY),
         # The provider key belongs to no skill.
-        (*SHARED, "", "spring-setup", "Credential preflight could not safely prepare the scan;"),
+        (*SHARED, "", "spring-setup", 0, "Credential preflight could not safely prepare the scan;"),
     ],
-    ids=("shared", "own-path", "same-path", "url", "field-name", "long", "long-clash", "many-urls", "provider-key"),
+    ids=("shared", "own-path", "same-path", "word", "short", "field-name", "long", "long-clash", "many-urls", "key"),
 )
-def test_all_credentials_together_decide_whether_the_run_stops(tmp_path, first, second, third, provider_key, error):
+def test_all_credentials_together_decide_if_the_run_stops(tmp_path, first, second, third, key, number, reason):
     workspace, reports = tmp_path / "workspace", tmp_path / "reports"
-    for name, text in (("postgres-tuning", first), ("spring-setup", second), ("third-skill", third)):
+    for name, text in (("postgres-tuning", first), ("spring-setup", second), ("third-2026", third)):
         (workspace / "skills" / name).mkdir(parents=True)
         (workspace / "skills" / name / "SKILL.md").write_text(f"---\nname: demo\n---\n{text}\n")
     environment = {"SKILL_PATHS": "skills"}
-    if provider_key:
-        environment |= {"LLM_ENABLED": "true", "LLM_PROVIDER": "openai", "LLM_API_KEY": provider_key}
+    environment |= {"LLM_ENABLED": "true", "LLM_PROVIDER": "openai", "LLM_API_KEY": key} if key else {}
     runner.run(workspace, reports, environment, execute=lambda argv, **_: subprocess.CompletedProcess(argv, 1))
     summary = json.loads((reports / "summary.json").read_text())
-    assert len(summary["skills"]) == (0 if error else 3)
-    assert (summary.get("error") or "").startswith(error)
+    assert len(summary["skills"]) == (0 if reason else 3)
+    where = f"Skill {number} of 3, sorted by path: " if number else ""
+    assert (summary.get("error") or "").startswith(where + reason)
 
 
 def test_preflight_scans_a_signed_skill_with_a_long_signature_line(tmp_path):

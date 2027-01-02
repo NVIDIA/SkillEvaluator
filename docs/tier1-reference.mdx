@@ -1156,7 +1156,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | `discoverability` | `purpose_heading` | `SKILL.md` contains none of the `headings` | `5` | Single ATX `headings` matched as exact text anywhere in the file, such as `## Purpose`, `## Назначение`, `## 目的`, and `## 概述` |
     | `efficiency` | `action_verbs` | The nonempty body under the first matching heading in configuration order contains none of the `terms` | `15` | `headings`, such as `## Instructions`, `## Использование`, `## 使用说明`, and `terms`, such as `run`, `запусти`, `运行` |
     | `efficiency` | `buzzwords` | `SKILL.md` contains one of the `terms` | `5` | `terms`, such as `utilize`, `paradigm`, `синергия`, `赋能` |
-    | `correctness` | `resource_docs` | A resource-based skill's `SKILL.md` contains none of the `terms` | `10` | `terms`, such as `template`, `asset`, `шаблон`, `ресурс`, `模板`, `资源` |
+    | `correctness` | `resource_docs` | A resource-based skill's `SKILL.md` contains none of the `terms` | `10` | `terms`, such as `template`, `templates`, `asset`, `assets`, `шаблон`, `ресурс`, `模板`, `资源` |
     | `correctness` | `lib_resource_docs` | A lib-based skill has resource directories and `SKILL.md` contains none of the `terms`; the finding appends the directory names to `message` | `5` | `terms`, as for `resource_docs` |
     | `correctness` | `examples` | No recognized example heading, inline marker, or code fence | `5` | `headings` and `markers` |
     | `correctness` | `script_docs` | A script-based or hybrid skill has no recognized script heading or table header | `10` | `headings` and `markers` |

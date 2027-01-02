@@ -358,6 +358,7 @@ correctness:
     message: "Resource-based skill lacks documentation of available resources"
     suggestion: "Document available templates, assets, and design resources in SKILL.md"
     terms: [template, asset, design, style, css, html, resource,
+            templates, assets, designs, styles, resources,
             шаблон, шаблоны, ресурс, ресурсы, стиль, стили, дизайн,
             模板, 资源, 样式, 设计, 範本, 資源, 樣式, 設計]
   # A lib-based skill has resource directories but SKILL.md contains none of the terms
@@ -367,6 +368,7 @@ correctness:
     message: "Lib-based skill has resource directories but SKILL.md lacks resource documentation"
     suggestion: "Document the bundled templates, assets, or design resources in SKILL.md"
     terms: [template, asset, design, style, css, html, resource,
+            templates, assets, designs, styles, resources,
             шаблон, шаблоны, ресурс, ресурсы, стиль, стили, дизайн,
             模板, 资源, 样式, 设计, 範本, 資源, 樣式, 設計]
   # Non-blank lines in the whole guide-only SKILL.md, including frontmatter.

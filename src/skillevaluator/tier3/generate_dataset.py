@@ -233,7 +233,7 @@ def _parse_skill(skill_path: Path, prompt_file: str | None = None) -> dict[str, 
         directory = skill_path / dirname
         if not directory.is_dir():
             continue
-        for script_file in directory.glob("*.py"):
+        for script_file in sorted(directory.glob("*.py"), key=lambda path: path.name):
             if script_file.name not in script_paths:
                 script_paths[script_file.name] = script_file
                 scripts.append(script_file.name)
@@ -302,8 +302,8 @@ def _is_main_guard(test: ast.expr) -> bool:
     )
 
 
-def _runs_script_code(statement: ast.stmt, local_functions: frozenset[str]) -> bool:
-    """Whether a top-level assignment reads the command line or calls a function this file defines."""
+def _runs_script_code(statement: ast.AST, local_functions: frozenset[str]) -> bool:
+    """Whether a top-level assignment or context manager reads the command line or calls a function this file defines."""
     for node in ast.walk(statement):
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id in local_functions:
@@ -313,6 +313,15 @@ def _runs_script_code(statement: ast.stmt, local_functions: frozenset[str]) -> b
         if isinstance(node, ast.Attribute) and node.attr == "argv":
             return True
     return False
+
+
+def _defines_nothing(body: Sequence[ast.stmt]) -> bool:
+    """Whether a block holds only ``pass`` and bare constants such as a docstring or ``...``."""
+    return all(
+        isinstance(statement, ast.Pass)
+        or (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant))
+        for statement in body
+    )
 
 
 def _only_definitions(body: Sequence[ast.stmt], local_functions: frozenset[str]) -> bool:
@@ -342,7 +351,18 @@ def _only_definitions(body: Sequence[ast.stmt], local_functions: frozenset[str])
             if not _only_definitions(blocks, local_functions):
                 return False
             continue
-        # A call, loop, with-block or anything else runs when the file is run.
+        if isinstance(statement, ast.With):
+            # Like a try block: ``with contextlib.suppress(ImportError): import yaml`` only defines names.
+            # A block that defines nothing, such as ``with subprocess.Popen([...]): pass``, is only
+            # there for what its context managers do, so it runs when the file is run.
+            if (
+                _defines_nothing(statement.body)
+                or any(_runs_script_code(item, local_functions) for item in statement.items)
+                or not _only_definitions(statement.body, local_functions)
+            ):
+                return False
+            continue
+        # A call, loop, async with-block or anything else runs when the file is run.
         return False
     return True
 

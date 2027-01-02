@@ -6,6 +6,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Configure the Tier 1 frontmatter name format check with `correctness.name_format`
+  in `--quality-config`. The 15-point default, allowed characters and HIGH finding
+  stay the same. Set `points: 0` to skip this quality rule without changing schema
+  validation. The packaged `quality_config` digest changes. Existing custom
+  configurations keep their digest.
+
 - Configure the Tier 1 `metadata.author` and `metadata.tags` warnings with
   `correctness.metadata_author` and `correctness.metadata_tags` in
   `--quality-config`. The default five-point deduction, messages, suggestions
@@ -181,8 +187,26 @@ All notable changes to SkillEvaluator are documented in this file.
   that the folder holds no profiles, instead of `unknown harness ...; choose from` with
   an empty list.
 
+- The PII scan no longer reports a four-part number with one- or two-digit
+  parts directly after a standard's number, `clause` or `§`, such as
+  `ISO 13485 7.5.9.2`, `clause 7.5.9.2` or `§ 7.5.9.2`, as a public IP address.
+  An address that follows other words, as in
+  `ISO 13485 audit server: 8.8.8.8`, is still reported.
+
 - `harness-check --json FILE` now prints an error naming the path when the
   file cannot be written, instead of a Python traceback.
+
+- Tier 1 reports an MCP server of a Claude Code plugin that has a `url` but no
+  `type` (HIGH `mcp_transport_missing`). Claude Code reads it as a stdio server
+  and does not load it, and it refuses the whole plugin when the server is
+  inline in `plugin.json`. Such a plugin passed before. A Tier 3 run of it now
+  stops for every agent with `plugin policy blocks runtime evaluation:
+  mcp_transport_missing`. Add `"type": "http"` or `"type": "sse"`.
+
+- The PII scan no longer reports a 16-digit number that starts with `0` or `1`,
+  such as the epoch-microsecond timestamp `1759178010641129`, as a credit card
+  number. Numbers that start with `1946`, a card range used in Indonesia, are
+  still checked.
 
 - The plugin MCP check accepts `"type": "streamable-http"` in the `.mcp.json` or
   manifest of a Claude Code plugin, where it is an alias for `http`. It was a
@@ -213,6 +237,9 @@ All notable changes to SkillEvaluator are documented in this file.
   selector (`U+FE0F`) directly after an emoji, or in a keycap such as 1️⃣, is
   how that emoji is written. A second selector, any other selector, and a
   selector next to other invisible characters are still reported.
+
+- GitHub annotations report zero checked skills when every check is skipped
+  or does not apply. A catalog run still counts every skill.
 
 - The Tier 2 skip message in `validate` now says to install
   `skillevaluator[tier2]` the same way you installed SkillEvaluator,
@@ -292,6 +319,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - Python API callers can reuse a finding across validation results.
   `ValidationResult.add_finding()` keeps `fail_on_medium` and `fail_on_low`
   local to the result that applies them, including after recalculation.
+- Tier 2 embedding frontmatter extraction now rejects whitespace-only `name`
+  and `description` fields as missing (`missing_name_or_description`) instead
+  of indexing or accepting them as valid explicit skills.
 - Report links for HTTPS remotes keep scoped paths, queries and fragments.
   Links to subdirectories put the branch and directory before the query
   and fragment. Reports omit sign-in details, accept uppercase `HTTPS://`
@@ -554,6 +584,14 @@ All notable changes to SkillEvaluator are documented in this file.
   import-only, so it is no longer picked as a case's `expected_script` over a
   script that the skill runs. A call, `argv` read or main guard inside a
   `try`/`except*` block still marks the file as a script.
+- Tier 3 dataset generation now treats a helper module whose top-level `with`
+  block only defines names, such as
+  `with contextlib.suppress(ImportError): import yaml`, as import-only, so it
+  is no longer picked as a case's `expected_script`. A bare call statement in
+  the block, an `argv` read or a call to a function from the same file in the
+  block or its context managers, or a block whose body defines nothing (only
+  `pass` or constants, such as `with subprocess.Popen([...]): pass`) still
+  marks the file as a script.
 - Script lint's `deep_nesting` check now counts `match` statements and
   `try`/`except*` blocks as nesting levels, as it does `if` and a plain
   `try`. Code nested inside them was measured one level too shallow per
@@ -949,6 +987,13 @@ All notable changes to SkillEvaluator are documented in this file.
   hygiene checks. A BOM-prefixed requirements file no longer drops the first
   line's pin or marks `pip-audit` incomplete when line 1 starts with a pin,
   blank line, or comment.
+- Tier 1 on Windows reads Gitleaks, Semgrep, Grype, Trivy and
+  `--claude-validate` output as UTF-8. It was read in the system code page,
+  which garbled non-ASCII file names. On Chinese and Japanese Windows the
+  report could stop being valid JSON, and all its findings were lost. For files
+  with non-ASCII names, the `occurrence_id` of findings from Gitleaks, Semgrep
+  and `--claude-validate` changes once, and so does the `finding_id` of those
+  from Gitleaks and `--claude-validate`, whose text names the file.
 - Tier 3 accepts a custom Dockerfile that declares `ARG` instructions before
   its first `FROM`, as Docker allows. `tier3 validate` reported that the
   Dockerfile must start with a FROM instruction, generated tasks dropped it for
@@ -984,6 +1029,13 @@ All notable changes to SkillEvaluator are documented in this file.
   `integer` for a `petId` path parameter. Swagger 2.0 puts `type` on the
   parameter rather than under `schema`, so each such parameter was listed
   as `string`.
+- The calculator reference skill prints up to 15 significant digits of an
+  arithmetic or percentage result instead of 6. `1234567.5` gave
+  `Result: 1.23457e+06` and `15% of 12345678` gave `Result: 1.85185e+06`; they
+  now give `1234567.5` and `1851851.7`. Decimal arithmetic prints the exact
+  value where it can be checked, so `1000.1 - 1000` still gives `0.1`, and
+  `1 % 0.1` gives `0` instead of `0.1`. An arithmetic result of 1e15 or more
+  that is not whole prints in full, so its units are not lost.
 - The calculator reference skill prints a decimal result of 1e16 or more that
   was rounded along the way in its shortest round-trip form, such as
   `Result: 1e+23`. It printed the float's binary value instead, so `1e23` gave
@@ -1116,6 +1168,17 @@ All notable changes to SkillEvaluator are documented in this file.
   `SKILL_EVAL_LLM_API_KEY`. A key with a trailing space or newline used to fail
   every LLM call with `LLM connection failed` while embeddings with the same
   key worked.
+- In a bundle run, Tier 3 routing ignores calls that open the generated
+  `plugin-<bundle>` skill by name, unless the case expects it: the other calls
+  score as if they were the whole run. Opening that skill used to score 0 even
+  when the agent went on to the right one. A read such as
+  `sed -n '5,40p' plugin-<bundle>/SKILL.md`, which shows only its list of skills,
+  used to score 1.0, and now scores 0. When the grader can see that a command may
+  have read another skill, as in `(cd x && cat SKILL.md)` or
+  `cat x/SKILL.md || tail y/SKILL.md`, the command scores as before. The routing
+  details list the ignored calls. A bundle run, in any loading mode, now stops
+  before any trial when a skill in the bundle has that name as its folder or
+  frontmatter `name`: rename that skill.
 
 - The Tier 1 secrets scan no longer crashes when a Gitleaks finding has `null`
   or non-string `Tags`, `RuleID`, `File`, `Description`, or `StartLine`; it
@@ -1124,6 +1187,28 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - `harbor.runtime_env` and its `passthrough_env` alias reject a variable name
   that ends in a newline.
+
+- `create-eval-dataset` now lists a skill's scripts by name, `scripts/` first
+  and then `tools/`. They were listed in file system order, so the same skill
+  could get a different `expected_script` and a different script list in the
+  generation prompt on another machine.
+
+- The Tier 1 quality check now reads a lib-based skill's Python package in name
+  order: the first package when there are several, and the first three modules
+  in `Lib modules may lack error handling`. They came in the file system's
+  listing order, so the score, the named files and the `finding_id` could
+  differ between machines. On some machines they change once for such skills.
+
+- The Tier 1 license check now fails a skill when any SPDX header it reads names
+  a blocked license. It used only the most common header, so one `GPL-3.0-only`
+  file beside two `Apache-2.0` files passed, and with one file of each the
+  result depended on the file system's listing order. Headers are still read
+  only when neither the frontmatter nor a license file gives a license.
+
+- The Tier 1 license check now fails a skill whose frontmatter names a blocked
+  license beside a pointer to a file, such as `GPL-3.0-only, see LICENSE.txt` or
+  `Proprietary. LICENSE.txt has complete terms`. Only the file was judged, so
+  the skill passed when the file was missing or had an allowed license.
 
 ### Documentation
 
@@ -1151,6 +1236,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - The provider recipes in Configuration add a GMI Cloud tab for the
   `openai-compatible` provider: chat and OpenCode on the GMI Cloud base URL,
   with a note that Tier 2 needs a separate embedding provider.
+- The provider recipes in Configuration add a QuickSilver Pro tab for the
+  `openai-compatible` provider: chat and OpenCode on the QuickSilver Pro base
+  URL, with a note that Tier 2 needs a separate embedding provider.
 - The GitHub Actions and GitLab CI guides explain how to update pinned CI
   workflows between releases: copy every pin from one release bundle, or
   follow the stable channel. Other commits, including the commit a release

@@ -314,6 +314,13 @@ correctness:
     points: 0
     message: "Competing output formats"
     suggestion: "Keep one output format, or state when each one applies"
+  # A non-empty frontmatter name may contain only lowercase ASCII letters, digits and
+  # hyphens. The HIGH finding appends the name and allowed characters to the message.
+  # Setting points to 0 skips this quality rule without changing schema validation.
+  name_format:
+    points: 15
+    message: "Invalid name format"
+    suggestion: "Use only lowercase letters, numbers, and hyphens"
   # The frontmatter name contains one of the terms as a whole word (any case). This is an
   # error-level rule: its finding is HIGH and fails the quality check whatever the score.
   # The finding appends the matched terms to the message. A term may contain only letters,

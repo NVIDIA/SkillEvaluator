@@ -379,6 +379,69 @@ def _shell_tokens(cmd: Any, *, strip_comment_text: bool = False, _shell: str | N
             return []
 
 
+# A cd, a SKILL.md named without a folder, and what ends the ``&&`` list or subshell a cd is in.
+_CD_STEP_RE = re.compile(
+    r"(?P<cd>(?<![\w/.-])cd(?![\w/.-]))|(?P<skill>(?<![^\s'\"<=])[./]*skill\.md)|[;|)]|(?<!&&)(?<!\\)\n",
+    re.IGNORECASE,
+)
+# The shell's error for a cd: ``bash: line 1: cd: x: No such file``, ``zsh:cd:1: no such file``.
+_CD_ERROR_RE = re.compile(r"(?<![\w/.-])cd:")
+# A whole command that reads no file, with the filters it pipes to.
+_NO_READ = (
+    r"(?::|\[|test|true|false|echo|printf|exit|return|find|ls|pwd)(?![\w/.-])(?!(?:[^;&|\n]|>&)*-(?:exec|ok))"
+    r"(?:[^;&|\n()`>]|>&|>(?!&)|(?<![$<>])\([^;&|\n()`]*\)|\|[ \t]*(?:grep|head|sort|tail|wc))*(?=[;&\n)]|\|\||$)"
+)
+# A ``||`` that may read a skill unseen, as in ``|| cat x/*``: it runs neither such a command, nor a group of them that
+# is not piped on, nor a read that names its SKILL.md.
+_FALLBACK_RE = re.compile(
+    rf"\|\|(?!\s*{_NO_READ})"
+    rf"(?!\s*[{{(]\s*{_NO_READ}(?:[;&\n][;&\s]*{_NO_READ})*[;\s]*[)}}](?!(?:[^;&|\n]|>&)*\|(?!\|)))"
+    r"(?!\s*(?:awk|bat|cat|head|less|more|nl|sed|tail)\b[^;&|\n(`]*skill\.md)",
+    re.IGNORECASE,
+)
+# A line that can come before the ``name`` in a frontmatter: another key, a nested or list line, a comment or a blank.
+_YAML_LINE_RE = re.compile(r"[\w-]+:|[ \t#-]|$")
+
+
+def _frontmatter_names(output: str) -> set[str]:
+    """Return the ``name``, in lower case, of each frontmatter in ``output``, also behind ``cat -n`` line numbers.
+
+    A loop or a function can run one read in several folders, so there can be several. A ``name:`` line in the text
+    of a skill does not count.
+    """
+    names: set[str] = set()
+    inside = heading = False
+    for line in re.sub(r"^[ \t]*\d+[ \t]", "", output, flags=re.MULTILINE).splitlines():
+        if line.rstrip().endswith("---"):  # The file before it may not end in a newline.
+            inside = True
+        elif inside and line.startswith("name:"):
+            names.add(line[5:].split(" #")[0].strip(" \t'\"").lower())
+        elif not _YAML_LINE_RE.match(line) or (heading and not line.strip()):
+            inside = False
+        heading = line.startswith("#")  # A comment, unless a blank line follows.
+    return names
+
+
+def _cd_may_have_failed(cmd: str, output: str, one_file: bool) -> bool:
+    """Return whether ``cmd`` names a SKILL.md without a folder after a ``cd`` that may not have moved the shell there.
+
+    A ``cd`` joined to the SKILL.md by ``&&`` worked. When ``cmd`` reads several files, one ``cd`` is taken to have
+    worked unless ``output`` shows its error: ``cd x; cat SKILL.md; cat y/SKILL.md`` is common.
+    """
+    trusted = 0 if one_file or _CD_ERROR_RE.search(output) else 1
+    cds, joined = 0, True
+    for step in _CD_STEP_RE.finditer(cmd):
+        if step["cd"]:
+            cds, joined = cds + 1, True
+        elif not step["skill"]:
+            joined = False
+        elif not joined and cds > trusted:
+            return True
+        elif trusted:
+            cds = 0
+    return False
+
+
 def _serial_prefix(tokens: list[str], invokes: Callable[[str], bool]) -> str:
     """Return the sequential commands before the first invocation, preserving cd and assignments."""
     prefix: list[str] = []

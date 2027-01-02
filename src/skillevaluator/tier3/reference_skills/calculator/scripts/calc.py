@@ -235,7 +235,7 @@ def try_percentage(expr: str) -> str | None:
     pct = _parse_number(m.group(1))
     base = _parse_number(m.group(2))
     result = _check_result(pct / 100 * base)
-    return f"Result: {result:g}"
+    return f"Result: {result:.15g}"
 
 
 def main():
@@ -256,14 +256,25 @@ def main():
 
     try:
         result = safe_eval(expr)
-        if isinstance(result, float) and abs(result) >= 1e16 and _exact_value(expr) != result:
-            # Rounded on the way, as 1e23 is: print the shortest round-trip form (1e+23),
+        exact = _exact_value(expr) if isinstance(result, float) else None
+        # The exact value, when known, is free of rounding along the way, which can make the
+        # float whole: 1e16 + 1.5 - 1e16 gives 2.0, and the exact value is 1.5. A rounded
+        # result of 1e16 or more stays as computed.
+        value = result
+        if exact is not None and not (abs(result) >= 1e16 and exact != result):
+            value = float(exact)
+        if isinstance(value, float) and abs(value) >= 1e16 and exact != value:
+            # Rounded, as 1e23 is: print the shortest round-trip form (1e+23),
             # not the binary value int() would print (99999999999999991611392).
-            print(f"Result: {result!r}")
-        elif result == int(result):
-            print(f"Result: {int(result)}")
+            print(f"Result: {value!r}")
+        elif value == int(value):
+            print(f"Result: {int(value)}")
+        elif abs(value) >= 1e15:
+            # 15 digits would lose the units here: 4000000000000123.5 would print as 4.00000000000012e+15.
+            print(f"Result: {value!r}")
         else:
-            print(f"Result: {result:g}")
+            # A float holds any 15 significant digits: 1000.1 - 1000 is 0.1, not 0.100000000000023.
+            print(f"Result: {value:.15g}")
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)

@@ -167,6 +167,11 @@ tool_efficiency  = productive / (productive + wasted)     when that denominator 
 `routing` scores 1.0 when only allowed or expected skill documents were read,
 0.75 when only an acceptable alternate matched, 0.5 for an unsupported wrapper,
 and 0.0 when no `SKILL.md` was read at all or a disallowed skill document was.
+In a bundle run, calls that open the generated `plugin-<bundle>` skill by name are
+ignored unless the case expects it: the other calls score as if they were the
+whole run. A shell command is not ignored when the grader can see that it may
+have read another skill. The routing details list the ignored calls as
+`ignored_bundle_wrapper_reads`.
 
 `tool_efficiency` classifies each tool call as productive, wasted or neutral.
 Neutral planning and bookkeeping calls (`TodoWrite`, `update_plan`, task lists,
@@ -635,8 +640,9 @@ type. Only one block below can fire on a given skill:
 
 Some rules are configurable with `--quality-config`, so their deductions and
 thresholds are defaults rather than fixed: the Reliability rules and the
-expected-heading list, the Windows-path, README-link, and `metadata.author`/`metadata.tags` rules, reserved-name words and
-resource-documentation terms and guide-length threshold (Correctness), every Discoverability rule (the description length limits, the folder-name
+expected-heading list, the Windows-path, README-link, `metadata.author`/`metadata.tags`
+and frontmatter name format rules, reserved words, resource-documentation terms
+and guide-length threshold (Correctness), every Discoverability rule (the description length limits, the folder-name
 length and naming-convention rules and the description word lists), and every
 Efficiency rule (the token budget, line repetition, the instruction word lists and
 list format, and the reference-file rules). See

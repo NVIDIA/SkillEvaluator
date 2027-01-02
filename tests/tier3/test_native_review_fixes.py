@@ -169,12 +169,16 @@ def test_member_projection_matches_real_harbor_register_command_and_generated_ce
     environment.mkdir(parents=True)
     (environment / "Dockerfile").write_text("FROM python:3.12-slim\n")
     (environment / "skills").mkdir()
+    (task / "tests").mkdir()
+    (task / "tests/entry.json").write_text("{}")
     stage_wrapper_skill(package, environment / "skills/plugin-demo")
     hooks = NativeRuntimeHooks(package.native_source, resolve_plugin_load("native", [agent_name], env_mode="docker"))
     hooks.stage_with_arm(agent_name, [task])
     assert (environment / "skills/a/SKILL.md").is_file()
     assert not (environment / "skills/a/eval").exists()
     assert (environment / "skills/plugin-demo").exists() == (agent_name == "hermes")
+    named = json.loads((task / "tests/entry.json").read_text()).get("bundle_wrapper")
+    assert named == ("plugin-demo" if agent_name == "hermes" else None)
 
     home = tmp_path / "home"
     home.mkdir()

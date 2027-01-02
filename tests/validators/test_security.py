@@ -9242,28 +9242,44 @@ class TestFalsePositivePrevention:
 
     # --- Credit card false positives ---
 
+    def test_unlabeled_microsecond_epoch_not_flagged_as_credit_card(self, tmp_path: Path):
+        """A 16-digit epoch-microsecond value in prose is not a payment card (#1345)."""
+        (tmp_path / "SKILL.md").write_text(
+            '---\nname: versions\ndescription: Use when pinning a custom skill version in API requests.\n---\n\n'
+            'Pin the version the API returned, such as "1759178010641129".\n',
+            encoding="utf-8",
+        )
+
+        result = SecurityValidator().validate_pii_only(tmp_path)
+
+        assert result.passed
+        assert not any(finding.check_name == "credit_cards" for finding in result.findings)
+
     @pytest.mark.parametrize(
         "technical_value",
         [
-            "timestamp_microseconds: 1707938736269577",
-            "epoch nanoseconds = 1707938736269577",
-            '{"unix_time": 1707938736269577}',
-            "sha256: 1707938736269577",
-            "checksum=1707938736269577",
-            "sha256 1707938736269577",
-            '"sha256" "1707938736269577"',
-            f"sha256={'a' * 24}1707938736269577{'b' * 24}",
-            "build id_1707938736269577",
-            "1707938736269577_suffix",
+            "timestamp_microseconds: 4532100000000007",
+            "epoch nanoseconds = 4532100000000007",
+            '{"unix_time": 4532100000000007}',
+            "sha256: 4532100000000007",
+            "checksum=4532100000000007",
+            "sha256 4532100000000007",
+            '"sha256" "4532100000000007"',
+            f"sha256={'a' * 24}4532100000000007{'b' * 24}",
+            "build id_4532100000000007",
+            "4532100000000007_suffix",
             # A snake_case prefix still names a timestamp or digest field.
-            "event_timestamp: 1707938736269577",
-            '"created_at_epoch": 1707938736269577',
-            "file_sha256: 1707938736269577",
+            "event_timestamp: 4532100000000007",
+            '"created_at_epoch": 4532100000000007',
+            "file_sha256: 4532100000000007",
             # Short unit suffixes after epoch and unix_time name microsecond epochs.
-            "epoch_us: 1707938736269577",
-            '"epoch_us": 1707938736269577',
-            "epoch_micros: 1707938736269577",
-            "unix_time_us: 1707938736269577",
+            "epoch_us: 4532100000000007",
+            '"epoch_us": 4532100000000007',
+            "epoch_micros: 4532100000000007",
+            "unix_time_us: 4532100000000007",
+            # No card number starts like this, grouped or not.
+            "0123 4567 8901 2347",
+            "1759-1780-1064-1129",
         ],
     )
     def test_credit_card_shape_in_timestamp_or_hash_context_not_flagged(self, tmp_path: Path, technical_value: str):
@@ -9278,10 +9294,12 @@ class TestFalsePositivePrevention:
     @pytest.mark.parametrize(
         ("contents", "card"),
         [
-            ("timestamp_microseconds: 1707938736269577 card_number: 4532015112830366", "4532015112830366"),
+            ("timestamp_microseconds: 4532100000000007 card_number: 4532015112830366", "4532015112830366"),
             ("known=4111111111111111; card_number=4532015112830366", "4532015112830366"),
             ("Use 4111-1111-1111-1111 or 4532 0151 1283 0366", "4532 0151 1283 0366"),
             ("checksum verified; card: 4532015112830366", "4532015112830366"),
+            # The one 16-digit card range that starts with 0 or 1 (BNI cards in Indonesia).
+            ("card_number: 1946123456789010", "1946123456789010"),
             # Markdown underscore emphasis is not an identifier joining the number to a word.
             ("Use _4532015112830366_ at checkout", "4532015112830366"),
             ("Use __4532015112830366__ at checkout", "4532015112830366"),
@@ -10135,6 +10153,52 @@ class TestSpdxAndIpFalsePositiveHardening:
             finding.check_name == "ip_addresses" and finding.metadata.get("matched_value") == "8.8.0.8"
             for finding in result.findings
         )
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "Traceability (`21 CFR 211.68`, `ISO 13485 7.5.9.2`, `EU Annex 11.7`)\n",
+            "Handover (`ISO 13485 4.2.5`, `7.5.9.2`, `EU Annex 11.9`)\n",
+            "See ISO 13485:2016 7.5.9.2 for implant records.\n",
+            "ISO/IEC 27001 6.1.3.1 requires a risk treatment plan.\n",
+            "IEC 60601-1-2 8.9.1.2 covers immunity test levels.\n",
+            "Follow clause 7.5.9.2 of the standard.\n",
+            "Device history record (§ 7.5.9.2).\n",
+        ],
+    )
+    def test_standard_clause_numbers_are_not_pii(self, tmp_path: Path, line: str) -> None:
+        skill_dir = tmp_path / "standard-clause-skill"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(line, encoding="utf-8")
+
+        result = SecurityValidator().validate_pii_only(skill_dir)
+
+        assert not any(finding.check_name == "ip_addresses" for finding in result.findings)
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "ISO 13485 audit server: 8.8.8.8\n",
+            "Connect to 7.5.9.2 for the ISO 13485 portal.\n",
+            "ISO 13485 7.5.9.2 and the backup host 8.8.8.8\n",
+            "web-1,ISO 27001,52.12.34.56,prod\n",
+            "ISO 27001 185.199.108.153\n",
+            "ISO 27001 52.12.34.56:8443\n",
+            "Add the clause `52.12.34.56/32` to the policy.\n",
+            "server IEC 62443 52.12.34.56\n",
+            "web-1\tISO 27001\t52.12.34.56\tprod\n",
+            "web-1   ISO 27001   52.12.34.56   prod\n",
+            "web-1,ISO 27001 8.1,52.12.34.56,prod\n",
+        ],
+    )
+    def test_addresses_near_a_standard_remain_pii(self, tmp_path: Path, line: str) -> None:
+        skill_dir = tmp_path / "standard-address-skill"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(line, encoding="utf-8")
+
+        result = SecurityValidator().validate_pii_only(skill_dir)
+
+        assert any(finding.check_name == "ip_addresses" for finding in result.findings)
 
     def test_separate_explicit_version_labels_stay_non_pii(self, tmp_path: Path) -> None:
         skill_dir = tmp_path / "multiple-release-version-skill"

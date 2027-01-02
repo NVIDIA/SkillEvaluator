@@ -26,6 +26,7 @@ from skillevaluator.constants import (
     CONTENT_DEDUP_MAX_TOTAL_BYTES,
     PLUGIN_CURSOR_MANIFEST_TYPE,
     PLUGIN_OPENCLAW_MANIFEST_TYPE,
+    SKILL_MANIFEST_VARIANTS,
 )
 from skillevaluator.plugin_config_risk import _nested_hook_groups
 from skillevaluator.plugin_formats import manifest_identity, profile_for
@@ -600,7 +601,8 @@ def stage_wrapper_skill(
     Member skills are copied without their evaluation directories, so datasets,
     answers, and fixtures are visible to the verifier only. An explicit
     ``evals_source`` replaces the member datasets. Case ids are deterministic
-    and unique; fixtures that collide across members are refused. The safety
+    and unique; fixtures that collide across members are refused, and so is a
+    ``SKILL.md`` with the wrapper's name, which routing could not tell apart. The safety
     bound ``max_cases`` applies to the whole dataset before sampling ``case_limit``
     cases for execution.
     """
@@ -633,14 +635,23 @@ def stage_wrapper_skill(
                 target.write_bytes(source)
         for member in package.skills:
             member_dir = package.native_source.plugin_root / str(member.path)
+            staged = temp / "skills" / member_dir.name
             try:
                 copytree_secure(
                     member_dir,
-                    temp / "skills" / member_dir.name,
+                    staged,
                     ignore=_runtime_skill_copy_ignore(member_dir, package.native_source.excluded_paths),
                 )
             except (UnsafeStagingError, OSError) as exc:
                 raise PreparationError(f"Refusing to stage member skill '{member.name}': {exc}") from exc
+            for path in sorted(staged.rglob("*.md")):
+                for kind, value in _skill_names(path) if path.name in SKILL_MANIFEST_VARIANTS else ():
+                    if value.strip().lower() == name:
+                        source = PurePosixPath(str(member.path), path.relative_to(staged).as_posix())
+                        raise PreparationError(
+                            f"Refusing to stage '{source}': its {kind} '{value}' matches '{name}', the skill "
+                            f"generated to load this bundle. Rename the {kind} so routing can tell them apart."
+                        )
         (temp / "SKILL.md").write_text(_wrapper_markdown(name, package), encoding="utf-8")
         verify_source_identity(package)
         temp.rename(destination)
@@ -648,6 +659,15 @@ def stage_wrapper_skill(
         shutil.rmtree(temp, ignore_errors=True)
         raise
     return WrapperSkill(name, destination, sources)
+
+
+def _skill_names(path: Path) -> list[tuple[str, str]]:
+    """The names an agent or routing can see for a staged skill: its folder, and the name its text declares."""
+    from skillevaluator.tier3.eval_core.checks import _shell_output_frontmatter_name
+
+    text = path.read_text(encoding="utf-8", errors="replace")
+    declared = (_shell_output_frontmatter_name(text, after_output=True), parse_markdown(text).frontmatter.get("name"))
+    return [("folder", path.parent.name), *(("frontmatter name", str(name or "")) for name in declared)]
 
 
 def _wrapper_markdown(name: str, package: PreparedRuntimePackage) -> str:

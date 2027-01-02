@@ -403,8 +403,8 @@ class QualityScoreValidator(ValidatorBase):
 
     @staticmethod
     def find_lib_module(skill_path: Path) -> Path | None:
-        """Find the Python library module directory within a skill."""
-        for d in skill_path.iterdir():
+        """Find the Python library module directory within a skill: the first one in name order."""
+        for d in sorted(skill_path.iterdir(), key=lambda path: path.name):
             if (
                 d.is_dir()
                 and d.name not in QUALITY_EXCLUDED_DIRS
@@ -737,12 +737,13 @@ class QualityScoreValidator(ValidatorBase):
         desc = str(fm.get("description", "")).strip()
 
         if name:
-            if not re.match(r"^[a-z0-9-]+$", name):
+            name_format = self.quality_config["correctness"]["name_format"]
+            if name_format["points"] and not re.match(r"^[a-z0-9-]+$", name):
                 dim.deduct(
-                    15,
+                    name_format["points"],
                     "error",
-                    f"Invalid name format: '{name}' (lowercase/numbers/hyphens only)",
-                    "Use only lowercase letters, numbers, and hyphens",
+                    f"{name_format['message']}: '{name}' (lowercase/numbers/hyphens only)",
+                    name_format["suggestion"],
                 )
             reserved = self.quality_config["correctness"]["reserved_name"]
             matched = [term for term in reserved["terms"] if _contains_term(name, term)]
@@ -934,7 +935,9 @@ class QualityScoreValidator(ValidatorBase):
         elif qs.skill_type == "lib-based":
             lib_dir = QualityScoreValidator.find_lib_module(skill_path)
             if lib_dir:
-                modules = [py for py in lib_dir.rglob("*.py") if py.name != "__init__.py"]
+                # In name order, because the finding names only the first three modules.
+                python_files = sorted(lib_dir.rglob("*.py"), key=lambda path: path.name)
+                modules = [py for py in python_files if py.name != "__init__.py"]
                 self._check_code_error_handling(dim, modules, error_handling["lib"])
 
         for expected in self.quality_config["expected_headers"]:

@@ -32,7 +32,7 @@ def _prepared(root: Path):
         ".claude-plugin/plugin.json": {
             "name": "acceptance",
             "description": "Offline acceptance fixture.",
-            "mcpServers": {"fixture": {"url": "https://fixture.example.invalid/mcp"}},
+            "mcpServers": {"fixture": {"type": "http", "url": "https://fixture.example.invalid/mcp"}},
         },
         "skills/member/SKILL.md": "---\nname: member\ndescription: Fixture member.\n---\nRead fixture inputs.\n",
         "skills/support/SKILL.md": "---\nname: support\ndescription: Fixture support.\n---\nSupport the member task.\n",

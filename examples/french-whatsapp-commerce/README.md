@@ -1,14 +1,15 @@
 # French WhatsApp commerce example
 
-A small, self-contained French-language skill and four synthetic evaluation
+A small, self-contained French-language skill and three synthetic evaluation
 cases for drafting WhatsApp replies for a leather goods shop. All shop data,
 prices (FCFA), stock and customer messages are invented. No real customer data,
 phone numbers or credentials are included.
 
 The skill checks language consistency (**vous** vs **tu**), exact catalogue
 prices and order totals, out-of-stock handling, and refusing to invent
-discounts or delivery deadlines. One case is a **seeded failure** that mixes
-*tu* and *vous* and quotes a stale price; its expected grader score is 0.
+discounts or delivery deadlines. The grader also has a **seeded failure**
+regression test in `tests/test_french_whatsapp_example.py` that mixes *tu* and
+*vous* and quotes a stale price; its expected score is 0.
 
 From the repository root, validate the cases offline:
 

@@ -567,6 +567,9 @@ All notable changes to SkillEvaluator are documented in this file.
   with-skill weights, so a baseline missing one source was understated and a
   with-skill arm missing one could give a baseline above 1.0, which skewed the
   dimension lift.
+- The dimension judge now displays an unavailable composite lift as `N/A`.
+  Passing `None` to `compute_dimensions` used to skip the judge even when
+  individual evaluators had scores. A real zero still displays as `+0.00`.
 - The standalone Harbor scorer now recognizes nested metrics when inferring
   the metric set. A nested security score of zero could previously be ignored,
   and rewards with all scores under `metrics` could fail to aggregate. Each

@@ -177,6 +177,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The PII check no longer reports `author.email` in the manifest of the plugin
+  it scans, such as `.claude-plugin/plugin.json`. `agent_plugin.yaml` requires
+  that field, so a bundle with a real address could not pass. The same address
+  anywhere else, or in the manifest of a plugin in a subfolder, is still reported.
+
 - The PII check no longer reports a database URL whose password is a name in
   square brackets, such as `[YOUR-DATABASE-PASSWORD]` in the connection strings
   of Supabase, or is masked as `****`. It now reports a password that goes on

@@ -210,6 +210,7 @@ class TestPiiGroupingByValue:
             "postgresql://svc:****hunter2@db.internal/app",
             "postgresql://svc:!@#hunter2@db.internal/app",
             "postgresql://svc:!@#$%^&*()@db.internal/app",
+            *(f"postgresql://svc:{text}@db.internal/app" for text in ("[hunter2!]", "<hunter2!>", "%(hunter2!)s")),
             *(f"postgresql://svc:*{sign}*@db.internal/app" for sign in "!#$%&=?-_{}"),
             "postgresql://svc:***@hun#ter2@db.internal/app",
             "postgresql://svc:$DB_PASSWORD@hunt.!#$%&^*+~-er2@db.internal/app",

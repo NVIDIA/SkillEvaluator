@@ -123,6 +123,11 @@ def test_large_float_results_print_only_the_digits_they_hold(expression: str, ex
         ("0.1 + 0.2", "Result: 0.3"),
         ("1000.1 - 1000", "Result: 0.1"),
         ("1 % 0.1", "Result: 0"),
+        # Rounding must not make a result whole when the exact value is not.
+        ("1e16 + 1.5 - 1e16", "Result: 1.5"),
+        ("98765432.1 * 123456789.5 % 7", "Result: 3.95"),
+        # A whole exact value that a float cannot hold still prints in exponent form.
+        ("(1e16 + 1 - 1e16) * 1e23", "Result: 1e+23"),
     ],
 )
 def test_decimal_results_keep_fifteen_significant_digits(expression: str, expected: str) -> None:

@@ -257,16 +257,21 @@ def main():
     try:
         result = safe_eval(expr)
         exact = _exact_value(expr) if isinstance(result, float) else None
-        if isinstance(result, float) and abs(result) >= 1e16 and exact != result:
-            # Rounded on the way, as 1e23 is: print the shortest round-trip form (1e+23),
+        # The exact value, when known, is free of rounding along the way, which can make the
+        # float whole: 1e16 + 1.5 - 1e16 gives 2.0, and the exact value is 1.5. A rounded
+        # result of 1e16 or more stays as computed.
+        value = result
+        if exact is not None and not (abs(result) >= 1e16 and exact != result):
+            value = float(exact)
+        if isinstance(value, float) and abs(value) >= 1e16 and exact != value:
+            # Rounded, as 1e23 is: print the shortest round-trip form (1e+23),
             # not the binary value int() would print (99999999999999991611392).
-            print(f"Result: {result!r}")
-        elif result == int(result):
-            print(f"Result: {int(result)}")
+            print(f"Result: {value!r}")
+        elif value == int(value):
+            print(f"Result: {int(value)}")
         else:
-            # A float holds any 15 significant digits. The exact value, when known, is free of
-            # rounding along the way: 1000.1 - 1000 is 0.1, not 0.100000000000023.
-            print(f"Result: {float(result if exact is None else exact):.15g}")
+            # A float holds any 15 significant digits: 1000.1 - 1000 is 0.1, not 0.100000000000023.
+            print(f"Result: {value:.15g}")
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)

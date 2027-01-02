@@ -238,7 +238,8 @@ class TestSshToHttps:
         _init_git_repo(repo_dir, remote_url)
         target = repo_dir / subdir if subdir else repo_dir
         target.mkdir(parents=True, exist_ok=True)
-        assert resolve_git_remote_url(target) == expected
+        with patch.dict("os.environ", _clean_ci_env(GITHUB_REF_NAME="master"), clear=True):
+            assert resolve_git_remote_url(target) == expected
 
     @pytest.mark.parametrize(
         ("remote_url", "expected"),

@@ -6234,8 +6234,9 @@ def _shell_read_matches(
     # The first read leads the output, or a left-out fallback when that read failed: when either prints from the
     # first line, a frontmatter may lead what it printed.
     from_start = any(read.from_start for read in (reads[0], *left_out))
-    # A name shown for the only SKILL.md settles which skill was read, except between the sides of a ``||``.
-    one_mention = cmd.lower().count("skill.md") == 1
+    # A name shown for the only SKILL.md settles which skill was read, unless a ``||`` or a loop may have read another.
+    known = {name.lower() for name in (wrapper, *_accepted_skill_names(expected_skill, acceptable_skills))}
+    one_skill = cmd.lower().count("skill.md") == 1 and _shell_lexing._frontmatter_names(observation) <= known
     fallback = {_skill_md_folder(r.path) for r in left_out} - {_skill_md_folder(r.path) for r in reads}
     fallback = fallback or _shell_lexing._FALLBACK_RE.search(cmd.replace("\\\n", " "))
     unclear = _MISSED_READ_RE.search(cmd) or any(r.expanded or not _skill_md_folder(r.path) for r in reads)
@@ -6265,7 +6266,7 @@ def _shell_read_matches(
             if "mention" not in found:
                 found["mention"] = _classify_skill_match(observation, expected_skill, acceptable_skills, fuzzy=True)
             match = found["mention"]
-        if (fallback or (unclear and not (name and one_mention))) and _match_skill_name(folder, wrapper):
+        if (fallback or (unclear and not (name and one_skill))) and _match_skill_name(folder, wrapper):
             folder = read.path
         results.append((folder, match))
     return results
@@ -15941,9 +15942,8 @@ def check_routing(
 ) -> dict[str, Any]:
     """Check the agent read only expected/allowed workspace skill docs.
 
-    ``bundle_wrapper`` names the skill generated to load a bundle. Unless the case
-    expects it, opening it by name is ignored: the other calls score as the whole run,
-    and ``details`` lists the ignored ones.
+    ``bundle_wrapper`` names the skill generated to load a bundle. Unless the case expects it, opening it by name is
+    ignored: the other calls score as the whole run, and ``details`` lists the ignored ones.
     """
     unsupported_native_codex_call = _has_unsupported_native_codex_call(tool_calls)
     read_calls = [tc for tc in tool_calls if "read" in tc["action"].lower() and tc.get("is_error") is not True]

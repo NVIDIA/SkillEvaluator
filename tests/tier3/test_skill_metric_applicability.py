@@ -138,6 +138,10 @@ def _open(tool: str, name: str, output: str = "ok") -> dict[str, Any]:
     return {"action": tool, "action_input": argument[tool], "observation": output}
 
 
+def _loop(skill, output):
+    return _open("Bash", f"for d in plugin-demo {skill}; do (cd $d && cat SKILL.md); done", output)
+
+
 WRAPPER_TEXT = "---\nname: plugin-demo\n---\n"
 READS_NOTHING = ": || [ -d x ] || test -d x || true || false || echo x || printf x || return || find x || ls || pwd"
 READERS = ["awk 1", "bat", "cat", "head", "less", "more", "nl", "sed -n '5,40p'", "tail"]
@@ -278,6 +282,7 @@ RUNS = [
     ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || { ls other/*; } 2>&1 | xargs grep x")], 0.0),
     ([READ_SKILL, _open("Bash", "cat x/plugin-demo/SKILL.md || find other \\\n -exec grep x {} +")], 0.0),
     ([READ_SKILL, _open("Bash", "cat plugin-demo/SKILL.md || \\\n echo none")], 1.0),
+    ([READ_SKILL, _open("Bash", "cat plugin-demo/SKILL.md || ls /skills 2>/dev/null", WRAPPER_TEXT)], 1.0),
     ([READ_SKILL, _open("Bash", "cat plugin-demo/SKILL.md || (ls); x | y || (ls) & x | y || (ls)\nx | y")], 1.0),
     ([READ_SKILL, _open("Bash", 'cat x/plugin-demo/SKILL.md || cat "$(find other -name SKILL.md)"')], 0.0),
     ([READ_SKILL, _open("Bash", 'cat x/plugin-demo/SKILL.md || cat "`find other -name SKILL.md`"')], 0.0),
@@ -321,6 +326,13 @@ RUNS = [
     ([_open("Bash", "cd /x; cd /skills/plugin-demo && cat SKILL.md && cat ../demo/SKILL.md")], 1.0),
     ([READ_SKILL, _open("Bash", "cat /skills/plugin-demo/SKILL.md ../SKILL.md", "demo")], 0.0),
     ([READ_SKILL, _open("Bash", "cat /skills/plugin-demo/SKILL.md /skills/*/SKILL.md", "demo")], 0.0),
+    # One SKILL.md in the command, read in several folders.
+    ([READ_SKILL, _loop("other", f"{WRAPPER_TEXT}\n---\nname: other\n---\n")], 0.0),
+    ([READ_SKILL, _loop("demo", f"{WRAPPER_TEXT}\n---\nname: demo\n---\n")], 1.0),
+    ([READ_SKILL, _loop("other", f"{WRAPPER_TEXT}---\n# (c)\n# x\nname: other\n")], 0.0),
+    ([READ_SKILL, _loop("other", "---\nname: plugin-demo\n---\nabout: >\n  x\n\nname: 'Other'\n")], 0.0),
+    ([READ_SKILL, _loop("other", "1\t---\n2\tname: plugin-demo\n3\t---\n4\tx--- \n  5\tname: other\n")], 0.0),
+    ([READ_SKILL, _loop("", 'name: ci\n---\nname: "Plugin-Demo"\n---\n# demo\n \non: x\nname: ci\n')], 1.0),
 ]
 
 
@@ -338,6 +350,12 @@ RUNS = [
         ),
         ([READ_WRAPPER, _open("Read", "plugin-demo-2")], {"expected_skill": "plugin-demo-2"}, 1.0, "Agent correctly"),
         ([READ_WRAPPER], {"acceptable_skills": ["Plugin-Demo"]}, 0.75, "Agent routed to acceptable alternate"),
+        (
+            [READ_SKILL, _loop("alt", f"{WRAPPER_TEXT}\n---\nname: alt # x\n---\n")],
+            {"acceptable_skills": ["Alt"]},
+            1.0,
+            "Agent correctly",
+        ),
         (
             [_open("Skill", "plugin-demo-2"), _open("Read", "helper")],
             {"expected_skill": "helper"},

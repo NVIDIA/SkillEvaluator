@@ -399,6 +399,27 @@ _FALLBACK_RE = re.compile(
     r"(?!\s*(?:awk|bat|cat|head|less|more|nl|sed|tail)\b[^;&|\n(`]*skill\.md)",
     re.IGNORECASE,
 )
+# A line that can come before the ``name`` in a frontmatter: another key, a nested or list line, a comment or a blank.
+_YAML_LINE_RE = re.compile(r"[\w-]+:|[ \t#-]|$")
+
+
+def _frontmatter_names(output: str) -> set[str]:
+    """Return the ``name``, in lower case, of each frontmatter in ``output``, also behind ``cat -n`` line numbers.
+
+    A loop or a function can run one read in several folders, so there can be several. A ``name:`` line in the text
+    of a skill does not count.
+    """
+    names: set[str] = set()
+    inside = heading = False
+    for line in re.sub(r"^[ \t]*\d+[ \t]", "", output, flags=re.MULTILINE).splitlines():
+        if line.rstrip().endswith("---"):  # The file before it may not end in a newline.
+            inside = True
+        elif inside and line.startswith("name:"):
+            names.add(line[5:].split(" #")[0].strip(" \t'\"").lower())
+        elif not _YAML_LINE_RE.match(line) or (heading and not line.strip()):
+            inside = False
+        heading = line.startswith("#")  # A comment, unless a blank line follows.
+    return names
 
 
 def _cd_may_have_failed(cmd: str, output: str, one_file: bool) -> bool:

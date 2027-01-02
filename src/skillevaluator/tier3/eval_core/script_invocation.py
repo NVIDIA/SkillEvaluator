@@ -2136,8 +2136,8 @@ def _heredoc_operator_index(text: str, comments: bool = False) -> int:
         if char in {"'", '"'}:
             quote = char if quote is None else None if quote == char else quote
         comments = comments and (quote == "'" or not _shell_lexing._UNMODELLED_EXPANSION_RE.match(text, index))
-        if comments and quote is None and (comment := _shell_lexing._COMMENT_RE.match(text, index)):
-            index = comment.end()
+        if comments and quote is None and (skipped := _shell_lexing._COMMENT_OR_ANSI_C_RE.match(text, index)):
+            index = skipped.end()
             continue
         if quote is None and char == "(" and text[index + 1] == "(":
             index = _skip_arithmetic(text, index)
@@ -2822,8 +2822,8 @@ def _walk_for_invocation(
         return False
     # A heredoc or here-string operand is data rather than further commands, but
     # the tokenizer turns its newlines into separators, so it is split out.
-    analysed_text, unexamined_text, here_strings = _split_heredocs(command_text, binding_reading, comments=True)
-    analysed_text = _shell_lexing._without_shell_comment_text(analysed_text, shell=binding_reading) or analysed_text
+    commands, unexamined_text, here_strings = _split_heredocs(command_text, binding_reading, comments=True)
+    analysed_text = _shell_lexing._without_shell_comment_text(commands, shell=binding_reading, strict=True) or commands
     tokens = _split_punctuation_runs(
         _shell_tokens(_mark_quoted_newlines(_mark_literal_dollars(analysed_text))),
         arithmetic_parens,

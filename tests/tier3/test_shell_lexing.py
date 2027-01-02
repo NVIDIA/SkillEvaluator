@@ -174,6 +174,17 @@ def test_line_continuations_in_script_invocation_and_declarative_checks(command,
         ("echo a\\\n#b; cat <<'EOF'\npython3 scripts/run.py\nEOF", None),
         ("echo \\\n# say \"hi\ncat <<'EOF'\npython3 scripts/run.py\nEOF", None),
         ("echo $'a\\' #b' it's; cat <<-E\n\tpython3 scripts/run.py\n\tE", None),
+        ("echo $'it\\'s'\n# it's\ncat <<'EOF'\npython3 scripts/run.py\nEOF", None),
+        ("IFS=$'\\n\\t'\n# it's a list\ncat > n.md <<'EOF'\npython3 scripts/run.py\nEOF", None),
+        ("IFS=$'\\n\\t'\n# it's a list\npython3 scripts/run.py", True),
+        # A "#" in a regex or an extglob pattern starts no comment.
+        ("[[ $l =~ ^(#|$) ]] || python3 scripts/run.py", True),
+        ("[[ $l =~ ^(a|#) ]] || python3 scripts/run.py", True),
+        ("[[ $l =~ ^(#|$) ]]; cat <<'EOF'\npython3 scripts/run.py\nEOF", None),
+        ("# it's fixed (#12)\npython3 scripts/run.py", True),
+        ("echo `echo #`; cat <<'EOF'\npython3 scripts/run.py\nEOF", None),
+        ("echo a#b <<E\npython3 scripts/run.py\nE", None),
+        ("grep '^$(' f; # it's\ncat > x <<'EOF'\npython3 scripts/run.py\nEOF", None),
     ],
 )
 def test_shell_comments_are_not_read_as_commands_in_script_invocation(command, verdict):

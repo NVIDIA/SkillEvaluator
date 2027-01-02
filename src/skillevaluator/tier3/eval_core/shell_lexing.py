@@ -11,10 +11,14 @@ from typing import Any
 
 _ATTACHED_DESCRIPTOR_RE = re.compile(r"(\d+)(>>|>\||>&|<&|<>|>|<)(?![<])")
 _BRACED_IDENTIFIER_RE = re.compile(r"\{(?:\\\n)*[A-Za-z_](?:(?:\\\n)*[A-Za-z0-9_])*(?:\\\n)*\}")
-_COMMENT_RE = re.compile(r"(?:\A|(?<=[ \t\n;&|()<>]))#[^\n]*")
+_ANSI_C_RE = re.compile(r"\$'(?:[^'\\]|\\[^'])*'")
+# A ``#`` right after ``(`` or ``|`` can be part of a regex or an extglob pattern.
+_COMMENT_OR_ANSI_C_RE = re.compile(rf"(?:\A|(?<=[ \t\n;&)<>]))#[^\n]*|{_ANSI_C_RE.pattern}")
 _ESCAPES_RE = re.compile(r"(?:\\[\s\S])+")
-# A substitution, ``$'...'``, or a ``${...}`` other than a plain identifier: a ``#`` in one need not start a comment.
-_UNMODELLED_EXPANSION_RE = re.compile(rf"`|\$(?:\\\n)*(?:['(]|(?!{_BRACED_IDENTIFIER_RE.pattern})\{{)")
+# A substitution, a ``$'...'`` with ``\'``, or a ``${...}`` other than a plain identifier.
+_UNMODELLED_EXPANSION_RE = re.compile(
+    rf"`|(?!{_ANSI_C_RE.pattern})\$'|\$(?:\\\n)*(?:\(|(?!{_BRACED_IDENTIFIER_RE.pattern})\{{)"
+)
 
 
 # Words the walk reads as shell syntax when they stand unquoted. Quoted or
@@ -196,12 +200,14 @@ def _keep_attached_descriptors(text: str) -> str:
     return "".join(out)
 
 
-def _without_shell_comment_text(text: str, *, shell: str | None = None) -> str | None:
+def _without_shell_comment_text(text: str, *, shell: str | None = None, strict: bool = False) -> str | None:
     """Strip comment text only when its quote context can be modelled.
 
     A misparsed expansion can only move a comment boundary that comes after it,
     so a comment ahead of every such expansion is stripped; a comment after one
-    leaves the command unmodelled.
+    leaves the command unmodelled. With ``strict``, so do a ``#`` right after
+    ``(`` or ``|``, which can be part of a regex or an extglob pattern, and a
+    ``$'...'`` with ``\'``, which the tokenizer splits in the wrong place.
     """
     out = []
     quote = None
@@ -240,7 +246,7 @@ def _without_shell_comment_text(text: str, *, shell: str | None = None) -> str |
             index += 1
             continue
         if char == "#" and word_start:
-            if unmodelled_expansion:
+            if unmodelled_expansion or (strict and index > 0 and text[index - 1] in "(|"):
                 return None
             out.append(char)
             end = text.find("\n", index)
@@ -249,6 +255,7 @@ def _without_shell_comment_text(text: str, *, shell: str | None = None) -> str |
             index = end
             continue
         if char == "$" and text.startswith("'", index + 1):
+            unmodelled_expansion = unmodelled_expansion or (strict and not _ANSI_C_RE.match(text, index))
             quote = "ansi-c"
             word_start = False
             out.append(text[index : index + 2])

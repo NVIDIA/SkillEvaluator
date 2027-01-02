@@ -195,7 +195,8 @@ All notable changes to SkillEvaluator are documented in this file.
   comment, as in `# let's run it` before `python scripts/run.py`, or a `<<` in
   one, lowered the credit for a script that ran to 0.75. Scores can change in
   both directions. A comment after a command substitution or a `${...}` other
-  than a plain variable is read as before.
+  than a plain variable is read as before. The workflow order check now also
+  reads the lines after a comment line in a `bash -c` text.
 
 - `harness-check --json FILE` now prints an error naming the path when the
   file cannot be written, instead of a Python traceback.

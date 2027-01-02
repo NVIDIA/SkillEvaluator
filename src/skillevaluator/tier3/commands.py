@@ -84,7 +84,7 @@ from skillevaluator.tier3.results_location import (
     resolve_results_root,
 )
 from skillevaluator.tier3.toml_utils import toml_quote
-from skillevaluator.utils.helpers import private_directory
+from skillevaluator.utils.helpers import finite_number, private_directory
 from skillevaluator.utils.json_output import json_needs_ascii
 from skillevaluator.utils.rich_markup import escape_markup, strip_terminal_controls
 
@@ -1760,7 +1760,7 @@ def _shared_dimension_overall_lift(
         return True, None
     if not isinstance(lift_data, dict) or not isinstance(lift_data.get("overall"), dict):
         return True, None
-    return True, _finite_numeric(lift_data["overall"].get("delta"))
+    return True, finite_number(lift_data["overall"].get("delta"))
 
 
 def _lift_text(delta: float) -> Text:
@@ -1778,13 +1778,13 @@ def _summary_scores(data: dict[str, Any], *, allow_missing_status: bool = False)
     raw_scores = data.get("scores", data)
     if isinstance(raw_scores, dict):
         for key, value in raw_scores.items():
-            numeric = _unit_interval_score(value) if key in DEFAULT_METRICS else _finite_numeric(value)
+            numeric = _unit_interval_score(value) if key in DEFAULT_METRICS else finite_number(value)
             if numeric is not None:
                 scores[str(key)] = numeric
     custom_scores = data.get("custom_scores")
     if isinstance(custom_scores, dict):
         for key, value in custom_scores.items():
-            if (numeric := _finite_numeric(value)) is not None:
+            if (numeric := finite_number(value)) is not None:
                 scores[f"custom: {key}"] = numeric
     return scores
 
@@ -1792,16 +1792,6 @@ def _summary_scores(data: dict[str, Any], *, allow_missing_status: bool = False)
 def _summary_is_scoreable(data: dict[str, Any], allow_missing_status: bool) -> bool:
     status = data.get("execution_status")
     return status == "succeeded" or (allow_missing_status and status is None)
-
-
-def _finite_numeric(value: object) -> float | None:
-    if not isinstance(value, int | float) or isinstance(value, bool):
-        return None
-    try:
-        numeric = float(value)
-    except OverflowError:
-        return None
-    return numeric if math.isfinite(numeric) else None
 
 
 def _summary_overall(data: dict[str, Any]) -> float | None:
@@ -1864,7 +1854,7 @@ def _display_metrics(agent_with: dict[str, dict[str, float]]) -> tuple[tuple[str
 
 
 def _safe_score(scores: dict[str, float], metric: str) -> float | None:
-    return _finite_numeric(scores.get(metric))
+    return finite_number(scores.get(metric))
 
 
 def _unit_interval_score(value: object) -> float | None:

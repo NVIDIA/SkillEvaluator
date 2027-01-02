@@ -253,6 +253,62 @@ def test_docs_timeout_table_matches_the_generated_task_budgets(tmp_path: Path) -
     assert f"can use {3 * judge_budget:g} seconds" in grading
 
 
+def test_openai_compatible_provider_recipes_unset_openai_custom_headers() -> None:
+    """Every openai-compatible provider recipe clears inherited OpenAI account and custom-header env vars."""
+    section = _section("configuration", "Provider recipes")
+    indented_fence = re.compile(
+        r"^[ \t]*```(?P<lang>\w*)(?: title=\"(?P<title>[^\"]+)\")?\n(?P<body>.*?)\n[ \t]*```$",
+        re.DOTALL | re.MULTILINE,
+    )
+    always_cleared = (
+        "OPENAI_CUSTOM_HEADERS",
+        "OPENAI_ORG_ID",
+        "OPENAI_PROJECT_ID",
+        "SKILL_EVAL_LLM_EXTRA_HEADERS",
+    )
+    embedding_cleared = (
+        "SKILL_EVAL_EMBEDDING_PROVIDER",
+        "SKILL_EVAL_EMBEDDING_BASE_URL",
+        "SKILL_EVAL_EMBEDDING_API_KEY",
+    )
+    recipes = [
+        (block["title"] or "<untitled>", block["body"])
+        for block in indented_fence.finditer(section)
+        if block["lang"] == "bash" and "export SKILL_EVAL_LLM_PROVIDER=openai-compatible" in block["body"]
+    ]
+    titles = {title for title, _ in recipes}
+    assert len(recipes) >= 6
+    assert {
+        "AI API through openai-compatible",
+        "BF16.ai through openai-compatible",
+    } <= titles
+
+    for title, body in recipes:
+        env = dict.fromkeys(always_cleared + embedding_cleared, "inherited-value")
+        env["OPENAI_CUSTOM_HEADERS"] = "X-Legacy-Route: openai-default\nAuthorization: Bearer openai-test-key"
+        inherited = dict(env)
+        for line in re.sub(r"\\\n\s*", " ", body).splitlines():
+            words = shlex.split(line, comments=True)
+            if not words:
+                continue
+            if words[0] == "skillevaluator":
+                break
+            if words[0] == "unset":
+                for name in words[1:]:
+                    env.pop(name, None)
+            elif words[0] == "export":
+                for assignment in words[1:]:
+                    key, _, value = assignment.partition("=")
+                    env[key] = value
+        checked = always_cleared + (
+            embedding_cleared
+            if "SKILL_EVAL_EMBEDDING_MODEL" in env or "SKILL_EVAL_EMBEDDING_PROVIDER" not in env
+            else ()
+        )
+        leaked = {name: env[name] for name in checked if env.get(name) == inherited[name]}
+        assert not leaked, (title, leaked)
+
+
 def test_documented_author_notes_stay_out_of_both_arms(tmp_path: Path) -> None:
     """The notes layout in the dataset guide validates cleanly and is not staged; a README in the skill folder is."""
     from skillevaluator.tier3.harbor.adapter import generate_harbor_tasks

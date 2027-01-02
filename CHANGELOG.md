@@ -177,6 +177,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `harness-check --json FILE` now prints an error naming the path when the
+  file cannot be written, instead of a Python traceback.
+
 - Tier 3 Harbor Dockerfiles strip inline `#` comments from `apt-packages.txt`
   when building task, base, and default environment images. Previously, an
   inline comment such as `jq=1.7 # JSON` was interpolated into the shell-form
@@ -186,6 +189,16 @@ All notable changes to SkillEvaluator are documented in this file.
 - The plugin MCP check accepts `"type": "streamable-http"` in the `.mcp.json` or
   manifest of a Claude Code plugin, where it is an alias for `http`. It was a
   HIGH `mcp_transport_invalid` finding, although the server works.
+
+- The PII check no longer reports an API route in a web URL, such as
+  `https://gmail.googleapis.com/gmail/v1/users/me/messages`, as a macOS home
+  folder. It was a HIGH `personal_paths` finding and failed the check. Only a
+  lowercase `/users/` in the path of an `http://` or `https://` URL is skipped:
+  `/Users/` in a URL, an email address after `/users/`, a route without its host
+  and a `file://` URL are still reported. A personal path after such a URL used
+  to be hidden and is reported now. A `--pii-waivers` entry for such a route now
+  matches no finding, so it is reported as a LOW `stale-pii-waiver` and can be
+  removed.
 
 - The PII check no longer reports `author.email` in the manifest of the plugin
   it scans, such as `.claude-plugin/plugin.json`. `agent_plugin.yaml` requires
@@ -314,6 +327,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - Embedding requests now use a 30-second read timeout per attempt and retry
   at most once by default. A scan can send several batches. Set a separate
   job timeout to bound the whole scan.
+
+- NeMo Gym staging now ignores table headers and keys inside multiline
+  `task.toml` strings, and triple quotes inside comments or single-line strings.
+  Native tasks with `--override-memory-mb` no longer fail, and the timeout
+  multiplier always scales the build timeout.
 
 - The PII scan reports credential formats that it passed as clean: GitHub
   fine-grained, OAuth, app user and refresh tokens, the roughly 520-character
@@ -1111,6 +1129,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Documentation
 
+- The `openai-compatible` provider recipes in Configuration also unset
+  `OPENAI_CUSTOM_HEADERS`: the OpenAI SDK adds those headers to every request,
+  and an `Authorization` line replaces the gateway key.
 - The provider recipes in Configuration add a MartLLM tab for the
   `openai-compatible` provider: chat, embeddings and Codex on one base URL
   and key, and the Anthropic Messages endpoint for Claude Code.

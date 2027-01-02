@@ -28,11 +28,11 @@ from skillevaluator.constants import (
     TIER3_LIFT_FAIL_THRESHOLD,
     TIER3_LIFT_PASS_THRESHOLD,
 )
-from skillevaluator.evaluation.insights_judge import _finite_numeric
 from skillevaluator.inference.client import LLMClient
 from skillevaluator.inference.diagnostics import safe_llm_model
 from skillevaluator.inference.json_span import parse_single_json_reply
 from skillevaluator.logging_config import get_logger
+from skillevaluator.utils.helpers import finite_number
 
 logger = get_logger(__name__)
 
@@ -116,7 +116,7 @@ def _format_evaluator_line(name: str, scores: dict) -> str:
     A value that is not a finite number was not scored and reads ``N/A``.
     """
     scores = scores if isinstance(scores, dict) else {}
-    ws, bl, lift = (_finite_numeric(scores.get(key)) for key in ("with_skill", "baseline", "lift"))
+    ws, bl, lift = (finite_number(scores.get(key)) for key in ("with_skill", "baseline", "lift"))
     ws_str = f"{ws:.2f}" if ws is not None else "N/A"
     bl_str = f"{bl:.2f}" if bl is not None else "N/A"
     lift_str = f"{lift:+.2f}" if lift is not None else "N/A"
@@ -158,7 +158,7 @@ class DimensionJudge(LLMClient):
     def create_user_prompt(self, **kwargs: Any) -> str:
         evaluators: dict = kwargs["evaluators"]
         cases: list[dict] = kwargs.get("cases", [])
-        composite_lift = _finite_numeric(kwargs.get("composite_lift", 0.0))
+        composite_lift = finite_number(kwargs.get("composite_lift", 0.0))
 
         lines: list[str] = ["=== RAW EVALUATOR SCORES ==="]
         for name, scores in evaluators.items():
@@ -269,8 +269,8 @@ def _aggregate_weighted(
         entry = evaluators.get(eval_name, {})
         if not isinstance(entry, dict):
             continue
-        ws = _finite_numeric(entry.get("with_skill"))
-        bl = _finite_numeric(entry.get("baseline"))
+        ws = finite_number(entry.get("with_skill"))
+        bl = finite_number(entry.get("baseline"))
 
         if ws is not None:
             ws_sum += ws * weight

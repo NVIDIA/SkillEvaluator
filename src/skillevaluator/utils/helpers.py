@@ -3,6 +3,7 @@
 
 """Helper utilities for SkillEvaluator."""
 
+import math
 import os
 import re
 import subprocess
@@ -17,6 +18,24 @@ from uuid import uuid4
 from skillevaluator.constants import SCAN_EXCLUDED_DIRS, SKILL_MANIFEST_FILE, SKILL_MANIFEST_VARIANTS
 from skillevaluator.utils.path_security import matches_filesystem_name
 from skillevaluator.utils.tier2_paths import is_link_or_reparse
+
+
+def finite_number(value: object, *, non_negative: bool = False) -> float | None:
+    """Return *value* as a finite float, or ``None`` when it is not a usable number.
+
+    Booleans, non-numbers, NaN, infinities and integers too large for a float
+    (``json.loads`` turns any long digit string into one) are rejected, as are
+    negative values when *non_negative* is set.
+    """
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (OverflowError, ValueError):
+        return None
+    if not math.isfinite(numeric) or (non_negative and numeric < 0):
+        return None
+    return numeric
 
 
 def make_timestamped_basename(prefix: str, suffix: str = "") -> str:

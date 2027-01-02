@@ -94,6 +94,9 @@ def _nested_bodies(stmt: ast.stmt) -> list[list[ast.stmt]]:
     return [block for block in blocks if isinstance(block, list)]
 
 
+# Checks for a script that is run from the command line. They do not apply to an imported helper.
+_COMMAND_LINE_CHECKS = frozenset({"flat_script", "missing_shebang", "no_input_validation"})
+
 # Nodes a constant expression is built from: literals, arithmetic and literal containers.
 _CONSTANT_EXPRESSION_NODES = (
     ast.Constant,
@@ -162,20 +165,20 @@ def _count_functions(tree: ast.AST) -> int:
 
 
 def _has_main_guard(tree: ast.Module) -> bool:
-    """Whether *tree* has a top-level ``if __name__ == "__main__"`` block."""
+    """Whether *tree* has an ``if __name__ == "__main__"`` block."""
     return any(
         isinstance(stmt, ast.If)
         and any(isinstance(node, ast.Name) and node.id == "__name__" for node in ast.walk(stmt.test))
-        for stmt in tree.body
+        for stmt in ast.walk(tree)
     )
 
 
-def _same_directory_imports(tree: ast.Module, directory: str) -> set[str]:
-    """Return the module names that *tree* can import from its own directory, named *directory*.
+def _same_directory_imports(tree: ast.Module, script: Path) -> set[Path]:
+    """Return the paths of the modules that *script*, parsed as *tree*, can import from its own directory.
 
     Counts ``import helper``, ``from helper import x``, ``from .helper import x``, ``from . import helper``
     and the same through the directory name (``from scripts.helper import x``). Other dotted names, such
-    as ``from google.cloud import storage``, belong to a package elsewhere.
+    as ``from google.cloud import storage``, belong to a package elsewhere. The files may not exist.
     """
     names: set[str] = set()
     for node in ast.walk(tree):
@@ -184,18 +187,8 @@ def _same_directory_imports(tree: ast.Module, directory: str) -> set[str]:
         elif isinstance(node, ast.ImportFrom) and node.level <= 1:
             prefix = f"{node.module}." if node.module else ""
             names.update([node.module or "", *(prefix + alias.name for alias in node.names)])
-    return {name for name in (name.removeprefix(f"{directory}.") for name in names) if name and "." not in name}
-
-
-def _imported_helpers(trees: dict[Path, ast.Module]) -> set[Path]:
-    """Return the scripts that another script in the same directory imports and that have no main guard."""
-    imported = {
-        script.with_name(f"{name}.py")
-        for script, tree in trees.items()
-        for name in _same_directory_imports(tree, script.parent.name)
-        if name != script.stem
-    }
-    return {script for script in imported & trees.keys() if not _has_main_guard(trees[script])}
+    names = {name.removeprefix(f"{script.parent.name}.") for name in names} - {"", script.stem}
+    return {script.with_name(f"{name}.py") for name in names if "." not in name}
 
 
 def _has_input_validation(content: str) -> bool:
@@ -280,16 +273,16 @@ class ScriptLintValidator(ValidatorBase):
                 result.add_success(check_name="lint", message=f"No Python scripts found in scripts/ or tools/{suffix}")
             return result
 
-        parsed = {script: self._parse_script(script) for script in py_files}
-        helpers = _imported_helpers({script: item[1] for script, item in parsed.items() if isinstance(item, tuple)})
-        unparsed: list[Path] = []
-        for script, item in parsed.items():
-            if item is None:
-                unparsed.append(script)
-            elif isinstance(item, Finding):
-                result.add_finding(item)
-            else:
-                self._lint_script(script, *item, result, is_helper=script in helpers)
+        # Whether a script is a helper is known only once every script has been read, so its
+        # command-line findings are left out afterwards. No text or syntax tree is kept until then.
+        linted = ValidationResult()
+        imported: set[Path] = set()
+        guarded: set[Path] = set()
+        unparsed = [script for script in py_files if not self._lint_script(script, linted, imported, guarded)]
+        helpers = {str(script) for script in imported - guarded}
+        for finding in linted.findings:
+            if finding.check_name not in _COMMAND_LINE_CHECKS or finding.file_path not in helpers:
+                result.add_finding(finding)
         unparsed_paths = ", ".join(script.relative_to(skill_path).as_posix() for script in unparsed)
 
         if not result.findings:
@@ -326,43 +319,53 @@ class ScriptLintValidator(ValidatorBase):
             )
         return result
 
-    @staticmethod
-    def _parse_script(script: Path) -> tuple[str, ast.Module] | Finding | None:
-        """Return the script's text and syntax tree, a finding if it cannot be linted, or None for a syntax error."""
+    def _lint_script(self, script: Path, result: ValidationResult, imported: set[Path], guarded: set[Path]) -> bool:
+        """Run lint checks and return False only for a syntax error.
+
+        Adds the modules that the script imports from its directory to *imported*, and the script
+        itself to *guarded* when it has a main guard.
+        """
         try:
             content = script.read_text(encoding="utf-8")
         except Exception as e:
-            return Finding(
-                category="SCRIPT_LINT",
-                severity=Severity.MEDIUM,
-                check_name="read_error",
-                message=f"Cannot read file: {e}",
-                file_path=str(script),
+            result.add_finding(
+                Finding(
+                    category="SCRIPT_LINT",
+                    severity=Severity.MEDIUM,
+                    check_name="read_error",
+                    message=f"Cannot read file: {e}",
+                    file_path=str(script),
+                )
             )
+            return True
 
+        source = content.removeprefix("\ufeff")
         try:
-            return content, ast.parse(content.removeprefix("\ufeff"), filename=script.name)
+            tree = ast.parse(source, filename=script.name)
         except SyntaxError:
-            return None
+            return False
         except RecursionError:
-            return Finding(
-                category="SCRIPT_LINT",
-                severity=Severity.MEDIUM,
-                check_name="parser_limit",
-                message="Cannot lint file: Python parser recursion limit exceeded",
-                file_path=str(script),
-                suggestion="Split complex expressions into smaller intermediate values",
+            result.add_finding(
+                Finding(
+                    category="SCRIPT_LINT",
+                    severity=Severity.MEDIUM,
+                    check_name="parser_limit",
+                    message="Cannot lint file: Python parser recursion limit exceeded",
+                    file_path=str(script),
+                    suggestion="Split complex expressions into smaller intermediate values",
+                )
             )
+            return True
 
-    def _lint_script(
-        self, script: Path, content: str, tree: ast.Module, result: ValidationResult, *, is_helper: bool
-    ) -> None:
-        """Run the lint checks on one parsed script."""
+        imported |= _same_directory_imports(tree, script)
+        if _has_main_guard(tree):
+            guarded.add(script)
+
         fname = script.name
-        # A package's __init__.py and a helper are imported, not run, so the command-line checks do not apply.
-        is_imported = is_helper or fname == "__init__.py"
+        # A package's __init__.py is imported, not run, so the command-line checks do not apply.
+        is_package_init = fname == "__init__.py"
 
-        if not is_imported and _count_functions(tree) == 0:
+        if not is_package_init and _count_functions(tree) == 0:
             result.add_finding(
                 Finding(
                     category="SCRIPT_LINT",
@@ -374,7 +377,7 @@ class ScriptLintValidator(ValidatorBase):
                 )
             )
 
-        depth = _calculate_nesting_depth(tree, content.removeprefix("\ufeff"))
+        depth = _calculate_nesting_depth(tree, source)
         if depth > SCRIPT_LINT_MAX_NESTING:
             result.add_finding(
                 Finding(
@@ -408,7 +411,7 @@ class ScriptLintValidator(ValidatorBase):
         elif not content.startswith("#!"):
             shebang_warning = (f"{fname} missing shebang line", "Add: #!/usr/bin/env python3")
 
-        if shebang_warning and not is_imported:
+        if shebang_warning and not is_package_init:
             result.add_finding(
                 Finding(
                     category="SCRIPT_LINT",
@@ -420,7 +423,7 @@ class ScriptLintValidator(ValidatorBase):
                 )
             )
 
-        if not is_imported and not _has_input_validation(content):
+        if not is_package_init and not _has_input_validation(content):
             result.add_finding(
                 Finding(
                     category="SCRIPT_LINT",
@@ -431,3 +434,4 @@ class ScriptLintValidator(ValidatorBase):
                     suggestion="Add argument checks and raise descriptive errors",
                 )
             )
+        return True

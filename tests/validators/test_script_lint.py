@@ -277,8 +277,12 @@ class TestScriptLintValidator:
             ("from google.cloud import storage", "print(1)\n"),
             ("from .. import storage", "print(1)\n"),
             ("import storage", "if __name__ == '__main__':\n    print(1)\n"),
+            (
+                "import storage",
+                "try:\n    if __name__ == '__main__':\n        print(1)\nexcept KeyboardInterrupt: ...\n",
+            ),
         ],
-        ids=["not-imported", "other-package", "parent-package", "main-guard"],
+        ids=["not-imported", "other-package", "parent-package", "main-guard", "main-guard-in-try"],
     )
     def test_script_that_can_be_run_keeps_command_line_findings(self, skill_with_scripts, statement, source):
         scripts = skill_with_scripts / "scripts"

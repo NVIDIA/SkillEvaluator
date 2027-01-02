@@ -26,6 +26,7 @@ import math
 import re
 import string
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
@@ -549,6 +550,46 @@ def _special_scheme_slashes(text: str) -> str:
     """Read ``\\`` as ``/`` before the query or fragment, as WHATWG does for special schemes."""
     cut = min((index for index in (text.find("?"), text.find("#")) if index != -1), default=len(text))
     return text[:cut].replace("\\", "/") + text[cut:]
+
+
+# A web URL up to a later segment of its path. A query, a fragment, whitespace, a quote or a closing bracket ends the
+# path, so a file path after the URL is not part of it.
+_WEB_URL_TO_SEGMENT_RE = re.compile(
+    r"(?i)(?<![a-z0-9+.-])https?://[^\s/?#\"'`<>()\[\],;|\\]+(?:/[^\s?#\"'`<>)\],;|\\]*)?"
+)
+_MAX_WEB_URL_CHARS = 2048
+
+
+def home_folder_matches(
+    regex: re.Pattern[str], line: str, is_exempt: Callable[[re.Match[str], str], bool]
+) -> list[re.Match[str]]:
+    """Return the home-folder matches on *line* that are neither an API route in a URL nor exempt.
+
+    The slash that ends a skipped match may start the next path, as in ``https://host/users/me","out":"/Users/alice/``,
+    so the search goes on from that slash.
+    """
+    found, match = [], regex.search(line)
+    while match:
+        skipped = is_exempt(match, line) or _is_api_path(match, line)
+        if not skipped:
+            found.append(match)
+        match = regex.search(line, match.end() - 1 if skipped else match.end())
+    return found
+
+
+def _is_api_path(match: re.Match[str], line: str) -> bool:
+    """Return whether a home-folder match is a lowercase ``/users/`` segment in the path of an http(s) URL.
+
+    macOS names the folder ``/Users``, and the PII pattern ignores case, so the API route in
+    ``https://gmail.googleapis.com/gmail/v1/users/me/messages`` looks like a home folder. A segment with an
+    email address is not exempt, because the ``emails`` check skips a line with a URL.
+    """
+    value, end = match.group(), match.start()
+    if not value.startswith("/users/") or "@" in value or "%40" in value:
+        return False
+    separator = line.rfind("://", max(0, end - _MAX_WEB_URL_CHARS), end)
+    starts = (separator - len(scheme) for scheme in ("http", "https"))
+    return any(start >= 0 and _WEB_URL_TO_SEGMENT_RE.fullmatch(line, start, end) is not None for start in starts)
 
 
 def url_scheme(text: str) -> str | None:

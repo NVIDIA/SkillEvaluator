@@ -129,6 +129,7 @@ from skillevaluator.validators.skillspector_scope import (
     skillspector_report_is_truncated,
     skillspector_report_serializes_every_finding,
 )
+from skillevaluator.validators.url_policy import home_folder_matches
 
 logger = get_logger(__name__)
 
@@ -7481,6 +7482,8 @@ class SecurityValidator(ValidatorBase):
                     scan_line = scan_line[:start] + " " * (end - start) + scan_line[end:]
 
             matches = list(regex.finditer(scan_line))
+            if category == "personal_paths":
+                matches = home_folder_matches(regex, line, self._is_proton_virtual_profile)
             if matches and columns is not None and category in ("credit_cards", "phone_numbers"):
                 matches = columns.cell_matches(regex, line_num, line, matches)
             if min_digits := pattern_def.get("min_digits"):
@@ -7512,11 +7515,8 @@ class SecurityValidator(ValidatorBase):
                         continue
             if category == "ip_addresses":
                 matches = [match for match in matches if not self._is_version_literal(match, line)]
-            elif category == "personal_paths":
-                matches = [match for match in matches if not self._is_proton_virtual_profile(match, line)]
             elif category == "home_paths":
-                # /home/<root>/ is PII only when <root> is the author/submitter
-                # username; unrelated roots are skipped.
+                # /home/<root>/ is PII only when <root> is the author/submitter username; unrelated roots are skipped.
                 matches = [match for match in matches if self._is_personal_home_path(match, protected_usernames)]
             elif category == "credit_cards":
                 # Check every candidate: a GUID or non-Luhn number must not hide a later card.

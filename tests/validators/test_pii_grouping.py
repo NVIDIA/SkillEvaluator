@@ -206,6 +206,10 @@ class TestPiiGroupingByValue:
             "postgresql://svc:$Password@db.internal/app",
             "postgresql://svc:$SuperSecret@db.internal/app",
             "postgresql://svc:%(prefix)shunter2@db.internal/app",
+            "postgresql://svc:[prefix]hunter2@db.internal/app",
+            "postgresql://svc:****hunter2@db.internal/app",
+            "postgresql://svc:***@hunter2@db.internal/app",
+            "postgresql://svc:$DB_PASSWORD@hunter2@db.internal/app",
             "postgresql://svc:{{ .Values.password | default 'hunter2' }}@db.internal/app",
             # The value of a positional template can sit on the same line.
             "postgresql://svc:%s@db.internal/app' % 'hunter2'",
@@ -274,10 +278,14 @@ class TestPiiGroupingByValue:
             "{{ .Values.password }}",
             "{{- $.Values.db.password | urlquery -}}",
             "%(password)s",
+            "[YOUR-DATABASE-PASSWORD]",
+            "****",
         ],
     )
     def test_database_url_whose_password_is_a_variable_is_clean(self, tmp_path, password):
         text = f"Use postgresql://app:{password}@db.internal/app or postgresql://app:{password}@/app?host=/run/db\n"
+        text += f"Or postgresql://app:{password}@db/app?as=svc@web, or postgresql://app:{password}@db as svc@web\n"
+        text += "Find them with grep -E 'postgres://[^:]+:[^@]+@' .env\n"
         # Without a password, a JDBC URL is only an address.
         text += (
             f"Use jdbc:postgresql://localhost:5432/app or jdbc:mysql://db.internal:3306/app?password={password}&ssl=1\n"

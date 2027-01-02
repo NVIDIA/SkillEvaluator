@@ -177,6 +177,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The PII check no longer reports a database URL whose password is a name in
+  square brackets, such as `[YOUR-DATABASE-PASSWORD]` in the connection strings
+  of Supabase, or has no letter or digit, such as `****`. A JDBC URL with such a
+  password was already skipped.
+
 - The `unicode` check no longer reports an ordinary emoji such as ⚠️ as an
   isolated invisible character, with the advice to remove it. One variation
   selector (`U+FE0F`) directly after an emoji, or in a keycap such as 1️⃣, is

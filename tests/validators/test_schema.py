@@ -1859,6 +1859,8 @@ class TestSchemaPortabilityChecks:
         [
             ("Formats tables. Use when the user asks for a table.", False),
             ("Use this skill to format tables in reports.", False),
+            ("This skill should be used when formatting tables.", False),
+            ("This skill should be used for formatting tables.", False),
             ("Formats tables, charts and other structured report content nicely. Use when needed.", True),
             ("Formats tables in reports.", True),
             ("Formats tables, charts and structured report sections. Use when needed.", True),

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import time
+from unittest.mock import patch
 
 import pytest
 
@@ -41,6 +42,41 @@ def evaluators() -> dict:
         "behavior_check": {"with_skill": 0.85, "baseline": 0.8},
         "token_efficiency": {"with_skill": 0.5, "baseline": 0.4},
     }
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, "N/A"),
+        (True, "N/A"),
+        (False, "N/A"),
+        ("error", "N/A"),
+        (float("nan"), "N/A"),
+        (float("inf"), "N/A"),
+        (float("-inf"), "N/A"),
+        pytest.param(10**400, "N/A", id="overflow"),
+        (0, "+0.00"),
+        (0.25, "+0.25"),
+        (-0.5, "-0.50"),
+    ],
+)
+def test_dimension_prompt_shows_composite_lift(value: object, expected: str) -> None:
+    prompt = DimensionJudge().create_user_prompt(evaluators={}, composite_lift=value)
+    assert f"\nComposite Lift: {expected}\n" in prompt
+
+
+def test_missing_composite_lift_preserves_scored_and_unscored_dimensions() -> None:
+    evaluators = {"security": {"with_skill": 0.0}, "accuracy": {"with_skill": None, "baseline": 0.7}}
+    with patch.object(DimensionJudge, "completions", return_value=_dimension_reply(list(DIMENSION_MAPPING))) as calls:
+        dimensions = compute_dimensions(evaluators, [], None)
+
+    calls.assert_called_once()
+    assert "\nComposite Lift: N/A\n" in calls.call_args.args[1]
+    assert "\nComposite Lift: +0.00\n" in DimensionJudge().create_user_prompt(evaluators=evaluators)
+    by_id = {dim["id"]: dim for dim in dimensions}
+    assert by_id["security"]["score"] == 0.9
+    assert by_id["correctness"]["score"] is None
+    assert by_id["correctness"]["verdict"] is None
 
 
 class TestDimensionJudgeDeterministic:
@@ -114,6 +150,15 @@ class TestDimensionJudgeDeterministic:
                 (None, 0.8, None),
                 id="with-skill-absent",
             ),
+            pytest.param(
+                "effectiveness",
+                {
+                    "goal_accuracy": {"with_skill": 0.8, "baseline": float("nan")},
+                    "behavior_check": {"with_skill": True, "baseline": 0.0},
+                },
+                (0.8, 0.0, 0.8),
+                id="nan-and-bool-are-not-scores",
+            ),
         ],
     )
     def test_each_arm_is_weighted_over_its_own_sources(self, dimension: str, evaluators: dict, expected: tuple) -> None:
@@ -169,8 +214,109 @@ class TestDimensionJudgeDeterministic:
         assert correctness["lift"] == pytest.approx(-0.5)
 
     def test_compute_dimensions_no_llm_uses_deterministic(self, evaluators: dict) -> None:
-        dims = compute_dimensions(evaluators, [], 0.1, use_llm=False)
-        assert {d["id"] for d in dims} == set(DIMENSION_MAPPING)
+        with patch.object(DimensionJudge, "completions") as completions:
+            dims = compute_dimensions(evaluators, [], 0.1, use_llm=False)
+        completions.assert_not_called()
+        assert dims == compute_dimensions_deterministic(evaluators)
+
+
+_ALL_UNSCORED = "with_skill=N/A, baseline=N/A, lift=N/A"
+
+
+def _dimension_reply(ids: list[str]) -> str:
+    """A judge reply that gives every id a score of 0.90 and a PASS."""
+    return json.dumps({"dimensions": [{"id": dim_id, "score": 0.9, "verdict": "PASS"} for dim_id in ids]})
+
+
+@pytest.mark.parametrize(
+    ("evaluator", "scores", "line", "unscored"),
+    [
+        ("accuracy", {"with_skill": None, "baseline": 0.7}, "with_skill=N/A, baseline=0.70, lift=N/A", ["correctness"]),
+        ("accuracy", {"baseline": 0.7}, "with_skill=N/A, baseline=0.70, lift=N/A", ["correctness"]),
+        (
+            "accuracy",
+            {"with_skill": "error", "baseline": "error", "lift": "error"},
+            _ALL_UNSCORED,
+            ["correctness"],
+        ),
+        ("accuracy", None, _ALL_UNSCORED, ["correctness"]),
+        *(
+            ("accuracy", dict.fromkeys(("with_skill", "baseline", "lift"), value), _ALL_UNSCORED, ["correctness"])
+            for value in (float("nan"), float("inf"), float("-inf"), 10**400, True, False)
+        ),
+        # behavior_check stands in for security only when the payload has no security entry.
+        ("security", {"with_skill": None}, _ALL_UNSCORED, ["security"]),
+        # Effectiveness still has goal_accuracy, so the model's score is kept.
+        ("behavior_check", {"with_skill": None, "baseline": 0.8}, "with_skill=N/A, baseline=0.80, lift=N/A", []),
+        # A real zero is a score.
+        (
+            "accuracy",
+            {"with_skill": 0, "baseline": 0, "lift": 0},
+            "with_skill=0.00, baseline=0.00, lift=+0.00",
+            [],
+        ),
+        ("accuracy", {"with_skill": 0.0}, "with_skill=0.00, baseline=N/A, lift=N/A", []),
+    ],
+)
+def test_llm_judge_does_not_score_an_unscored_dimension(
+    evaluators: dict, evaluator: str, scores: dict | None, line: str, unscored: list[str]
+) -> None:
+    evaluators[evaluator] = scores
+    names = list(DIMENSION_MAPPING)
+    # The system prompt lists the dimensions in capitals, and a reply can repeat an entry.
+    reply = _dimension_reply([*names, *(f" {name.upper()} " for name in names)])
+    with patch.object(DimensionJudge, "completions", return_value=reply) as completions:
+        dims = compute_dimensions(evaluators, [], 0.1)
+
+    _, user_prompt = completions.call_args.args
+    assert f"  {evaluator}: {line}\n" in user_prompt
+    deterministic = {dim["id"]: dim for dim in compute_dimensions_deterministic(evaluators)}
+    assert [name for name in names if deterministic[name]["score"] is None] == unscored
+    for name, dim in zip([*names, *names], dims, strict=True):
+        if name in unscored:
+            assert dim == deterministic[name]
+        else:
+            assert (dim["id"].strip().lower(), dim["score"], dim["verdict"]) == (name, 0.9, "PASS")
+
+
+@pytest.mark.parametrize(
+    ("evaluators", "ids", "model_calls"),
+    [
+        # compute_dimensions skips the model when no dimension is scored. token_efficiency is in no dimension.
+        pytest.param({}, list(DIMENSION_MAPPING), 0, id="no-evaluators"),
+        pytest.param(
+            {"accuracy": {"with_skill": None, "baseline": 0.6}, "token_efficiency": {"with_skill": 0.5}},
+            list(DIMENSION_MAPPING),
+            0,
+            id="no-dimension-scored",
+        ),
+        # Only security is scored below, once with a real 0.0, which still goes to the model.
+        # An entry that cannot be matched might be about another dimension.
+        pytest.param({"security": {"with_skill": 0.0}}, [f"dimension {n}" for n in range(1, 6)], 1, id="unknown-ids"),
+        pytest.param({"security": {"with_skill": 0.6}}, [*DIMENSION_MAPPING, "2. CORRECTNESS"], 1, id="extra-entry"),
+        pytest.param(
+            {"security": {"with_skill": 0.6}}, ["security", *list(DIMENSION_MAPPING)[:4]], 1, id="one-missing"
+        ),
+    ],
+)
+def test_llm_judge_reply_falls_back_only_when_a_dimension_is_unscored(
+    evaluators: dict, ids: list, model_calls: int
+) -> None:
+    with patch.object(DimensionJudge, "completions", return_value=_dimension_reply(ids)) as completions:
+        dims = compute_dimensions(evaluators, [], 0.1)
+        assert completions.call_count == model_calls
+        assert DimensionJudge().process(evaluators=evaluators) == dims
+        # With every dimension scored, the reply is kept whatever ids it uses.
+        every_score = {name: {"with_skill": 0.5} for cfg in DIMENSION_MAPPING.values() for name in cfg["evaluators"]}
+        kept = compute_dimensions(every_score, [], 0.1)
+    assert dims == compute_dimensions_deterministic(evaluators)
+    assert [(dim["id"], dim["score"]) for dim in kept] == [(dim_id, 0.9) for dim_id in ids]
+
+
+def test_dimension_system_prompt_says_an_unscored_evaluator_is_not_a_zero() -> None:
+    prompt = " ".join(DimensionJudge().get_system_prompt().split())
+    assert "with_skill=N/A means the evaluator was not scored. It is not a zero: leave it out" in prompt
+    assert "use the dimension's other evaluators. If none of them was scored, still return" in prompt
 
 
 class TestInsightsJudgeFallback:
@@ -192,6 +338,7 @@ _ACCEPTED_REPLY_SHAPES = (
 _REJECTED_REPLY_SHAPES = (
     "second object",
     "fenced draft",
+    "answer on opening line",
     "stray bracket",
     "list after draft",
     "wrapped final",
@@ -216,6 +363,7 @@ def test_judges_parse_one_json_object_after_prose(evaluators: dict, judge: type,
         "fenced then sentence": f"```json\n{answer}\n```\nLet me know if you need more.",
         "prose": f"Here is the assessment:\n```json\n{answer}\n```",
         "second object": f'Here is the assessment:\n```json\n{answer}\n```\n{{"draft": true}}',
+        "answer on opening line": f'```json {{"draft": true}}\n{answer}\n```',
         # A fenced draft followed by a final answer is ambiguous.
         "fenced draft": f"```text\nDraft:\n{answer}\n```\nFinal answer\n{answer}",
         # A citation such as [1] is not an answer.
@@ -240,7 +388,7 @@ def test_judges_parse_one_json_object_after_prose(evaluators: dict, judge: type,
         return
     parsed = judge().parse_response(reply, canonical=canonical)
     if judge is DimensionJudge:
-        assert [dim["id"] for dim in parsed] == list(DIMENSION_MAPPING)
+        assert parsed == payload["dimensions"]
     else:
         assert [item["title"] for item in parsed["conclusions"]] == ["Skill helped"]
 

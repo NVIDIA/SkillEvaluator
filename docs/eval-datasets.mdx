@@ -75,6 +75,48 @@ Only the dataset is required. Everything else is optional and additive:
 Unrecognized files in `evals/` are ignored, and the validator warns about them
 so typos don't silently drop a fixture.
 
+### Where to keep author notes
+
+Tier 3 copies the skill folder into the with-skill arm, without `evals/` and
+generated files such as caches and run results. The baseline does not get the
+folder. A `README.md`, a hidden file or a note under `references/` therefore
+reaches one arm only. If it explains the expected decisions, the with-skill
+agent can read hints that the baseline never sees, and the measured lift can be
+too high.
+
+Keep those notes beside the skill folder:
+
+<FileTree>
+- skills/
+  - my-skill-notes.md
+  - my-skill/
+    - SKILL.md
+    - evals/
+      - evals.json
+      - EVAL.md
+</FileTree>
+
+Neither arm receives `my-skill-notes.md` by default, and the validator does not
+warn about it. Things to watch:
+
+- Do not link to the notes or write their relative path, such as
+  `../my-skill-notes.md`, in `SKILL.md`. Tier 3 copies repository files that
+  `SKILL.md` points to into the with-skill arm.
+- `--copy-repo` copies the surrounding repository, notes included, into both arms.
+- In a plugin bundle, `skills/` is inside the bundle folder, and a native load
+  copies that whole folder for Claude Code. Keep the notes outside the bundle.
+- When the skill folder is the whole repository, its `README.md` is copied too.
+  Leave the expected decisions out of it.
+- In a `group` workspace, the companion skills and any notes in their folders
+  are copied into both arms.
+
+A notes file directly in `evals/`, such as `evals/NOTES.md`, is not copied
+either, but the validator warns about it, and `--strict` turns that warning into
+a failure. `evals/EVAL.md` is recognized and causes no warning. Use it only for
+guidance on generating cases, because `create-eval-dataset` reads it. Do not move
+the notes into `evals/files/`: the validator does not warn there, and a case
+without `files` copies that whole folder into both arms.
+
 ## Dataset format
 
 New datasets use the [agentskills.io](https://agentskills.io) shape: a

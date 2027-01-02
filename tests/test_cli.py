@@ -739,19 +739,18 @@ def test_doctor_without_tier_keeps_checking_only_live_evaluation(doctor_calls, c
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
-        (["--tier", "1"], {"tier": "1", "checks": None, "verify_models": False, "timeout": 60.0}),
-        (
-            ["--tier", "1", "--checks", "security,deps", "--timeout", "4"],
-            {"tier": "1", "checks": "security,deps", "verify_models": False, "timeout": 4.0},
-        ),
-        (["--tier", "2"], {"tier": "2", "checks": None, "verify_models": False, "timeout": 60.0}),
+        (["--tier", "1"], {"tier": "1"}),
+        (["--tier", "1", "--checks", "deps", "--timeout", "4"], {"tier": "1", "checks": "deps", "timeout": 4.0}),
+        (["--tier", "1", "--no-download"], {"tier": "1", "no_download": True}),
+        (["--tier", "2"], {"tier": "2"}),
     ],
 )
 def test_doctor_routes_lower_tiers_without_live_evaluation(doctor_calls, command, args, expected) -> None:
+    defaults = {"checks": None, "verify_models": False, "timeout": 60.0, "no_download": False}
     result = CliRunner().invoke(cli, [command, *args])
 
     assert result.exit_code == 0, result.output
-    assert doctor_calls == [expected]
+    assert doctor_calls == [defaults | expected]
 
 
 @pytest.mark.parametrize(("args", "timeout"), [([], 60.0), (["--timeout", "5"], 5.0)])
@@ -759,7 +758,7 @@ def test_doctor_verify_models_reaches_tier2_live_probes(doctor_calls, args, time
     result = CliRunner().invoke(cli, ["doctor", "--tier", "2", "--verify-models", *args])
 
     assert result.exit_code == 0, result.output
-    assert doctor_calls == [{"tier": "2", "checks": None, "verify_models": True, "timeout": timeout}]
+    assert [(call["tier"], call["verify_models"], call["timeout"]) for call in doctor_calls] == [("2", True, timeout)]
 
 
 @pytest.mark.parametrize(
@@ -887,6 +886,7 @@ def test_doctor_keeps_an_unrelated_import_error(monkeypatch) -> None:
         ["doctor", "--tier", "1", "--checks", "unknown"],
         ["doctor", "--tier", "all", "--checks", "unknown"],
         ["doctor", "--tier", "2", "--checks", "schema"],
+        ["doctor", "--no-download"],
         ["doctor", "--tier", "1", "--verify-models"],
         ["doctor", "--tier", "1", "--agents", "codex"],
         ["doctor", "--tier", "1", "--env-mode", "docker"],

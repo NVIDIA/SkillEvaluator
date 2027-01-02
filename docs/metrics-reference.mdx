@@ -119,8 +119,10 @@ skill_execution = mean(activation, script_execution, workflow_order, error_recov
 - On a negative case (`should_trigger: false`), the mean is not used: the score
   is `check_negative_case`'s own 1.0 (the skill was correctly not triggered) or
   0.0 (it was).
-- If `error_recovery` reports `environment_invalid` — the skill's declared
-  tooling was missing from the environment — the verifier stops, writes the
+- If `error_recovery` reports `environment_invalid` — tooling that the skill
+  needs was missing from the environment, and nothing
+  [did its job](/skills/skillevaluator/agents-and-sandboxes#custom-dockerfiles)
+  later — the verifier stops, writes the
   trial with `evaluation_status: "failed"` and no metric scores, and the
   collector leaves it UNSCORED, excluded from the arm averages rather than
   counted as a zero.
@@ -404,7 +406,21 @@ margin = z * sqrt((p(1-p) + z^2 / 4n) / n) / (1 + z^2 / n)
 interval = [center - margin, center + margin]     clamped to [0, 1]
 ```
 
-When both arms contain the same identified cases, `pass_at_k_lift.json` also
+A shared-metric comparison rescores attempts on the metrics both arms can
+compare. With `--stop-on-pass`, the pass that stopped a run may disappear
+after rescoring. For example, if the first attempt passed at 0.80 but scores
+0.67 on shared metrics at a 0.70 threshold, an unrun second attempt leaves
+pass@2 unresolved. A single observed pass settles the case. A failure requires
+all k attempts to have scored and failed on the shared metrics. A run budget
+can also leave a failure unresolved, even without early stopping. Each arm's
+own rate reflects its admitted attempts. For example, two failures with the
+third attempt denied cannot settle shared pass@3.
+
+Dataset size counts all identified cases shared by the arms. When some
+pairs remain unresolved, `paired_comparison.identified_cases` records this
+count and `paired_cases` counts only the resolved pairs.
+
+When both arms have resolved outcomes for the same identified cases, `pass_at_k_lift.json` also
 records the paired outcome counts (skill-only passes, baseline-only passes,
 both, neither) and a two-sided exact McNemar probability over the discordant
 pairs. With five or fewer discordant pairs no two-sided exact result can fall
@@ -473,9 +489,24 @@ case.
 
 The bootstrap resamples whole cases with replacement from a seeded stream
 (seed `0`, at least 2,000 resamples, 95% confidence). It uses Hesterberg's
-expanded percentile tails to address overconfidence with 5–10 cases. The same
-results produce the same interval. A single paired case yields a point
-estimate only.
+expanded percentile tails to address overconfidence with 5–10 cases. The
+evaluator pairs scores by case ID first, then orders the paired differences
+by value for resampling. Renaming cases consistently in both arms leaves the
+interval and its zero-crossing warning unchanged. A different seed can still
+move the bounds. A single paired case yields a point estimate only.
+
+The lift ladder draws the same cases for every step. It orders them by the
+`plugin` difference first, breaking ties with the other step differences.
+When the cases and scoring basis match, the `plugin` interval therefore
+matches Effectiveness lift.
+
+The ladder’s `bundle` step uses only dimensions scored by all four arms.
+The baseline omits discoverability and efficiency. Standalone Bundle lift
+compares the full bundle with its member skills and can include both
+dimensions, so improvements confined to those dimensions can leave the
+ladder step at zero while Bundle lift is positive. Even on the same basis,
+the intervals can differ slightly because standalone Bundle lift orders
+cases by its own differences.
 [`stats.py`, `paired_case_bootstrap`](https://github.com/NVIDIA/SkillEvaluator/blob/main/src/skillevaluator/tier3/harbor/stats.py)
 
 The interval is **report-only**. It is written to `<run>/<agent>/statistics.json`
@@ -600,12 +631,12 @@ type. Only one block below can fire on a given skill:
 | script-based, hybrid | No `scripts/` or `tools/` directory (25); the directory exists but holds no `.py` or `.sh` file (10); no documented scripts in table format (10); instructions never mention `run_script` (10) |
 | lib-based | Detected as lib-based but no Python module found (15); module found but no `pyproject.toml` (10); module found but no API or import documentation (10); resource directories present with no resource documentation in `SKILL.md` (5) |
 | resource-based | No documentation of the available resources (10) |
-| guide-only | Fewer than 20 non-blank body lines (15) |
+| guide-only | Fewer than 20 non-blank manifest lines, including frontmatter (15) |
 
 Some rules are configurable with `--quality-config`, so their deductions and
 thresholds are defaults rather than fixed: the Reliability rules and the
-expected-heading list, the README-link rule, reserved-name words and
-resource-documentation terms (Correctness), every Discoverability rule (the description length limits, the folder-name
+expected-heading list, the Windows-path, README-link, and `metadata.author`/`metadata.tags` rules, reserved-name words and
+resource-documentation terms and guide-length threshold (Correctness), every Discoverability rule (the description length limits, the folder-name
 length and naming-convention rules and the description word lists), and every
 Efficiency rule (the token budget, line repetition, the instruction word lists and
 list format, and the reference-file rules). See
@@ -617,6 +648,10 @@ One Reliability rule is opt-in: `error_handling.unbounded_retry` is packaged wit
 `points: 0`, so it deducts nothing until a custom file gives it points. It then
 reports an instruction that repeats an action without a bound, such as
 `Retry until success.`, once per skill.
+One Correctness rule is opt-in too: `correctness.competing_output_formats` is
+packaged with `points: 0`. With points, it reports two neighbouring instructions
+that each allow only one output format and name different ones, such as
+`Return only JSON. Return only XML.`, once per skill.
 The token budget in force is reported as `metrics.recommended_max_tokens`; see
 [Tier 1 reference](/skills/skillevaluator/tier1-reference#the-checks).
 
@@ -696,9 +731,12 @@ excluded. The case ids themselves are not in `judge_mixed_cases`; they appear in
 `summary.json` under `pass_at_k`: `passed_cases`, `total_cases`, `rate`,
 `rate_interval` (the Wilson bounds), `pass_threshold`, `k`, and the per-case
 `cases` map with each attempt's score and verdict. In `pass_at_k_lift.json`,
-`delta` and `count_derived_delta` are differences of the two arms' `rate`
-values, so they are fractions from −1.0 to +1.0, not percentage points —
-multiply by 100 to get the figure the HTML and CLI print.
+`delta` uses rounded shared-metric rates and `count_derived_delta` uses counts.
+Both are fractions from −1.0 to +1.0. If either arm has unresolved outcomes,
+`unresolved_cases` gives the count per arm. The affected shared rate and
+full comparison deltas are `null`. The original arm rates stay available.
+`paired_comparison` counts only resolved pairs and omits the exact test for
+partial or unavailable pairing.
 
 **Run statistics** — `<run>/<agent>/statistics.json`:
 `lift_uncertainty.effectiveness` (`estimate`, `ci_low`, `ci_high`, `n_cases`,

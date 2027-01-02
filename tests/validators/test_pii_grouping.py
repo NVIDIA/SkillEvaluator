@@ -206,12 +206,55 @@ class TestPiiGroupingByValue:
             "postgresql://svc:$Password@db.internal/app",
             "postgresql://svc:$SuperSecret@db.internal/app",
             "postgresql://svc:%(prefix)shunter2@db.internal/app",
+            "postgresql://svc:[prefix]hunter2@db.internal/app",
+            "postgresql://svc:****hunter2@db.internal/app",
+            "postgresql://svc:!@#hunter2@db.internal/app",
+            "postgresql://svc:!@#$%^&*()@db.internal/app",
+            *(f"postgresql://svc:{text}@db.internal/app" for text in ("[hunter2!]", "<hunter2!>", "%(hunter2!)s")),
+            *(f"postgresql://svc:*{sign}*@db.internal/app" for sign in "!#$%&=?-_{}"),
+            "postgresql://svc:***@hun#ter2@db.internal/app",
+            "postgresql://svc:$DB_PASSWORD@hunt.!#$%&^*+~-er2@db.internal/app",
             "postgresql://svc:{{ .Values.password | default 'hunter2' }}@db.internal/app",
             # The value of a positional template can sit on the same line.
             "postgresql://svc:%s@db.internal/app' % 'hunter2'",
             "postgresql://svc:{}@db.internal/app'.format('hunter2')",
             # A Unix socket URL has no host.
             "postgresql+psycopg2://admin:hunter22@/app?host=/run/db",
+            # A JDBC URL has the password in a parameter, with or without a port.
+            "jdbc:mysql://db.internal/app?user=svc&password=hunter2",
+            "jdbc:mysql://db.internal/app?user=svc&password=$ecret-hunter2",
+            "jdbc:sqlserver://db.internal:1433;databaseName=app;user=svc;Password=hunter2;encrypt=true",
+            "jdbc:oracle:thin:@//db.internal:1521/app?password=hunter2",
+            "jdbc:mysql://db.internal/app?user=svc&passwd=hunter2",
+            "jdbc:mysql://db.internal/app?user=svc&pwd=hunter2",
+            # Some drivers take a token.
+            "jdbc:sqlserver://db.internal:1433/app;accessToken=hunter2",
+            "jdbc:databricks://dbc.internal:443/default;AuthMech=11;Auth_AccessToken=hunter2",
+            "jdbc:databricks://dbc.internal:443/default;AuthMech=11;OAuth2ClientId=svc;OAuth2Secret=hunter2",
+            "jdbc:snowflake://acct.internal:443/db?token=hunter2",
+            "jdbc:postgresql://a/app?password=${DB_PASSWORD} or jdbc:postgresql://b/app?password=hunter2",
+            # Or next to it, as another argument or key.
+            'DriverManager.getConnection("jdbc:postgresql://db.internal/app", "svc", "hunter2")',
+            "flyway -url=jdbc:postgresql://db.internal/app -user=svc -password=hunter2 migrate",
+            'sqoop import --connect "jdbc:mysql://db.internal/app" --username svc --password hunter2',
+            '{"url": "jdbc:postgresql://db.internal/app", "user": "svc", "password": "hunter2"}',
+            '["--url", "jdbc:mysql://db.internal/app", "--user", "svc", "--password", "hunter2"]',
+            "DB_URL=jdbc:postgresql://db.internal/app DB_PASSWORD=hunter2",
+            'DB_URL="jdbc:postgresql://db.internal/app" DB_PASSWORD=hunter2',
+            "sqoop import --connect jdbc:mysql://db.internal/app --username svc --password hunter2 --table orders",
+            "spark-submit --options url=jdbc:mysql://db.internal/app,user=svc,password=hunter2",
+            'read.option("url", "jdbc:mysql://db.internal/app").option("password", "hunter2")',
+            'url = "jdbc:mysql://" + host + "/app?user=svc&password=hunter2"',
+            'docker run -e "DB_URL=jdbc:postgresql://db.internal:5432/app" -e "DB_PASSWORD=hunter2" app',
+            '["DB_URL=jdbc:postgresql://db.internal:5432/app", "DB_PASSWORD=hunter2"]',
+            "kubectl create secret generic db --from-literal=url=jdbc:postgresql://db.internal:5432/app --from-literal=password=hunter2",
+            "tool --url jdbc:postgresql://db.internal:5432/app --db-password hunter2",
+            "liquibase --url jdbc:postgresql://db.internal:5432/app --username svc --password hunter2 update",
+            'dataSource("jdbc:postgresql://db.internal:5432/app", "svc", "hunter2")',
+            'Sql.newInstance("jdbc:postgresql://db.internal:5432/app", "svc", "hunter2", "org.postgresql.Driver")',
+            'dbConnect(drv, "jdbc:postgresql://db.internal:5432/app", "svc", "hunter2")',
+            # A default is a literal.
+            "jdbc:postgresql://db.internal/app?password=${env:DB_PASSWORD:-hunter2}",
         ],
     )
     def test_database_url_with_a_password_is_reported(self, tmp_path, url):
@@ -239,12 +282,148 @@ class TestPiiGroupingByValue:
             "{{ .Values.password }}",
             "{{- $.Values.db.password | urlquery -}}",
             "%(password)s",
+            "[YOUR-DATABASE-PASSWORD]",
+            "****",
         ],
     )
     def test_database_url_whose_password_is_a_variable_is_clean(self, tmp_path, password):
         text = f"Use postgresql://app:{password}@db.internal/app or postgresql://app:{password}@/app?host=/run/db\n"
+        text += f'{{"url":"postgresql://app:{password}@db","owner":"svc@web"}}\n'
+        # The URL ends here, so the next "@" is not a part of it.
+        text += "".join(f"postgresql://app:{password}@db{end}svc@web\n" for end in "/?,;:='`|<>()[]{}\\ ")
+        # Search patterns for such URLs.
+        text += "grep -E 'postgres://[^:]+:[^@]+@|mysql://.*:.*@' .env\n"
+        text += r"sed 's#postgres://\([^:]*\):\([^@]*\)@#postgres://***@#' .env" + "\n"
+        # Without a password, a JDBC URL is only an address.
+        text += (
+            f"Use jdbc:postgresql://localhost:5432/app or jdbc:mysql://db.internal:3306/app?password={password}&ssl=1\n"
+        )
         (tmp_path / "SKILL.md").write_text(text, encoding="utf-8")
         assert SecurityValidator().validate_pii_only(tmp_path).passed
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            # A sentence about a password.
+            "JDBC: host, port, user and password: all required.",
+            "- **JDBC:** needs a URL, a user and a password: ask the DBA.",
+            "Connect to jdbc:postgresql://db.internal/app, user: svc, password: see Vault.",
+            "Connect to `jdbc:postgresql://db.internal/app`, user: `DB_USER`, password: `DB_PASSWORD`.",
+            "Use jdbc:postgresql://db.internal/app with --user and --password to log in.",
+            "Use jdbc:postgresql://db.internal/app with --password and --user, or --password or --token.",
+            'Set "url=jdbc:postgresql://db.internal/app" and "password=the one from Vault".',
+            # A call or list whose third string is something else.
+            'spark.read.jdbc("jdbc:postgresql://db.internal/app", "public.orders", "id", 0, 100, 4, props)',
+            'df.write.jdbc("jdbc:postgresql://db.internal/app", "public.orders", "append", props)',
+            '["jdbc:postgresql://db.internal/app", "public.users", "org.postgresql.Driver"]',
+            '["org.xerial:sqlite-jdbc:3.45.1.0", "io.delta:delta-spark_2.12:3.1.0", "org.apache.spark:spark-avro_2.12:3.5.0"]',
+            '`jdbc:postgresql://db.internal/app` needs "user", "password", "driver" and "url".',
+            # Code that reads the password from somewhere else.
+            'connect("jdbc:postgresql://db.internal/app", user="svc", password=os.environ["DB_PASSWORD"])',
+            'connect("jdbc:postgresql://db.internal/app",user=user,password=password)',
+            '{ url: "jdbc:postgresql://db.internal/app", password: process.env.DB_PASSWORD }',
+            'DriverManager.getConnection("jdbc:postgresql://db.internal/app", "svc", System.getenv("DB_PASSWORD"))',
+            'url = "jdbc:mysql://"+host+"/app?user="+user+"&password="+password+"&useSSL=true"',
+            'DB_URL="jdbc:postgresql://db.internal/app" DB_PASSWORD=$(cat /run/secrets/db) ./run.sh',
+            "docker run -e DB_URL=jdbc:postgresql://db.internal/app -e DB_PASSWORD=${DB_PASSWORD:?not set} app",
+            "flyway -url=jdbc:postgresql://db.internal/app -password=$env:DB_PASSWORD migrate",
+            "flyway -url=jdbc:postgresql://db.internal/app -password=%DB_PASSWORD% migrate",
+            "sqoop import --connect jdbc:mysql://db.internal/app --username svc --password-file /user/svc/pw",
+            'flyway -url=jdbc:postgresql://db.internal/app -password="$3" migrate',
+            'tool --url jdbc:postgresql://db.internal/app --password "${env:DB_PASSWORD}"',
+            '{"url": "jdbc:postgresql://db.internal/app", "password": "${file:/etc/kafka/db.properties:password}"}',
+            'connect("jdbc:postgresql://db.internal/app", password: "#{password}")',
+            "jdbc:snowflake://acme.snowflakecomputing.com/?user=svc&passcodeInPassword=on",
+            # A placeholder.
+            "jdbc:postgresql://db.internal/app?user=svc&password=[YOUR-PASSWORD]",
+            "jdbc:mysql://(host=db.internal,user=svc,password=...)/app",
+            # A minified file is one long line, and the redactor limits the size of a match.
+            pytest.param('x("jdbc:mysql");' + "a=b;" * 80_000 + 'g("a","b","c");', id="long-line"),
+            pytest.param(
+                'x("jdbc:mysql://db/app");' + "a=b;" * 80_000 + 'f({password:"abc"});', id="long-line-password"
+            ),
+        ],
+    )
+    def test_jdbc_url_without_a_literal_password_is_clean(self, tmp_path, line):
+        (tmp_path / "SKILL.md").write_text(f"{line}\n", encoding="utf-8")
+        assert SecurityValidator().validate_pii_only(tmp_path).passed
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'PGPASSWORD="$POSTGRES_PASSWORD" psql -U app',
+            'password="$postgres_password"',
+            *(f'password="$database_service_{word}"' for word in ("pw", "secret", "token", "cred")),
+            *(f'password="$POSTGRES_PASSWORD"{end}next' for end in ",;&|)]}<>`"),
+            "print('API_KEY=\"{litellm_api_key}\"\\n')",
+            "echo 'export CI_API_KEY=\"$OPENROUTER_API_KEY\"' >> ~/.bashrc",
+            '$env:CI_API_KEY = "$env:ANTHROPIC_API_KEY"',
+            "password: '{{ vault_db_password }}'",
+            'password: "{{- $.Values.db.password | b64enc -}}"',
+            "cmd = f'mysqldump --password=\"{database_password}\" app'",
+            "sql = 'SET PASSWORD = \"%(database_password)s\"'",
+            'authToken="<participant_auth_token>"',
+            'export DB_PASSWORD="op://app-prod/db/password"',
+            'export DB_PASSWORD="op://app-prod/db/login/password"',
+            'export NPM_AUTH_TOKEN="op://app-prod/npm/one-time password?attribute=otp"',
+            'api_key: "{{ op://Private/Anthropic/credential }}"',
+            'gcloud builds triggers create webhook --secret="projects/<PROJECT_ID>/secrets/<NAME>/versions/1"',
+            'export DB_PASSWORD="op://<vault>/<item>/[section/]<field>"',
+            *(
+                f'secret = "{start}/{name}{middle}/{name}"'
+                for start, middle in (("op://app-prod/db", ""), ("projects/p/secrets", "/versions"))
+                for name in ("%s", "%v", "%d_key", "{}", "{{ name }}", "<NAME>", "[NAME]", "#{name}", "db-$NAME", "...")
+            ),
+        ],
+    )
+    def test_reference_to_a_secret_is_clean(self, tmp_path, line):
+        (tmp_path / "SKILL.md").write_text(f"{line}\n", encoding="utf-8")
+        assert SecurityValidator().validate_pii_only(tmp_path).passed
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            # A literal beside, inside or instead of a reference is still a secret.
+            'password="$DB_PREFIX-hunter2hunter2"',
+            'password="hunter2$ANTHROPIC_API_KEY"',
+            'password="$POSTGRES_PASSWORD"hunter2',
+            "password=\"$POSTGRES_PASSWORD\"'hunter2'",
+            'auth_token="$CI_REGISTRY_USER":hunter2hunter2',
+            'password="$POSTGRES_PASSWORD" api_key="hunter2hunter2hunter2"',
+            'password="$ecret-hunter2hunter2"',
+            'password="$Password_hunter"',
+            'password="$correcthorsebattery"',
+            'password="$database_password1"',
+            'password="{hunter2hunter2hunter2"',
+            'password="{{ prefix }}hunter2hunter2"',
+            'password="<name>hunter2hunter2"',
+            'password="%(prefix)shunter2hunter2"',
+            'password="hunter2 op://app/db/password"',
+            'password="op://app/hunter2hunter2"',
+            'password="op://app/db/login/password/hunter2"',
+            'password: "{{ op://app/db/user }}hunter2hunter2"',
+            'password: "op://app/db/user }}hunter2hunter2"',
+            *(
+                f'password="{start}{text}hunter2hunter2"'
+                for start in ("op://app/reg/user", "projects/p/secrets/n", "projects/p/secrets/n/versions/1")
+                for text in (*":;,@#%[]{}<>", "%s")
+            ),
+            *(
+                f'password="{start}/[x];hunter2hunter2[y]"'
+                for start in ("op://app/reg", "projects/p/secrets", "projects/p/secrets/n/versions")
+            ),
+            'password="projects/hunterhunter"',
+            'password="projects/p/secrets/n hunter2hunter2"',
+            'password="projects/p/secrets/n/versions/1 hunter2hunter2"',
+            'password="projects/p/secrets/s/versions/s/secrets"',
+            'password="projects/p/secrets/s/secrets"',
+        ],
+    )
+    def test_literal_secret_beside_a_reference_is_reported(self, tmp_path, line):
+        (tmp_path / "SKILL.md").write_text(f"{line}\n", encoding="utf-8")
+        result = SecurityValidator().validate_pii_only(tmp_path)
+        assert not result.passed
+        assert "hardcoded_secrets" in {f.check_name for f in result.findings}
 
     def test_mdc_headings_and_slash_lines_are_scanned_like_markdown(self, tmp_path):
         rule = tmp_path / "escalation.mdc"

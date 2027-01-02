@@ -3,12 +3,14 @@
 """Target-specific, bounded plugin discovery and coverage regression cases."""
 
 import json
+import os
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
 
-from skillevaluator.harness import evaluate_plugin, load_profiles, plugin_facts
+from skillevaluator.harness import evaluate_plugin, load_profiles, overlay, plugin_facts
 from skillevaluator.harness.evaluation import discover_targets, evaluate_target
 from skillevaluator.harness.plugin import MANIFESTS, is_plugin_root, resolve_plugin_root
 
@@ -273,6 +275,24 @@ def test_collection_assesses_nested_installed_skills(tmp_path: Path, installed_r
     claude_child = next(row for row in block[str(reviewer.parent)] if row["harness"] == "claude-code")
     assert claude_child["status"] == "not_loaded"
     assert "CC-ROOT" in {finding["id"] for finding in claude_child["findings"]}
+
+
+def test_collection_reads_shared_catalog_data_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    descriptions = [f"Use when case {number} needs monthly finance report charts." for number in range(5)]
+    for number, description in enumerate(descriptions):
+        manifest = _skill(tmp_path, f"skills/case-{number}")
+        manifest.write_text(f"---\nname: case-{number}\ndescription: {description}\n---\n# Case\n", encoding="utf-8")
+    split, listed = Counter(), Counter()
+    groupby, listdir = overlay.groupby, os.listdir
+    monkeypatch.setattr(overlay, "groupby", lambda text, key: split.update([text]) or groupby(text, key))
+    monkeypatch.setattr(os, "listdir", lambda folder=".": listed.update([folder]) or listdir(folder))
+
+    evaluate_target(tmp_path / "skills", load_profiles())
+
+    # Every skill is compared with the other four, but each description is split into words once,
+    # and a folder above all of them is listed once.
+    assert split == Counter(description.casefold() for description in descriptions)
+    assert listed[tmp_path.parent] == 1
 
 
 def test_symlink_component_is_incomplete_not_empty_success(tmp_path: Path):

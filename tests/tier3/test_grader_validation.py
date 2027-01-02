@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import threading
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,6 +76,56 @@ def test_invalid_suite(suite_dir, mutation, message):
     write_suite(suite_dir, suite)
     with pytest.raises(ValueError, match=message):
         gv.load_suite(suite_dir)
+
+
+@pytest.mark.parametrize("placeholder", ["", " \t", " NoNe ", "null", "n/A", "-"])
+@pytest.mark.parametrize("index", [0, 1, 2])
+def test_behavior_labels_cannot_target_discarded_steps(suite_dir, placeholder, index):
+    suite = gv.load_suite(suite_dir)
+    case = suite["cases"][0]
+    case["entry"]["expected_behavior"].insert(index, placeholder)
+    case["expected"]["metrics"]["behavior_check"].insert(index, False)
+    write_suite(suite_dir, suite)
+
+    with pytest.raises(ValueError, match=rf"{case['id']}: expected_behavior step {index + 1} "):
+        gv.load_suite(suite_dir)
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_shifted_behavior_labels_rejected_before_qualification(suite_dir, qualification_policy, monkeypatch, offline):
+    suite = gv.load_suite(suite_dir)
+    case = suite["cases"][0]
+    case["entry"]["expected_behavior"].insert(0, "N/A")
+    case["expected"]["metrics"]["behavior_check"].insert(0, False)
+    write_suite(suite_dir, suite)
+    policy = json.loads(qualification_policy.read_text())
+    policy["required_metrics"] = ["behavior_steps"]
+    qualification_policy.write_text(json.dumps(policy))
+    monkeypatch.setattr(gv, "resolve_llm_provider", lambda: pytest.fail("provider accessed"))
+    output = suite_dir / "results"
+    args = ["tier3", "validate-grader", str(suite_dir), "--case", case["id"], "-o", str(output)]
+    args.extend(["--qualification-policy", str(qualification_policy)])
+    result = CliRunner().invoke(cli, args + (["--check-suite"] if offline else []))
+    assert result.exit_code == 2, result.output
+    assert "expected_behavior step 1" in result.output
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("behaviors", "label"),
+    [
+        (["  Read the instructions. ", "Return N/A."], [True, False]),
+        (["N/A", "Return a number."], "pass"),
+        (["none"], "not_applicable"),
+    ],
+)
+def test_behavior_labels_preserve_numbered_and_scalar_cases(suite_dir, behaviors, label):
+    suite = gv.load_suite(suite_dir)
+    case = suite["cases"][0]
+    case["entry"]["expected_behavior"] = behaviors
+    case["expected"]["metrics"]["behavior_check"] = label
+    write_suite(suite_dir, suite)
+    assert gv.load_suite(suite_dir) == suite
 
 
 def test_suite_accepts_declarative_entry_checks(suite_dir):
@@ -469,6 +520,113 @@ def test_behavior_expected_class_uses_suite_threshold():
     assert [(row["expected"], row["observed"]) for row in steps] == [("pass", "pass"), ("fail", "fail")]
 
 
+def test_check_suite_uses_validated_trajectory_for_overlap(suite_dir, monkeypatch):
+    load = gv._load_suite
+
+    def replace_after_validation(root):
+        suite, hashes = load(root)
+        (root / "trajectories/arithmetic.json").unlink()
+        return suite, hashes
+
+    monkeypatch.setattr(gv, "_load_suite", replace_after_validation)
+    args = ["tier3", "validate-grader", str(suite_dir), "--case", "arithmetic", "--check-suite", "--json"]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["evidence_overlap"]["repeated_trajectories"] == 0
+
+
+@pytest.mark.parametrize("change", ["selected_case", "thresholds"])
+def test_direct_qualification_refuses_edited_inputs(suite_dir, tmp_path, change):
+    suite = gv.load_suite(suite_dir)
+    case = suite["cases"][0]
+    if change == "thresholds":
+        suite = dict(suite, thresholds={"accuracy": 0.1})
+    else:
+        case = dict(case, category="edited")
+    with pytest.raises(ValueError, match="Selected suite differs"):
+        gv.qualify(suite_dir, suite, [case], tmp_path, 1, 1, 1, "assessment", None, {}, {})
+
+
+@pytest.mark.parametrize("repeat", [1, 2])
+def test_transient_trajectory_change_never_reaches_verifier(suite_dir, judge_server, tmp_path, monkeypatch, repeat):
+    output = tmp_path / "receipt"
+    path = suite_dir / "trajectories/arithmetic.json"
+    original = path.read_bytes()
+    attempt = gv._attempt
+
+    def swap(root, case, number, *args, **kwargs):
+        if number != repeat:
+            return attempt(root, case, number, *args, **kwargs)
+        try:
+            path.write_text(json.dumps({"steps": [{"source": "agent", "message": "99"}]}))
+            return attempt(root, case, number, *args, **kwargs)
+        finally:
+            path.write_bytes(original)
+
+    monkeypatch.setattr(gv, "_attempt", swap)
+    result = CliRunner().invoke(
+        cli, ["tier3", "validate-grader", str(suite_dir), "--case", "arithmetic", "--repeats", "2", "-o", str(output)]
+    )
+    assert result.exit_code == 2, result.output
+    assert "trajectories/arithmetic.json" in result.output
+    assert path.read_bytes() == original
+    assert not (output / "arithmetic" / f"attempt-{repeat}" / "trajectory.json").exists()
+    assert not (output / "grader-validation.json").exists()
+
+
+@pytest.mark.parametrize("changed", ["suite.json", "selected", "unselected", None])
+def test_receipt_checks_all_validated_bytes(suite_dir, qualification_policy, tmp_path, monkeypatch, changed):
+    suite = gv.load_suite(suite_dir)
+    files = ["suite.json", *sorted({c["trajectory"] for c in suite["cases"] if c["trajectory"]})]
+    digest = hashlib.sha256()
+    for name in files:
+        data = (suite_dir / name).read_bytes()
+        digest.update(name.encode() + b"\0" + len(data).to_bytes(8, "big") + data)
+    names = {c["id"]: c["trajectory"] for c in suite["cases"]}
+    target = {"selected": names["arithmetic"], "unselected": names["tuning-wrong"]}.get(changed, "suite.json")
+    qualify = gv.qualify
+
+    def after_validation(*args, **kwargs):
+        path = suite_dir / target
+        path.write_bytes(path.read_bytes() + (b"\n" if changed else b""))
+        return qualify(*args, **kwargs)
+
+    monkeypatch.setattr(gv, "qualify", after_validation)
+    monkeypatch.setattr(gv, "resolve_llm_provider", lambda: pytest.fail("provider accessed"))
+    output = tmp_path / "receipt"
+    args = ["tier3", "validate-grader", str(suite_dir), "--case", "arithmetic", "-o", str(output)]
+    result = CliRunner().invoke(cli, [*args, "--qualification-policy", str(qualification_policy)])
+    receipt = output / "grader-validation.json"
+    if changed:
+        assert result.exit_code == 2, result.output
+        assert target in result.output
+        assert not receipt.exists()
+    else:
+        assert result.exit_code == 1, result.output
+        report = json.loads(receipt.read_text())
+        assert report["execution_status"] == "not_run"
+        assert report["provenance"]["hash_files"] == files
+        assert report["provenance"]["suite_sha256"] == digest.hexdigest()
+
+
+def test_shared_trajectory_must_match_across_label_checks(suite_dir, monkeypatch):
+    suite = gv.load_suite(suite_dir)
+    first = suite["cases"][0]
+    suite["cases"] = [first, dict(first, id="second")]
+    write_suite(suite_dir, suite)
+    path = suite_dir / first["trajectory"]
+    verify = gv.verify_checks
+
+    def change_after_first(label, trajectory, case_id):
+        verify(label, trajectory, case_id)
+        if case_id == first["id"]:
+            path.write_bytes(path.read_bytes() + b"\n")
+
+    monkeypatch.setattr(gv, "verify_checks", change_after_first)
+    with pytest.raises(ValueError, match="Suite file changed"):
+        gv.load_suite(suite_dir)
+
+
 def test_bundled_check_suite_and_usage(monkeypatch):
     monkeypatch.setattr(gv, "resolve_llm_provider", lambda: pytest.fail("provider accessed"))
     runner = CliRunner()
@@ -646,6 +804,9 @@ def judge_server(monkeypatch):
                     ),
                     "reason": "evidence matches",
                 }
+                if state.get("deductions"):
+                    for name in state["deductions"].pop(0):
+                        reply["criteria"][name] = False
             elif "achieved" in prompt:
                 reply = {"user_goal": "compute", "end_state": "14", "achieved": True, "reason": "met"}
             else:
@@ -702,6 +863,9 @@ def test_real_template_cli(judge_server, tmp_path):
     assert result.exit_code == 0, result.output
     report = json.loads(result.output)
     assert report["coverage"]["attempts"] == 6
+    criteria = report["metrics"]["accuracy"]["criteria"]
+    assert criteria["unavailable_attempts"] == 0
+    assert criteria["same_score_variability"] == gv.rate(0, 2)
     assert report["metrics"]["overall"]["expected_insufficient"]["correctly_abstained"] == 2
     assert report["metrics"]["skill_execution"]["confusion_matrix"]["not_applicable"]["not_applicable"] == 2
     reward = report["attempts"][0]["reward"]
@@ -713,6 +877,99 @@ def test_real_template_cli(judge_server, tmp_path):
     assert "test-secret-never-in-provenance" not in json.dumps(report)
     assert (output / "arithmetic/attempt-1/judge_attempts.json").exists()
     assert json.loads((output / "grader-validation.json").read_text()) == report
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_accuracy_rubric_swap_with_stable_verdict(judge_server, tmp_path, as_json):
+    judge_server["deductions"] = [["FORMAT_FOLLOWED"], ["FACTUALLY_ACCURATE"], ["FORMAT_FOLLOWED"]]
+    args = ["tier3", "validate-grader", "--case", "arithmetic", "--repeats", "3", "-o", str(tmp_path)]
+    result = CliRunner().invoke(cli, args + (["--json"] if as_json else []))
+    assert result.exit_code == 0, result.output
+    report = json.loads((tmp_path / "grader-validation.json").read_text())
+    if as_json:
+        assert json.loads(result.output) == report
+    else:
+        assert "Accuracy criteria changed at the same score in 1/1 comparable judgments" in result.output
+    assert [attempt["reward"]["accuracy"] for attempt in report["attempts"]] == [0.8] * 3
+    for metric in ("accuracy", "overall"):
+        summary = report["metrics"][metric]
+        assert summary["confusion_matrix"]["pass"]["pass"] == 3
+        assert summary["variability"] == gv.rate(0, 1)
+        assert summary["score_spread_by_judgment"] == {f"arithmetic:{metric}": 0}
+    assert report["metrics"]["accuracy"]["criteria"] == {
+        "unavailable_attempts": 0,
+        "same_score_variability": gv.rate(1, 1),
+        "by_judgment": {
+            "arithmetic:accuracy": [
+                {"failed": ["FACTUALLY_ACCURATE"], "count": 1},
+                {"failed": ["FORMAT_FOLLOWED"], "count": 2},
+            ]
+        },
+    }
+
+
+def _accuracy_rows(case_id, *deductions):
+    case = {"id": case_id, "expected": {"overall": "pass", "metrics": {"accuracy": "pass"}}}
+    names = ("ACTION_CORRECT", "FACTUALLY_ACCURATE", "TASK_ADDRESSED", "ACTIONABLE", "FORMAT_FOLLOWED")
+    for failed in deductions:
+        criteria = {name: name not in failed for name in names}
+        score = sum(criteria.values()) / 5
+        reward = {"accuracy": score, "details": {"accuracy": {"criteria": criteria, "score": score}}}
+        yield gv.observations(case, reward, gv.DEFAULT_THRESHOLDS)[1]
+
+
+@pytest.mark.parametrize(
+    ("deductions", "changed", "comparable"),
+    [
+        ([[]], 0, 0),
+        ([[], []], 0, 1),
+        ([[], ["ACTIONABLE"]], 0, 0),
+        ([["ACTIONABLE"], [], ["ACTION_CORRECT"]], 1, 1),
+        ([["ACTIONABLE"], ["ACTIONABLE"], [], []], 0, 1),
+        ([["ACTIONABLE", "TASK_ADDRESSED"], ["TASK_ADDRESSED", "ACTIONABLE"]], 0, 1),
+        ([["ACTIONABLE", "TASK_ADDRESSED"], ["ACTION_CORRECT", "FORMAT_FOLLOWED"]], 1, 1),
+        ([["ACTIONABLE", "FORMAT_FOLLOWED"], ["ACTION_CORRECT", "TASK_ADDRESSED"]], 1, 1),
+    ],
+)
+def test_accuracy_rubric_groups_by_case_and_score(deductions, changed, comparable):
+    rows = [*_accuracy_rows("a", *deductions), *_accuracy_rows("b", ["FACTUALLY_ACCURATE"])]
+    for ordered in (rows, rows[::-1]):
+        diagnostic = gv.summarize(ordered)["criteria"]
+        assert diagnostic["same_score_variability"] == gv.rate(changed, comparable)
+        assert diagnostic["unavailable_attempts"] == 0
+        profiles = diagnostic["by_judgment"]["a:accuracy"]
+        assert {tuple(p["failed"]): p["count"] for p in profiles} == Counter(tuple(sorted(d)) for d in deductions)
+        assert diagnostic["by_judgment"]["b:accuracy"] == [{"failed": ["FACTUALLY_ACCURATE"], "count": 1}]
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda d: d.pop("criteria"),
+        lambda d: d["criteria"].pop("ACTIONABLE"),
+        lambda d: d["criteria"].update(OTHER=True),
+        lambda d: d["criteria"].update(ACTIONABLE=1),
+        lambda d: d.update(excluded_criteria=["ACTIONABLE"]),
+        lambda d: d.update(score=0.6),
+        lambda d: d.update(status="error"),
+        lambda d: d.update(status="not_applicable"),
+        lambda d: d["criteria"].update(ACTIONABLE=False),
+    ],
+)
+def test_accuracy_rubric_incomplete_attempt_is_visible(mutation):
+    case = {"id": "a", "expected": {"overall": "pass", "metrics": {"accuracy": "pass"}}}
+    criteria = dict.fromkeys(["ACTION_CORRECT", "FACTUALLY_ACCURATE", "TASK_ADDRESSED", "ACTIONABLE"], True)
+    detail = {"score": 0.8, "criteria": {**criteria, "FORMAT_FOLLOWED": False}}
+    mutation(detail)
+    reward = {"accuracy": 0.8, "details": {"accuracy": detail}}
+    rows = [*_accuracy_rows("a", ["ACTION_CORRECT"]), gv.observations(case, reward, gv.DEFAULT_THRESHOLDS)[1]]
+    summary = gv.summarize(rows)
+    assert summary["attempts"] == 2
+    assert summary["criteria"] == {
+        "unavailable_attempts": 0 if "status" in detail else 1,
+        "same_score_variability": gv.rate(0, 0),
+        "by_judgment": {"a:accuracy": [{"failed": ["ACTION_CORRECT"], "count": 1}]},
+    }
 
 
 def test_attempt_uses_resolved_provider_environment(monkeypatch, tmp_path):
@@ -888,6 +1145,39 @@ def test_verifier_provenance_rejects_files_outside_source_root(monkeypatch, tmp_
     assert not (output / "grader-validation.json").exists()
 
 
+def test_empty_accuracy_split_has_zero_criteria(suite_dir, judge_server, tmp_path):
+    suite = gv.load_suite(suite_dir)
+    for case in suite["cases"]:
+        if case["split"] == "tuning":
+            case["expected"]["metrics"].pop("accuracy", None)
+    write_suite(suite_dir, suite)
+    args = [
+        "tier3",
+        "validate-grader",
+        str(suite_dir),
+        "--split",
+        "all",
+        "--case",
+        "arithmetic",
+        "--case",
+        "tuning-add",
+        "--repeats",
+        "1",
+        "-o",
+        str(tmp_path / "all"),
+        "--json",
+    ]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    splits = json.loads(result.output)["by_split"]
+    assert splits["tuning"]["accuracy"]["criteria"] == {
+        "unavailable_attempts": 0,
+        "same_score_variability": gv.rate(0, 0),
+        "by_judgment": {},
+    }
+    assert "criteria" not in splits["tuning"]["overall"]
+
+
 def test_split_separation_and_gates(judge_server, tmp_path):
     result = CliRunner().invoke(
         cli,
@@ -912,6 +1202,10 @@ def test_split_separation_and_gates(judge_server, tmp_path):
     assert result.exit_code == 0, result.output
     report = json.loads(result.output)
     assert report["metrics"] == {}
+    for split, case in [("assessment", "arithmetic"), ("tuning", "tuning-wrong")]:
+        criteria = report["by_split"][split]["accuracy"]["criteria"]
+        assert criteria["by_judgment"] == {f"{case}:accuracy": [{"failed": [], "count": 1}]}
+        assert criteria["same_score_variability"] == gv.rate(0, 0)
     assert report["by_split"]["assessment"]["overall"]["cases"] == 1
     assert report["by_split"]["tuning"]["overall"]["false_pass_rate"]["rate"] == 1
     assert gv.gate_failures(report, {"false_pass_rate": 0}) == []
@@ -1082,6 +1376,49 @@ def test_policy_insufficient_preflight_retains_not_run_receipt(monkeypatch, qual
     assert json.loads((output / "grader-validation.json").read_text()) == report
     assert len(list(output.iterdir())) == 1
     assert CliRunner().invoke(cli, args).exit_code == 2
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_step_policy_cannot_cover_a_category_with_only_a_scalar_label(
+    monkeypatch, qualification_policy, tmp_path, offline
+):
+    monkeypatch.setattr(gv, "resolve_llm_provider", lambda: pytest.fail("provider accessed"))
+    monkeypatch.setattr(gv, "_attempt", lambda *_: pytest.fail("verifier started"))
+    value = json.loads(qualification_policy.read_text())
+    value.update(required_metrics=["behavior_steps"], min_category_cases={"unavailable_evidence": 1})
+    qualification_policy.write_text(json.dumps(value))
+    output = tmp_path / "preflight"
+    args = [
+        "tier3",
+        "validate-grader",
+        "--qualification-policy",
+        str(qualification_policy),
+        "--json",
+        "-o",
+        str(output),
+    ]
+    for case in ("arithmetic", "false-success", "missing"):
+        args.extend(["--case", case])
+    if offline:
+        args.append("--check-suite")
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 1, result.exception or result.output
+    receipt = json.loads(result.output)
+    decision = receipt["qualification"]
+    assert decision["phase"] == "preflight"
+    assert decision["status"] == "insufficient_evidence"
+    assert decision["metrics"]["behavior_steps"]["expected_class_counts"] == {"pass": 2, "fail": 1}
+    assert decision["categories"]["unavailable_evidence"]["expected_cases"] == 0
+    assert [r["code"] for r in decision["reasons"]] == ["expected_category_coverage"]
+    assert "selected cases with a label on a required metric" in decision["reasons"][0]["message"]
+    if offline:
+        assert receipt["status"] == "valid"
+        assert not output.exists()
+    else:
+        assert receipt["execution_status"] == "not_run"
+        assert receipt["attempts"] == []
+        assert receipt["coverage"]["categories"]["unavailable_evidence"] == 1
+        assert json.loads((output / "grader-validation.json").read_text()) == receipt
 
 
 def test_policy_human_coverage_reason(monkeypatch, qualification_policy, tmp_path):

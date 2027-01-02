@@ -29,15 +29,16 @@ from itertools import islice
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+from skillevaluator.tier3 import attempt_verdict as verdicts
 from skillevaluator.tier3.attempt_verdict import attempt_verdict, scored_goal_accuracy
-from skillevaluator.tier3.baseline_store import BASELINE_ANNOTATION_KEYS, load_baseline_rows, measured_condition_usage
+from skillevaluator.tier3.baseline_store import BASELINE_ANNOTATION_KEYS, measured_condition_usage, reuse_baseline_rows
 from skillevaluator.tier3.declarative_coverage import agent_declarative_checks
 from skillevaluator.tier3.eval_core.atif_helpers import extract_tool_calls_as_dicts
 from skillevaluator.tier3.eval_core.checks import SECURITY_INSPECTION_INCOMPLETE
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text
 from skillevaluator.tier3.harbor import baseline_timeouts, codex_progress
 from skillevaluator.tier3.harbor.activation import observed_skill_invocation, summarize_skill_activation
-from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores
+from skillevaluator.tier3.harbor.lift_basis import metric_lift, pair_metric_scores, paired_custom_lift
 from skillevaluator.tier3.harbor.metrics import (
     CUSTOM_ONLY_METRIC_SET,
     CUSTOM_SCORE_POLICY,
@@ -5279,11 +5280,7 @@ def harbor_job_passed(job_dir: Path, pass_threshold: float) -> bool:
         return False
     rewards, _ = _partition_scoreable_rewards(_extract_rewards(job_dir))
     return any(
-        attempt_verdict(
-            _overall_score(reward),
-            pass_threshold,
-            reward=reward,
-        ).passed
+        attempt_verdict(verdicts.pass_at_k_score(_overall_score(reward)), pass_threshold, reward=reward).passed
         for reward in _logical_attempt_rewards(rewards)
     )
 
@@ -5457,29 +5454,25 @@ def _paired_pass_comparison(
 
     with_expected = {str(case_id): case for case_id, case in with_cases.items() if not case.get("extra_case")}
     without_expected = {str(case_id): case for case_id, case in without_cases.items() if not case.get("extra_case")}
-    common_ids = sorted(set(with_expected) & set(without_expected))
+    # A pass settles pass@k immediately. A failure needs all k scored attempts.
+    identified = with_expected.keys() & without_expected.keys()
+    common_ids = {
+        key
+        for key in identified
+        if all(
+            row.get("passed") or not row.get("attempts_missing") for row in (with_expected[key], without_expected[key])
+        )
+    }
     with_only_ids = sorted(set(with_expected) - set(without_expected))
     without_only_ids = sorted(set(without_expected) - set(with_expected))
 
     with_total = int(with_skill.get("total_cases", 0) or 0)
     without_total = int(without_skill.get("total_cases", 0) or 0)
-    unidentified_with = max(0, with_total - len(with_expected))
-    unidentified_without = max(0, without_total - len(without_expected))
-    complete = (
-        bool(common_ids)
-        and not with_only_ids
-        and not without_only_ids
-        and unidentified_with == 0
-        and unidentified_without == 0
-        and len(common_ids) == with_total == without_total
+    complete = bool(common_ids) and (
+        len(common_ids) == with_total == without_total == len(with_expected) == len(without_expected)
     )
 
-    outcomes = {
-        "both_pass": 0,
-        "with_skill_only_pass": 0,
-        "without_skill_only_pass": 0,
-        "neither_pass": 0,
-    }
+    outcomes = dict.fromkeys(("both_pass", "with_skill_only_pass", "without_skill_only_pass", "neither_pass"), 0)
     for case_id in common_ids:
         with_passed = bool(with_expected[case_id].get("passed"))
         without_passed = bool(without_expected[case_id].get("passed"))
@@ -5500,6 +5493,7 @@ def _paired_pass_comparison(
     )
     result: dict[str, Any] = {
         "pairing_status": "complete" if complete else ("partial" if common_ids else "unavailable"),
+        **({"identified_cases": len(identified)} if identified != common_ids else {}),
         "paired_cases": paired_cases,
         "with_skill_unpaired_case_count": len(with_only_ids),
         "without_skill_unpaired_case_count": len(without_only_ids),
@@ -5507,8 +5501,8 @@ def _paired_pass_comparison(
         "without_skill_unpaired_case_ids": without_only_ids[:_MAX_UNPAIRED_CASE_ID_SAMPLE],
         "with_skill_unpaired_case_ids_truncated": len(with_only_ids) > _MAX_UNPAIRED_CASE_ID_SAMPLE,
         "without_skill_unpaired_case_ids_truncated": len(without_only_ids) > _MAX_UNPAIRED_CASE_ID_SAMPLE,
-        "with_skill_unidentified_cases": unidentified_with,
-        "without_skill_unidentified_cases": unidentified_without,
+        "with_skill_unidentified_cases": max(0, with_total - len(with_expected)),
+        "without_skill_unidentified_cases": max(0, without_total - len(without_expected)),
         **outcomes,
         "discordant_cases": outcomes["with_skill_only_pass"] + outcomes["without_skill_only_pass"],
         "paired_rate_delta": paired_delta,
@@ -5609,6 +5603,8 @@ def _pass_summary(
     scored_security = 0
     for reward in _logical_attempt_rewards(rewards):
         entry_id = _entry_id(reward, expected_id_set)
+        if shared_metrics_by_case is not None:
+            grouped.setdefault(entry_id, [])  # Keep cases even if no attempts can be rescored.
         applicable_metrics = shared_metrics_by_case.get(entry_id) if shared_metrics_by_case is not None else None
         verdict = attempt_verdict(None, pass_threshold, reward=reward, applicable_metrics=applicable_metrics)
         if expected_id_set is None or entry_id in expected_id_set:
@@ -5618,7 +5614,7 @@ def _pass_summary(
             if verdict.security_clean is not None:
                 scored_security += 1
                 security_clean_count += int(verdict.security_clean or verdict.security_exempt)
-        overall = score_of(reward)
+        overall = verdicts.pass_at_k_score(score_of(reward))
         if overall is None:
             continue
         grouped.setdefault(entry_id, []).append((reward, overall))
@@ -5655,10 +5651,9 @@ def _pass_summary(
         best_score: float | None = None
         first_pass_attempt: int | None = None
         scored_ordinals: set[int] = set()
-        for idx, (reward, overall) in enumerate(sorted(attempts, key=lambda item: _attempt_sort_key(item[0])), start=1):
+        for idx, (reward, score) in enumerate(sorted(attempts, key=lambda item: _attempt_sort_key(item[0])), start=1):
             idx = _attempt_ordinal(reward) or idx
             scored_ordinals.add(idx)
-            score = round(overall, 4)
             applicable_metrics = shared_metrics_by_case.get(entry_id) if shared_metrics_by_case is not None else None
             verdict = attempt_verdict(
                 score,
@@ -5880,13 +5875,9 @@ def _shared_metric_pass_lift(
 ) -> dict[str, Any]:
     """Compare two arms' pass@k on the metrics both arms scored.
 
-    An arm without the skill under test records ``skill_execution`` and
-    ``skill_efficiency`` as not applicable. Its own pass flags leave them out,
-    while the skill arm's include them, so comparing each arm's own pass rate
-    credits skill activation alone. Here each case is scored on the metrics both
-    arms scored for it (a case only one arm has uses the metrics both arms
-    scored anywhere), so the delta, the paired counts and McNemar compare the
-    same metrics. Each arm's own pass@k is unchanged.
+    Use each case's common metrics (the arms' intersection for unpaired cases).
+    Rescoring can erase the pass that stopped retries. In that case the remaining
+    attempts are unknown, so keep the original arm rates but withhold shared lift.
     """
     expected_ids = _validated_expected_case_ids(expected_case_ids)
     expected_id_set = set(expected_ids) if expected_ids else None
@@ -5904,7 +5895,7 @@ def _shared_metric_pass_lift(
     }
     excluded_metrics = set(judge_mixed).union(*(treatment_scored[case] ^ control_scored[case] for case in paired_cases))
     scorer = _shared_metric_scorer(shared_by_case, fallback, expected_id_set)
-    summaries = [
+    treatment, control = (
         _pass_summary(
             rewards,
             n_attempts=n_attempts,
@@ -5916,14 +5907,19 @@ def _shared_metric_pass_lift(
             shared_metrics_by_case=shared_metrics_by_case,
         )
         for rewards in (treatment_rewards, control_rewards)
-    ]
-    treatment, control = summaries
+    )
+    unresolved = {
+        arm: summary["failed_cases"] - summary["_resolved_failed_cases"]
+        for arm, summary in (("with_skill", treatment), ("without_skill", control))
+    }
+    complete = not any(unresolved.values())
     return {
-        "with_skill": treatment.get("rate", 0.0),
-        "without_skill": control.get("rate", 0.0),
-        "delta": _pass_rate_delta(treatment, control),
-        "count_derived_delta": _count_derived_pass_rate_delta(treatment, control),
-        "passed_cases_delta": int(treatment.get("passed_cases", 0)) - int(control.get("passed_cases", 0)),
+        **({} if complete else {"unresolved_cases": unresolved}),
+        "with_skill": None if unresolved["with_skill"] else treatment["rate"],
+        "without_skill": None if unresolved["without_skill"] else control["rate"],
+        "delta": _pass_rate_delta(treatment, control) if complete else None,
+        "count_derived_delta": _count_derived_pass_rate_delta(treatment, control) if complete else None,
+        "passed_cases_delta": treatment["passed_cases"] - control["passed_cases"] if complete else None,
         "paired_comparison": _paired_pass_comparison(treatment, control),
         "basis": PASS_LIFT_BASIS_SHARED_METRICS,
         # Metrics one arm did not score, or whose judge models differed on some cases.
@@ -5932,9 +5928,9 @@ def _shared_metric_pass_lift(
             *sorted(excluded_metrics - set(DISPLAY_METRICS)),
         ],
         **({"judge_mixed_cases": {metric: len(cases) for metric, cases in judge_mixed.items()}} if judge_mixed else {}),
-        "with_skill_passed_cases": int(treatment.get("passed_cases", 0)),
-        "without_skill_passed_cases": int(control.get("passed_cases", 0)),
-        "total_cases": int(treatment.get("total_cases", 0)),
+        "with_skill_passed_cases": treatment["passed_cases"],
+        "without_skill_passed_cases": control["passed_cases"],
+        "total_cases": treatment["total_cases"],
     }
 
 
@@ -6115,13 +6111,7 @@ def _compute_lift(
     for metric in (m for m in DISPLAY_METRICS if m in with_scores and m in without_scores):
         w, wo = with_scores[metric], without_scores[metric]
         paired_scores[metric] = (w, wo)
-        delta = round(w - wo, 4)
-        lift[metric] = {
-            "with_skill": w,
-            "without_skill": wo,
-            "delta": delta,
-            "direction": "up" if delta > 0 else ("down" if delta < 0 else "flat"),
-        }
+        lift[metric] = metric_lift(w, wo, paired.case_deltas.get(metric) if paired else None)
     metrics = tuple(paired_scores)
     overall_with: float | None = None
     overall_without: float | None = None
@@ -6275,12 +6265,17 @@ def _compute_custom_lift(
     without_custom_scores: dict[str, float],
     with_rewards: list[dict[str, Any]],
     without_rewards: list[dict[str, Any]],
+    expected_case_ids: list[str] | None = None,
     *,
     include_overall: bool = False,
 ) -> dict[str, Any]:
     """Compute lift for user-owned custom metrics."""
-    lift: dict[str, Any] = {}
-
+    expected = set(expected_case_ids) if expected_case_ids else None
+    lift = paired_custom_lift(
+        [(_entry_id(row, expected), row) for row in with_rewards],
+        [(_entry_id(row, expected), row) for row in without_rewards],
+        with_custom_scores.keys() & without_custom_scores.keys(),
+    )
     if include_overall:
         w = _average_overall(with_rewards)
         wo = _average_overall(without_rewards)
@@ -6292,17 +6287,6 @@ def _compute_custom_lift(
                 "delta": delta,
                 "direction": "up" if delta > 0 else ("down" if delta < 0 else "flat"),
             }
-
-    for metric in sorted(set(with_custom_scores) & set(without_custom_scores)):
-        w = with_custom_scores[metric]
-        wo = without_custom_scores[metric]
-        delta = round(w - wo, 4)
-        lift[metric] = {
-            "with_skill": w,
-            "without_skill": wo,
-            "delta": delta,
-            "direction": "up" if delta > 0 else ("down" if delta < 0 else "flat"),
-        }
 
     return lift
 
@@ -7028,8 +7012,11 @@ def _save_trials(
     arm_suffix: str = "",
     task_entry_id_map: Mapping[str, str] | None = None,
     secret_values: set[str] | None = None,
-) -> None:
-    """Save per-trial reward.json and trajectory.json into the results directory."""
+) -> str:
+    """Save trial artifacts and return the digest of the published rewards."""
+    from skillevaluator.tier3.baseline_store import reward_row_digest, reward_rows_digest
+
+    digests = []
     agent = _bounded_reward_metadata_text(agent) or "unknown"
     agent_model = _bounded_reward_metadata_text(agent_model)
     agent_model_source = _bounded_reward_metadata_text(agent_model_source)
@@ -7122,15 +7109,9 @@ def _save_trials(
                 max_nodes=REWARD_JSON_MAX_NODES,
                 max_bytes=GENERATED_JSON_MAX_BYTES,
             )
-        (trial_out / "reward.json").write_text(
-            json.dumps(
-                safe_reward,
-                separators=(",", ":"),
-                ensure_ascii=True,
-                allow_nan=False,
-            ),
-            encoding="utf-8",
-        )
+        encoded = json.dumps(safe_reward, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+        (trial_out / "reward.json").write_text(encoded, encoding="utf-8")
+        digests.append(reward_row_digest(trial_name, safe_reward))
 
         if trial_src:
             _copy_trial_artifacts(trial_src, trial_out, include_root_trajectory=False, secret_values=secret_values)
@@ -7163,6 +7144,7 @@ def _save_trials(
         task_entry_id_map=task_entry_id_map,
         secret_values=secret_values,
     )
+    return reward_rows_digest(digests)
 
 
 def _summarize_trajectory_file(path: Path) -> dict[str, Any]:
@@ -7422,7 +7404,9 @@ def _recovered_timeout_attempts(
             continue
         payload = _read_json(directory / "result.json")
         if isinstance(payload, dict):
-            passed = attempt_verdict(_overall_score(reward), pass_threshold, reward=reward).passed
+            passed = attempt_verdict(
+                verdicts.pass_at_k_score(_overall_score(reward)), pass_threshold, reward=reward
+            ).passed
             completed.append((reward, payload, passed))
     recovered = []
     for directory in sorted(job_dir.iterdir()):
@@ -7575,7 +7559,7 @@ def _condition_execution_summary(
     expected_set = set(expected_ids)
     logical_passed: dict[str, bool] = {}
     for reward in _logical_attempt_rewards(rewards):
-        score = _overall_score(reward)
+        score = verdicts.pass_at_k_score(_overall_score(reward))
         if score is not None:
             logical_passed[str(reward.get("_trial_root_name") or reward.get("_trial_name") or "")] = attempt_verdict(
                 score, pass_threshold, reward=reward
@@ -7602,7 +7586,9 @@ def _condition_execution_summary(
                 "case_id": case_id,
                 "steps": {step_name} if step_name else set(),
                 "reward": reward,
-                "passed": logical_passed.get(root, attempt_verdict(score, pass_threshold, reward=reward).passed),
+                "passed": logical_passed.get(
+                    root, attempt_verdict(verdicts.pass_at_k_score(score), pass_threshold, reward=reward).passed
+                ),
                 "attempt_ordinal": _attempt_ordinal(reward),
             }
             continue
@@ -8199,6 +8185,7 @@ def collect_harbor_results(
     skip_baseline: bool = False,
     skip_with_skill: bool = False,
     reused_baseline_dir: Path | None = None,
+    selected_baseline_digests: dict[str, str] | None = None,
     n_attempts: int = 1,
     pass_threshold: float = 0.50,
     stop_on_pass: bool = False,
@@ -8510,7 +8497,7 @@ def collect_harbor_results(
                 if with_execution["execution_status"] == "succeeded"
                 else None
             )
-            _save_trials(
+            with_execution["reward_rows_digest"] = _save_trials(
                 with_collected_rewards,
                 agent_dir / "with-skill" / "trials",
                 with_job_dir,
@@ -8556,7 +8543,6 @@ def collect_harbor_results(
                     "trial_failure_details", _split_recovered_failures(with_trial_failures, with_recovered)[0]
                 ),
             }
-            _write_generated_root_json(agent_dir / "with-skill" / "summary.json", output_dir, with_summary)
             logger.debug(
                 "Agent %s with-skill: %d trials, scores=%s",
                 agent,
@@ -8655,11 +8641,21 @@ def collect_harbor_results(
 
             if without_job_dir:
                 if reused_baseline_dir is not None:
-                    without_job_ok, without_job_failure = True, ""
-                    without_collected_rewards = load_baseline_rows(reused_baseline_dir, agent)
-                    without_rewards, invalid_score_failures = _partition_scoreable_rewards(
-                        without_collected_rewards, integrity_errors=without_integrity_errors
-                    )
+                    # Standalone collection can supply a directory without a runner selection.
+                    expected = None if selected_baseline_digests is None else selected_baseline_digests.get(agent, "")
+                    try:
+                        without_collected_rewards, without_digest = reuse_baseline_rows(
+                            reused_baseline_dir, agent, agent_dir / "without-skill" / "trials", expected_digest=expected
+                        )
+                    except (OSError, ValueError, RecursionError) as exc:
+                        without_job_failure = "Cannot verify reward evidence for the selected baseline"
+                        if type(exc) is ValueError:
+                            without_job_failure += ": " + _safe_diagnostic_text(
+                                str(exc), max_len=256, secret_values=exact_values
+                            )
+                        (agent_dir / "without-skill").mkdir(exist_ok=True)
+                        without_integrity_errors.append(without_job_failure)
+                        without_collected_rewards, without_digest = [], None
                 else:
                     without_job_ok, without_job_failure = validate_harbor_job_result(
                         without_job_dir / "result.json",
@@ -8691,9 +8687,10 @@ def collect_harbor_results(
                         if without_job_ok or preserve_partial
                         else []
                     )
-                    without_rewards, invalid_score_failures = _partition_scoreable_rewards(
-                        without_collected_rewards, integrity_errors=without_integrity_errors
-                    )
+                without_rewards, invalid_score_failures = _partition_scoreable_rewards(
+                    without_collected_rewards, integrity_errors=without_integrity_errors
+                )
+                if reused_baseline_dir is None:
                     _observe_private_trials(
                         agent,
                         "without_skill",
@@ -8790,17 +8787,8 @@ def collect_harbor_results(
                     if without_execution["execution_status"] == "succeeded"
                     else None
                 )
-                if reused_baseline_dir is not None:
-                    for source_reward in (without_job_dir / "trials").glob("*/reward.json"):
-                        target = agent_dir / "without-skill" / "trials" / source_reward.parent.name
-                        target.mkdir(parents=True, exist_ok=True)
-                        shutil.copyfile(source_reward, target / "reward.json")
-                        for artifact in ("trajectory.json", "result.json"):
-                            source = source_reward.with_name(artifact)
-                            if source.is_file() and not source.is_symlink():
-                                shutil.copyfile(source, target / artifact)
-                else:
-                    _save_trials(
+                if reused_baseline_dir is None:
+                    without_digest = _save_trials(
                         without_collected_rewards,
                         agent_dir / "without-skill" / "trials",
                         without_job_dir,
@@ -8815,6 +8803,7 @@ def collect_harbor_results(
                         task_entry_id_map=without_task_entry_ids,
                         secret_values=exact_values,
                     )
+                without_execution["reward_rows_digest"] = without_digest
                 without_summary = {
                     "reused": reused_baseline_dir is not None,
                     "agent": agent,
@@ -8918,7 +8907,6 @@ def collect_harbor_results(
                 with_policy = without_policy
                 if with_summary is not None:
                     with_summary["score_policy"] = with_policy
-                    _write_generated_root_json(agent_dir / "with-skill" / "summary.json", output_dir, with_summary)
             elif without_policy_ambiguous and not with_policy_ambiguous:
                 without_policy = with_policy
                 if without_summary is not None:
@@ -9016,6 +9004,7 @@ def collect_harbor_results(
                 without_custom_scores,
                 with_logical_rewards,
                 without_logical_rewards,
+                expected_case_ids=agent_expected_case_ids,
                 include_overall=not with_scores and not without_scores,
             )
             if custom_lift:
@@ -9051,7 +9040,7 @@ def collect_harbor_results(
                 security_attribution,
             )
             if with_job_dir:
-                _save_trials(
+                with_execution["reward_rows_digest"] = _save_trials(
                     with_rewards,
                     agent_dir / "with-skill" / "trials",
                     with_job_dir,
@@ -9067,6 +9056,9 @@ def collect_harbor_results(
                     secret_values=exact_values,
                 )
 
+        if with_summary is not None:
+            with_summary["reward_rows_digest"] = with_execution["reward_rows_digest"]
+            _write_generated_root_json(agent_dir / "with-skill" / "summary.json", output_dir, with_summary)
         agent_execution = _aggregate_execution([with_execution, without_execution])
         with_active_trial_failures, with_recovered_trial_failures = _split_recovered_failures(
             with_trial_failures, with_recovered
@@ -9277,8 +9269,14 @@ def collect_harbor_results(
             all_results["agents"], tolerance_candidates, tolerance_rejected, launch_errors
         )
         tolerance_warnings: list[str] = []
+        from skillevaluator.tier3.harbor import run_statistics
+
         for agent in sorted(tolerated):
             baseline_timeouts.settle(all_results["agents"][agent], tolerance_records[agent])
+            # The agent reports no baseline or lift, so it keeps no paired comparison either.
+            run_statistics.withdraw_partial_comparison(
+                all_results, agent, agent_dir=output_dir / agent, output_dir=output_dir
+            )
             # Reports reload agents from disk, so the decision travels with the arms.
             _write_generated_root_json(
                 output_dir / agent / baseline_timeouts.RECORD_ARTIFACT, output_dir, tolerance_records[agent]

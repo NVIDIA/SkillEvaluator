@@ -252,6 +252,52 @@ class TestScriptLintValidator:
         result = ScriptLintValidator().validate(skill_with_scripts)
         assert {f.check_name for f in result.findings} == expected
 
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "import storage",
+            "from storage import LIMIT",
+            "from . import storage",
+            "from .storage import LIMIT",
+            "from scripts import storage",
+            "from scripts.storage import LIMIT",
+        ],
+    )
+    def test_imported_helper_gets_no_command_line_findings(self, skill_with_scripts, statement):
+        scripts = skill_with_scripts / "scripts"
+        (scripts / "run.py").write_text(f"#!/usr/bin/env python3\nimport argparse\n{statement}\ndef main(): ...\n")
+        # A use of __name__ that is not a main guard does not make the helper a script.
+        (scripts / "storage.py").write_text(
+            "import logging\nLIMITS = dict(a=45)\nif logging.getLogger(__name__).isEnabledFor(10): ...\n"
+        )
+        result = ScriptLintValidator().validate(skill_with_scripts)
+        assert {(Path(f.file_path).name, f.check_name) for f in result.findings} == {("storage.py", "magic_numbers")}
+
+    @pytest.mark.parametrize(
+        ("statement", "source"),
+        [
+            ("import json", "print(1)\n"),
+            ("from google.cloud import storage", "print(1)\n"),
+            ("from .. import storage", "print(1)\n"),
+            ("import storage", "if __name__ == '__main__':\n    print(1)\n"),
+            (
+                "import storage",
+                "try:\n    if __name__ == '__main__':\n        print(1)\nexcept KeyboardInterrupt: ...\n",
+            ),
+        ],
+        ids=["not-imported", "other-package", "parent-package", "main-guard", "main-guard-in-try"],
+    )
+    def test_script_that_can_be_run_keeps_command_line_findings(self, skill_with_scripts, statement, source):
+        scripts = skill_with_scripts / "scripts"
+        (scripts / "run.py").write_text(f"#!/usr/bin/env python3\nimport argparse\n{statement}\ndef main(): ...\n")
+        (scripts / "storage.py").write_text(source)
+        result = ScriptLintValidator().validate(skill_with_scripts)
+        assert {(Path(f.file_path).name, f.check_name) for f in result.findings} == {
+            ("storage.py", "flat_script"),
+            ("storage.py", "missing_shebang"),
+            ("storage.py", "no_input_validation"),
+        }
+
     def test_clean_script_no_findings(self, skill_with_scripts):
         scripts = skill_with_scripts / "scripts"
         (scripts / "clean.py").write_text(
@@ -268,6 +314,17 @@ class TestScriptLintValidator:
         v = ScriptLintValidator()
         result = v.validate(skill_with_scripts)
         assert not result.findings
+        assert result.success_details[0].message == "All 1 script(s) passed lint checks"
+
+        (scripts / "broken.py").write_text("def broken(:\n    pass\n")
+        for target in (skill_with_scripts, skill_with_scripts.parent):
+            result = v.validate(target)
+            assert result.passed
+            assert not result.findings
+            assert (
+                result.success_details[0].message
+                == "Checked 1 script(s); skipped 1 due to syntax errors: scripts/broken.py"
+            )
 
     @pytest.mark.parametrize(
         "source",
@@ -285,6 +342,30 @@ class TestScriptLintValidator:
 
         assert result.findings == []
         assert result.passed
+        assert (
+            result.success_details[0].message
+            == "Checked 0 script(s); skipped 1 due to syntax errors: scripts/broken.py"
+        )
+
+    def test_syntax_error_reported_alongside_lint_findings(self, skill_with_scripts):
+        scripts = skill_with_scripts / "scripts"
+        (scripts / "broken.py").write_text("def broken(:\n    pass\n")
+        (scripts / "flat.py").write_text("print(42)\n")
+        (scripts / "unreadable.py").write_bytes(b"\xff")
+        tools = skill_with_scripts / "tools"
+        tools.mkdir()
+        (tools / "broken.py").write_text("def broken(:\n    pass\n")
+
+        for target in (skill_with_scripts, skill_with_scripts.parent):
+            result = ScriptLintValidator().validate(target)
+            assert result.passed
+            assert not result.success_details
+            assert {"flat_script", "read_error"} <= {f.check_name for f in result.findings}
+            (note,) = [f for f in result.findings if f.check_name == "python_scripts_not_parsed"]
+            assert note.severity == Severity.INFO
+            assert note.message == (
+                "2 Python script(s) not linted due to syntax errors: scripts/broken.py, tools/broken.py"
+            )
 
     def test_validator_name(self):
         v = ScriptLintValidator()
@@ -386,6 +467,7 @@ def test_parser_recursion_is_isolated_to_one_file(skill_with_scripts, monkeypatc
     result = ScriptLintValidator().validate(skill_with_scripts.parent if folder else skill_with_scripts)
 
     assert attempted == ["a.py", "b.py", "c.py"]
+    assert not any(f.check_name == "python_scripts_not_parsed" for f in result.findings)
     limited = [f for f in result.findings if f.check_name == "parser_limit"]
     assert len(limited) == 1
     assert limited[0].severity == Severity.MEDIUM

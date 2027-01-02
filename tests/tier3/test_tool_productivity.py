@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -58,6 +59,11 @@ def _classify(module, call: dict, expected_script: str | None = None) -> str:
         _call("shell", command=["bash", "-lc", "ls src"]),
         _call("list_dir", dir_path="src"),
         _call("grep_files", pattern="TODO"),
+        _call("WebSearch", query="pip install torch --help"),
+        _call("WebFetch", url="https://example.com/which", prompt="Summarize"),
+        _call("web_search_call", action_type="open_page", url="https://example.com/"),
+        _call("web_search", query="https://example.com/which"),
+        _call("view_image", path="/workspace/chart.png"),
         _call("mcp__github__get_issue", issue=1),
     ],
     ids=lambda call: call["action"],
@@ -446,6 +452,54 @@ def test_patch_text_is_not_read_as_a_command(module, action):
 )
 def test_install_words_in_file_text_are_not_commands(module, call):
     assert _classify(module, call) == "productive"
+
+
+_REPORT = "cat > report.md <<'EOF'\nRevenue rose 12%, which is above plan.\nSetup: pip install -r requirements.txt\nEOF"
+
+
+@pytest.mark.parametrize("module", _MODULES)
+@pytest.mark.parametrize(
+    ("command", "kind"),
+    [
+        (_REPORT, "productive"),
+        (["bash", "-lc", _REPORT], "productive"),
+        ("python3 - <<'PY'\n# Check which rows have 2025 data\nprint(1)\nPY", "productive"),
+        ('python3 -c "\n# Check which rows have 2025 data\nprint(1)\n"', "productive"),
+        ("python3 totals.py  # adapt this to see which rows fail", "productive"),
+        ('git commit -m "Fix rounding, which broke totals"', "productive"),
+        ("bash run.sh; python3 -c \"print('see which ')\"", "productive"),
+        ("grep -rn 'which' docs/", "productive"),
+        ("grep -rn 'which ' docs/", "productive"),
+        ("jq '.apt' prices.json", "productive"),
+        ("ls /etc/apt", "productive"),
+        ("cd skills/brew; ls", "productive"),
+        ("python x.py --unit=apt", "productive"),
+        ("python adapt.py adapt this", "productive"),
+        ("helm install app --version=1.2.3", "productive"),
+        ("echo 'Revenue isn'\\''t down, which is good'", "productive"),
+        ("echo $'it\\'s done'; npm install", "wasted"),
+        ("echo 'it'\\''s ready' && pip install pandas && echo 'done'", "wasted"),
+        ("X=$(bash -c 'ls a'); bash -c 'pip install x'", "wasted"),
+        (f"{_REPORT}\npip install requests", "wasted"),
+        ("cd app && venv/bin/pip install -e .", "wasted"),
+        ("$(which python3) totals.py", "wasted"),
+        ('echo "Python: $(python3 --version)"', "wasted"),
+        ('timeout 60 bash -lc "set -e\n# tools\napt-get install -y jq"', "wasted"),
+    ],
+)
+def test_setup_words_count_only_where_the_shell_runs_them(module, command, kind):
+    # A report, comment or commit message may say "which" or "pip install".
+    assert _classify(module, _call("Bash", command=command)) == kind
+
+
+def test_a_shell_payload_is_read_once_for_each_command(monkeypatch):
+    command = "echo hi"
+    for _ in range(3):
+        command = f"{'sh ' * 5}-c {shlex.quote(command)}"
+    read, reads = checks._is_setup_noise, []
+    monkeypatch.setattr(checks, "_is_setup_noise", lambda *args: reads.append(args) or read(*args))
+    assert not checks._is_setup_noise(command)
+    assert len(reads) == 4
 
 
 @pytest.mark.parametrize("module", _MODULES)

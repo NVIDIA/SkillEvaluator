@@ -243,13 +243,15 @@ regexes = [
         result.add_message(f"Gitleaks found {len(findings)} potential secret(s)")
 
         for finding in findings:
-            rule_id = finding.get("RuleID", "unknown")
-            description = finding.get("Description", "Secret detected")
-            file_path = finding.get("File", "unknown")
-            line = finding.get("StartLine", 0)
+            rule_id = self._non_empty_str(finding.get("RuleID"), "unknown")
+            description = self._non_empty_str(finding.get("Description"), "Secret detected")
+            file_path = self._non_empty_str(finding.get("File"), "unknown")
+            raw_line = finding.get("StartLine")
+            line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0 else None
 
-            severity = self._determine_severity(rule_id, finding.get("Tags", []))
-            message = f"{description} in {file_path}:{line} [{rule_id}]"
+            severity = self._determine_severity(rule_id, finding.get("Tags"))
+            location = f" in {file_path}:{line}" if line is not None else ""
+            message = f"{description}{location} [{rule_id}]"
 
             result.add_structured_finding(
                 Finding(
@@ -264,19 +266,27 @@ regexes = [
                 is_error=severity.is_error(),
             )
 
-    def _determine_severity(self, rule_id: str, tags: list[str]) -> Severity:
+    @staticmethod
+    def _non_empty_str(value: object, default: str) -> str:
+        return value if isinstance(value, str) and value.strip() else default
+
+    def _determine_severity(self, rule_id: object, tags: object) -> Severity:
         """Determine severity from rule ID and tags."""
         # Check tags first (more specific)
-        for tag in tags:
-            tag_lower = tag.lower()
-            for keyword, severity in self._SEVERITY_KEYWORDS.items():
-                if keyword in tag_lower:
-                    return severity
+        if isinstance(tags, list | tuple):
+            for tag in tags:
+                if not isinstance(tag, str):
+                    continue
+                tag_lower = tag.lower()
+                for keyword, severity in self._SEVERITY_KEYWORDS.items():
+                    if keyword in tag_lower:
+                        return severity
 
         # Fall back to rule ID
-        rule_lower = rule_id.lower()
-        for keyword, severity in self._SEVERITY_KEYWORDS.items():
-            if keyword in rule_lower:
-                return severity
+        if isinstance(rule_id, str):
+            rule_lower = rule_id.lower()
+            for keyword, severity in self._SEVERITY_KEYWORDS.items():
+                if keyword in rule_lower:
+                    return severity
 
         return Severity.HIGH  # Default for unknown secrets

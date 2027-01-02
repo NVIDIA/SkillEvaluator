@@ -178,9 +178,10 @@ Skill result: "skills/glossary-builder" — FAILED
 
 <AccordionGroup>
   <Accordion title="Author emails and reviewed security exceptions">
-    Keep the `metadata.author` attribution. Extra email copies in
-    contact fields or documents are checked separately; use a handle or a
-    contact-directory link instead. See [author attribution](/skills/skillevaluator/tier1-reference#author-attribution-and-contact-emails).
+    Keep the `metadata.author` attribution and `author.email` in a plugin's
+    manifest; both are accepted. Extra email copies in contact fields or
+    documents are checked separately; use a handle or a contact-directory link
+    instead. See [author attribution](/skills/skillevaluator/tier1-reference#author-attribution-and-contact-emails).
 
     For reviewed SkillSpector exceptions, set
     `SKILL_EVAL_SECURITY_BASELINES: "true"` and add

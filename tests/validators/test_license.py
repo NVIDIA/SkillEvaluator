@@ -486,6 +486,39 @@ class TestFrontmatterDetection:
         assert any("LICENSE" in m for m in result.messages)
         assert all(f.check_name != "frontmatter_license_mismatch" for f in result.findings)
 
+    @pytest.mark.parametrize("license_file", [None, MIT_LICENSE_TEXT], ids=["no-file", "mit-file"])
+    @pytest.mark.parametrize(
+        ("declared", "blocked"),
+        [
+            ("GPL-3.0-only, see LICENSE.txt", "GPL-3.0-only"),
+            ("GPL-3.0-only (see LICENSE.txt)", "GPL-3.0-only"),
+            ("LGPL-2.1+, see LICENSE.txt", "LGPL-2.1+"),
+            ("See LICENSE.txt (GPL-3.0-only)", "GPL-3.0-only"),
+            ("MIT OR AGPL-3.0; refer to COPYING", "AGPL-3.0"),
+            ("Proprietary. LICENSE.txt has complete terms", "Proprietary"),
+            ("MIT, see LICENSE.txt", None),
+            ("MIT (not GPL-3.0), see LICENSE.txt", None),
+            ("Free for personal, commercial and other use. See LICENSE.txt", None),
+        ],
+    )
+    def test_blocked_license_beside_file_reference_fails(
+        self, tmp_path: Path, declared: str, blocked: str | None, license_file: str | None
+    ):
+        """A missing or allowed license file must not hide the blocked license named beside the reference."""
+        skill_dir = create_skill_with_declared_license(tmp_path, "file-reference", declared)
+        if license_file:
+            (skill_dir / "LICENSE.txt").write_text(license_file)
+
+        result = LicenseValidator().validate(skill_dir)
+
+        findings = [(f.check_name, f.file_path, f.message) for f in result.findings]
+        if blocked:
+            message = f"License '{blocked}' is not allowed (restrictive/copyleft)"
+            assert findings == [("blocked_license", "SKILL.md", message)]
+        else:
+            assert result.passed and not findings
+            assert result.metadata.get("license") == ("MIT" if license_file else None)
+
     def test_direct_frontmatter_license_matches_license_file(self, skill_with_mit_license: Path):
         """Matching SKILL.md and LICENSE declarations should pass."""
         result = LicenseValidator().validate(skill_with_mit_license)
@@ -1319,6 +1352,24 @@ description: Multiple files with SPDX
 
         assert result.passed
         assert "MIT" in result.metadata.get("license", "")
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_blocked_header_fails_beside_more_common_allowed_headers(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reverse: bool
+    ):
+        """Two Apache-2.0 files must not hide a GPL one, and the file named is the first by path."""
+        skill_dir = tmp_path / "mixed-spdx"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text("---\nname: mixed-spdx\ndescription: Mixed SPDX headers\n---\n\n# Mixed\n")
+        for name, license_id in zip("abcd", ("Apache-2.0", "Apache-2.0", "GPL-3.0-only", "LGPL-2.1-only"), strict=True):
+            (skill_dir / f"{name}.py").write_text(f"# SPDX-License-Identifier: {license_id}\n")
+        listing = sorted(skill_dir.iterdir(), reverse=reverse)
+        monkeypatch.setattr("skillevaluator.validators.license.iter_scannable_files", lambda *_args: listing)
+
+        result = LicenseValidator().validate(skill_dir)
+
+        assert not result.passed
+        assert [(f.check_name, f.file_path) for f in result.findings] == [("blocked_license", "c.py")]
 
     def test_spdx_or_expression_with_gpl_is_blocked(self, tmp_path: Path):
         """MIT OR GPL-3.0 in an SPDX header must not be truncated to allowed MIT (#86)."""

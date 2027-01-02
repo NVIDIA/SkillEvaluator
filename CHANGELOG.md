@@ -187,6 +187,11 @@ All notable changes to SkillEvaluator are documented in this file.
   stops for every agent with `plugin policy blocks runtime evaluation:
   mcp_transport_missing`. Add `"type": "http"` or `"type": "sse"`.
 
+- The PII scan no longer reports a 16-digit number that starts with `0` or `1`,
+  such as the epoch-microsecond timestamp `1759178010641129`, as a credit card
+  number. Numbers that start with `1946`, a card range used in Indonesia, are
+  still checked.
+
 - The plugin MCP check accepts `"type": "streamable-http"` in the `.mcp.json` or
   manifest of a Claude Code plugin, where it is an alias for `http`. It was a
   HIGH `mcp_transport_invalid` finding, although the server works.

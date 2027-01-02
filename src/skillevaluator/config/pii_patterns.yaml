@@ -306,6 +306,8 @@ private_keys:
 
 # Credit card numbers (less common but high severity)
 # Note: Matches are post-validated with the Luhn algorithm in security.py.
+# Numbers that start with 0 or 1 are also discarded (epoch-microsecond
+# timestamps), except the 1946 card range used in Indonesia.
 # Numbers that fail Luhn are silently discarded (not valid card numbers), and
 # so are numbers directly after a timestamp or digest label such as
 # "timestamp_microseconds:" or "sha256:"; passing Luhn alone is not payment

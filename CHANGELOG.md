@@ -565,6 +565,14 @@ All notable changes to SkillEvaluator are documented in this file.
   import-only, so it is no longer picked as a case's `expected_script` over a
   script that the skill runs. A call, `argv` read or main guard inside a
   `try`/`except*` block still marks the file as a script.
+- Tier 3 dataset generation now treats a helper module whose top-level `with`
+  block only defines names, such as
+  `with contextlib.suppress(ImportError): import yaml`, as import-only, so it
+  is no longer picked as a case's `expected_script`. A bare call statement in
+  the block, an `argv` read or a call to a function from the same file in the
+  block or its context managers, or a block whose body defines nothing (only
+  `pass` or constants, such as `with subprocess.Popen([...]): pass`) still
+  marks the file as a script.
 - Script lint's `deep_nesting` check now counts `match` statements and
   `try`/`except*` blocks as nesting levels, as it does `if` and a plain
   `try`. Code nested inside them was measured one level too shallow per

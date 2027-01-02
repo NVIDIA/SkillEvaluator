@@ -207,3 +207,58 @@ def test_contradictory_exit_code_does_not_count_batch_as_audited(tmp_path, monke
     assert result.status == "incomplete"
     assert result.metadata["dependency_coverage"]["audited_pins"] == []
     assert not any(detail.check_name == "pip_audit" for detail in result.success_details)
+
+
+@pytest.mark.parametrize(
+    "advisory_fields",
+    [
+        {"severity": None},
+        {"aliases": [{"cvss": {"score": 7.5}}]},
+    ],
+    ids=["null-severity", "cvss-dict-alias"],
+)
+def test_pyproject_accepts_valid_null_severity_and_cvss_dict_aliases(tmp_path, monkeypatch, advisory_fields):
+    output = json.dumps(
+        {
+            "dependencies": [
+                {
+                    "name": "idna",
+                    "version": "3.10",
+                    "vulns": [{"id": "PYSEC-TEST", "fix_versions": ["3.11"], **advisory_fields}],
+                }
+            ]
+        }
+    )
+    result, _ = audit(tmp_path, '[project]\ndependencies=["idna==3.10"]', monkeypatch, output=output, exit_code=1)
+    assert result.status == "failed"
+    assert result.metadata["dependency_coverage"]["audited_pins"] == ["idna==3.10"]
+    assert [finding.check_name for finding in result.findings] == ["PYSEC-TEST"]
+
+
+@pytest.mark.parametrize(
+    "output,exit_code",
+    [
+        (json.dumps([{"name": "idna", "version": "3.10", "vulns": []}]), 0),
+        (json.dumps({"dependencies": [{"name": "idna", "version": "3.10", "vulns": [{"id": ""}]}]}), 1),
+    ],
+    ids=["bare-list-report", "blank-advisory-id"],
+)
+def test_pyproject_rejects_non_canonical_report_before_counting_audited(tmp_path, monkeypatch, output, exit_code):
+    result, _ = audit(
+        tmp_path, '[project]\ndependencies=["idna==3.10"]', monkeypatch, output=output, exit_code=exit_code
+    )
+    assert result.status == "incomplete"
+    assert result.metadata["dependency_coverage"]["audited_pins"] == []
+    assert result.warnings == ["pyproject.toml: pip-audit returned incomplete or invalid target evidence"]
+
+
+def test_pyproject_deduplicates_equivalent_pep440_version_spellings(tmp_path, monkeypatch):
+    result, calls = audit(
+        tmp_path,
+        '[project]\ndependencies=["Requests==2.32", "requests==2.32.0"]',
+        monkeypatch,
+    )
+    assert result.status == "passed"
+    assert len(calls) == 1
+    assert calls == ["Requests==2.32"]
+    assert result.metadata["dependency_coverage"]["audited_pins"] == ["Requests==2.32"]

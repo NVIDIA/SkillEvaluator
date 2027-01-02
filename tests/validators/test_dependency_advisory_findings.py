@@ -518,6 +518,72 @@ def test_malformed_safety_output_never_crashes(tmp_path, pip_audit, safety, repo
     assert result.passed is not any(finding.severity == Severity.CRITICAL for finding in result.findings)
 
 
+def test_requirements_deduplicates_equivalent_pep440_version_spellings(tmp_path, monkeypatch):
+    calls: list[list[str]] = []
+    monkeypatch.setattr(Tools.pip_audit, "_path", "/usr/bin/pip-audit")
+
+    def run(args, **kwargs):
+        assert "--no-deps" in args and "--disable-pip" in args
+        pins = Path(args[args.index("-r") + 1]).read_text(encoding="utf-8").splitlines()
+        calls.append(pins)
+        names = [pin.split("==")[0].lower() for pin in pins]
+        if len(names) != len(set(names)):
+            return ToolResult(True, "", "duplicate requirements", 1)
+        dependencies = [
+            {"name": name, "version": version, "vulns": []} for name, version in (pin.split("==") for pin in pins)
+        ]
+        return ToolResult(True, json.dumps({"dependencies": dependencies, "fixes": []}), "", 0)
+
+    monkeypatch.setattr(Tools.pip_audit, "run", run)
+    skill = _skill(tmp_path, {"requirements.txt": "PyYAML==6.0\npyyaml==6.0.0\n"})
+
+    result = DependencySecurityValidator(use_safety=False).validate(skill)
+
+    assert calls == [["pyyaml==6.0"]]
+    assert result.passed and not result.is_incomplete
+
+
+def test_requirements_conflicting_versions_of_same_package_are_batched(tmp_path, monkeypatch):
+    calls: list[list[str]] = []
+    monkeypatch.setattr(Tools.pip_audit, "_path", "/usr/bin/pip-audit")
+    advisories = {
+        "idna": [{"id": "PYSEC-2024-60", "fix_versions": ["3.11"]}],
+    }
+
+    def run(args, **kwargs):
+        assert "--no-deps" in args and "--disable-pip" in args
+        pins = Path(args[args.index("-r") + 1]).read_text(encoding="utf-8").splitlines()
+        calls.append(pins)
+        names = [pin.split("==")[0].lower() for pin in pins]
+        if len(names) != len(set(names)):
+            return ToolResult(True, "", "duplicate requirements", 1)
+        dependencies = [
+            {"name": name, "version": version, "vulns": advisories.get(name, [])}
+            for name, version in (pin.split("==") for pin in pins)
+        ]
+        found = any(dependency["vulns"] for dependency in dependencies)
+        return ToolResult(True, json.dumps({"dependencies": dependencies, "fixes": []}), "", 1 if found else 0)
+
+    monkeypatch.setattr(Tools.pip_audit, "run", run)
+    skill = _skill(
+        tmp_path,
+        {
+            "requirements.txt": (
+                'idna==3.10; python_version >= "3.8"\nidna==3.7; python_version >= "3.8"\nrequests==2.32.5\n'
+            )
+        },
+    )
+
+    result = DependencySecurityValidator(use_safety=False).validate(skill)
+
+    assert sorted(calls) == [["idna==3.10", "requests==2.32.5"], ["idna==3.7"]]
+    assert not result.is_incomplete
+    assert sorted((finding.check_name, finding.line_number) for finding in result.findings) == [
+        ("PYSEC-2024-60", 1),
+        ("PYSEC-2024-60", 2),
+    ]
+
+
 # The severity object Safety prints with an API key.
 SAFETY_CVSS_OBJECT = {
     "source": "CVE-2024-3651",

@@ -15,7 +15,6 @@ declared exact pin.
 from __future__ import annotations
 
 import contextlib
-import json
 import math
 import os
 import re
@@ -91,6 +90,20 @@ class DependencyDeclaration:
 _DeclaredPins = Mapping[tuple[str, Version], DependencyDeclaration]
 # An advisory pip-audit reported: (PEP 503 name, version, advisory ID or alias).
 _AdvisoryKey = tuple[str, Version | str, str]
+
+
+def _batch_pins(pins: Collection[str]) -> list[list[str]]:
+    """Partition pins so no single pip-audit requirements file repeats a package name."""
+    batches: list[list[str]] = []
+    batch_counts: dict[str, int] = {}
+    for pin in sorted(pins):
+        name = canonicalize_name(Requirement(pin).name)
+        index = batch_counts.get(name, 0)
+        batch_counts[name] = index + 1
+        if index == len(batches):
+            batches.append([])
+        batches[index].append(pin)
+    return batches
 
 
 def requirement_lines(text: str, *, pip_install: bool = False) -> list[tuple[int, str]]:
@@ -312,7 +325,7 @@ class DependencySecurityValidator(ValidatorBase):
             incomplete("optional-dependencies must be a table of requirement lists")
         else:
             groups.update({f"optional group {name}": values for name, values in optional.items()})
-        pins: set[str] = set()
+        pins_by_key: dict[tuple[str, Version], str] = {}
         declared: dict[tuple[str, Version], DependencyDeclaration] = {}
         declaration_count = 0
         for group, declarations in groups.items():
@@ -352,12 +365,14 @@ class DependencySecurityValidator(ValidatorBase):
                 if len(specifiers) != 1 or specifiers[0].operator != "==" or "*" in specifiers[0].version:
                     incomplete(f"{label}: an exact version pin is required; supply resolved requirements.txt")
                     continue
-                pins.add(f"{requirement.name}=={specifiers[0].version}")
-                # Runtime dependencies are read first, so a pin an optional group
-                # repeats keeps its runtime role.
+                canonical = canonicalize_name(requirement.name)
                 with contextlib.suppress(InvalidVersion):
+                    parsed_version = Version(specifiers[0].version)
+                    pins_by_key.setdefault((canonical, parsed_version), f"{requirement.name}=={specifiers[0].version}")
+                    # Runtime dependencies are read first, so a pin an optional group
+                    # repeats keeps its runtime role.
                     declared.setdefault(
-                        (canonicalize_name(requirement.name), Version(specifiers[0].version)),
+                        (canonical, parsed_version),
                         DependencyDeclaration(
                             name=requirement.name,
                             exact_version=specifiers[0].version,
@@ -370,9 +385,9 @@ class DependencySecurityValidator(ValidatorBase):
                     )
 
         result.metadata["dependency_coverage"].update(
-            {"declarations": declaration_count, "requested_pins": sorted(pins)}
+            {"declarations": declaration_count, "requested_pins": sorted(pins_by_key.values())}
         )
-        if not pins:
+        if not pins_by_key:
             message = "pyproject.toml: no applicable exact pins to audit"
             if result.is_incomplete:
                 result.add_message(message)
@@ -389,18 +404,8 @@ class DependencySecurityValidator(ValidatorBase):
         # pip-audit rejects a requirements file that names one package twice, and
         # optional groups may pin different versions of one package. Audit each
         # version of a package in its own batch so neither pin is dropped.
-        batches: list[list[str]] = []
-        batch_counts: dict[str, int] = {}
-        for pin in sorted(pins):
-            name = canonicalize_name(Requirement(pin).name)
-            index = batch_counts.get(name, 0)
-            batch_counts[name] = index + 1
-            if index == len(batches):
-                batches.append([])
-            batches[index].append(pin)
-
         audited: list[str] = []
-        for batch in batches:
+        for batch in _batch_pins(pins_by_key.values()):
             with tempfile.TemporaryDirectory(prefix="skillevaluator-dependencies-") as temporary_dir:
                 requirements = Path(temporary_dir) / "requirements.txt"
                 requirements.write_text("\n".join(batch) + "\n", encoding="utf-8")
@@ -429,26 +434,11 @@ class DependencySecurityValidator(ValidatorBase):
                 incomplete("pip-audit did not complete successfully")
                 return result
             try:
-                audit = json.loads(tool_result.stdout)
-                dependencies = audit if isinstance(audit, list) else audit["dependencies"]
-                if not isinstance(dependencies, list):
+                report = self._validated_pip_audit_report(tool_result.stdout)
+                if report is None:
                     raise ValueError("invalid inventory")
-                returned_pins = set()
-                for dep in dependencies:
-                    if not isinstance(dep, dict) or not isinstance(dep.get("vulns"), list):
-                        raise ValueError("invalid dependency")
-                    returned_pins.add((canonicalize_name(dep["name"]), Version(dep["version"])))
-                    if any(
-                        not isinstance(vuln, dict)
-                        or not isinstance(vuln.get("id"), str)
-                        or not isinstance(vuln.get("fix_versions", []), list)
-                        or any(not isinstance(version, str) for version in vuln.get("fix_versions", []))
-                        or ("severity" in vuln and not isinstance(vuln["severity"], str))
-                        or not isinstance(vuln.get("aliases", []), list)
-                        or any(not isinstance(alias, str) for alias in vuln.get("aliases", []))
-                        for vuln in dep["vulns"]
-                    ):
-                        raise ValueError("invalid advisory")
+                dependencies, _skipped = report
+                returned_pins = {(canonicalize_name(dep["name"]), Version(dep["version"])) for dep in dependencies}
                 expected_pins = {
                     (canonicalize_name(requirement.name), Version(next(iter(requirement.specifier)).version))
                     for pin in batch
@@ -456,7 +446,7 @@ class DependencySecurityValidator(ValidatorBase):
                 }
                 if returned_pins != expected_pins:
                     raise ValueError("incomplete inventory")
-                if tool_result.exit_code == 1 and not any(dep["vulns"] for dep in dependencies):
+                if exit_code == 1 and not any(dep["vulns"] for dep in dependencies):
                     raise ValueError("unexpected finding exit")
             except (KeyError, TypeError, ValueError, RecursionError):
                 incomplete("pip-audit returned incomplete or invalid target evidence")
@@ -506,7 +496,7 @@ class DependencySecurityValidator(ValidatorBase):
             result.mark_scan_incomplete("pip-audit")
             return result
 
-        pins: set[str] = set()
+        pins_by_key: dict[tuple[str, Version], str] = {}
         # Accept pip-compile's hash continuations, but pass only parsed package
         # names and versions to the scanner. Never forward arbitrary pip syntax.
         declarations = requirement_lines(text)
@@ -534,7 +524,7 @@ class DependencySecurityValidator(ValidatorBase):
                     result.add_message(f"{source}: line {index} skipped (marker does not match scanner platform)")
                     continue
                 name, version = canonicalize_name(requirement.name), Version(specifiers[0].version)
-                pins.add(f"{name}=={version}")
+                pins_by_key.setdefault((name, version), f"{name}=={version}")
                 declared.setdefault(
                     (name, version),
                     DependencyDeclaration(
@@ -552,7 +542,7 @@ class DependencySecurityValidator(ValidatorBase):
                     "URLs, local paths, includes and pip options are not audited"
                 )
                 result.mark_scan_incomplete("pip-audit")
-        if not pins:
+        if not pins_by_key:
             if not result.is_incomplete:
                 result.add_success(check_name="pip_audit", message=f"{source}: no applicable pins to audit")
             return result
@@ -561,39 +551,54 @@ class DependencySecurityValidator(ValidatorBase):
             result.mark_scan_incomplete("pip-audit")
             return result
 
-        with tempfile.TemporaryDirectory(prefix="skillevaluator-requirements-") as temporary:
-            sanitized = Path(temporary) / "requirements.txt"
-            sanitized.write_text("\n".join(sorted(pins)) + "\n", encoding="utf-8")
-            tool_result = Tools.pip_audit.run(
-                ["-r", str(sanitized), "--no-deps", "--disable-pip", "--format", "json", "--progress-spinner", "off"],
-                timeout=180,
+        # pip-audit rejects a requirements file that names one package twice, so
+        # audit distinct versions of the same package in separate batches.
+        unaccounted = False
+        for batch in _batch_pins(pins_by_key.values()):
+            with tempfile.TemporaryDirectory(prefix="skillevaluator-requirements-") as temporary:
+                sanitized = Path(temporary) / "requirements.txt"
+                sanitized.write_text("\n".join(batch) + "\n", encoding="utf-8")
+                tool_result = Tools.pip_audit.run(
+                    [
+                        "-r",
+                        str(sanitized),
+                        "--no-deps",
+                        "--disable-pip",
+                        "--format",
+                        "json",
+                        "--progress-spinner",
+                        "off",
+                    ],
+                    timeout=180,
+                )
+            self._process_pip_audit_result(tool_result, result, source, declared=declared)
+            inventory = self._validated_pip_audit_report(tool_result.stdout)
+            try:
+                returned = (
+                    {(canonicalize_name(dep["name"]), Version(dep["version"])) for dep in inventory[0]}
+                    if inventory is not None
+                    else set()
+                )
+            except (ValueError, TypeError):
+                inventory = None
+                returned = set()
+            expected = {
+                (canonicalize_name(Requirement(pin).name), Version(next(iter(Requirement(pin).specifier)).version))
+                for pin in batch
+            }
+            skipped = inventory[1] if inventory is not None else []
+            missing = expected - returned
+            missing_names = {name for name, _ in missing}
+            accounted_for = (
+                returned <= expected
+                and len(missing) == len(missing_names) == len(skipped)
+                and missing_names == set(skipped)
             )
-        self._process_pip_audit_result(tool_result, result, source, declared=declared)
-        inventory = self._validated_pip_audit_report(tool_result.stdout)
-        try:
-            returned = (
-                {(canonicalize_name(dep["name"]), Version(dep["version"])) for dep in inventory[0]}
-                if inventory is not None
-                else set()
-            )
-        except (ValueError, TypeError):
-            inventory = None
-            returned = set()
-        expected = {
-            (canonicalize_name(Requirement(pin).name), Version(next(iter(Requirement(pin).specifier)).version))
-            for pin in pins
-        }
-        skipped = inventory[1] if inventory is not None else []
-        missing = expected - returned
-        missing_names = {name for name, _ in missing}
-        accounted_for = (
-            returned <= expected
-            and len(missing) == len(missing_names) == len(skipped)
-            and missing_names == set(skipped)
-        )
-        if not accounted_for:
-            result.add_warning(f"{source}: pip-audit did not return evidence for every requested pin")
-            result.mark_scan_incomplete("pip-audit")
+            if not accounted_for:
+                unaccounted = True
+                result.add_warning(f"{source}: pip-audit did not return evidence for every requested pin")
+                result.mark_scan_incomplete("pip-audit")
+        if unaccounted:
             result.success_details = [detail for detail in result.success_details if detail.check_name != "pip_audit"]
 
         return result

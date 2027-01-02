@@ -139,6 +139,28 @@ def test_tp4_respects_specific_locations_and_ignores_unusable_evidence(override:
     assert "end_line" not in finding.metadata
 
 
+@pytest.mark.parametrize(
+    ("location", "expected_end"),
+    [
+        ({"file": "scripts/helper.py", "start_line": 10, "end_line": 24}, 24),
+        ({"file": "scripts/helper.py", "line": 10, "end_line": 24}, 24),
+        ({"file": "scripts/helper.py", "start_line": 10, "end_line": 10}, None),
+        ({"file": "scripts/helper.py", "start_line": 10, "end_line": 9}, None),
+        ({"file": "scripts/helper.py", "start_line": 10, "end_line": True}, None),
+        ({"file": "scripts/helper.py", "start_line": 10, "end_line": "24"}, None),
+        ({"file": "scripts/helper.py", "start_line": 10, "end_line": 10**50}, None),
+        ({"file": "scripts/helper.py", "start_line": 0, "end_line": 10}, None),
+    ],
+)
+def test_location_end_line_preserved_only_for_valid_ranges(location: dict, expected_end: int | None) -> None:
+    issue = {"id": "TP1", "severity": "HIGH", "pattern": "Test", "location": location}
+    finding, blocking = SecurityValidator._convert_skillspector_issue(issue)
+    assert blocking
+    assert finding.file_path == "scripts/helper.py"
+    assert finding.metadata.get("end_line") == expected_end
+    assert "location_precision" not in finding.metadata
+
+
 _FIXTURE = Path(__file__).parents[1] / "fixtures" / "skillspector-2.13.4-mjs-runtime-parse-limit-no-llm.json"
 _RUNTIME_DIAGNOSTIC = {
     "cause": "runtime_dependent",

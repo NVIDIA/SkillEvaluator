@@ -271,6 +271,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Python API callers can reuse a finding across validation results.
   `ValidationResult.add_finding()` keeps `fail_on_medium` and `fail_on_low`
   local to the result that applies them, including after recalculation.
+- Report links for HTTPS remotes keep scoped paths, queries and fragments.
+  Links to subdirectories put the branch and directory before the query
+  and fragment. Reports omit sign-in details, accept uppercase `HTTPS://`
+  and use the local path for missing hosts, invalid ports or ambiguous `@` signs.
 - Tier 3 shared and per-task builds now join continued Python requirements and ignore inline comments while preserving URL fragments.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.

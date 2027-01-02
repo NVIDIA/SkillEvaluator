@@ -1087,6 +1087,11 @@ All notable changes to SkillEvaluator are documented in this file.
   every LLM call with `LLM connection failed` while embeddings with the same
   key worked.
 
+- The Tier 1 secrets scan no longer crashes when a Gitleaks finding has `null`
+  or non-string `Tags`, `RuleID`, `File`, `Description`, or `StartLine`; it
+  still reports the finding and records invalid or non-positive line numbers
+  as `null` so saved reports round-trip cleanly.
+
 ### Documentation
 
 - The provider recipes in Configuration add a MartLLM tab for the

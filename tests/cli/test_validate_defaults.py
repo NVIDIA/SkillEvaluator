@@ -517,3 +517,26 @@ def test_configured_embedding_provider_outcomes_for_the_required_tier_check(
         section = _page_text("ci-integration").split("## Require that a tier ran", 1)[1].split("\n## ", 1)[0]
         assert report["tier3_applicability"]["reason_code"] == "eval_dataset_required"
         assert "`eval_dataset_required`" in section
+
+
+@pytest.mark.parametrize("failure_mode", ["no_openai", "import_error"])
+def test_missing_tier2_extra_skip_names_valid_install_extra(monkeypatch, tmp_path, failure_mode):
+    import importlib.util
+
+    real_find_spec = importlib.util.find_spec
+    spec_result = None if failure_mode == "no_openai" else object()
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a, **kw: spec_result if name == "openai" else real_find_spec(name, *a, **kw),
+    )
+    if failure_mode == "import_error":
+        monkeypatch.setitem(sys.modules, "skillevaluator.tier2.commands", None)
+
+    [result] = cli_module._run_dedup_or_skip(_target("skill", tmp_path))
+    assert result.metadata["skipped"] is True
+    assert len(result.warnings) == 1
+    assert "install skillevaluator[tier2] the same way you installed SkillEvaluator" in result.warnings[0]
+    assert "pip install" not in result.warnings[0]
+    assert "EXTRAS=tier2" not in result.warnings[0]
+    assert "--no-dedup" in result.warnings[0]

@@ -395,3 +395,59 @@ def test_opencode_dropped_or_retained_error_result_is_correlated(tmp_path, kept_
     trace = TrialTraceArtifacts().trace(tmp_path)
     signals = compute_plugin_signals(trace.trajectory, {}, declared={"mcp": ["tracker"]})
     assert _counts(signals["mcp_calls"]) == (1, 0, 1, 0)
+
+
+@pytest.mark.parametrize(
+    "separator", ["\u2028", "\u2029", "\u0085"], ids=["line-separator", "paragraph-separator", "nel"]
+)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_codex_and_opencode_trace_readers_preserve_unicode_line_separators(
+    tmp_path: Path, separator: str, newline: str
+) -> None:
+    from skillevaluator.tier3.plugin_trace_artifacts import (
+        TrialTraceArtifacts,
+        _codex_json_lines,
+        _opencode_call_errors,
+    )
+
+    codex_trial = tmp_path / "codex"
+    (codex_trial / "agent").mkdir(parents=True)
+    codex_event = {
+        "type": "item.completed",
+        "item": {
+            "id": "item_1",
+            "type": "mcp_tool_call",
+            "server": "docs",
+            "tool": "search",
+            "arguments": {"q": f"alpha{separator}beta"},
+            "status": "completed",
+            "result": {"content": [{"type": "text", "text": "docs hit"}]},
+        },
+    }
+    codex_line = json.dumps(codex_event, ensure_ascii=False)
+    codex_log = codex_trial / "agent" / "codex.txt"
+    codex_log.write_text(f"{codex_line}{newline}", encoding="utf-8", newline="")
+    assert _codex_json_lines(codex_log) == [codex_event]
+
+    opencode_trial = tmp_path / "opencode"
+    (opencode_trial / "agent").mkdir(parents=True)
+    step = _claude_call("call", "tracker_list_issues", {}, {"content": "Listing issues"})
+    step.pop("observation")
+    (opencode_trial / "agent" / "trajectory.json").write_text(
+        json.dumps(_traj(step, agent="opencode")), encoding="utf-8"
+    )
+    opencode_event = {
+        "type": "tool_use",
+        "part": {
+            "callID": "call",
+            "tool": "tracker_list_issues",
+            "state": {"status": "error", "error": f"bad input{separator}MCP error -32000: closed"},
+        },
+    }
+    opencode_line = json.dumps(opencode_event, ensure_ascii=False)
+    (opencode_trial / "agent" / "opencode.txt").write_text(f"{opencode_line}{newline}", encoding="utf-8", newline="")
+    errors = _opencode_call_errors(opencode_trial)
+    assert errors == {"call": f"bad input{separator}MCP error -32000: closed"}
+    trace = TrialTraceArtifacts().trace(opencode_trial)
+    signals = compute_plugin_signals(trace.trajectory, {}, declared={"mcp": ["tracker"]})
+    assert _counts(signals["mcp_calls"]) == (1, 0, 1, 0)

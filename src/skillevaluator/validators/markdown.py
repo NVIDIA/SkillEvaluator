@@ -28,6 +28,8 @@ from skillevaluator.utils.structured_data import (
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN
 
 _MARKDOWN_PARSER = MarkdownIt("commonmark", {"html": True, "linkify": False})
+# Finds headings and lists without parsing the inline text inside them.
+_BLOCK_PARSER = MarkdownIt("commonmark", {"html": True, "linkify": False}).disable("inline")
 _PROSE_PARSER = MarkdownIt("commonmark", {"html": True, "linkify": False}).enable("table")
 # The table rule gives every row as many cells as the table's header has columns, so a wide
 # header over many short rows costs far more time and memory than its text. A document whose
@@ -121,7 +123,7 @@ def _paragraph_with_content_line(state: StateBlock, start_line: int, end_line: i
     return matched
 
 
-for _parser in (_MARKDOWN_PARSER, _PROSE_PARSER):
+for _parser in (_MARKDOWN_PARSER, _BLOCK_PARSER, _PROSE_PARSER):
     _parser.block.ruler.at("paragraph", _paragraph_with_content_line)
     _parser.inline.ruler.at("html_inline", _guarded_html_inline)
     _parser.inline.ruler.at("backticks", _backtick_with_line_breaks)
@@ -346,14 +348,19 @@ def _title_token_visible(token: Token) -> bool:
 
 def markdown_has_atx_title(body: str) -> bool:
     """Find a top-level ATX H1 containing visible text or an image source or fallback."""
-    tokens = _MARKDOWN_PARSER.parse(body)
+    env: dict = {}  # the link definitions in the body, which its title can use
+    tokens = _BLOCK_PARSER.parse(body, env)
     return any(
         token.type == "heading_open"
         and token.level == 0
         and token.tag == "h1"
         and token.markup == "#"
         and index + 1 < len(tokens)
-        and any(_title_token_visible(child) for child in tokens[index + 1].children or [])
+        and any(
+            _title_token_visible(child)
+            for inline in _MARKDOWN_PARSER.parseInline(tokens[index + 1].content, env)
+            for child in inline.children or []
+        )
         for index, token in enumerate(tokens)
     )
 
@@ -365,7 +372,7 @@ def markdown_atx_sections(content: str, headings: Iterable[str]) -> tuple[dict[s
         content = frontmatter.group(2)
     content = content.replace("\r\n", "\n").replace("\r", "\n")
     lines = content.split("\n")
-    tokens = _MARKDOWN_PARSER.parse(content)
+    tokens = _BLOCK_PARSER.parse(content)
     starts = [
         (token, tokens[index + 1].content)
         for index, token in enumerate(tokens)
@@ -394,7 +401,7 @@ def markdown_atx_sections(content: str, headings: Iterable[str]) -> tuple[dict[s
 
 def markdown_has_list(content: str) -> bool:
     """Return whether Markdown contains an ordered or unordered list."""
-    return any(token.type in {"bullet_list_open", "ordered_list_open"} for token in _MARKDOWN_PARSER.parse(content))
+    return any(token.type in {"bullet_list_open", "ordered_list_open"} for token in _BLOCK_PARSER.parse(content))
 
 
 class MarkdownProse(NamedTuple):

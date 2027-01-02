@@ -315,6 +315,7 @@ def schema_hints(block: Block, target: Path, skill_manifest: Path | None) -> Ite
 def _schema_hints(block: Block, target: Path, skill_manifest: Path | None) -> Iterable[str]:
     from skillevaluator.validators.schema import SchemaValidator
 
+    validator = SchemaValidator()
     for skill, rows in block.items():
         # Bundled children were assessed from a bounded snapshot. Do not open
         # their original trees again just to produce an optional schema hint.
@@ -332,7 +333,7 @@ def _schema_hints(block: Block, target: Path, skill_manifest: Path | None) -> It
             )
             if selected is None:
                 continue
-        schema = SchemaValidator().validate(skill_path, manifest=selected)
+        schema = validator.validate(skill_path, manifest=selected)
         if not schema.passed and schema.errors:
             name = selected.name if selected else skill_path.name
             yield (

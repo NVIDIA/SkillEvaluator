@@ -332,6 +332,65 @@ class TestPiiGroupingByValue:
         (tmp_path / "SKILL.md").write_text(f"{line}\n", encoding="utf-8")
         assert SecurityValidator().validate_pii_only(tmp_path).passed
 
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'PGPASSWORD="$POSTGRES_PASSWORD" psql -U app',
+            'password="$postgres_password"',
+            *(f'password="$database_service_{word}"' for word in ("pw", "secret", "token", "cred")),
+            *(f'password="$POSTGRES_PASSWORD"{end}next' for end in ",;&|)]}<>`"),
+            "print('API_KEY=\"{litellm_api_key}\"\\n')",
+            "echo 'export CI_API_KEY=\"$OPENROUTER_API_KEY\"' >> ~/.bashrc",
+            '$env:CI_API_KEY = "$env:ANTHROPIC_API_KEY"',
+            "password: '{{ vault_db_password }}'",
+            'password: "{{- $.Values.db.password | b64enc -}}"',
+            "cmd = f'mysqldump --password=\"{database_password}\" app'",
+            "sql = 'SET PASSWORD = \"%(database_password)s\"'",
+            'authToken="<participant_auth_token>"',
+            'export DB_PASSWORD="op://app-prod/db/password"',
+            'export DB_PASSWORD="op://app-prod/db/login/password"',
+            'api_key: "{{ op://Private/Anthropic/credential }}"',
+            'gcloud builds triggers create webhook --secret="projects/<PROJECT_ID>/secrets/<NAME>/versions/1"',
+        ],
+    )
+    def test_reference_to_a_secret_is_clean(self, tmp_path, line):
+        (tmp_path / "SKILL.md").write_text(f"{line}\n", encoding="utf-8")
+        assert SecurityValidator().validate_pii_only(tmp_path).passed
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            # A literal beside, inside or instead of a reference is still a secret.
+            'password="$DB_PREFIX-hunter2hunter2"',
+            'password="hunter2$ANTHROPIC_API_KEY"',
+            'password="$POSTGRES_PASSWORD"hunter2',
+            "password=\"$POSTGRES_PASSWORD\"'hunter2'",
+            'auth_token="$CI_REGISTRY_USER":hunter2hunter2',
+            'password="$POSTGRES_PASSWORD" api_key="hunter2hunter2hunter2"',
+            'password="$ecret-hunter2hunter2"',
+            'password="$Password_hunter"',
+            'password="$correcthorsebattery"',
+            'password="$database_password1"',
+            'password="{hunter2hunter2hunter2"',
+            'password="{{ prefix }}hunter2hunter2"',
+            'password="<name>hunter2hunter2"',
+            'password="%(prefix)shunter2hunter2"',
+            'password="hunter2 op://app/db/password"',
+            'password="op://app/hunter2hunter2"',
+            'password="op://app/db/login/password/hunter2"',
+            'password: "{{ op://app/db/user }}hunter2hunter2"',
+            'password: "op://app/db/user }}hunter2hunter2"',
+            'password="projects/hunterhunter"',
+            'password="projects/p/secrets/n hunter2hunter2"',
+            'password="projects/p/secrets/s/secrets"',
+        ],
+    )
+    def test_literal_secret_beside_a_reference_is_reported(self, tmp_path, line):
+        (tmp_path / "SKILL.md").write_text(f"{line}\n", encoding="utf-8")
+        result = SecurityValidator().validate_pii_only(tmp_path)
+        assert not result.passed
+        assert "hardcoded_secrets" in {f.check_name for f in result.findings}
+
     def test_mdc_headings_and_slash_lines_are_scanned_like_markdown(self, tmp_path):
         rule = tmp_path / "escalation.mdc"
         rule.write_text(

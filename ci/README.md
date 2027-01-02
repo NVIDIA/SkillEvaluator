@@ -151,6 +151,17 @@ not a guarantee that every credential or transformed value is detected. Remove
 and rotate exposed credentials; reports and Git history from previous runs are
 not rewritten automatically.
 
+If one skill is the cause, the error gives the reason and the number of that
+skill, such as `Skill 12 of 44, sorted by path`, but not its path, which could
+contain a credential. The number follows plain byte order and counts nested
+skills too. To find skill 12 under `skills`, run this in the repository:
+
+```bash
+find skills -name SKILL.md | sed 's|/SKILL.md$||' | LC_ALL=C sort | sed -n 12p
+```
+
+On a pull request with `scan-mode: auto`, only the changed skills count.
+
 ## All-tier Stable CI
 
 When a release with the all-tier entry points is promoted, opt in through

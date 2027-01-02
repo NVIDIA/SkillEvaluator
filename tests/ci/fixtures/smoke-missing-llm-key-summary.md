@@ -6,7 +6,7 @@
 
 **Run error:** LLM\_API\_KEY is required when LLM\_ENABLED is true\.
 
-Correct the workflow configuration and rerun the scan.
+Correct the skill or the workflow configuration and rerun the scan.
 
 Tier 1 only · Tier 2: Not run · Tier 3: Not run. LLM checks requested; execution evidence is not recorded in the available reports\.
 

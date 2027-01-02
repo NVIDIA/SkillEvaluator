@@ -229,7 +229,7 @@ All notable changes to SkillEvaluator are documented in this file.
   Tier 2 and Tier 3 give the reason for the skill too.
 - The PII check no longer reports a quoted value as a hardcoded secret when it is
   only a variable, such as `PGPASSWORD="$POSTGRES_PASSWORD"`, `"{{ db_password }}"`
-  or `"<password>"`, or a reference to a secrets manager, such as
+  or `"<database_password>"`, or a reference to a secrets manager, such as
   `"op://vault/item/field"` or `"projects/<project>/secrets/<name>"`. It failed the
   skill as a CRITICAL. A value that is partly literal is still reported.
 

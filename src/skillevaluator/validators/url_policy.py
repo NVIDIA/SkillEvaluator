@@ -26,6 +26,7 @@ import math
 import re
 import string
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
@@ -559,7 +560,24 @@ _WEB_URL_TO_SEGMENT_RE = re.compile(
 _MAX_WEB_URL_CHARS = 2048
 
 
-def is_api_path(match: re.Match[str], line: str) -> bool:
+def home_folder_matches(
+    regex: re.Pattern[str], line: str, is_exempt: Callable[[re.Match[str], str], bool]
+) -> list[re.Match[str]]:
+    """Return the home-folder matches on *line* that are neither an API route in a URL nor exempt.
+
+    The slash that ends a skipped match may start the next path, as in ``https://host/users/me","out":"/Users/alice/``,
+    so the search goes on from that slash.
+    """
+    found, match = [], regex.search(line)
+    while match:
+        skipped = is_exempt(match, line) or _is_api_path(match, line)
+        if not skipped:
+            found.append(match)
+        match = regex.search(line, match.end() - 1 if skipped else match.end())
+    return found
+
+
+def _is_api_path(match: re.Match[str], line: str) -> bool:
     """Return whether a home-folder match is a lowercase ``/users/`` segment in the path of an http(s) URL.
 
     macOS names the folder ``/Users``, and the PII pattern ignores case, so the API route in

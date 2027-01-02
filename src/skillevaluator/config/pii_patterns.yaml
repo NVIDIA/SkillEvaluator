@@ -17,7 +17,7 @@
 # Personal file paths. Proton's fixed per-game profile pfx/drive_c/users/steamuser/
 # names no person and is skipped in code (SecurityValidator._is_proton_virtual_profile).
 # So is a lowercase /users/ segment in the path of an http(s) URL, which is an API route
-# (url_policy.is_api_path).
+# (url_policy.home_folder_matches).
 # A placeholder in place of the user name (<user>, {user}, $USER, %USERNAME%, * or ...)
 # names no person either. What may be a name is reported:
 # - a letter or digit after the placeholder, up to the next separator (<first>.doe,

@@ -220,9 +220,8 @@ hardcoded_secrets:
         (?:
           \$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32}|env:\w+)
         | \$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w\ -]+>
-        | op://[^/'"]+/[^/'"]+(?:/[^/'"{}]+){1,2}              # 1Password
-        | \{\{\s*op://[^/'"]+/[^/'"]+(?:/[^/'"{}]+){1,2}\}\}
-        | projects/[^/'"]+/secrets/[^\s/'"]+(?:/versions/[^\s/'"]+)?  # Google Secret Manager
+        | (?:\{\{\s*)?op://[^/'"]+/[^/'"]+(?:/[\w\s.<>$-]+){1,2}(?:\?[\w-]+=[\w-]+\s*)?(?:\}\})?  # 1Password
+        | projects/[^/'"]+/secrets/[\w.<>{}$-]+(?:/versions/[\w.<>{}$-]+)?  # Google Secret Manager
         )
         ['"](?![^\s\w,;&|)\]}<>`\\]*\w)  # no text glued on, as in "$NAME"'hunter2'
       )

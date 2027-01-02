@@ -349,6 +349,7 @@ class TestPiiGroupingByValue:
             'authToken="<participant_auth_token>"',
             'export DB_PASSWORD="op://app-prod/db/password"',
             'export DB_PASSWORD="op://app-prod/db/login/password"',
+            'export NPM_AUTH_TOKEN="op://app-prod/npm/one-time password?attribute=otp"',
             'api_key: "{{ op://Private/Anthropic/credential }}"',
             'gcloud builds triggers create webhook --secret="projects/<PROJECT_ID>/secrets/<NAME>/versions/1"',
         ],
@@ -380,8 +381,10 @@ class TestPiiGroupingByValue:
             'password="op://app/db/login/password/hunter2"',
             'password: "{{ op://app/db/user }}hunter2hunter2"',
             'password: "op://app/db/user }}hunter2hunter2"',
+            'password="op://app/reg/user:hunter2hunter2"',
             'password="projects/hunterhunter"',
             'password="projects/p/secrets/n hunter2hunter2"',
+            'password="projects/p/secrets/n;hunter2hunter2"',
             'password="projects/p/secrets/s/secrets"',
         ],
     )

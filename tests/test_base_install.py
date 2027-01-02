@@ -178,6 +178,8 @@ with tempfile.TemporaryDirectory() as temporary_directory:
     # Simulate an installed package failing to import, including a missing dependency.
     BLOCKED.remove("harbor")
     for module, code, message in (
+        ("runtime", "raise RuntimeError('backend initialization failed')", "backend initialization failed"),
+        ("syntax", "raise SyntaxError('invalid backend syntax')", "invalid backend syntax"),
         ("broken", "raise ImportError('broken Harbor install')", "broken Harbor install"),
         ("dependency", "import missing_harbor_dependency", "No module named 'missing_harbor_dependency'"),
     ):
@@ -195,10 +197,11 @@ with tempfile.TemporaryDirectory() as temporary_directory:
             assert report["results"][0]["passed"]
             assert report["tier3"]["reason_code"] == "harbor_import_error"
             assert report["tier3_applicability"]["reason_code"] == "harbor_import_error"
-            assert message in report["results"][-1]["skip_reason"]
+            expected_error = f"Harbor could not be imported: {message}"
+            assert expected_error in report["results"][-1]["skip_reason"]
             direct = CliRunner().invoke(cli, ["tier3", str(skill)])
             assert direct.exit_code == 1, (direct.output, direct.exception)
-            assert message in direct.output, (direct.output, direct.exception)
+            assert expected_error in direct.output, (direct.output, direct.exception)
             assert "Install skillevaluator[tier3]" not in direct.output
     BLOCKED.add("harbor")
 

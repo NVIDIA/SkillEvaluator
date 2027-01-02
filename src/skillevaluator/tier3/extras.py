@@ -30,12 +30,13 @@ def harbor_problem() -> HarborProblem | None:
     """Distinguish a missing extra from a broken installation."""
     try:
         import harbor  # noqa: F401
-    except ImportError as exc:
+    except Exception as exc:
         if isinstance(exc, ModuleNotFoundError) and exc.name == "harbor":
             from skillevaluator.doctor import TIER3_EXTRA_MISSING
 
             return HarborProblem("tier3_extra_missing", TIER3_EXTRA_MISSING)
-        return HarborProblem("harbor_import_error", str(exc) or type(exc).__name__)
+        detail = str(exc) or type(exc).__name__
+        return HarborProblem("harbor_import_error", f"Harbor could not be imported: {detail}")
     return None
 
 

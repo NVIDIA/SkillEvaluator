@@ -39,7 +39,7 @@ from skillevaluator.constants import (
     POWER_PLANNING_TARGET_LIFT,
     TOKEN_EFFICIENCY_HALF_LIFE,
 )
-from skillevaluator.tier3.attempt_verdict import attempt_verdict
+from skillevaluator.tier3.attempt_verdict import attempt_verdict, pass_at_k_score
 from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores
 from skillevaluator.tier3.harbor.metrics import (
     CUSTOM_SCORE_POLICY,
@@ -547,10 +547,8 @@ def _constant_resample_mean(values: Sequence[float]) -> float | None:
 def _resample_means(deltas: Sequence[float], *, resamples: int, seed: int) -> list[float]:
     """The mean of each case resample, in draw order, from a ``random.Random(seed)`` stream.
 
-    ``rng.choices`` picks every index from the seed and ``len(deltas)`` alone,
-    never from the values, so two delta lists of the same length are resampled
-    at the same case indices. That is why the lift ladder's steps add up in
-    every resample, not only on their means.
+    This samples one ordered contrast. For joint draws, `_ladder_rungs`
+    samples case indices once across steps and supplies the resulting means.
     """
     constant = _constant_resample_mean(deltas)
     if constant is not None:
@@ -590,15 +588,19 @@ def paired_case_bootstrap(
     (:func:`expanded_tail`), because a plain percentile bootstrap over 5-10
     cases is overconfident. ``resamples`` is a minimum: with at least
     ``LIFT_CI_MIN_PAIRED_CASES`` cases, enough are drawn that each bound rests on
-    ``LIFT_BOOTSTRAP_TAIL_RESAMPLES`` resampled means, so the bounds do not move
-    with the seed. With fewer cases the bounds are the extreme resampled means,
-    which the minimum already reaches.
+    ``LIFT_BOOTSTRAP_TAIL_RESAMPLES`` resampled means. A different seed can
+    still move the bounds.
     """
     result = case_mean_bootstrap(
         _paired_case_deltas(treatment, control), resamples=resamples, seed=seed, confidence=confidence, _means=_means
     )
     result["method"] = LIFT_UNCERTAINTY_METHOD
     return result
+
+
+def _start_at_upper_tail(ascending: list[float]) -> bool:
+    """Start at the more extreme tail so reversing asymmetric contrasts mirrors the draws."""
+    return ascending > [-value for value in reversed(ascending)]
 
 
 def case_mean_bootstrap(
@@ -644,7 +646,12 @@ def case_mean_bootstrap(
 
     tail = expanded_tail(n_cases, confidence)
     resamples = _effective_resamples(n_cases, resamples, confidence)
-    means = sorted(_resample_means(deltas, resamples=resamples, seed=seed) if _means is None else _means)
+    if _means is None:
+        deltas.sort()
+        if _start_at_upper_tail(deltas):
+            deltas.reverse()
+        _means = _resample_means(deltas, resamples=resamples, seed=seed)
+    means = sorted(_means)
     ci_low = _percentile(means, tail)
     ci_high = _percentile(means, 1.0 - tail)
     rounded_low = round(ci_low, 4)
@@ -1191,17 +1198,6 @@ def common_case_scores(
 _STEP_FIELDS = ("estimate", "ci_low", "ci_high", "n_cases", "precision")
 
 
-def _ladder_step(
-    scores: Mapping[str, Mapping[str, float]], arms: tuple[str, str], case_ids: Sequence[str]
-) -> dict[str, Any]:
-    """One step's paired bootstrap over *case_ids* (default seed and resamples, like every lift)."""
-    treatment, control = arms
-    return paired_case_bootstrap(
-        {case_id: scores[treatment][case_id] for case_id in case_ids},
-        {case_id: scores[control][case_id] for case_id in case_ids},
-    )
-
-
 def _step_fields(result: Mapping[str, Any], *, split: bool) -> dict[str, Any]:
     """A step's reported fields. A case-type group below the pair minimum keeps its estimate but no interval."""
     step = {field: result[field] for field in _STEP_FIELDS}
@@ -1219,15 +1215,20 @@ def _ladder_rungs(
     than ``LIFT_CI_MIN_PAIRED_CASES`` pairs give a point estimate only.
     """
     definitions = {**LADDER_STEPS, "bundle": LADDER_BUNDLE}
-    deltas = {
-        name: [scores[treatment][case] - scores[control][case] for case in case_ids]
-        for name, (treatment, control) in definitions.items()
-    }
+    # Match the standalone effectiveness interval. Break plugin ties with
+    # the other contrasts so all rungs share draws independent of case names.
+    plugin = list(definitions).index("plugin")
+    rows = sorted(
+        (tuple(scores[t][case] - scores[c][case] for t, c in definitions.values()) for case in case_ids),
+        key=lambda row: (row[plugin], row),
+    )
+    if _start_at_upper_tail([row[plugin] for row in rows]):
+        rows.reverse()
     resamples = _effective_resamples(len(case_ids))
     means: dict[str, list[float]] = {name: [] for name in definitions}
     if len(case_ids) >= 2:
         varying = {}
-        for name, values in deltas.items():
+        for name, values in zip(definitions, zip(*rows, strict=True), strict=True):
             constant = _constant_resample_mean(values)
             if constant is None:
                 varying[name] = values
@@ -1329,9 +1330,10 @@ def lift_ladder(
     Report-only. ``arms`` is keyed like :data:`LADDER_ARMS`; an arm that is
     absent leaves every case unscored and is listed in ``failed_arms``. All
     four arms are scored by :func:`common_case_scores`, so a case is kept only
-    when every arm scored it and passed load verification. Each step
-    (:data:`LADDER_STEPS`) and the common-basis Bundle lift go through
-    :func:`paired_case_bootstrap` over the same cases with the same seed, so
+    when every arm scored it and passed load verification. :func:`_ladder_rungs`
+    draws case indices once for all steps and the common-basis Bundle lift,
+    passing their resampled means to :func:`paired_case_bootstrap` via ``_means``.
+    Sharing those draws preserves
     ``skill + capability + integration = plugin`` per case, on the means, and
     in every resample (the intervals themselves are percentiles and do not
     add). ``by_case_type`` repeats the steps on the cross-component cases and
@@ -1681,7 +1683,7 @@ def _scored_pass_flags(trials: Sequence[TrialObservation], pass_threshold: float
         if score is None:
             continue
         flags.setdefault(trial.case_id, []).append(
-            attempt_verdict(round(score, 4), pass_threshold, reward=trial.reward).passed
+            attempt_verdict(pass_at_k_score(score), pass_threshold, reward=trial.reward).passed
         )
     return flags
 

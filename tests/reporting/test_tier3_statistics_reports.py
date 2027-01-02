@@ -323,7 +323,11 @@ def test_power_note_is_printed_only_with_a_power_row() -> None:
     reliability_only = {"codex": {"reliability": {"with_skill": {"pass_at_k": 1.0, "pass_hat_k": 1.0, "k": 2}}}}
     with_power = {
         "codex": {
-            "power_planning": {"n_cases": 6, "minimum_detectable_lift": 0.4, "required_cases": {"target_lift": 0.2, "n": 20}}
+            "power_planning": {
+                "n_cases": 6,
+                "minimum_detectable_lift": 0.4,
+                "required_cases": {"target_lift": 0.2, "n": 20},
+            }
         }
     }
 
@@ -570,3 +574,18 @@ def test_reliability_rows_are_left_out_for_a_single_attempt_or_an_early_stop() -
 
     assert rows["single"] == rows["stopped"] == []
     assert rows["repeated"] == [("With skill", "100%", "50%", "3")]
+
+
+def test_renaming_cases_cannot_change_the_zero_crossing_warning(tmp_path: Path) -> None:
+    qualities = [0.125, 0.5, 0.5, 0.5, *([1.0] * 6)]
+    results = []
+    for index, values in enumerate((qualities, reversed(qualities))):
+        treatment = {f"c{i}": [Trial(value)] for i, value in enumerate(values)}
+        control = {case: [Trial(0.5)] for case in treatment}
+        _, run = collect(tmp_path / str(index), treatment, control)
+        payload = _payload(run)
+        interval = payload["agents"][AGENT]["lift_uncertainty"]["effectiveness"]
+        warned = any(item["title"] == ZERO_CROSSING for item in payload["conclusions"])
+        assert warned == interval["ci_includes_zero"]
+        results.append((warned, interval, payload["verdict"], payload["overall_lift"]))
+    assert results[0] == results[1]

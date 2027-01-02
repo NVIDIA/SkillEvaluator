@@ -303,6 +303,7 @@ _ACCEPTED_REPLY_SHAPES = (
 _REJECTED_REPLY_SHAPES = (
     "second object",
     "fenced draft",
+    "answer on opening line",
     "stray bracket",
     "list after draft",
     "wrapped final",
@@ -327,6 +328,7 @@ def test_judges_parse_one_json_object_after_prose(evaluators: dict, judge: type,
         "fenced then sentence": f"```json\n{answer}\n```\nLet me know if you need more.",
         "prose": f"Here is the assessment:\n```json\n{answer}\n```",
         "second object": f'Here is the assessment:\n```json\n{answer}\n```\n{{"draft": true}}',
+        "answer on opening line": f'```json {{"draft": true}}\n{answer}\n```',
         # A fenced draft followed by a final answer is ambiguous.
         "fenced draft": f"```text\nDraft:\n{answer}\n```\nFinal answer\n{answer}",
         # A citation such as [1] is not an answer.

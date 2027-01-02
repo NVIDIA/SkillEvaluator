@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import errno
 import functools
 import json
@@ -41,6 +42,10 @@ HARNESS_STATUSES = ("loads", "degraded", "not_loaded")
 _EFFECT_RANK = {"advisory": 0, "degraded": 1, "not_loaded": 2}
 _LISTING_FACTS = {"text_fact": str, "size_fact": int, "chars_fact": int, "dropped_when": object, "hidden_when": object}
 _TRIGGER_RE = re.compile(DESCRIPTION_TRIGGER_PATTERN, re.IGNORECASE)
+# The same text is read again for every skill, so it is parsed once. Callers share the result and must not change it.
+_parse_profile = functools.cache(lambda text: yaml.load(text, Loader=yaml.SafeLoader))
+_parse_rule = functools.cache(ast.parse)
+_parse_frontmatter = functools.lru_cache(maxsize=4096)(functools.partial(load_bounded_yaml, last_key_wins=True))
 _CLAUDE_ONLY_FIELDS = (
     "argument-hint",
     "when_to_use",
@@ -161,7 +166,7 @@ def load_profiles(names: str | list[str] = "all", profiles_dir: Path | None = No
 def _read_profile(path: Path) -> Any:
     """The YAML document in one profile file; ``ProfileError`` when the file cannot be read or parsed."""
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8"))
+        return copy.deepcopy(_parse_profile(path.read_text(encoding="utf-8")))
     except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
         mark = getattr(exc, "problem_mark", None)
         reason = f"line {mark.line + 1}: {exc.problem}" if mark else " ".join(str(exc).split())
@@ -434,11 +439,8 @@ _OPENCLAW_READ_OVERHEAD = 73
 
 def _openclaw_read_chars(text: str) -> int:
     """SKILL.md size as OpenClaw's tool-result cap measures it."""
-    extra = 0
-    for ch in text:
-        cp = ord(ch)
-        if cp >= 0x80:
-            extra += next((w for w, rs in _OPENCLAW_CJK if any(a <= cp <= b for a, b in rs)), 0)
+    wide = map(ord, re.findall(r"[^\x00-\x7f]", text))
+    extra = sum(next((w for w, rs in _OPENCLAW_CJK if any(a <= cp <= b for a, b in rs)), 0) for cp in wide)
     return _OPENCLAW_READ_OVERHEAD + len(text.encode("utf-16-le", "surrogatepass")) // 2 + extra
 
 
@@ -478,7 +480,7 @@ def _read_manifest(skill_path: Path, explicit: Path | None = None) -> tuple[Path
     match = FRONTMATTER_PATTERN.match(text)
     fm_yaml = match.group(1) if match else ""
     try:
-        data = load_bounded_yaml(fm_yaml, last_key_wins=True) if match else None
+        data = _parse_frontmatter(fm_yaml) if match else None
     except StructuredDataError:
         data = None
     return manifest, raw, text, fm_yaml, data if isinstance(data, dict) else {}
@@ -802,8 +804,7 @@ def skill_facts(
     # so the skill is dropped and hidden findings must not suggest /skill:name.
     pi_dropped = duplicate_keys or tab_indent
     # The description as pi 1.6.0 resolves it (YAML 1.2 core: plain yes/on are strings).
-    pi_fm = FRONTMATTER_PATTERN.match(text)
-    pi_description = _pi_description(pi_fm.group(1)) if pi_fm else None
+    pi_description = _pi_description(fm_yaml)
     pi_hidden = _pi_top_level_bool(fm_yaml, "disable-model-invocation")
     # A file pi never discovers cannot hide the skill or need a value fix.
     # The ignore rules match the file pi reads, not the folder an explicit check selects.
@@ -969,6 +970,7 @@ def _is_word_char(char: str) -> bool:
     return char.isalnum() or unicodedata.category(char).startswith("M")
 
 
+@functools.lru_cache(maxsize=4096)
 def _description_words(text: str) -> frozenset[str]:
     """Letters and digits in any script, lowercased, split on everything else, minus common English words."""
     words: set[str] = set()
@@ -984,7 +986,7 @@ def _description_words(text: str) -> frozenset[str]:
 
 
 def _jaccard(a: frozenset[str], b: frozenset[str]) -> float:
-    return len(a & b) / len(a | b) if a and b else 0.0
+    return 0.0 if a.isdisjoint(b) else len(a & b) / len(a | b)
 
 
 @dataclass
@@ -1017,7 +1019,7 @@ class Catalog:
                 folder = skill.parent if skill.is_file() else skill
                 # A file entry is its own explicit manifest; a folder entry only uses
                 # the manifest an explicit check selected for it.
-                manifest, _, text, _, data = _read_manifest(
+                manifest, _, _, fm_yaml, data = _read_manifest(
                     folder, skill if skill.is_file() else (manifests or {}).get(folder.resolve())
                 )
             except OSError:
@@ -1028,8 +1030,7 @@ class Catalog:
             description = data.get("description")
             if pi_resolved:
                 # pi lists what its YAML 1.2 core parser resolves: plain yes and on stay strings.
-                frontmatter = FRONTMATTER_PATTERN.match(text)
-                description = _pi_description(frontmatter.group(1)) if frontmatter else None
+                description = _pi_description(fm_yaml)
             chars += len(description) if isinstance(description, str) else 0
             descriptions[manifest.resolve()] = description if isinstance(description, str) else ""
         return cls(
@@ -1051,14 +1052,14 @@ class Catalog:
         return [
             self.names[other]
             for other, text in descriptions.items()
-            if other != own
+            if _jaccard(words, _description_words(text)) >= _LOOKALIKE_OVERLAP
+            and other != own
             and self.names.get(other) != self.names.get(own)
-            and _jaccard(words, _description_words(text)) >= _LOOKALIKE_OVERLAP
         ]
 
     def duplicates(self, manifest: Path, name: str) -> list[str]:
         own = manifest.resolve()
-        return [self._display(other) for other, other_name in self.names.items() if other != own and other_name == name]
+        return [self._display(other) for other, other_name in self.names.items() if other_name == name and other != own]
 
     def _display(self, path: Path) -> str:
         base = (self.base or path.parent).resolve()
@@ -1093,7 +1094,7 @@ def _catalog_base(skill: Path) -> Path | None:
     return parent if parent.name == "skills" else None
 
 
-def _on_disk_spelling(path: Path) -> Path:
+def _on_disk_spelling(path: Path, listdir: Any = os.listdir) -> Path:
     """*path* re-spelled component by component as the filesystem stores the names.
 
     On a case-insensitive volume the same file can be reached with a cased alias (macOS APFS keeps the alias
@@ -1103,7 +1104,7 @@ def _on_disk_spelling(path: Path) -> Path:
     current = Path(absolute.anchor)
     for part in absolute.parts[1:]:
         try:
-            names = [entry.name for entry in current.iterdir()]
+            names = listdir(current)
         except OSError:
             return absolute
         spelled = part if part in names else next((n for n in names if n.casefold() == part.casefold()), None)
@@ -1369,10 +1370,9 @@ def facts_for(
     files cannot be read, with the error, in place of facts; without it that error is raised.
     """
     # A path spelled with a cased alias of the on-disk name is the same skill: compare and key by the stored spelling.
-    on_disk = {skill: _on_disk_spelling(skill) for skill in skills}
-    explicit = {
-        _on_disk_spelling(folder).resolve(): _on_disk_spelling(file) for folder, file in (manifests or {}).items()
-    }
+    spelled = functools.partial(_on_disk_spelling, listdir=functools.cache(os.listdir))  # skills share their parents
+    on_disk = {skill: spelled(skill) for skill in skills}
+    explicit = {spelled(folder).resolve(): spelled(file) for folder, file in (manifests or {}).items()}
     groups: dict[Path | None, list[Path]] = {}
     for skill in skills:
         base = _catalog_base(on_disk[skill])
@@ -1528,7 +1528,7 @@ class _Rule:
     def evaluate(cls, expression: str, names: dict[str, Any], strict: bool = False) -> bool:
         """Whether the expression holds. ``strict`` is the check without a target: every name must be known, every
         operand and every link of a chained comparison is evaluated, and an attribute needs a mapping."""
-        tree = ast.parse(expression, mode="eval")
+        tree = _parse_rule(expression, mode="eval")
         for node in ast.walk(tree):
             if not isinstance(node, cls._ALLOWED):
                 raise ValueError(f"Unsupported rule expression: {expression}")

@@ -104,10 +104,19 @@ def _expected(cases, thresholds):
 
     if any(case["split"] != "assessment" for case in cases):
         raise ValueError("qualification policies require assessment cases only")
-    return {case["id"]: observations(case, {}, thresholds) for case in cases}
+    expected = {case["id"]: observations(case, {}, thresholds) for case in cases}
+    if len(expected) != len(cases):
+        raise ValueError("qualification scope requires distinct case IDs")
+    return expected
+
+
+def _labels(rows):
+    return Counter((row.get("metric"), row.get("judgment"), row.get("expected")) for row in rows)
 
 
 def _decision(cases, thresholds, policy, report=None):
+    from skillevaluator.tier3.grader_validation import VERDICTS, verdict_summary
+
     expected = _expected(cases, thresholds)
     evaluated = report is not None
     reasons = []
@@ -115,8 +124,15 @@ def _decision(cases, thresholds, policy, report=None):
     eligible_cases = set()
     observed_categories = set()
     observed = defaultdict(set)
+    by_metric = defaultdict(list)
     for attempt in (report or {}).get("attempts", []):
-        for row in attempt["observations"]:
+        rows = attempt["observations"]
+        if _labels(rows) != _labels(expected[attempt["case"]]) or any(
+            row.get("observed") not in VERDICTS for row in rows
+        ):
+            raise ValueError(f"qualification observation scope disagrees with assessment case {attempt['case']}")
+        for row in rows:
+            by_metric[row["metric"]].append(row)
             observed[attempt["case"], row["metric"], row["judgment"]].add(row["observed"])
     for metric in policy["required_metrics"]:
         classes = {label: set() for label in CLASSES}
@@ -173,19 +189,25 @@ def _decision(cases, thresholds, policy, report=None):
                         "message": f"{metric}: required metric has no observed summary",
                     }
                 )
+            computed = verdict_summary(by_metric[metric])
             for name, limit in policy["max_rates"].items():
                 measurement = summary.get(name)
                 value = measurement.get("rate") if isinstance(measurement, dict) else None
                 available = (
                     isinstance(value, (int, float))
                     and not isinstance(value, bool)
-                    and math.isfinite(value)
                     and 0 <= value <= 1
-                    and measurement.get("denominator", 0) > 0
+                    and type(measurement.get("denominator")) is int
+                    and measurement["denominator"] > 0
                 )
+                if available and (
+                    type(measurement.get("numerator")) is not int
+                    or any(measurement[key] != computed[name][key] for key in ("numerator", "denominator", "rate"))
+                ):
+                    raise ValueError(f"qualification {metric} {name} disagrees with observations")
                 rate_checks[name] = {
                     "limit": limit,
-                    "measurement": measurement,
+                    "measurement": computed[name] if available else measurement,
                     "met": value <= limit if available else None,
                 }
                 if not available:
@@ -282,8 +304,16 @@ def evaluate_qualification(report, cases, policy) -> dict:
         or provenance.get("split", "assessment") != "assessment"
     ):
         raise ValueError("qualification report scope must match the selected assessment cases")
-    for attempt in report.get("attempts", []):
-        if any(row["judgment"].split(":")[0] != attempt["case"] for row in attempt["observations"]):
-            raise ValueError("qualification observation scope must match its attempt case")
+    if "repeats" in provenance:
+        repeats = provenance["repeats"]
+        attempts = report.get("attempts", [])
+        if (
+            type(repeats) is not int
+            or repeats < 1
+            or len(attempts) != len(selected) * repeats
+            or any(type(a.get("repeat")) is not int or not 1 <= a["repeat"] <= repeats for a in attempts)
+            or len({(a["case"], a["repeat"]) for a in attempts}) != len(attempts)
+        ):
+            raise ValueError("qualification attempt scope must include each declared repeat once per case")
     thresholds = DEFAULT_THRESHOLDS | provenance.get("thresholds", {})
     return _decision(cases, thresholds, policy, report)

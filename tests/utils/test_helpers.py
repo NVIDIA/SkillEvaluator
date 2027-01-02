@@ -169,6 +169,9 @@ class TestSshToHttps:
             assert _ssh_to_https(remote_url) == expected, remote_url
 
     _SCOPED = "https://github.com/org/@scope/repo"
+    _WITH_AUTH = "https://gh:tok@github.com/org/@scope/repo.git"
+    _PKG = "gitlab.example.com/team/@pkg/repo"
+    _PORT = "gitlab.example.com:8443/team/@pkg/repo"
     _PROJECT = "https://github.com/org/repo"
     _GITLAB = "https://gitlab.example.org/team/repo"
 
@@ -178,12 +181,9 @@ class TestSshToHttps:
             (f"{_SCOPED}.git", _SCOPED),
             (f"{_SCOPED}/", _SCOPED),
             ("https://github.com/@org/team/@repo.git", "https://github.com/@org/team/@repo"),
-            ("https://gh:tok@github.com/org/@scope/repo.git", _SCOPED),
+            (_WITH_AUTH, _SCOPED),
             ("https://u:p@ss@github.com/org/@scope/repo.git", _SCOPED),
-            (
-                "https://u:pass@gitlab.example.com:8443/team/@pkg/repo.git",
-                "https://gitlab.example.com:8443/team/@pkg/repo",
-            ),
+            (f"https://u:pass@{_PORT}.git", f"https://{_PORT}"),
             ("https://[::1]/org/@scope/repo.git", "https://[::1]/org/@scope/repo"),
             ("https://u:p@ss@[2001:db8::1]:8443/org/@scope/repo.git", "https://[2001:db8::1]:8443/org/@scope/repo"),
             (f"{_PROJECT}?owner=a@b.com", f"{_PROJECT}?owner=a@b.com"),
@@ -193,6 +193,12 @@ class TestSshToHttps:
             ("HTTPS://github.com/org/@scope/repo.git", _SCOPED),
             ("Https://tok@github.com/org/@scope/repo.git", _SCOPED),
             ("  https://github.com/org/@scope/repo.git  ", _SCOPED),
+            ("https://deploy:1234/cdEF@git.example.com/team/skills.git", None),
+            ("https://tok/en@host/team/skills.git", None),
+            ("https://deploy:1234?ab@host/team/skills.git", None),
+            ("https://proxy.example/https://user:example@git.example.com/org/repo.git", None),
+            ("https://proxy.example/repo?url=https://user:example@git.example.com/org/repo.git", None),
+            ("https://git:1234/team/repo.git", "https://git:1234/team/repo"),
             ("https://host.example:bad/team@mirror/project", None),
             ("https://host.example:bad?owner=dev@mirror", None),
             ("https://host.example:bad#tag@mirror", None),
@@ -234,17 +240,11 @@ class TestSshToHttps:
         [
             (f"{_SCOPED}.git", None, _SCOPED),
             (f"{_SCOPED}.git", "skills/helper", f"{_SCOPED}/tree/master/skills/helper"),
-            (
-                "https://gh:tok@github.com/org/@scope/repo.git",
-                "skills/@scoped/helper",
-                f"{_SCOPED}/tree/master/skills/%40scoped/helper",
-            ),
+            (_WITH_AUTH, "skills/@scoped/helper", f"{_SCOPED}/tree/master/skills/%40scoped/helper"),
             ("HTTPS://github.com/org/@scope/repo.git", "skills/helper", f"{_SCOPED}/tree/master/skills/helper"),
-            (
-                "https://tok@gitlab.example.com/team/@pkg/repo.git",
-                "skills/helper",
-                "https://gitlab.example.com/team/@pkg/repo/-/tree/master/skills/helper",
-            ),
+            (f"https://tok@{_PKG}.git", "skills/helper", f"https://{_PKG}/-/tree/master/skills/helper"),
+            ("https://deploy:1234/cdEF@git.example.com/team/skills.git", "skills/helper", None),
+            ("https://proxy.example/repo#https://user:example@git.example.com/org/repo.git", "skills/helper", None),
             ("https://host.example:bad/team@mirror/project", "skills/helper", None),
             ("https://host.example:bad?owner=dev@mirror", "skills/helper", None),
             ("https://host.example:bad#tag@mirror", "skills/helper", None),

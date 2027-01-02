@@ -303,6 +303,15 @@ def _ssh_to_https(remote_url: str) -> str | None:
                 return None
         except ValueError:
             return None
+        # Raw delimiters can split sign-in details, and a proxy remote may embed another URL.
+        rest = url[8 + len(parts.netloc) :]
+        if "@" in rest and (
+            not parts.path
+            or ("." not in authority and not authority.startswith("["))
+            or re.search(r"[^/]@", parts.path)
+            or re.search(r"(?::|//)[^:/@]*[^/@]@", rest)
+        ):
+            return None
         path = parts.path.rstrip("/").removesuffix(".git")
         return parts._replace(netloc=authority, path=path).geturl()
 

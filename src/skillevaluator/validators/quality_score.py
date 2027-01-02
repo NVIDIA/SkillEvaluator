@@ -1065,7 +1065,13 @@ class QualityScoreValidator(ValidatorBase):
         if refs_dir.is_dir():
             try:
                 ref_entries = sorted(refs_dir.iterdir(), key=lambda path: path.name)
-            except OSError:
+            except OSError as exc:
+                dim.deduct(
+                    0,
+                    "warning",
+                    f"references/ could not be listed ({exc}); reference checks skipped",
+                    "Check directory permissions on references/ and re-run validation.",
+                )
                 ref_entries = []
             md_refs = [ref for ref in ref_entries if ref.is_file() and ref.name.endswith(".md")]
             reference_names = self.quality_config["efficiency"]["reference_names"]

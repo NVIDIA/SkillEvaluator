@@ -777,6 +777,11 @@ All notable changes to SkillEvaluator are documented in this file.
   exactly the limit, such as $0.10 and $0.20 under $0.30, is no longer reported
   as "Budget overrun observed".
 
+- The Tier 1 quality check requires real directories for resource folders and
+  `references/` and real files for `__init__.py` and reference Markdown files,
+  and reports a warning instead of crashing or scoring as clean when
+  `references/` cannot be listed.
+
 ### Documentation
 
 - The provider recipes in Configuration add a MartLLM tab for the

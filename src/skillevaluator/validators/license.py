@@ -391,11 +391,13 @@ class LicenseValidator(ValidatorBase):
 
     def _blocked_license_beside_file_reference(self, license_value: str) -> str | None:
         """Return the blocked license that a value names beside its file reference, if any."""
-        # "(" ends a license name, so a license before or after the reference is read on its own.
-        cleaned = _FILE_REFERENCE_CLAUSE.sub(" (", license_value)
-        expression = _parse_license_expression(_FILE_REFERENCE_START.sub(" (", cleaned))
-        status, name = self._license_policy(expression)
-        return name if status == "blocked" else None
+        # "(" ends a license name; checking both forms keeps trailing-pointer cases intact.
+        for text in (license_value, _FILE_REFERENCE_CLAUSE.sub(" (", license_value)):
+            expression = _parse_license_expression(_FILE_REFERENCE_START.sub(" (", text))
+            status, name = self._license_policy(expression)
+            if status == "blocked":
+                return name
+        return None
 
     def _collect_license_files(self, asset_path: Path) -> _LicenseFileScan:
         """Read every conventional license filename and collect all matches."""

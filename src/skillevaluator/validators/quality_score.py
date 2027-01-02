@@ -737,12 +737,13 @@ class QualityScoreValidator(ValidatorBase):
         desc = str(fm.get("description", "")).strip()
 
         if name:
-            if not re.match(r"^[a-z0-9-]+$", name):
+            name_format = self.quality_config["correctness"]["name_format"]
+            if name_format["points"] and not re.match(r"^[a-z0-9-]+$", name):
                 dim.deduct(
-                    15,
+                    name_format["points"],
                     "error",
-                    f"Invalid name format: '{name}' (lowercase/numbers/hyphens only)",
-                    "Use only lowercase letters, numbers, and hyphens",
+                    f"{name_format['message']}: '{name}' (lowercase/numbers/hyphens only)",
+                    name_format["suggestion"],
                 )
             reserved = self.quality_config["correctness"]["reserved_name"]
             matched = [term for term in reserved["terms"] if _contains_term(name, term)]

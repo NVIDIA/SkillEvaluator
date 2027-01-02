@@ -195,6 +195,9 @@ All notable changes to SkillEvaluator are documented in this file.
   when ..." as a description trigger. Previously, descriptions using that
   phrase needed another recognized trigger, such as "when the user".
 
+- The bundled `task-list` helper rejects starting a second task while one is
+  already in progress, keeping the one-active-task workflow its skill describes.
+
 - Tier 3 tool efficiency counts web searches, page fetches and Codex
   `view_image` calls as work. `WebSearch`, `WebFetch` and Codex
   `web_search_call` and `web_search` were counted as wasted, so a skill that

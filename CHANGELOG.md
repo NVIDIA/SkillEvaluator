@@ -1179,6 +1179,13 @@ All notable changes to SkillEvaluator are documented in this file.
   listing order, so the score, the named files and the `finding_id` could
   differ between machines. On some machines they change once for such skills.
 
+- The Tier 1 quality check now accepts the plural terms `templates`, `assets`,
+  `designs`, `styles` and `resources` as documentation of a skill's resources.
+  Only the singular words counted, so a skill that named a file such as
+  `assets/logo.png` could lose 10 points (5 for a lib-based skill) for lacking
+  that documentation. The packaged `quality_config` digest changes once; existing
+  custom configurations keep their digest, and a custom `terms` list is not changed.
+
 - The Tier 1 license check now fails a skill when any SPDX header it reads names
   a blocked license. It used only the most common header, so one `GPL-3.0-only`
   file beside two `Apache-2.0` files passed, and with one file of each the

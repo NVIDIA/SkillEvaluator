@@ -201,6 +201,31 @@ class TestLanguageNeutralWordLists:
     def test_terms_do_not_match_inside_other_words(self, text: str, term: str):
         assert not _contains_any_term(text, [term])
 
+    @pytest.mark.parametrize("with_library", [False, True])
+    @pytest.mark.parametrize(
+        ("text", "documented"),
+        [
+            ("Fill in templates/report.md.", True),
+            ("Copy assets/logo.png.", True),
+            ("Read resources/fields.md.", True),
+            ("Pick one of the bundled designs.", True),
+            ("Apply the bundled styles.", True),
+            ("Print the templated report.", False),
+        ],
+    )
+    def test_plural_resource_terms_document_the_resources(
+        self, tmp_path: Path, text: str, documented: bool, with_library: bool
+    ):
+        skill_dir = _write_issue_skill(tmp_path, extra_body=f"\n## Notes\n\n{text}\n")
+        (skill_dir / "assets").mkdir()
+        message = "Resource-based skill lacks documentation of available resources"
+        if with_library:
+            (skill_dir / "probe").mkdir()
+            (skill_dir / "probe" / "__init__.py").touch()
+            message = "Lib-based skill has resource directories but SKILL.md lacks resource documentation: assets"
+
+        assert (message not in _finding_messages(skill_dir)) is documented
+
     def test_english_terms_in_chinese_error_and_instruction_text(self, tmp_path: Path):
         body = CHINESE_BODY.replace("运行探针", "从目录中RUN探针").replace("出现错误", "出现error")
         skill_dir = _write_localized_skill(

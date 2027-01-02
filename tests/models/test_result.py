@@ -222,41 +222,37 @@ class TestRecalculateFromFindings:
         assert result.passed is False and result.summary.to_dict() == before
         assert result.errors == [medium.to_legacy_string(), low.to_legacy_string()]
 
-    def test_add_finding_persists_policy_flags_across_recalculate_and_json_roundtrip(self):
-        shared_meta: dict[str, object] = {"source": "pip-audit"}
-        result = ValidationResult()
-        medium = Finding("DEP", Severity.MEDIUM, "v", "CVE-4", "req.txt", 4, metadata=shared_meta)
-        low = Finding("DEP", Severity.LOW, "v", "CVE-5", "req.txt", 5, metadata=shared_meta)
-        result.add_finding(medium, fail_on_medium=True)
-        result.add_finding(low, fail_on_low=True)
+    @pytest.mark.parametrize(("severity", "flag"), [(Severity.MEDIUM, "fail_on_medium"), (Severity.LOW, "fail_on_low")])
+    @pytest.mark.parametrize("strict_first", [False, True])
+    def test_add_finding_keeps_policy_local_to_result(self, severity, flag, strict_first):
+        metadata = {"source": "pip-audit"}
+        shared = Finding("DEP", severity, "v", "CVE-4", "req.txt", 4, metadata=metadata)
+        default, strict = ValidationResult(), ValidationResult()
+        calls = [(default, {}), (strict, {flag: True})]
+        if strict_first:
+            calls.reverse()
+        for result, flags in calls:
+            result.add_finding(shared, **flags)
 
-        assert shared_meta == {"source": "pip-audit"}
-        assert medium.metadata == {"source": "pip-audit", "fail_on_medium": True}
-        assert low.metadata == {"source": "pip-audit", "fail_on_low": True}
-        before = result.summary.to_dict()
-        result.recalculate_from_findings()
-        assert result.passed is False and result.summary.to_dict() == before
+        assert default.passed and not strict.passed
+        default.recalculate_from_findings()
+        strict.recalculate_from_findings()
+        assert default.passed and default.warnings == [shared.to_legacy_string()]
+        assert not strict.passed and strict.errors == [shared.to_legacy_string()]
+        assert shared.metadata is metadata and metadata == {"source": "pip-audit"}
+        assert default.findings[0] is shared and not shared.is_blocking
+        promoted = strict.findings[0]
+        assert promoted is not shared and promoted.metadata == {**metadata, flag: True}
 
-        rebuilt = [
-            Finding(
-                f["category"],
-                f["severity"],
-                f["check_name"],
-                f["message"],
-                f["file_path"],
-                f["line_number"],
-                metadata=f["metadata"],
-            )
-            for f in json.loads(json.dumps(result.to_dict()))["findings"]
-        ]
-        assert [f.is_blocking for f in rebuilt] == [True, True]
+        data = json.loads(json.dumps(strict.to_dict()))["findings"][0]
+        data.pop("finding_id")
+        data.pop("occurrence_id")
+        assert Finding(**data).is_blocking
 
-        medium.severity = Severity.LOW
-        result.recalculate_from_findings()
-        assert result.passed is False and result.errors == [low.to_legacy_string()]
-        low.severity = Severity.INFO
-        result.recalculate_from_findings()
-        assert result.passed is True and result.errors == [] and result.summary.warnings == 2
+        promoted.severity = Severity.LOW if severity is Severity.MEDIUM else Severity.INFO
+        strict.recalculate_from_findings()
+        assert strict.passed and strict.summary.warnings == 1
+        assert shared.severity is severity
 
     @pytest.mark.parametrize(
         ("severity", "fail_on_medium", "fail_on_low", "expected"),
@@ -280,23 +276,24 @@ class TestRecalculateFromFindings:
         finding = Finding("POLICY", severity, "check", "msg", "SKILL.md", 1, metadata={"collection_skill": "demo"})
         result.add_finding(finding, fail_on_medium=fail_on_medium, fail_on_low=fail_on_low)
         assert result.passed is (not expected)
-        assert finding.is_blocking is expected and finding.is_passing_advisory is (not expected)
+        stored = result.findings[0]
+        assert stored.is_blocking is expected and stored.is_passing_advisory is (not expected)
 
         want_meta = {"collection_skill": "demo"}
         if severity is Severity.MEDIUM and fail_on_medium:
             want_meta["fail_on_medium"] = True
         elif severity is Severity.LOW and fail_on_low:
             want_meta["fail_on_low"] = True
-        assert finding.metadata == want_meta
+        assert stored.metadata == want_meta
 
         before = result.summary.to_dict()
         result.recalculate_from_findings()
         assert result.passed is (not expected) and result.summary.to_dict() == before
         result.add_warning("note")
         ind_e, ind_w = result.independent_errors(), result.independent_warnings()
-        finding.severity = Severity.INFO
+        stored.severity = Severity.INFO
         result.recalculate_keeping_independent(ind_e, ind_w)
-        assert result.passed is True and result.warnings == [finding.to_legacy_string(), "note"]
+        assert result.passed is True and result.warnings == [stored.to_legacy_string(), "note"]
 
 
 class TestRecalculateKeepingIndependent:

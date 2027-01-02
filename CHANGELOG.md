@@ -192,10 +192,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - NeMo Gym leaves only the affected attempt unscored when a verifier
   reward contains a non-finite number or an integer outside the JSON
   safe range, even in nested data. Later attempts still count.
-- `ValidationResult.add_finding()` and `Finding.is_blocking` now agree with
-  `ValidationResult.recalculate_from_findings()` on `fail_on_medium` and
-  `fail_on_low` policy flags, so blocking findings stay errors before and after
-  recalculation.
+- Python API callers can reuse a finding across validation results.
+  `ValidationResult.add_finding()` keeps `fail_on_medium` and `fail_on_low`
+  local to the result that applies them, including after recalculation.
 - Tier 3 shared and per-task builds now join continued Python requirements and ignore inline comments while preserving URL fragments.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.

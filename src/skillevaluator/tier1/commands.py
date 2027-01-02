@@ -43,6 +43,7 @@ from skillevaluator.publication_identity import (
 from skillevaluator.reporting import (
     BadgeReporter,
     CLIReporter,
+    CodeQualityReporter,
     GitHubReporter,
     HTMLReporter,
     JSONReporter,
@@ -165,6 +166,7 @@ REPORTERS = {
     "junit": JUnitReporter,
     "github": GitHubReporter,
     "badge": BadgeReporter,
+    "codequality": CodeQualityReporter,
 }
 
 
@@ -835,7 +837,7 @@ def emit_reports(
                 explicit_skill_name=explicit_skill_name,
                 target_label=html_target_label,
             )
-        elif fmt == "sarif":
+        elif fmt in {"sarif", "codequality"}:
             reporter = reporter_cls(workspace_root=repository_root, scan_root=scan_root)
         elif fmt == "junit":
             reporter = reporter_cls(

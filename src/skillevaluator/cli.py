@@ -71,6 +71,8 @@ from skillevaluator.reporting.console_ui import (
     summarize_tier2,
     summarize_tier3,
 )
+from skillevaluator.reporting.formats import FILE_REPORT_EXTENSIONS as _FILE_REPORT_EXTENSIONS
+from skillevaluator.reporting.formats import REPORT_FORMATS
 from skillevaluator.reporting.github_reporter import (
     catalog_annotation,
     collect_annotations,
@@ -513,16 +515,6 @@ def _require_hook_review_target(path: Path) -> None:
         raise click.UsageError(f"--hook-waivers requires a secure packaged plugin directory: {exc}") from exc
 
 
-_FILE_REPORT_EXTENSIONS = {
-    "json": ".json",
-    "html": ".html",
-    "markdown": ".md",
-    "sarif": ".sarif.json",
-    "junit": ".junit.xml",
-    "badge": ".badge.json",
-}
-
-
 def _reject_catalog_report_collisions(
     catalog_path: Path | None,
     *,
@@ -611,13 +603,13 @@ def _report_options(func):
         "report_formats",
         cls=_MultiValueOption,
         multiple=True,
-        type=click.Choice(["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"]),
+        type=click.Choice(REPORT_FORMATS),
         default=("cli",),
         show_default=True,
         help="Report format(s). Accepts comma- or space-separated values "
         "(-r cli,json,html or -r cli json html) and may be repeated. "
-        "The compact default view writes html+json unless -r is passed "
-        "explicitly, which is honored exactly (including cli).",
+        "Passed -r is honored exactly; compact default writes html+json. "
+        "codequality writes <basename>.codequality.json.",
     )(func)
 
 

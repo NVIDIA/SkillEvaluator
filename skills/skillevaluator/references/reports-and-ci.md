@@ -48,6 +48,11 @@ The format prints to stdout and does not write a file. GitHub shows at most
 10 error and 10 warning annotations per step; remaining findings are counted
 on the closing notice.
 
+Add `codequality` to `-r` for GitLab merge-request Code Quality reports
+(`artifacts:reports:codequality`). The file is `<basename>.codequality.json`.
+Unlike `github`, it writes a file, not stdout. GitLab's CodeClimate engine
+template is deprecated; importing this JSON report is the supported path.
+
 Add `badge` to `-r` to write a shields.io endpoint file,
 `<basename>.badge.json` (`skillevaluator-quality.badge.json` from
 `quality-check`, `skillevaluator-tier1.badge.json` from `tier1`). Publish that

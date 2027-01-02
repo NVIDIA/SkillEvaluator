@@ -78,7 +78,7 @@
         {"name": "max_scalar_comparisons", "opts": ["--plugin-context-max-scalar-comparisons"], "param_type": "option", "type": "integer range"},
         {"name": "max_chunks", "opts": ["--plugin-context-max-chunks"], "param_type": "option", "type": "integer range"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -122,7 +122,7 @@
         {"name": "max_scalar_comparisons", "opts": ["--plugin-context-max-scalar-comparisons"], "param_type": "option", "type": "integer range"},
         {"name": "max_chunks", "opts": ["--plugin-context-max-chunks"], "param_type": "option", "type": "integer range"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -366,7 +366,7 @@
       "params": [
         {"name": "target_path", "opts": ["target_path"], "param_type": "argument", "required": true, "type": "path"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -388,7 +388,7 @@
         {"default": "False", "is_flag": true, "name": "llm_verify", "opts": ["--llm-verify"], "param_type": "option", "type": "boolean"},
         {"name": "pii_waivers", "opts": ["--pii-waivers"], "param_type": "option", "type": "file"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -412,7 +412,7 @@
         {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
         {"name": "quality_config", "opts": ["--quality-config"], "param_type": "option", "type": "file"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -436,7 +436,7 @@
         {"name": "target_path", "opts": ["target_path"], "param_type": "argument", "required": true, "type": "path"},
         {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -454,7 +454,7 @@
         {"name": "skillspector_baseline", "opts": ["--skillspector-baseline"], "param_type": "option", "type": "file"},
         {"name": "hook_waivers", "opts": ["--hook-waivers"], "param_type": "option", "type": "file"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -480,7 +480,7 @@
         {"default": "False", "is_flag": true, "name": "llm_verdict", "opts": ["--llm"], "param_type": "option", "type": "boolean"},
         {"name": "llm_model", "opts": ["--llm-model"], "param_type": "option", "type": "text"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -496,7 +496,7 @@
           "params": [
             {"name": "target_path", "opts": ["target_path"], "param_type": "argument", "required": true, "type": "path"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -512,7 +512,7 @@
             {"default": "False", "is_flag": true, "name": "llm_verify", "opts": ["--llm-verify"], "param_type": "option", "type": "boolean"},
             {"name": "pii_waivers", "opts": ["--pii-waivers"], "param_type": "option", "type": "file"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -528,7 +528,7 @@
             {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
             {"name": "quality_config", "opts": ["--quality-config"], "param_type": "option", "type": "file"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -543,7 +543,7 @@
             {"name": "target_path", "opts": ["target_path"], "param_type": "argument", "required": true, "type": "path"},
             {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -561,7 +561,7 @@
             {"name": "skillspector_baseline", "opts": ["--skillspector-baseline"], "param_type": "option", "type": "file"},
             {"name": "hook_waivers", "opts": ["--hook-waivers"], "param_type": "option", "type": "file"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -586,7 +586,7 @@
             {"name": "skillspector_baseline", "opts": ["--skillspector-baseline"], "param_type": "option", "type": "file"},
             {"name": "hook_waivers", "opts": ["--hook-waivers"], "param_type": "option", "type": "file"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
               "default": "('cli', 'json', 'html')",
               "multiple": true,
               "name": "report_formats",
@@ -613,7 +613,7 @@
           {"name": "skillspector_baseline", "opts": ["--skillspector-baseline"], "param_type": "option", "type": "file"},
           {"name": "hook_waivers", "opts": ["--hook-waivers"], "param_type": "option", "type": "file"},
           {
-            "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+            "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
             "default": "('cli', 'json', 'html')",
             "multiple": true,
             "name": "report_formats",
@@ -636,7 +636,7 @@
             {"name": "max_scalar_comparisons", "opts": ["--plugin-context-max-scalar-comparisons"], "param_type": "option", "type": "integer range"},
             {"name": "max_chunks", "opts": ["--plugin-context-max-chunks"], "param_type": "option", "type": "integer range"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -658,7 +658,7 @@
             {"name": "max_scalar_comparisons", "opts": ["--plugin-context-max-scalar-comparisons"], "param_type": "option", "type": "integer range"},
             {"name": "max_chunks", "opts": ["--plugin-context-max-chunks"], "param_type": "option", "type": "integer range"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -684,7 +684,7 @@
             {"default": "False", "is_flag": true, "name": "llm_verdict", "opts": ["--llm"], "param_type": "option", "type": "boolean"},
             {"name": "llm_model", "opts": ["--llm-model"], "param_type": "option", "type": "text"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -704,7 +704,7 @@
           {"default": "0.75", "name": "similarity_threshold", "opts": ["--similarity-threshold"], "param_type": "option", "type": "float"},
           {"default": "False", "is_flag": true, "name": "full_body", "opts": ["--full-body"], "param_type": "option", "type": "boolean"},
           {
-            "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+            "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
             "default": "('cli', 'json', 'html')",
             "multiple": true,
             "name": "report_formats",
@@ -1361,7 +1361,7 @@
         {"name": "max_scalar_comparisons", "opts": ["--plugin-context-max-scalar-comparisons"], "param_type": "option", "type": "integer range"},
         {"name": "max_chunks", "opts": ["--plugin-context-max-chunks"], "param_type": "option", "type": "integer range"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge", "codequality"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",

@@ -150,6 +150,25 @@ skill-junit:
 instead, as `reports/<skill>/skillevaluator-output-<timestamp>-<run-id>.junit.xml`;
 point `junit:` at `reports/**/*.junit.xml` to include nested skill folders.
 
+The shared job also does not produce GitLab Code Quality JSON yet. GitLab's
+CodeClimate engine template is deprecated; importing a `codequality` JSON
+report is the supported path. Run SkillEvaluator with `-r codequality` and
+attach the file. `tier1` writes `reports/skillevaluator-tier1.codequality.json`:
+
+```yaml title="Run it yourself: GitLab Code Quality report"
+skill-codequality:
+  script:
+    - skillevaluator tier1 skills/foo -r codequality -o reports
+  artifacts:
+    when: always
+    reports:
+      codequality: reports/skillevaluator-tier1.codequality.json
+```
+
+`validate` on a folder of skills writes one file per skill instead, as
+`reports/<skill>/skillevaluator-output-<timestamp>-<run-id>.codequality.json`;
+point `codequality:` at `reports/**/*.codequality.json` to include nested skill folders.
+
 The [public examples](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/examples/README.md)
 include this report preview and a log excerpt without requiring access to a
 separate demo project.

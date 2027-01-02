@@ -88,17 +88,17 @@ no-color, redirected, and string-rendered output retains readable paths.
 | `junit` | JUnit XML | CI systems that show native test reports need a JUnit artifact |
 | `github` | GitHub Actions workflow commands | A workflow that runs the CLI itself needs inline annotations without uploading SARIF |
 | `badge` | shields.io endpoint JSON | A README should show the latest score |
+| `codequality` | GitLab Code Quality JSON | GitLab merge-request code quality reports need a Code Climate JSON artifact |
 
 HTML reports use a shared NVIDIA presentation across all three tiers, with
 numbered Insights cards, expandable findings, and tables alongside charts.
 Without a saved theme choice, reports containing Tier 3 open in dark mode and
 other reports open in light mode, replacing the previous device-theme default.
 Saved Light, Dark and System choices take precedence when browser storage is
-available; System follows changes to the device preference.
-Reports, including charts, work without a network connection.
+available; System follows the device preference. Reports work without a network.
 
-```bash title="One run, five report files"
-skillevaluator validate ./my-skill -r json,html,markdown,sarif,junit -o reports
+```bash title="One run, six report files"
+skillevaluator validate ./my-skill -r json,html,markdown,sarif,junit,codequality -o reports
 ```
 
 ### Badge
@@ -481,9 +481,8 @@ Report filenames follow two patterns, both under the output directory:
 | `context-optimization-check` | `skillevaluator-context` | Yes |
 | `dedup-scan` | `skillevaluator-dedup` | Yes |
 
-The extension matches the format (`.json`, `.html`, `.md`, `.sarif.json`, `.junit.xml`, `.badge.json`).
-The `cli` and `github` formats write to the terminal. The `github` format
-has no catalog-collision check because it has no report path.
+The extension matches the format (`.json`, `.html`, `.md`, `.sarif.json`, `.junit.xml`, `.badge.json`, `.codequality.json`).
+The `cli` and `github` formats write to the terminal; `github` has no catalog-collision check because it has no report path.
 
 A full `validate` run's basename includes a UTC timestamp with microseconds
 (`YYYYMMDDHHMMSSffffff`) and a 12-character random hexadecimal run identifier. For example, `-r json`
@@ -495,10 +494,8 @@ All formats from one run share the same basename. Existing
 
 ## JUnit report
 
-`-r junit` writes one XML file for CI test-report consumers such as GitLab
-merge-request test reports, Jenkins, Azure Pipelines, CircleCI, and Buildkite.
-Repeated case names within a classname receive numeric suffixes across all
-check groups in the same document. A new report starts a fresh set of names.
+`-r junit` writes one XML file for GitLab merge-request test reports, Jenkins, Azure Pipelines, CircleCI, and Buildkite.
+Repeated case names in a classname get numeric suffixes; a new report starts a fresh set of names.
 
 | JUnit element | SkillEvaluator source |
 | --- | --- |
@@ -544,13 +541,14 @@ summary case's `system-out` starts with
 Where Tier 3 blocks, a run that did not complete fails its `gate_failure`
 case, or the `error` case of its incomplete scanner when it has one.
 
+## GitLab Code Quality report
+
+`-r codequality` writes `<basename>.codequality.json` for GitLab `artifacts:reports:codequality` (the CodeClimate engine template is deprecated). Each finding is one object; empty runs write `[]`. Incomplete scanners and blocking gate failures are included; clean skips are omitted. Unlike `github`, this is a file.
+
 ## GitHub annotations
 
-`-r github` prints GitHub Actions workflow commands on stdout so a job that
-runs `skillevaluator validate` or `tier1` itself can put findings on the pull
-request diff and the run summary. It does not write a file, does not upload
-SARIF, and does not need a token or extra permission. Combine it with other
-formats, for example `-r cli,github,sarif`.
+`-r github` prints GitHub Actions workflow commands on stdout so a job that runs `skillevaluator validate` or `tier1` can annotate the pull request without uploading SARIF.
+It writes no file. Combine it with other formats, for example `-r cli,github,sarif`.
 
 Use this when the reusable SkillEvaluator workflow is not in the job and
 GitHub Code Scanning is unavailable (private repositories without code

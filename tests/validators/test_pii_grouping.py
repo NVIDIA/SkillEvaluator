@@ -349,8 +349,15 @@ class TestPiiGroupingByValue:
             'authToken="<participant_auth_token>"',
             'export DB_PASSWORD="op://app-prod/db/password"',
             'export DB_PASSWORD="op://app-prod/db/login/password"',
+            'export NPM_AUTH_TOKEN="op://app-prod/npm/one-time password?attribute=otp"',
             'api_key: "{{ op://Private/Anthropic/credential }}"',
             'gcloud builds triggers create webhook --secret="projects/<PROJECT_ID>/secrets/<NAME>/versions/1"',
+            'export DB_PASSWORD="op://<vault>/<item>/[section/]<field>"',
+            *(
+                f'secret = "{start}/{name}{middle}/{name}"'
+                for start, middle in (("op://app-prod/db", ""), ("projects/p/secrets", "/versions"))
+                for name in ("%s", "%v", "%d", "{}", "{{ name }}", "<NAME>", "[NAME]", "#{name}", "db-$NAME", "...")
+            ),
         ],
     )
     def test_reference_to_a_secret_is_clean(self, tmp_path, line):
@@ -380,8 +387,15 @@ class TestPiiGroupingByValue:
             'password="op://app/db/login/password/hunter2"',
             'password: "{{ op://app/db/user }}hunter2hunter2"',
             'password: "op://app/db/user }}hunter2hunter2"',
+            *(
+                f'password="{start}{text}hunter2hunter2"'
+                for start in ("op://app/reg/user", "projects/p/secrets/n", "projects/p/secrets/n/versions/1")
+                for text in (*":;,@#%[]{}<>", "%s")
+            ),
             'password="projects/hunterhunter"',
             'password="projects/p/secrets/n hunter2hunter2"',
+            'password="projects/p/secrets/n/versions/1 hunter2hunter2"',
+            'password="projects/p/secrets/s/versions/s/secrets"',
             'password="projects/p/secrets/s/secrets"',
         ],
     )

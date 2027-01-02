@@ -276,6 +276,9 @@ All notable changes to SkillEvaluator are documented in this file.
   payload. As the tolerance warning says, its baseline and uplift are not
   reported.
 
+- Direct calls to `parse_retry_after` return the fallback delay for non-finite
+  values. On plain mappings, `extract_retry_after` now matches the
+  `Retry-After` header name regardless of case.
 - Embedding requests now use a 30-second read timeout per attempt and retry
   at most once by default. A scan can send several batches. Set a separate
   job timeout to bound the whole scan.

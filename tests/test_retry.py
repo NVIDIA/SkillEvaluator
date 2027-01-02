@@ -21,6 +21,7 @@ from skillevaluator.inference.retry import (
     DEFAULT_MAX_DELAY,
     DEFAULT_MAX_RETRIES,
     calculate_full_jitter_delay,
+    extract_retry_after,
     is_retriable_status_code,
     parse_retry_after,
     resolve_retry_config,
@@ -100,6 +101,54 @@ def test_parse_retry_after_naive_date() -> None:
     """Verify parse_retry_after correctly handles offset-naive parsed datetimes without raising."""
     result = parse_retry_after("Sun, 06 Nov 1994 08:49:37", fallback_delay=5.0)
     assert result == 0.0
+
+
+@pytest.mark.parametrize("header_val", ["inf", "+inf", "-inf", "NaN", "Infinity", "1e500", "-1e500"])
+def test_parse_retry_after_nonfinite_values_fall_back(
+    header_val: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-finite Retry-After values must fall back instead of returning inf or 0."""
+    assert parse_retry_after(header_val, fallback_delay=1.5) == pytest.approx(1.5)
+
+    calls = 0
+    monkeypatch.setattr("skillevaluator.inference.retry.time.sleep", lambda _delay: None)
+
+    def operation() -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise urllib.error.HTTPError("http://localhost/", 429, "rate limited", {"Retry-After": header_val}, None)
+        return "ok"
+
+    assert retry_call_with_backoff(operation, max_retries=2, base_delay=0.5, max_delay=10.0) == "ok"
+    assert calls == 2
+
+
+@pytest.mark.parametrize("header_name", ["RETRY-AFTER", "Retry-after", "rEtRy-AfTeR"])
+def test_extract_retry_after_is_case_insensitive_on_plain_dict_headers(
+    header_name: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plain dict headers with non-standard Retry-After casing must still be honored."""
+    exc = urllib.error.HTTPError("http://localhost/", 429, "rate limited", {header_name: "1"}, None)  # type: ignore[arg-type]
+    assert extract_retry_after(exc) == "1"
+
+    calls = 0
+    sleeps: list[float] = []
+    monkeypatch.setattr("skillevaluator.inference.retry.time.sleep", sleeps.append)
+
+    def operation() -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise exc
+        return "ok"
+
+    assert retry_call_with_backoff(operation, max_retries=2, base_delay=1.0, max_delay=10.0) == "ok"
+    assert calls == 2
+    assert len(sleeps) == 1
+    assert 1.1 <= sleeps[0] <= 1.5
 
 
 @pytest.mark.parametrize("attempt", [0, 1, 2, 3, 5, 10])

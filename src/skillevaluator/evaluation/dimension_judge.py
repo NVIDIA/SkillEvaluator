@@ -15,7 +15,6 @@ unavailable.
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 from skillevaluator.constants import (
@@ -29,6 +28,7 @@ from skillevaluator.constants import (
     TIER3_LIFT_FAIL_THRESHOLD,
     TIER3_LIFT_PASS_THRESHOLD,
 )
+from skillevaluator.evaluation.insights_judge import _finite_numeric
 from skillevaluator.inference.client import LLMClient
 from skillevaluator.inference.diagnostics import safe_llm_model
 from skillevaluator.inference.json_span import parse_single_json_reply
@@ -80,6 +80,9 @@ evaluator row and is not part of this dimension score.)
 SCORING:
 - score: float 0.0-1.0 (derived from mapped evaluator scores)
 - verdict: "PASS" (score >= 0.5), "NEUTRAL" (0.4-0.5), "FAIL" (< 0.4)
+- with_skill=N/A means the evaluator was not scored. It is not a zero: leave it
+  out and use the dimension's other evaluators. If none of them was scored,
+  still return the dimension; its score and verdict are not used.
 - reasoning_bullets: an array of 2-3 short bullets. Each bullet must be a
   succinct fragment (no leading dashes, no markdown). Bullet 1 must state the
   score and verdict relative to the threshold (e.g. "Scored 0.91 — PASS, above
@@ -107,19 +110,13 @@ Response format:
 """
 
 
-def _finite_score(value: object) -> float | None:
-    """Return *value* as a finite float when it is a real numeric score, else None."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    number = float(value)
-    return number if math.isfinite(number) else None
-
-
 def _format_evaluator_line(name: str, scores: dict) -> str:
-    """Render a single ``name: with_skill=…, baseline=…, lift=…`` prompt line."""
-    ws = _finite_score(scores.get("with_skill"))
-    bl = _finite_score(scores.get("baseline"))
-    lift = _finite_score(scores.get("lift"))
+    """Render a single ``name: with_skill=…, baseline=…, lift=…`` prompt line.
+
+    A value that is not a finite number was not scored and reads ``N/A``.
+    """
+    scores = scores if isinstance(scores, dict) else {}
+    ws, bl, lift = (_finite_numeric(scores.get(key)) for key in ("with_skill", "baseline", "lift"))
     ws_str = f"{ws:.2f}" if ws is not None else "N/A"
     bl_str = f"{bl:.2f}" if bl is not None else "N/A"
     lift_str = f"{lift:+.2f}" if lift is not None else "N/A"
@@ -161,14 +158,14 @@ class DimensionJudge(LLMClient):
     def create_user_prompt(self, **kwargs: Any) -> str:
         evaluators: dict = kwargs["evaluators"]
         cases: list[dict] = kwargs.get("cases", [])
-        composite_lift = _finite_score(kwargs.get("composite_lift"))
+        composite_lift = _finite_numeric(kwargs.get("composite_lift", 0.0))
 
         lines: list[str] = ["=== RAW EVALUATOR SCORES ==="]
         for name, scores in evaluators.items():
             lines.append(_format_evaluator_line(name, scores))
 
-        lift_str = f"{composite_lift:+.2f}" if composite_lift is not None else "N/A"
-        lines.append(f"\nComposite Lift: {lift_str}")
+        lift_text = f"{composite_lift:+.2f}" if composite_lift is not None else "N/A"
+        lines.append(f"\nComposite Lift: {lift_text}")
         lines.append(f"\n=== PER-CASE EVIDENCE ({len(cases)} cases) ===")
 
         for case in cases[:10]:
@@ -184,7 +181,7 @@ class DimensionJudge(LLMClient):
         lines.append("\nProduce the 5 dimension assessments based on the above data.")
         return "\n".join(lines)
 
-    def parse_response(self, response_text: str, **_kwargs: Any) -> list[dict]:
+    def parse_response(self, response_text: str, **kwargs: Any) -> list[dict]:
         data = parse_single_json_reply(response_text)
         dims = data.get("dimensions", data) if isinstance(data, dict) else data
         if not isinstance(dims, list) or len(dims) < 5:
@@ -192,8 +189,18 @@ class DimensionJudge(LLMClient):
         # The model that answered, which on the native Anthropic API can be
         # the server-side fallback.
         model = safe_llm_model(self.model_used) if self.model_used else None
-        for dim in dims:
-            if isinstance(dim, dict):
+        evaluators = kwargs.get("evaluators")
+        deterministic = compute_dimensions_deterministic(evaluators) if evaluators is not None else []
+        unscored = {dim["id"]: dim for dim in deterministic if dim["score"] is None}
+        ids = [str(dim.get("id")).strip().lower() if isinstance(dim, dict) else None for dim in dims]
+        # An entry that matches no dimension could hold a score for an unscored one.
+        if unscored and set(ids) != set(DIMENSION_MAPPING):
+            raise ValueError(f"Expected entries for exactly these dimensions: {', '.join(DIMENSION_MAPPING)}")
+        for index, (dim_id, dim) in enumerate(zip(ids, dims, strict=True)):
+            if dim_id in unscored:
+                # There was nothing for the model to judge, so the deterministic entry replaces its own.
+                dims[index] = unscored[dim_id]
+            elif isinstance(dim, dict):
                 _normalise_reasoning_fields(dim)
                 if model:
                     dim["model"] = model
@@ -248,9 +255,9 @@ def _aggregate_weighted(
 ) -> tuple[float | None, float | None, list[str]]:
     """Compute weighted with_skill / baseline / parts for one dimension.
 
-    Each arm is a weighted mean over the evaluators that arm scored. An arm
-    with no scored evaluator (all missing, errored, or zero-weighted) is
-    ``None``, not 0.0.
+    Each arm is a weighted mean over the evaluators that arm scored with a
+    finite number. An arm with no scored evaluator (all missing, errored, or
+    zero-weighted) is ``None``, not 0.0.
     """
     ws_sum = 0.0
     bl_sum = 0.0
@@ -262,8 +269,8 @@ def _aggregate_weighted(
         entry = evaluators.get(eval_name, {})
         if not isinstance(entry, dict):
             continue
-        ws = _finite_score(entry.get("with_skill"))
-        bl = _finite_score(entry.get("baseline"))
+        ws = _finite_numeric(entry.get("with_skill"))
+        bl = _finite_numeric(entry.get("baseline"))
 
         if ws is not None:
             ws_sum += ws * weight
@@ -493,16 +500,19 @@ def compute_dimensions(
         evaluators: Raw evaluator scores from SkillEvaluator.
         cases: Per-case findings/traces from SkillEvaluator.
         composite_lift: Overall skill lift score.
-        use_llm: If False, skip LLM and use deterministic fallback.
+        use_llm: If False, skip LLM and use deterministic fallback. The LLM is
+            also skipped when no dimension has a with-skill score to judge.
 
     Returns:
         List of 5 dimension dicts with id, score, verdict, explanation. A
         dimension the LLM wrote also names the model that wrote it as
-        ``model``; deterministic dimensions have no ``model``. A deterministic
-        dimension with no with-skill score has ``score`` and ``verdict`` None.
+        ``model``; deterministic dimensions have no ``model``. A dimension with
+        no with-skill score is always deterministic, with ``score`` and
+        ``verdict`` None.
     """
-    if not use_llm:
-        return compute_dimensions_deterministic(evaluators)
+    deterministic = compute_dimensions_deterministic(evaluators)
+    if not use_llm or all(dim["score"] is None for dim in deterministic):
+        return deterministic
 
     judge = DimensionJudge()
     return judge.process(

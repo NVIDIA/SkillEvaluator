@@ -23,6 +23,13 @@ from skillevaluator.tier3_environments import (
     HARBOR_NATIVE_ENV_MODES,
 )
 
+SECURE_DOCKER_ENV_IMPORT_PATH = (
+    "skillevaluator.tier3.harbor.secure_docker_environment:SkillEvaluatorSecureDockerEnvironment"
+)
+SECURE_KATA_ENV_IMPORT_PATH = (
+    "skillevaluator.tier3.harbor.secure_docker_environment:SkillEvaluatorSecureKataEnvironment"
+)
+
 # Local mode plugs into Harbor as a custom environment/agents via import paths.
 LOCAL_ENV_IMPORT_PATH = "skillevaluator.tier3.harbor.local_environment:SkillEvaluatorLocalEnvironment"
 HERMES_VERSION = "v2026.9.24"

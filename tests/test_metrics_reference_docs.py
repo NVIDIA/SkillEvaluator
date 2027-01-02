@@ -540,7 +540,8 @@ def test_tier1_deduction_amounts_are_fully_documented() -> None:
     # Rule sections named after an area take their deduction from the packaged quality config.
     packaged = load_quality_config()
     for area in ("correctness", "discoverability", "efficiency"):
-        source[area] |= {int(rule["points"]) for rule in packaged.get(area, {}).values()}
+        # An opt-in rule is packaged with 0 points: it deducts nothing, so the table leaves it out.
+        source[area] |= {int(rule["points"]) for rule in packaged.get(area, {}).values() if rule["points"]}
     rows = _table_rows("Area")
     documented = {area.lower(): _documented_amounts(cells[1]) for area, cells in rows.items() if len(cells) > 1}
 
@@ -568,7 +569,8 @@ def test_type_specific_table_lists_every_type_specific_deduction() -> None:
     # The resource-documentation checks take their deduction from the packaged quality config.
     correctness = load_quality_config()["correctness"]
     source.update(
-        int(correctness[rule]["points"]) for rule in ("resource_docs", "lib_resource_docs", "script_docs", "api_docs")
+        int(correctness[rule]["points"])
+        for rule in ("resource_docs", "lib_resource_docs", "script_docs", "api_docs", "guide_length")
     )
 
     documented: Counter[int] = Counter()
@@ -595,11 +597,14 @@ def test_reliability_deductions_match_the_default_quality_config() -> None:
         assert f"`{expected['heading']}`" in FLAT
 
 
-def test_opt_in_reliability_rule_matches_the_default_quality_config() -> None:
-    """The page says the unbounded-retry rule ships switched off; the packaged config must agree."""
-    documented = int(_one(r"`error_handling\.unbounded_retry` is packaged with `points: (\d+)`").group(1))
+@pytest.mark.parametrize(
+    ("section", "rule"), [("error_handling", "unbounded_retry"), ("correctness", "competing_output_formats")]
+)
+def test_opt_in_rules_match_the_default_quality_config(section: str, rule: str) -> None:
+    """The page says these rules ship switched off; the packaged config must agree."""
+    documented = int(_one(rf"`{section}\.{rule}` is packaged with `points: (\d+)`").group(1))
 
-    assert documented == load_quality_config()["error_handling"]["unbounded_retry"]["points"]
+    assert documented == load_quality_config()[section][rule]["points"]
 
 
 # ---------------------------------------------------------------------------

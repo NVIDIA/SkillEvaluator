@@ -169,6 +169,7 @@ SKILL_MD_SIZE_THRESHOLDS = ((256_000, "high"), (50 * 1024, "medium"), (32 * 1024
 DESCRIPTION_TRIGGER_WINDOW = 60
 DESCRIPTION_TRIGGER_PATTERN = (
     r"\buse (?:this (?:skill )?|it )?(?:when|for|to|if|whenever)\b"
+    r"|\bshould be used (?:when|for|to|if|whenever)\b"
     r"|\bwhen (?:the user|a user|you|asked)\b|\btriggers?\b"
 )
 

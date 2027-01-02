@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 from skillevaluator.reporting.html import _validated_ci_context
-from skillevaluator.utils.secret_redaction import Redactor
+from skillevaluator.utils.secret_redaction import Redactor, _split_jdbc
 
 try:
     from security_baselines import BaselineConfigurationError, load_security_baselines
@@ -35,9 +35,9 @@ except ModuleNotFoundError:
     from ci.security_baselines import BaselineConfigurationError, load_security_baselines
 
 try:
-    from secret_redaction import collect_sensitive_values, sanitized_outputs
+    from secret_redaction import PreflightError, collect_sensitive_values, sanitized_outputs
 except ModuleNotFoundError:
-    from ci.secret_redaction import collect_sensitive_values, sanitized_outputs
+    from ci.secret_redaction import PreflightError, collect_sensitive_values, sanitized_outputs
 
 try:
     from native_reports import render_native_reports
@@ -549,6 +549,36 @@ def evaluate_skill(
     return fields, data, False
 
 
+def _preflight_problem(credentials: set[str], metadata: dict) -> str | None:
+    """Return why reports cannot be redacted with these credentials."""
+    try:
+        redactor = Redactor(credentials)
+    except ValueError:
+        return "There are too many or too long credentials to redact."
+    with contextlib.suppress(ValueError):  # A credential is a field name.
+        if redactor.object(metadata) == metadata:
+            return None
+    return "A credential is also a part of a skill path or of other run details."
+
+
+def _check_run_details(tokens: set[str], found: list[set[str]], metadata: dict) -> None:
+    """Stop the run if redaction would change details that every report shows, and name the first skill that causes it.
+
+    Only all credentials together decide that. A skill alone can have a problem that they do not have: if another
+    skill has the same password in a JDBC URL, it is matched more strictly. So check the skill with that URL too.
+    """
+    if not _preflight_problem(tokens, metadata):
+        return
+    urls = {jdbc[1]: token for token in tokens if (jdbc := _split_jdbc(token))}
+    for number, credentials in enumerate(found, 1):
+        shared = {urls[value] for value in credentials if value in urls}
+        if _preflight_problem(credentials, metadata) and (
+            problem := _preflight_problem(credentials | shared, metadata)
+        ):
+            raise PreflightError(f"Skill {number} of {len(found)}, sorted by path: {problem}")
+    raise ValueError("A credential is present in report context.")
+
+
 def _set_enforcement(
     summary: dict, *, mode: str, downgraded: bool, incomplete: str = "fail", incomplete_reported: bool = False
 ) -> None:
@@ -646,29 +676,32 @@ def run(
                 if len(provider_key) < 4:
                     raise ValueError("The provider key is too short for safe redaction.")
                 tokens.add(provider_key)
+            metadata = {
+                "selection": selection,
+                "execution": context,
+                "baseline_files": [baseline["file"] for baseline in baselines.values()],
+            }
             # A credential found in one selected skill can also be echoed by
             # another. Collect the union before writing or logging any paths.
-            for target in selected:
-                tokens.update(collect_sensitive_values(target))
+            found = []
+            for number, target in enumerate(selected, 1):
+                try:
+                    found.append(collect_sensitive_values(target))
+                except PreflightError as exc:
+                    raise PreflightError(f"Skill {number} of {len(selected)}, sorted by path: {exc}") from exc
                 if clock() >= deadline:
-                    raise ValueError("Credential preflight exceeded the scan time limit.")
-            redactor = Redactor(tokens)
-            metadata = json.dumps(
-                {
-                    "selection": selection,
-                    "execution": context,
-                    "baseline_files": [baseline["file"] for baseline in baselines.values()],
-                },
-                ensure_ascii=True,
-            )
-            if redactor.text(metadata) != metadata:
-                raise ValueError("A credential is present in report context.")
+                    raise PreflightError("The scan time limit was reached.")
+            tokens.update(*found)
+            _check_run_details(tokens, found, metadata)
         except (OSError, ValueError, UnicodeError, RecursionError) as exc:
-            # Neither a path nor a context field is safe to echo on failure.
+            # Neither a path nor a context field is safe to echo on failure,
+            # so a skill is only named by its number.
             selection = None
             context = {"llm_enabled": context.get("llm_enabled", False)}
+            # The reason comes first, because the pull request comment cuts long texts.
+            reason = f"{exc} " if isinstance(exc, PreflightError) else ""
             raise ConfigurationError(
-                "Credential preflight could not safely prepare the scan; no results were published."
+                f"{reason}Credential preflight could not safely prepare the scan; no results were published."
             ) from exc
         environments = [worker_environment(env, slot) for slot in range(1, min(workers, len(selected)) + 1)]
     except (ConfigurationError, SelectionError, BaselineConfigurationError, OSError) as exc:

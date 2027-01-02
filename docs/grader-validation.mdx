@@ -107,8 +107,13 @@ different purpose: it verifies recorded evidence supporting the author's label.
 
 Expected overall is `pass`, `fail` or `insufficient_evidence`. Metric labels
 also allow `not_applicable`; omit metrics without independent labels.
-Behavior can instead be a boolean list exactly matching expected behavior length
-(only for a case without `checks`).
+For a case without `checks`, Behavior can instead be a boolean list with one
+label per `expected_behavior` step in order. The verifier removes blank steps
+and placeholders such as `none`, `null`, `n/a` and `-` before numbering the
+remaining steps. With boolean labels, suite validation rejects these entries
+before grading. Remove the skipped step and its matching label together.
+An instruction such as `Return N/A.` remains a numbered step.
+
 A null trajectory is allowed only for unavailable-evidence cases labelled
 insufficient evidence. Missing referenced files are errors, not abstentions.
 
@@ -241,6 +246,33 @@ details and contract metadata), `judge_attempts.json` and
 `expected-vs-observed.json`. Contract provenance is read from the rich sidecar
 because the shipped verifier intentionally keeps Harbor's reward numeric-only.
 
+## When the Accuracy score stays the same
+
+A judge can mark only `FORMAT_FOLLOWED` false on one repeat and only
+`FACTUALLY_ACCURATE` false on another. Both score 0.8 and pass at the default
+threshold. Verdict variability and score spread are both zero.
+
+In the source checkout, look under `metrics.accuracy.criteria` in the saved
+report. For `--split all`, read each split separately under `by_split`.
+
+- `same_score_variability` counts judgments where repeats at the same score
+  disagree on which criteria failed. The denominator counts judgments with
+  at least two usable attempts at a common score. Each case counts once,
+  even if several scores repeat. With no comparable judgments the rate is null.
+- `by_judgment` counts each distinct set of failed criteria for each labelled
+  case. An empty `failed` list means all five passed. The Accuracy row in
+  `attempts[].observations` carries `failed_criteria` for that repeat.
+- `unavailable_attempts` counts scored passes and failures whose five criteria
+  are incomplete or inconsistent with the recorded scores. Errors, abstentions
+  and N/A judgments remain in the verdict summary and do not increase this count.
+  A split with no Accuracy labels has zero unavailable attempts, a null
+  variability rate and an empty `by_judgment` map.
+
+Compare the same cases on fixed evidence. Check the answering model and fallback
+details before interpreting a change. Sampling alone can change which criteria
+fail. These counts describe observed decisions and leave qualification gates,
+scores and exit codes unchanged.
+
 ## Review re-exported trajectories
 
 An exporter can change a file's bytes and session ID without adding an
@@ -287,6 +319,12 @@ independence or change qualification.
    (including fallback), goal method, thresholds, repeats and concurrency.
    The suite digest frames each relative filename, byte length and contents,
    covering suite.json plus all referenced trajectories, even unselected ones.
+   `--check-suite` reports the bytes read during validation. Only a full run
+   rechecks each trajectory against those bytes before staging it for an
+   attempt. It checks every suite file again while building
+   the report. If a file differs, the command exits with code 2 and writes no
+   `grader-validation.json`. Earlier attempt files may remain. Restore the
+   reviewed suite and rerun in an empty output directory.
 7. Add independently reviewed cases when coverage gaps matter; version changes
    and rerun the frozen assessment suite. Do not claim a particular case count
    establishes statistical sufficiency.
@@ -369,7 +407,15 @@ checks separately report `expected_cases`, `observed_cases`, `expected_met` and
 coverage counts a case once per class, even if it has many steps in that class;
 one case with both pass and fail steps can count once in each. Aggregate
 behavior_check expected classes use the suite's metric threshold. Repeats never
-create additional cases. A category's observed count includes cases with a required
+create additional cases.
+
+For `expected_cases`, a category counts each selected case once if it has at
+least one label for a required metric, including an expected abstention.
+For example, a scalar `behavior_check` label supplies no `behavior_steps`
+judgments. A steps-only policy cannot count that case toward its category
+minimum. The report's `coverage.categories` still counts all selected cases.
+
+A category's observed count includes cases with a required
 known-class observation scored pass/fail, or a required explicitly expected N/A or
 insufficient-evidence observation correctly matched. Correct abstentions demonstrate
 representative category evidence without creating binary scored-class cases or
@@ -385,12 +431,19 @@ criteria impose no category minimum.
 | `evaluated` / `failed` | Coverage and rates are available, but at least one rate exceeds its limit; equality passes. |
 | `evaluated` / `insufficient_evidence` | A required metric/rate, expected/scored class coverage or expected/observed category coverage is missing. This takes precedence when an available rate also exceeds a limit; every reason is retained. |
 
-Rates and Wilson intervals retain the attempt-level denominators described above;
-no new success or scoring formula is introduced. Evaluated report attempt IDs
-and any declared provenance case IDs/split must match the selected assessment
-scope; the evaluator rejects broader/subset scope mismatches instead of borrowing
-unselected cases' rates. Observation case identities must match their attempt too.
-In particular, zero denominators produce unavailable rates, never accepted zero-error results. Structured
+When you pass an existing report to Python's `evaluate_qualification`, its attempts
+and any declared case IDs and split must match the selected assessment cases.
+Each declared repeat must appear once per case. Each attempt must contain the
+same judgments and expected labels as the selected case, including individual
+behavior steps. Order does not matter.
+
+For example, swapping two reference labels preserves the case IDs and class
+counts but can turn two correct verdicts into two errors. The function raises
+`ValueError` on a scope or label mismatch, or if an available required rate,
+numerator or denominator disagrees with the observations. These checks do not
+rerun the verifier. Rates and Wilson intervals keep their attempt-level
+denominators. A missing rate or zero denominator still yields
+`insufficient_evidence`. Structured
 `qualification.reasons` identify missing metrics/rates, class/category coverage
 shortfalls and exceeded limits; human output names the same causes.
 

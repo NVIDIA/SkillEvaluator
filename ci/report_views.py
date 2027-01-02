@@ -605,7 +605,10 @@ def _compact_summary(
                 lines.append(f"**Incomplete scans among them:** {len(unlisted)} ({named}).")
     if summary.get("error"):
         lines.extend(
-            [f"**Run error:** {_brief(summary['error'])}", "Correct the workflow configuration and rerun the scan."]
+            [
+                f"**Run error:** {_brief(summary['error'])}",
+                "Correct the skill or the workflow configuration and rerun the scan.",
+            ]
         )
     if mismatch:
         lines.append(

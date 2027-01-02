@@ -79,6 +79,7 @@ from skillevaluator.source_identity import normalized_evaluated_source
 from skillevaluator.tier3.baseline_store import (
     baseline_description,
     baseline_task_tree_digest,
+    collection_matches_plan,
     comparison_identity,
     identity_dataset_digest,
     select_baseline,
@@ -102,6 +103,8 @@ from skillevaluator.tier3.harbor import (
     HERMES_VERSION,
     LOCAL_CODEX_HOME_DIRNAME,
     LOCAL_CODEX_SECRETS_DIRNAME,
+    SECURE_DOCKER_ENV_IMPORT_PATH,
+    SECURE_KATA_ENV_IMPORT_PATH,
     baseline_timeouts,
 )
 from skillevaluator.tier3.harbor.adapter import (
@@ -146,15 +149,6 @@ from skillevaluator.tier3.harbor.endpoint_failure import (
     endpoint_failure_warning,
     provider_hosts,
 )
-from skillevaluator.tier3.harbor.gke_environment import (
-    GKE_ALLOW_WORKLOAD_IDENTITY_ENV,
-    GKE_BOUND_SERVICE_ACCOUNT_ERROR_TEMPLATE,
-    GKE_HOST_UNVERIFIED_VERTEX_AUTH_DETAIL,
-    SECURE_GKE_ENV_IMPORT_PATH,
-    SkillEvaluatorGKEEnvironment,
-    inspect_bound_gcp_service_account,
-    is_gke_workload_identity_allowed,
-)
 from skillevaluator.tier3.harbor.kubeconfig import _resolve_single_kubeconfig
 from skillevaluator.tier3.harbor.local_runtime import PINNED_RUNTIME_VERSIONS
 from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS, score_policy_for_metrics
@@ -177,10 +171,6 @@ from skillevaluator.tier3.harbor.report_data import (
 )
 from skillevaluator.tier3.harbor.run_budget import BudgetCancelledError
 from skillevaluator.tier3.harbor.secure_copy import IgnoreCallback, _absolute_lexical, copytree_secure
-from skillevaluator.tier3.harbor.secure_docker_environment import (
-    SECURE_DOCKER_ENV_IMPORT_PATH,
-    SECURE_KATA_ENV_IMPORT_PATH,
-)
 from skillevaluator.tier3.harbor.sensitive_stdin import (
     NVIDIA_BUILD_KEY_STDIN_ENV as _NVIDIA_BUILD_KEY_STDIN_ENV,
 )
@@ -200,7 +190,7 @@ from skillevaluator.tier3.output_provenance import (
     write_output_file_atomically,
 )
 from skillevaluator.tier3.results_location import publish_latest_results
-from skillevaluator.tier3.version_comparison import compare_versions, select_prior_version
+from skillevaluator.tier3.version_comparison import compare_after_execution, select_prior_version
 from skillevaluator.tier3.workflow import checked_run_snapshot
 from skillevaluator.tier3_environments import (
     DEFAULT_ENV_MODE,
@@ -2046,6 +2036,8 @@ def build_harbor_run_command(
         )
         command.extend(["--agent", agent_import_path or default_import_paths.get(agent, agent)])
         if env_mode == "gke":
+            from skillevaluator.tier3.harbor.gke_environment import SECURE_GKE_ENV_IMPORT_PATH
+
             env_import_path = SECURE_GKE_ENV_IMPORT_PATH
         elif env_mode == "kata":
             env_import_path = SECURE_KATA_ENV_IMPORT_PATH
@@ -2227,6 +2219,8 @@ def _validate_agent_provider_credentials(
             return [
                 f"vertex ai live agents do not support {env_mode} mode; use --env-mode gke or a supported cloud backend."
             ]
+        from skillevaluator.tier3.harbor.gke_environment import is_gke_workload_identity_allowed
+
         if not is_gke_workload_identity_allowed(environment_kwargs, agent_runtime_env):
             return [GKE_WORKLOAD_IDENTITY_ERROR_MESSAGE]
         from skillevaluator.tier3.harbor.runtime_preflight import _resolve_vertex_project_id
@@ -2761,10 +2755,12 @@ def _check_prerequisites(
         return _custom_backend_prerequisite_errors(env_mode, backend, environment_kwargs)
 
     if env_mode == "gke":
+        from skillevaluator.tier3.harbor import gke_environment as gke
+
         gke_errors = list(_environment_kwarg_prerequisite_errors(env_mode, environment_kwargs))
         if not gke_errors:
             try:
-                SkillEvaluatorGKEEnvironment.parse_options(
+                gke.SkillEvaluatorGKEEnvironment.parse_options(
                     _harbor_environment_options(env_mode, environment_kwargs or {})
                 )
             except ValueError as exc:
@@ -2789,7 +2785,7 @@ def _check_prerequisites(
         if is_gke_vertex_workload_identity_active(
             env_mode,
             agents or ["claude-code"],
-        ) and not is_gke_workload_identity_allowed(environment_kwargs):
+        ) and not gke.is_gke_workload_identity_allowed(environment_kwargs):
             gke_errors.append(GKE_WORKLOAD_IDENTITY_ERROR_MESSAGE)
         if verify_live_cluster and not gke_errors:
             try:
@@ -2800,20 +2796,18 @@ def _check_prerequisites(
                 k8s_config.load_kube_config(config_file=str(resolved_kc) if resolved_kc else None)
                 api = k8s_client.CoreV1Api()
                 api.get_api_resources(_request_timeout=5.0)
-                if not is_gke_workload_identity_allowed(environment_kwargs):
-                    from skillevaluator.tier3.harbor.gke_environment import ensure_gke_metadata_network_policy
-
+                if not gke.is_gke_workload_identity_allowed(environment_kwargs):
                     target_namespace = (
                         str((environment_kwargs or {}).get("namespace") or "default").strip() or "default"
                     )
-                    bound_gcp_sa = inspect_bound_gcp_service_account(
+                    bound_gcp_sa = gke.inspect_bound_gcp_service_account(
                         api,
                         namespace=target_namespace,
                         service_account="default",
                     )
                     if bound_gcp_sa:
                         gke_errors.append(
-                            GKE_BOUND_SERVICE_ACCOUNT_ERROR_TEMPLATE.format(
+                            gke.GKE_BOUND_SERVICE_ACCOUNT_ERROR_TEMPLATE.format(
                                 namespace=target_namespace,
                                 service_account="default",
                                 gcp_sa=bound_gcp_sa,
@@ -2823,7 +2817,7 @@ def _check_prerequisites(
                     networking_cls = getattr(k8s_client, "NetworkingV1Api", None)
                     if api_client is not None and callable(networking_cls):
                         networking_api = networking_cls(api_client)
-                        ensure_gke_metadata_network_policy(
+                        gke.ensure_gke_metadata_network_policy(
                             networking_api,
                             namespace=target_namespace,
                         )
@@ -3109,11 +3103,13 @@ def _harbor_subprocess_environment(
     environment.update(configured_runtime_env)
     environment.update(provider_env)
     if env_mode == "gke":
+        from skillevaluator.tier3.harbor import gke_environment as gke
+
         resolved_kubeconfig = _resolve_single_kubeconfig(environment.get("KUBECONFIG"))
         if resolved_kubeconfig is not None:
             environment["KUBECONFIG"] = str(resolved_kubeconfig)
-        if is_gke_workload_identity_allowed(environment_kwargs, environment):
-            environment[GKE_ALLOW_WORKLOAD_IDENTITY_ENV] = "1"
+        if gke.is_gke_workload_identity_allowed(environment_kwargs, environment):
+            environment[gke.GKE_ALLOW_WORKLOAD_IDENTITY_ENV] = "1"
     if env_mode == ENV_MODE_LOCAL:
         from skillevaluator.tier3.harbor.local_runtime import local_subprocess_env
 
@@ -3177,6 +3173,8 @@ def _independent_anthropic_agent_credentials(
         # In GKE mode, strip host-local GOOGLE_APPLICATION_CREDENTIALS paths;
         # pods authenticate via Kubernetes Workload Identity only when explicitly allowed.
         if env_mode == "gke":
+            from skillevaluator.tier3.harbor.gke_environment import is_gke_workload_identity_allowed
+
             credentials.pop("GOOGLE_APPLICATION_CREDENTIALS", None)
             if not is_gke_workload_identity_allowed(environment_kwargs):
                 return {}
@@ -6399,6 +6397,8 @@ def _run_harbor_eval_impl(
         elif disposition == CredentialProbeDisposition.DEGRADED and is_unverified_gke_vertex_auth_probe(
             selected_provider, probe, env_mode=env_mode
         ):
+            from skillevaluator.tier3.harbor.gke_environment import GKE_HOST_UNVERIFIED_VERTEX_AUTH_DETAIL
+
             safe_detail = GKE_HOST_UNVERIFIED_VERTEX_AUTH_DETAIL
         credential_validation_targets.append(
             {
@@ -7047,9 +7047,8 @@ def _run_harbor_eval_impl(
         if baseline["mode"] == "reused":
             reused_baseline_dir = Path(baseline["source_run_dir"])
             skip_baseline = True
-    run_config["baseline"] = baseline
-    if reuse_baseline:
         reporter.emit(ProgressEvent(stage="baseline", state="complete", detail=baseline_description(baseline)))
+    run_config["baseline"] = baseline
     from skillevaluator.tier3.harbor.run_budget import (
         BudgetConfigurationError,
         BudgetController,
@@ -7371,6 +7370,7 @@ def _run_harbor_eval_impl(
             skip_baseline=skip_baseline and reused_baseline_dir is None,
             skip_with_skill=skip_with_skill,
             reused_baseline_dir=reused_baseline_dir,
+            selected_baseline_digests=baseline["source_reward_digests"] if reused_baseline_dir is not None else None,
             n_attempts=n_attempts,
             pass_threshold=float(pass_threshold),
             stop_on_pass=bool(stop_on_pass),
@@ -7460,7 +7460,7 @@ def _run_harbor_eval_impl(
                 distinct_cases=int(summary.get("total_tasks") or 0),
                 negative_cases=negative_cases,
                 pass_rate_interval=with_pass.get("rate_interval"),
-                paired_cases=paired.get("paired_cases"),
+                paired_cases=paired.get("identified_cases", paired.get("paired_cases")),
                 baseline_skipped=skip_baseline,
             )
         if agent_results:
@@ -7498,17 +7498,16 @@ def _run_harbor_eval_impl(
     selected_policy = results.get("score_policy") or attempt_policy.get("score_policy")
     if not isinstance(selected_policy, str) or not selected_policy.strip():
         selected_policy = score_policy_for_metrics(selected_metrics)
-    attempt_policy.update(
-        {
-            "max_attempts": n_attempts,
-            "pass_threshold": float(pass_threshold),
-            "stop_on_pass": bool(stop_on_pass),
-            "score_policy": selected_policy,
-            "score_definition": attempt_policy.get("score_definition")
-            or _score_definition_for_policy(selected_metrics, selected_policy),
-        }
-    )
-    results["attempt_policy"] = attempt_policy
+    planned = identity["attempt_policy"]
+    if agent_results and not collection_matches_plan(results, planned):
+        errors.append("Collector attempt policy disagrees with the pre-execution plan")
+    results["attempt_policy"] = {
+        **planned,
+        **attempt_policy,
+        "score_policy": selected_policy,
+        "score_definition": attempt_policy.get("score_definition")
+        or _score_definition_for_policy(selected_metrics, selected_policy),
+    }
     _finalize_harbor_artifacts(
         run_dir_value=run_dir,
         keep_requested=keep_harbor_jobs,
@@ -7520,12 +7519,7 @@ def _run_harbor_eval_impl(
     if errors:
         _merge_launch_execution_errors(results, errors)
     if prior_version is not None:
-        comparison = (
-            compare_versions(run_dir, Path(prior_version["source_run_dir"]), collected_result=results)
-            if prior_version["status"] == "available"
-            else prior_version
-        )
-        comparison["rejected_candidates"] = prior_version.get("rejected_candidates", [])
+        comparison = compare_after_execution(run_dir, prior_version, results)
         results["prior_version_comparison"] = comparison
         run_config["prior_version_comparison"] = comparison
     reporter.emit(ProgressEvent(stage="report", state="running"))

@@ -7,6 +7,7 @@ Validates SKILL.md frontmatter against schema, enforces folder hierarchy
 and naming conventions per SkillEvaluator specification.
 """
 
+import functools
 import os
 import re
 import unicodedata
@@ -199,6 +200,7 @@ _UTF8_BOM = b"\xef\xbb\xbf"
 _TRIGGER_RE = re.compile(DESCRIPTION_TRIGGER_PATTERN, re.IGNORECASE)
 
 
+@functools.lru_cache(maxsize=4096)
 def _duplicate_frontmatter_keys(frontmatter_yaml: str) -> list[tuple[str, int]]:
     """Return ``(dotted_key, line)`` for every repeated mapping key (PyYAML keeps the last silently)."""
     try:

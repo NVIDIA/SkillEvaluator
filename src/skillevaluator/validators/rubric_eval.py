@@ -38,13 +38,14 @@ from skillevaluator.constants import (
 )
 from skillevaluator.inference.client import LLMClient
 from skillevaluator.inference.diagnostics import llm_failure_diagnostic, safe_llm_labels
+from skillevaluator.inference.json_span import parse_single_json_reply
 from skillevaluator.logging_config import get_logger
 from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.utils.redaction import redact_sensitive_text
 from skillevaluator.utils.rich_markup import strip_terminal_controls
 from skillevaluator.utils.secure_fs import SecureRoot
 from skillevaluator.validators.base import ValidatorBase
-from skillevaluator.validators.markdown import markdown_link_targets, normalized_local_path
+from skillevaluator.validators.markdown import markdown_link_targets, normalized_local_destination
 
 logger = get_logger(__name__)
 
@@ -484,29 +485,20 @@ class RubricJudge(LLMClient):
 
 
 def _extract_json(content: str) -> dict:
-    """Extract JSON from LLM response, handling code fences and truncation."""
-    content = content.strip().lstrip("\ufeff")
-    if not content:
+    """Extract one JSON object from an LLM response."""
+    stripped = content.strip().lstrip("\ufeff")
+    if not stripped:
         msg = "Empty response"
-        raise json.JSONDecodeError(msg, content, 0)
+        raise json.JSONDecodeError(msg, stripped, 0)
 
-    json_match = re.search(r"```(?:json)?\s*(\{.+\})\s*```", content, re.DOTALL)
-    if json_match:
-        try:
-            return json.loads(json_match.group(1))
-        except json.JSONDecodeError:
-            pass
-
-    first_brace = content.find("{")
-    last_brace = content.rfind("}")
-    if first_brace != -1 and last_brace > first_brace:
-        try:
-            return json.loads(content[first_brace : last_brace + 1])
-        except json.JSONDecodeError:
-            pass
-
-    msg = f"Could not extract valid JSON from LLM response ({len(content)} chars)"
-    raise json.JSONDecodeError(msg, content[:200], 0)
+    try:
+        parsed = parse_single_json_reply(content)
+    except json.JSONDecodeError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        msg = f"Could not extract valid JSON from LLM response ({len(stripped)} chars)"
+        raise json.JSONDecodeError(msg, stripped[:200], 0) from None
+    return parsed
 
 
 def supplementary_total_bytes(environ: Mapping[str, str] | None = None) -> int:
@@ -593,10 +585,13 @@ def _collect_supplementary_content(
                             continue
                         if posixpath.splitext(destination)[1].lower() not in {".md", ".markdown"}:
                             continue
-                        local = normalized_local_path(href, reject_anchors=True)
+                        local, rooted = normalized_local_destination(
+                            href, reject_anchors=True, root_prefix="${CLAUDE_SKILL_DIR}"
+                        )
                         if local is None:
                             continue
-                        relative = posixpath.normpath(posixpath.join(posixpath.dirname(source), local))
+                        base = "" if rooted else posixpath.dirname(source)
+                        relative = posixpath.normpath(posixpath.join(base, local))
                         if relative == ".." or relative.startswith("../"):
                             raise _UnsafeRubricInputError(f"linked Markdown escapes the skill root: {relative}")
                         if relative in seen:

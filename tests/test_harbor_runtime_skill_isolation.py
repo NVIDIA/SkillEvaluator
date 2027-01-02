@@ -1081,6 +1081,28 @@ def test_native_task_staging_uses_one_private_evals_snapshot(
     assert (task / "tests" / "grader.py").is_file()
 
 
+def test_pip_lines_in_base_image_and_task(tmp_path: Path) -> None:
+    _, target, _, _ = _write_projection_fixture(tmp_path)
+    url = "sample @ https://example.org/sample.zip#subdirectory=src"
+    (target / "scripts" / "requirements.txt").write_text(
+        "# note \\\nsix==1.17.0  # pinned\npackaging==2\\\n5.0\n" + url + "\n",
+        encoding="utf-8",
+    )
+    shared, _ = _collect_all_skill_deps(target, None)
+    task = generate_harbor_tasks(target, tmp_path / "pip-lines")[0]
+    dockerfile = (task / "environment" / "Dockerfile").read_text(encoding="utf-8")
+    install = next(line for line in dockerfile.splitlines() if '"pip", "install"' in line)
+    for requirement in ("six==1.17.0", "packaging==25.0", url):
+        assert requirement in shared
+        assert json.dumps(requirement) in install
+
+
+def test_hash_option_stays_in_one_unsupported_pip_argument(tmp_path: Path) -> None:
+    manifest = tmp_path / "requirements.txt"
+    manifest.write_text("six==1.17.0 \\\n    --hash=sha256:abcd\n", encoding="utf-8")
+    assert adapter_module._pip_requirements(manifest) == ["six==1.17.0     --hash=sha256:abcd"]
+
+
 def test_base_image_dependency_collection_ignores_only_root_evals(tmp_path: Path) -> None:
     _, target, references_dir, workspace = _write_projection_fixture(tmp_path)
 

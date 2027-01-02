@@ -308,6 +308,61 @@ Use the `openai-compatible` provider for a gateway that supports OpenAI Chat Com
 
     For Claude Code, use the Shared gateway route below: run `unset CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_BEDROCK ANTHROPIC_BASE_URL ANTHROPIC_API_KEY`, then pass `-a claude-code --agent-model claude-code=MODEL` with a model ID from the Models page that calls tools. Claude Code then calls the [Messages endpoint](https://docs.aiapi.network/api-reference/messages) at `https://api.aiapi.network` with the shared key. Claude Code's web search is not available on this route.
   </Tab>
+  <Tab title="BF16.ai" language="bf16">
+    ```bash title="BF16.ai through openai-compatible"
+    unset SKILL_EVAL_LLM_EXTRA_HEADERS OPENAI_ORG_ID OPENAI_PROJECT_ID
+    export SKILL_EVAL_LLM_PROVIDER=openai-compatible
+    export SKILL_EVAL_LLM_BASE_URL=https://api.bf16.ai/v1
+    export SKILL_EVAL_LLM_API_KEY='your-bf16-key'
+    export SKILL_EVAL_LLM_MODEL=deepseek/deepseek-v4.1-flash-uncensored
+    skillevaluator tier3 ./my-skill --agent-model codex=deepseek/deepseek-v4.1-flash-uncensored
+    ```
+
+    The BF16.ai catalog lists `-uncensored` variants, which are changed to refuse less than the original models. SkillEvaluator uses the model above for judging, for the Tier 1 LLM security scan and for the Codex agent, so do not compare these results with runs on the original model.
+
+    BF16.ai serves Chat Completions, the Responses API that Codex calls, and Anthropic Messages on the same key. Model IDs carry the maker prefix; `skillevaluator models` lists the chat models from the catalog. See the [API keys guide](https://bf16.ai/docs/api-keys), the [Codex guide](https://bf16.ai/docs/clients/codex), and the [API docs](https://bf16.ai/docs). Check that another chat model supports structured output before choosing it.
+
+    BF16.ai does not serve `/v1/embeddings` (requests return HTTP 404). For Tier 2 (`tier2`, `similarity-check`, `context-optimization-check`), configure a separate embedding provider with `SKILL_EVAL_EMBEDDING_PROVIDER` (for example `openai`, `nv_build`, or a separate `openai-compatible` server such as local Ollama). For a separate `openai-compatible` server, also set `SKILL_EVAL_EMBEDDING_BASE_URL`, `SKILL_EVAL_EMBEDDING_MODEL` and `SKILL_EVAL_EMBEDDING_API_KEY`; without its own key, the BF16.ai key is sent to that server. See [Embeddings](#embeddings) and [Fully local setup](#fully-local-setup).
+
+    For Claude Code, use the Shared gateway route below: run `unset CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_BEDROCK ANTHROPIC_BASE_URL ANTHROPIC_API_KEY`. Claude Code then inherits the shared key and calls the Anthropic Messages endpoint at `https://api.bf16.ai`, because SkillEvaluator strips the terminal `/v1`. Pass `--agent-model claude-code=MODEL` with a catalog model that calls tools, such as `zai-org/glm-5.4-uncensored` or `moonshotai/kimi-k3.1-pro-uncensored`. BF16.ai does not serve Claude models, so the default `openai-compatible` Claude model ID is not in its catalog. See the [Claude Code guide](https://bf16.ai/docs/clients/claude-code).
+  </Tab>
+  <Tab title="Voight" language="voight">
+    ```bash title="Voight through openai-compatible"
+    unset SKILL_EVAL_EMBEDDING_BASE_URL SKILL_EVAL_EMBEDDING_API_KEY \
+      SKILL_EVAL_LLM_EXTRA_HEADERS OPENAI_ORG_ID OPENAI_PROJECT_ID \
+      OPENAI_CUSTOM_HEADERS OPENAI_BASE_URL
+    export SKILL_EVAL_LLM_PROVIDER=openai-compatible
+    export SKILL_EVAL_LLM_BASE_URL=https://gateway.voight.xyz/v1
+    export SKILL_EVAL_LLM_API_KEY='your-voight-key'
+    export SKILL_EVAL_LLM_MODEL=z-ai/glm-5.4
+    export SKILL_EVAL_EMBEDDING_PROVIDER=openai
+    export SKILL_EVAL_EMBEDDING_MODEL=text-embedding-3-small
+    export OPENAI_API_KEY='your-openai-key'
+    skillevaluator tier3 ./my-skill --agent-model codex=z-ai/glm-5.4
+    ```
+
+    Voight serves Chat Completions and the Responses API that Codex calls on the same base URL and key. It does not serve embeddings, so the recipe sends the Tier 2 embeddings to OpenAI; any other embedding provider works too, and Tier 1 and Tier 3 run without one. Create a key on the [keys page](https://dashboard.voight.xyz/keys). `skillevaluator models` lists the chat models, and the [model catalog](https://voight.xyz/models) shows which ones call tools. Voight does not run the hosted `web_search` tool that Codex offers by default, so Codex works without web search on this route.
+
+    For Claude Code, use the Shared gateway route below: run `unset CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_BEDROCK ANTHROPIC_BASE_URL ANTHROPIC_API_KEY`, then pass `-a claude-code --agent-model claude-code=z-ai/glm-5.4`. Claude Code then calls the Anthropic Messages endpoint at `https://gateway.voight.xyz` with the shared key. Voight does not serve Claude models, so name a model from its catalog.
+  </Tab>
+  <Tab title="GMI Cloud" language="gmicloud">
+    ```bash title="GMI Cloud through openai-compatible"
+    unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \
+      SKILL_EVAL_EMBEDDING_API_KEY SKILL_EVAL_EMBEDDING_MODEL \
+      SKILL_EVAL_LLM_EXTRA_HEADERS OPENAI_BASE_URL \
+      OPENAI_ORG_ID OPENAI_PROJECT_ID OPENAI_CUSTOM_HEADERS
+    export SKILL_EVAL_LLM_PROVIDER=openai-compatible
+    export SKILL_EVAL_LLM_BASE_URL=https://api.gmi-serving.com/v1
+    export SKILL_EVAL_LLM_API_KEY='your-gmi-api-key'
+    export SKILL_EVAL_LLM_MODEL=stepfun-ai/Step-5
+    skillevaluator tier3 ./my-skill -a opencode \
+      --agent-model opencode=openai/stepfun-ai/Step-5
+    ```
+
+    This recipe uses OpenCode, which calls [Chat Completions](https://docs.gmicloud.ai/inference-engine/api-reference/llm-api-reference). Create a key on the API Keys page of the [GMI Cloud console](https://console.gmicloud.ai). GMI Cloud documents function calling and JSON Schema output for [Step-5](https://docs.gmicloud.ai/model-quickstarts/text/stepfun-ai-step-5); check for both before choosing another model.
+
+    GMI Cloud's LLM API reference lists no embeddings endpoint, so Tier 2 needs a separate [embedding provider](#embeddings). Set it after running the recipe, for example `SKILL_EVAL_EMBEDDING_PROVIDER=openai` with `OPENAI_API_KEY`. For a separate `openai-compatible` service, set `SKILL_EVAL_EMBEDDING_PROVIDER=openai-compatible`, `SKILL_EVAL_EMBEDDING_BASE_URL`, `SKILL_EVAL_EMBEDDING_MODEL` and `SKILL_EVAL_EMBEDDING_API_KEY`; without its own key, the GMI Cloud key is sent to that server.
+  </Tab>
   <Tab title="Self-hosted or other gateway" language="gateway">
     ```bash title="Generic OpenAI-compatible gateway"
     unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \

@@ -41,6 +41,13 @@ def test_run_validation_plugin_reports_bounded_manifest_inventory(tmp_path: Path
     assert all(r.passed for r in results)
 
 
+def test_bundle_passes_with_the_author_email_that_its_schema_requires(tmp_path: Path):
+    (_make_plugin(tmp_path) / "agent_plugin.yaml").write_text(_VALID_MANIFEST.replace("example.com", "company.com"))
+    results = run_validation(tmp_path, checks="schema,pii", content_type=CONTENT_TYPE_PLUGIN)
+    assert "PII Scan" in [r.validator_name for r in results]
+    assert [f.message for r in results if not r.passed for f in r.findings] == []
+
+
 def test_run_validation_reports_mandatory_schema_progress_for_narrowed_plugin_checks(tmp_path: Path):
     checks = "unicode"
     started = []

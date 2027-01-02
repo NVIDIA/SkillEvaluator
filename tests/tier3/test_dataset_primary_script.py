@@ -35,7 +35,7 @@ def _write_skill(tmp_path: Path, scripts: dict[str, str], skill_md_body: str = "
 
 
 def _parse_in_order(skill_path: Path, order: tuple[str, ...]) -> dict[str, Any]:
-    """Parse a skill, then list its scripts in `order`, because the directory listing order is not defined."""
+    """Parse a skill, then list its scripts in `order`, to check the pick for any order."""
     parsed = generate_dataset._parse_skill(skill_path)
     assert sorted(parsed["scripts"]) == sorted(order)
     parsed["scripts"] = list(order)
@@ -140,6 +140,24 @@ def test_scripts_that_are_all_entry_points_keep_listing_order(tmp_path: Path) ->
 
     for order in (("a.py", "b.py"), ("b.py", "a.py")):
         assert generate_dataset._pick_primary_script(_parse_in_order(skill, order)) == order[0]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_scripts_are_listed_by_name_whatever_the_listing_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reverse: bool
+) -> None:
+    """scripts/ comes before tools/, each sorted by name, so the pick does not depend on the file system."""
+    scripts = ("scripts/zeta.py", "scripts/alpha.py", "scripts/Beta.py", "tools/gamma.py", "tools/alpha.py")
+    skill = _write_skill(tmp_path, dict.fromkeys(scripts, GUARDED_ENTRY))
+    glob = Path.glob
+    monkeypatch.setattr(
+        Path, "glob", lambda self, *args, **kwargs: sorted(glob(self, *args, **kwargs), reverse=reverse)
+    )
+
+    parsed = generate_dataset._parse_skill(skill)
+
+    assert parsed["scripts"] == ["Beta.py", "alpha.py", "zeta.py", "gamma.py"]
+    assert generate_dataset._pick_primary_script(parsed) == "Beta.py"
 
 
 def test_single_import_only_script_is_still_the_expected_script(tmp_path: Path) -> None:

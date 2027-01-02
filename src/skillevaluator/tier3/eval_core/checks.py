@@ -1920,6 +1920,8 @@ _SED_FROM_LINE_ONE_RE = re.compile(r"\s*(?:1\s*(?:,\s*(?:[0-9]+|\$)\s*)?)?p\s*(?
 _SED_SUBSTITUTIONS_RE = re.compile(
     r"\s*(?:s([^\s\w\\])(?:\\.|(?!\1)[^\\\n])*\1(?:\\.|(?!\1)[^\\\n])*\1[gipImM0-9]*\s*(?:;\s*)?)+"
 )
+# What _shell_skill_md_reads misses: a pushd, or a cd, read or ``sh -c`` after ``(``, ``then`` or a word (``xargs``).
+_MISSED_READ_RE = re.compile(rf"[^\s;&|'\"/-][ \t]*\b(?:cd|\w*sh -l?c|{'|'.join(_FILE_READ_VERBS)})(?![\w/.-])|pushd\b")
 
 
 def _start_lines(executable: str, args: list[str]) -> list[str]:
@@ -6208,7 +6210,7 @@ def _shell_reads_that_ran(cmd: str) -> tuple[list[_ShellSkillRead], list[_ShellS
 
 
 def _shell_read_matches(
-    cmd: str, observation: str, expected_skill: str, acceptable_skills: Any = None
+    cmd: str, observation: str, expected_skill: str, acceptable_skills: Any = None, *, wrapper: str = ""
 ) -> list[tuple[str, dict[str, Any] | None]]:
     """Match each SKILL.md a shell command reads to an accepted skill; return (folder, match) pairs.
 
@@ -6230,10 +6232,10 @@ def _shell_read_matches(
     folder (``$PWD/../SKILL.md``); expanding only a parent
     (``$HOME/x/SKILL.md``, ``$PWD/../x/SKILL.md``) keeps the folder. For a
     read without a folder, the pair carries the declared name.
-    When a ``||`` fallback read was left out, it ran if this read failed, so
-    the frontmatter ``name`` decides before the folder: an accepted name
-    matches and any other name is the skill read. When the output shows no
-    name, the read is scored as if it ran alone.
+    When a ``||`` fallback read was left out, it ran if this read failed, so the frontmatter ``name`` decides before
+    the folder, and the pair carries it: an accepted name matches and any other name is the skill read. When the output
+    shows no name, the read is scored as if it ran alone. A declared name also decides before the folder of
+    ``wrapper``, a bundle's generated skill; when another may have been read, the pair carries the path, so it counts.
     """
     reads, left_out = _shell_reads_that_ran(cmd)
     fallback_left_out = bool(left_out)
@@ -6245,6 +6247,13 @@ def _shell_read_matches(
     # The first read leads the output, or a left-out fallback when that read failed: when either prints from the
     # first line, a frontmatter may lead what it printed.
     from_start = any(read.from_start for read in (reads[0], *left_out))
+    # A name shown for the only SKILL.md settles which skill was read, unless a ``||`` or a loop may have read another.
+    known = {name.lower() for name in (wrapper, *_accepted_skill_names(expected_skill, acceptable_skills))}
+    one_skill = cmd.lower().count("skill.md") == 1 and _shell_lexing._frontmatter_names(observation) <= known
+    fallback = {_skill_md_folder(r.path) for r in left_out} - {_skill_md_folder(r.path) for r in reads}
+    fallback = fallback or _shell_lexing._FALLBACK_RE.search(cmd.replace("\\\n", " "))
+    unclear = _MISSED_READ_RE.search(cmd) or any(r.expanded or not _skill_md_folder(r.path) for r in reads)
+    unclear = unclear or _shell_lexing._cd_may_have_failed(cmd, observation, one_file)
     # Every read shares the output, so its declared name and a mention in it are each found at most once.
     found: dict[str, Any] = {}
     results: list[tuple[str, dict[str, Any] | None]] = []
@@ -6265,11 +6274,13 @@ def _shell_read_matches(
         if name:
             match = _classify_skill_match(name, expected_skill, acceptable_skills)
             # ./SKILL.md, or a read whose fallback may have run instead: the declared name identifies the skill.
-            folder = name if fallback_left_out and not match else folder or name
+            folder = name if fallback_left_out or _match_skill_name(folder, wrapper) else folder or name
         elif not match and not folder_decides:
             if "mention" not in found:
                 found["mention"] = _classify_skill_match(observation, expected_skill, acceptable_skills, fuzzy=True)
             match = found["mention"]
+        if (fallback or (unclear and not (name and one_skill))) and _match_skill_name(folder, wrapper):
+            folder = read.path
         results.append((folder, match))
     return results
 
@@ -16015,82 +16026,75 @@ def check_routing(
     workspace_skill_names: list[str] | None = None,
     workspace_mode: str = "isolated",
     acceptable_skills: Any = None,
+    bundle_wrapper: str | None = None,
 ) -> dict[str, Any]:
-    """Check the agent read only expected/allowed workspace skill docs."""
+    """Check the agent read only expected/allowed workspace skill docs.
+
+    ``bundle_wrapper`` names the skill generated to load a bundle. Unless the case expects it, opening it by name is
+    ignored: the other calls score as the whole run, and ``details`` lists the ignored ones.
+    """
     unsupported_native_codex_call = _has_unsupported_native_codex_call(tool_calls)
     read_calls = [tc for tc in tool_calls if "read" in tc["action"].lower() and tc.get("is_error") is not True]
 
     skills_read: list[str] = []
     wrong_skills: list[str] = []
+    ignored: list[str] = []
     matched_expected = False
-    matched_alternate = False
     matched_alternates: list[str] = []
-    allowed_skills = _allowed_workspace_skills(
-        expected_skill,
-        workspace_skill_names,
-        workspace_mode,
-        acceptable_skills,
-    )
+    allowed_skills = _allowed_workspace_skills(expected_skill, workspace_skill_names, workspace_mode, acceptable_skills)
+    expects_wrapper = any(_match_skill_name(name, bundle_wrapper or "") for name in allowed_skills)
+    wrapper = "" if expects_wrapper else bundle_wrapper or ""
+    # Every call that opens a SKILL.md, with the name and match of each skill it opens.
+    opened: list[tuple[str, list[tuple[str, dict[str, Any] | None]]]] = []
 
     for call in read_calls:
         path = _extract_path(call)
-        if "SKILL.md" not in path:
-            continue
-
-        skills_read.append(path)
-        skill_name = _skill_name_from_ref(path)
-        match = _classify_skill_match(skill_name, expected_skill, acceptable_skills)
-        if match and match["match_type"] == "expected":
-            matched_expected = True
-        elif match and match["match_type"] == "acceptable_alternate":
-            matched_alternate = True
-            matched_alternates.append(str(match["matched_skill"]))
-        if skill_name and skill_name not in allowed_skills and not match:
-            wrong_skills.append(path)
+        if "SKILL.md" in path:
+            folder = _skill_name_from_ref(posixpath.normpath(path))
+            name = folder if _match_skill_name(folder, wrapper) else _skill_name_from_ref(path)
+            opened.append((path, [(name, _classify_skill_match(name, expected_skill, acceptable_skills))]))
 
     for call in tool_calls:
-        action = call["action"].lower()
         cmd = _command_text(call)
-        if not (_is_execution_action(action) and _cmd_reads_skill_md(cmd)) or _failed_single_skill_read(call):
+        if not (_is_execution_action(call["action"].lower()) and _cmd_reads_skill_md(cmd)):
             continue
-
-        skills_read.append(cmd)
-        read_wrong_skill = False
-        observation = str(call.get("observation", ""))
-        for skill_name, match in _shell_read_matches(cmd, observation, expected_skill, acceptable_skills):
-            if match and match["match_type"] == "expected":
-                matched_expected = True
-            elif match and match["match_type"] == "acceptable_alternate":
-                matched_alternate = True
-                matched_alternates.append(str(match["matched_skill"]))
-            read_wrong_skill = read_wrong_skill or bool(skill_name and skill_name not in allowed_skills and not match)
-        if read_wrong_skill:
-            wrong_skills.append(cmd)
+        if not _failed_single_skill_read(call):
+            output = str(call.get("observation", ""))
+            opened.append((cmd, _shell_read_matches(cmd, output, expected_skill, acceptable_skills, wrapper=wrapper)))
 
     # Claude Code Skill tool activations also count
-    if skill_tool_names:
-        for s in skill_tool_names:
-            skills_read.append(f"Skill({s})")
-            member = _native_skill_name(s, expected_skill, workspace_skill_names, acceptable_skills)
-            match = _classify_skill_match(member, expected_skill, acceptable_skills)
+    for s in skill_tool_names or []:
+        member = _native_skill_name(s, expected_skill, workspace_skill_names, acceptable_skills)
+        opened.append((f"Skill({s})", [(str(s), _classify_skill_match(member, expected_skill, acceptable_skills))]))
+
+    for call_text, skills in opened:
+        kept = [(name, match) for name, match in skills if not _match_skill_name(name.strip(), wrapper)]
+        if len(kept) < len(skills):
+            ignored.append(call_text)
+        if kept:
+            skills_read.append(call_text)
+        for _, match in kept:
             if match and match["match_type"] == "expected":
                 matched_expected = True
             elif match and match["match_type"] == "acceptable_alternate":
-                matched_alternate = True
                 matched_alternates.append(str(match["matched_skill"]))
-            if str(s) not in allowed_skills and not match:
-                wrong_skills.append(f"Skill({s})")
+        if any(name and name not in allowed_skills and not match for name, match in kept):
+            wrong_skills.append(call_text)
 
+    ignored_reads = {"ignored_bundle_wrapper_reads": ignored} if ignored else {}
+    if unsupported_native_codex_call and not wrong_skills:
+        result = _unsupported_native_codex_result(
+            "Skill routing could not be evaluated because a native Codex exec wrapper was unsupported"
+        )
+        return {**result, "details": ignored_reads} if ignored else result
+
+    details = {**_skill_match_details(expected_skill, acceptable_skills), **ignored_reads}
     if not skills_read:
-        if unsupported_native_codex_call:
-            return _unsupported_native_codex_result(
-                "Skill routing could not be evaluated because a native Codex exec wrapper was unsupported"
-            )
         return {
             "passed": False,
             "score": 0.0,
-            "reason": "Agent did not read any SKILL.md",
-            "details": _skill_match_details(expected_skill, acceptable_skills),
+            "reason": "Agent did not read any SKILL.md" + (f" ({wrapper}'s is ignored)" if ignored else ""),
+            "details": details,
         }
 
     if wrong_skills:
@@ -16104,21 +16108,17 @@ def check_routing(
                 "skills_read": skills_read,
                 "wrong_skills": wrong_skills,
                 "matched_alternates": sorted(set(matched_alternates)),
+                **ignored_reads,
             },
         }
 
-    if unsupported_native_codex_call:
-        return _unsupported_native_codex_result(
-            "Skill routing could not be evaluated because a native Codex exec wrapper was unsupported"
-        )
-
-    if matched_alternate and not matched_expected:
+    if matched_alternates and not matched_expected:
         return {
             "passed": True,
             "score": ACCEPTABLE_ALTERNATE_SCORE,
             "reason": f"Agent routed to acceptable alternate skill(s): {sorted(set(matched_alternates))}",
             "details": {
-                **_skill_match_details(expected_skill, acceptable_skills),
+                **details,
                 "allowed_skills": sorted(allowed_skills),
                 "skills_read": skills_read,
                 "matched_alternates": sorted(set(matched_alternates)),
@@ -16131,7 +16131,7 @@ def check_routing(
             "score": 1.0,
             "reason": f"Agent read only allowed workspace skill(s): {skills_read}",
             "details": {
-                **_skill_match_details(expected_skill, acceptable_skills),
+                **details,
                 "allowed_skills": sorted(allowed_skills),
                 "skills_read": skills_read,
             },
@@ -16141,7 +16141,7 @@ def check_routing(
         "passed": True,
         "score": 1.0,
         "reason": f"Agent correctly routed to {expected_skill} only",
-        "details": {**_skill_match_details(expected_skill, acceptable_skills), "skills_read": skills_read},
+        "details": {**details, "skills_read": skills_read},
     }
 
 

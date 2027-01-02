@@ -83,7 +83,8 @@ def _url_bundle(root: Path, url: str) -> Path:
     """A bundle with one member skill and one URL MCP server."""
     _plugin(root)
     manifest = root / ".claude-plugin/plugin.json"
-    manifest.write_text(json.dumps({"name": "demo", "mcpServers": {"docs": {"url": url}}}), encoding="utf-8")
+    server = {"type": "http", "url": url}
+    manifest.write_text(json.dumps({"name": "demo", "mcpServers": {"docs": server}}), encoding="utf-8")
     return root
 
 

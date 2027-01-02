@@ -2434,8 +2434,8 @@ def _write_entry_json(
             raise ValueError("SkillEvaluator default grading requires a trusted evaluated skill identity")
         trusted_identity["evaluated_skill"] = evaluated_skill
     entry_with_flag = {
-        # Only the evaluator plants a canary: the verifier reads this key, so an authored one is never kept.
-        **{key: value for key, value in entry.items() if key != _CANARY_ENTRY_KEY},
+        # Only the evaluator sets these keys: the verifier trusts them, so an authored one is never kept.
+        **{key: value for key, value in entry.items() if key not in (_CANARY_ENTRY_KEY, "bundle_wrapper")},
         **trusted_identity,
         "has_skill": has_skill,
         "skill_workspace_mode": workspace_mode,

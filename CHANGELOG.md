@@ -180,6 +180,13 @@ All notable changes to SkillEvaluator are documented in this file.
 - `harness-check --json FILE` now prints an error naming the path when the
   file cannot be written, instead of a Python traceback.
 
+- Tier 1 reports an MCP server of a Claude Code plugin that has a `url` but no
+  `type` (HIGH `mcp_transport_missing`). Claude Code reads it as a stdio server
+  and does not load it, and it refuses the whole plugin when the server is
+  inline in `plugin.json`. Such a plugin passed before. A Tier 3 run of it now
+  stops for every agent with `plugin policy blocks runtime evaluation:
+  mcp_transport_missing`. Add `"type": "http"` or `"type": "sse"`.
+
 - Tier 3 Harbor Dockerfiles strip inline `#` comments from `apt-packages.txt`
   when building task, base, and default environment images. Previously, an
   inline comment such as `jq=1.7 # JSON` was interpolated into the shell-form
@@ -1118,6 +1125,17 @@ All notable changes to SkillEvaluator are documented in this file.
   `SKILL_EVAL_LLM_API_KEY`. A key with a trailing space or newline used to fail
   every LLM call with `LLM connection failed` while embeddings with the same
   key worked.
+- In a bundle run, Tier 3 routing ignores calls that open the generated
+  `plugin-<bundle>` skill by name, unless the case expects it: the other calls
+  score as if they were the whole run. Opening that skill used to score 0 even
+  when the agent went on to the right one. A read such as
+  `sed -n '5,40p' plugin-<bundle>/SKILL.md`, which shows only its list of skills,
+  used to score 1.0, and now scores 0. When the grader can see that a command may
+  have read another skill, as in `(cd x && cat SKILL.md)` or
+  `cat x/SKILL.md || tail y/SKILL.md`, the command scores as before. The routing
+  details list the ignored calls. A bundle run, in any loading mode, now stops
+  before any trial when a skill in the bundle has that name as its folder or
+  frontmatter `name`: rename that skill.
 
 - The Tier 1 secrets scan no longer crashes when a Gitleaks finding has `null`
   or non-string `Tags`, `RuleID`, `File`, `Description`, or `StartLine`; it
@@ -1126,6 +1144,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - `harbor.runtime_env` and its `passthrough_env` alias reject a variable name
   that ends in a newline.
+
+- `create-eval-dataset` now lists a skill's scripts by name, `scripts/` first
+  and then `tools/`. They were listed in file system order, so the same skill
+  could get a different `expected_script` and a different script list in the
+  generation prompt on another machine.
 
 ### Documentation
 
@@ -1153,6 +1176,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - The provider recipes in Configuration add a GMI Cloud tab for the
   `openai-compatible` provider: chat and OpenCode on the GMI Cloud base URL,
   with a note that Tier 2 needs a separate embedding provider.
+- The provider recipes in Configuration add a QuickSilver Pro tab for the
+  `openai-compatible` provider: chat and OpenCode on the QuickSilver Pro base
+  URL, with a note that Tier 2 needs a separate embedding provider.
 - The GitHub Actions and GitLab CI guides explain how to update pinned CI
   workflows between releases: copy every pin from one release bundle, or
   follow the stable channel. Other commits, including the commit a release

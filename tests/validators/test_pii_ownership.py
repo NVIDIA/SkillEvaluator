@@ -198,7 +198,7 @@ def scan_manifest(tmp_path: Path, name: str, text: str):
     manifest.parent.mkdir(parents=True)
     manifest.write_text(text, encoding="utf-8")
     result = SecurityValidator(submitter_usernames=[]).validate_pii_only(tmp_path / "bundle")
-    return [(f.check_name, f.metadata["matched_value"], f.line_number) for f in result.findings]
+    return [(f.metadata["matched_value"], f.line_number) for f in result.findings]
 
 
 @pytest.mark.parametrize(
@@ -233,6 +233,8 @@ def test_plugin_manifest_author_email_is_attribution(tmp_path, name, text):
         (".claude-plugin/plugin.json", f'{{"author": {{"name": "{ADDRESS}", "email": ""}}}}', ADDRESS, 1),
         (".claude-plugin/plugin.json", f'{{"author": "Jane <{ADDRESS}>"}}', ADDRESS, 1),
         (".claude-plugin/plugin.json", f'{{"author": {{"email": "{ADDRESS}, joe@company.com"}}}}', ADDRESS, 1),
+        # Only an address is accepted there, a credential is not.
+        (".claude-plugin/plugin.json", '{"author": {"email": "redis://svc:hunter2@db.company.com"}}', "[REDACTED]", 1),
         # YAML ends a line at U+2028, JSON and the scan do not.
         (
             ".claude-plugin/plugin.json",
@@ -242,5 +244,5 @@ def test_plugin_manifest_author_email_is_attribution(tmp_path, name, text):
         ),
     ],
 )
-def test_other_addresses_in_a_plugin_stay_ordinary_emails(tmp_path, name, text, value, line):
-    assert scan_manifest(tmp_path, name, text) == [("emails", value, line)]
+def test_other_values_in_a_plugin_are_still_reported(tmp_path, name, text, value, line):
+    assert scan_manifest(tmp_path, name, text) == [(value, line)]

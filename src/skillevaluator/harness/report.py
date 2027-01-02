@@ -18,7 +18,7 @@ from rich.table import Table
 from rich.text import Text
 
 from skillevaluator.harness.evaluation import artifact_identity, evaluate_target
-from skillevaluator.harness.overlay import PROFILES_DIR, ProfileError, load_profiles, profile_names
+from skillevaluator.harness.overlay import load_profiles
 from skillevaluator.reporting.console_ui import AMBER, BRIGHT, FAINT, GREEN, MUTED, RED, SPIN, TEXT, WIDTH
 from skillevaluator.utils.rich_markup import single_line_text, strip_terminal_controls
 from skillevaluator.validators.harness import HARNESS_METADATA_KEY
@@ -286,15 +286,6 @@ def harness_panel(
         subtitle=subtitle,
         subtitle_align="right",
     )
-
-
-def harness_version_names(profiles_dir: Path | None) -> set[str]:
-    """Harness names a version may name in a profile folder; a folder with no profile files is a ``ProfileError``."""
-    names = profile_names(profiles_dir)
-    if not names:
-        directory = profiles_dir or PROFILES_DIR
-        raise ProfileError(f"No harness profiles (*.yaml) found in {directory}")
-    return set(names)
 
 
 def write_json_block(json_report: Path, block: Block) -> None:

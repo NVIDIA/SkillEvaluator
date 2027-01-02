@@ -177,6 +177,16 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The PII check no longer reports `author.email` in the manifest of the plugin
+  it scans, such as `.claude-plugin/plugin.json`. `agent_plugin.yaml` requires
+  that field, so a bundle with a real address could not pass. The same address
+  anywhere else, or in the manifest of a plugin in a subfolder, is still reported.
+
+- The PII check no longer reports a database URL whose password is a name in
+  square brackets, such as `[YOUR-DATABASE-PASSWORD]` in the connection strings
+  of Supabase, or is masked as `****`. It now reports a password that goes on
+  after a variable and an "@", such as `$DB_PASSWORD@hunter2@db.internal`.
+
 - The `unicode` check no longer reports an ordinary emoji such as ⚠️ as an
   isolated invisible character, with the advice to remove it. One variation
   selector (`U+FE0F`) directly after an emoji, or in a keycap such as 1️⃣, is
@@ -203,6 +213,14 @@ All notable changes to SkillEvaluator are documented in this file.
   `web_search_call` and `web_search` were counted as wasted, so a skill that
   researches on the web lost credit for every lookup. Affected
   `skill_efficiency` scores rise.
+
+- The base install can now create datasets with `--no-llm`, validate them
+  and scaffold Tier 3 tasks without importing the optional Harbor backends.
+  When Harbor is missing, `validate` and `tier3 interact` show how to install it.
+  Combined validation skips live evaluation without writing a starter dataset.
+  The JSON report uses `tier3_extra_missing` when Harbor is absent and
+  `harbor_import_error` when an installed Harbor fails to load. In both
+  cases Tier 1 still runs.
 
 - Tier 3 tool efficiency no longer counts a command as wasted because its
   text contains a help, version, lookup or install word. Comments,
@@ -256,6 +274,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 2 embedding frontmatter extraction now rejects whitespace-only `name`
   and `description` fields as missing (`missing_name_or_description`) instead
   of indexing or accepting them as valid explicit skills.
+- Report links for HTTPS remotes keep scoped paths, queries and fragments.
+  Links to subdirectories put the branch and directory before the query
+  and fragment. Reports omit sign-in details, accept uppercase `HTTPS://`
+  and use the local path for missing hosts, invalid ports or ambiguous `@` signs.
 - Tier 3 shared and per-task builds now join continued Python requirements and ignore inline comments while preserving URL fragments.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
@@ -279,6 +301,9 @@ All notable changes to SkillEvaluator are documented in this file.
   payload. As the tolerance warning says, its baseline and uplift are not
   reported.
 
+- Direct calls to `parse_retry_after` return the fallback delay for non-finite
+  values. On plain mappings, `extract_retry_after` now matches the
+  `Retry-After` header name regardless of case.
 - Embedding requests now use a 30-second read timeout per attempt and retry
   at most once by default. A scan can send several batches. Set a separate
   job timeout to bound the whole scan.
@@ -444,6 +469,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `missing_shebang` and `no_input_validation`) and lose 5 Reliability points with
   "Scripts may lack error handling: `__init__.py`".
   Script lint still checks it for deep nesting and magic numbers.
+- Script lint no longer reports `flat_script`, `missing_shebang` or
+  `no_input_validation` for a helper such as `scripts/_utils.py` that another
+  script in the same directory imports. A helper with an
+  `if __name__ == "__main__"` block can also be run, so it is still checked.
 - Script lint no longer reports `magic_numbers` for a value made only of
   literals, arithmetic on them and literal tuples, lists, sets or dicts and
   assigned to an UPPER_CASE name, or to several by unpacking, at module or
@@ -545,6 +574,9 @@ All notable changes to SkillEvaluator are documented in this file.
   with-skill weights, so a baseline missing one source was understated and a
   with-skill arm missing one could give a baseline above 1.0, which skewed the
   dimension lift.
+- The dimension judge now displays an unavailable composite lift as `N/A`.
+  Passing `None` to `compute_dimensions` used to skip the judge even when
+  individual evaluators had scores. A real zero still displays as `+0.00`.
 - The standalone Harbor scorer now recognizes nested metrics when inferring
   the metric set. A nested security score of zero could previously be ignored,
   and rewards with all scores under `metrics` could fail to aggregate. Each
@@ -909,6 +941,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - The requirements audit no longer warns `Unpinned: https` or `Unpinned: git` for
   a line that is only an archive or VCS URL. It treats the line as a direct
   reference, as it already does for `name @ URL`.
+- Tier 1 retains Bandit and Semgrep findings with missing, blank or non-text
+  severity and marks the scan incomplete once per tool. Bandit counts these
+  findings as medium. Saved reports use null for unavailable line numbers.
+  A single CWE or OWASP reference from Semgrep is shown in full.
 - The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
   without an extension whose `#!` line names Python, such as
   `#!/usr/bin/env python3`. A skill whose only Python was in such a file was
@@ -1057,6 +1093,14 @@ All notable changes to SkillEvaluator are documented in this file.
   `SKILL_EVAL_LLM_API_KEY`. A key with a trailing space or newline used to fail
   every LLM call with `LLM connection failed` while embeddings with the same
   key worked.
+
+- The Tier 1 secrets scan no longer crashes when a Gitleaks finding has `null`
+  or non-string `Tags`, `RuleID`, `File`, `Description`, or `StartLine`; it
+  still reports the finding and records invalid or non-positive line numbers
+  as `null` so saved reports round-trip cleanly.
+
+- `harbor.runtime_env` and its `passthrough_env` alias reject a variable name
+  that ends in a newline.
 
 ### Documentation
 

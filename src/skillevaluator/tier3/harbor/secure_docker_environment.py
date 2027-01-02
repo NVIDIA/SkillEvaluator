@@ -55,6 +55,10 @@ from skillevaluator.provider_config import (
     refresh_host_vertex_adc_environment,
     sync_refreshed_adc_persistent_env,
 )
+from skillevaluator.tier3.harbor import (  # noqa: F401 - preserve existing import paths
+    SECURE_DOCKER_ENV_IMPORT_PATH,
+    SECURE_KATA_ENV_IMPORT_PATH,
+)
 from skillevaluator.tier3.harbor.progress import secret_values_from_environment
 from skillevaluator.tier3.harbor.secure_copy import (
     _absolute_lexical,
@@ -71,13 +75,6 @@ from skillevaluator.utils.secure_fs import stat_is_link_or_reparse
 
 if TYPE_CHECKING:
     from harbor.environments.capabilities import EnvironmentCapabilities
-
-SECURE_DOCKER_ENV_IMPORT_PATH = (
-    "skillevaluator.tier3.harbor.secure_docker_environment:SkillEvaluatorSecureDockerEnvironment"
-)
-SECURE_KATA_ENV_IMPORT_PATH = (
-    "skillevaluator.tier3.harbor.secure_docker_environment:SkillEvaluatorSecureKataEnvironment"
-)
 
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ENV_NAME_PREFIX_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")

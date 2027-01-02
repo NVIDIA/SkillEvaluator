@@ -168,6 +168,103 @@ class TestSshToHttps:
         for remote_url, expected in cases:
             assert _ssh_to_https(remote_url) == expected, remote_url
 
+    _SCOPED = "https://github.com/org/@scope/repo"
+    _WITH_AUTH = "https://gh:tok@github.com/org/@scope/repo.git"
+    _PKG = "gitlab.example.com/team/@pkg/repo"
+    _PORT = "gitlab.example.com:8443/team/@pkg/repo"
+    _PROJECT = "https://github.com/org/repo"
+    _GITLAB = "https://gitlab.example.org/team/repo"
+
+    @pytest.mark.parametrize(
+        ("remote_url", "expected"),
+        [
+            (f"{_SCOPED}.git", _SCOPED),
+            (f"{_SCOPED}/", _SCOPED),
+            ("https://github.com/@org/team/@repo.git", "https://github.com/@org/team/@repo"),
+            (_WITH_AUTH, _SCOPED),
+            ("https://u:p@ss@github.com/org/@scope/repo.git", _SCOPED),
+            (f"https://u:pass@{_PORT}.git", f"https://{_PORT}"),
+            ("https://[::1]/org/@scope/repo.git", "https://[::1]/org/@scope/repo"),
+            ("https://u:p@ss@[2001:db8::1]:8443/org/@scope/repo.git", "https://[2001:db8::1]:8443/org/@scope/repo"),
+            (f"{_PROJECT}?owner=a@b.com", f"{_PROJECT}?owner=a@b.com"),
+            (f"{_PROJECT}#release@1.0", f"{_PROJECT}#release@1.0"),
+            ("https://u:sec@github.com/org/repo?owner=a@b.com#v1@2", f"{_PROJECT}?owner=a@b.com#v1@2"),
+            ("https://@github.com/org/@scope/repo.git", _SCOPED),
+            ("HTTPS://github.com/org/@scope/repo.git", _SCOPED),
+            ("Https://tok@github.com/org/@scope/repo.git", _SCOPED),
+            ("  https://github.com/org/@scope/repo.git  ", _SCOPED),
+            ("https://deploy:1234/cdEF@git.example.com/team/skills.git", None),
+            ("https://tok/en@host/team/skills.git", None),
+            ("https://deploy:1234?ab@host/team/skills.git", None),
+            ("https://proxy.example/https://user:example@git.example.com/org/repo.git", None),
+            ("https://first.last:1234?ab@git.example.com/team/skills.git", None),
+            ("https://deploy:1234/ab?cd@git.example.com/team/skills.git", None),
+            ("https://first.last:1234/ab@git.example.com/team/skills.git", None),
+            ("https://proxy.example/repo?url=https://tok@git.example.com/org/repo.git", None),
+            ("https://proxy.example/repo?url=https://user:ab/cd@git.example.com/org/repo.git", None),
+            ("https://git:1234/team/repo.git", "https://git:1234/team/repo"),
+            ("https://host.example:bad/team@mirror/project", None),
+            ("https://host.example:bad?owner=dev@mirror", None),
+            ("https://host.example:bad#tag@mirror", None),
+            ("https://host.example:65536/project", None),
+            ("https://host.example:/project", None),
+            ("https://host.example/a b", None),
+            ("https://host.example/a\nb", None),
+            ("https://host.example/repo?x=a\nb", None),
+            ("https://host.example/repo.git?ref=dev", "https://host.example/repo?ref=dev"),
+            ("https://host.example/repo#tag.git", "https://host.example/repo#tag.git"),
+            ("https://[::1]:8443/org/repo.git", "https://[::1]:8443/org/repo"),
+            ("https://", None),
+            ("https://@", None),
+            ("https:///org/repo.git", None),
+            ("https://?ref=main", None),
+            ("https://#frag", None),
+            ("https://user@", None),
+            ("https://user@/", None),
+            ("https://user@?ref=main", None),
+            ("https://user@#frag", None),
+            ("https://user@@", None),
+            ("HTTPS://user:pass@/org/repo.git", None),
+            ("ssh://git@github.com/org/@scope/repo.git", _SCOPED),
+            ("ssh://git@github.com:2222/org/@scope/repo.git", _SCOPED),
+            ("git@github.com:org/@scope/repo.git", _SCOPED),
+            ("https://github.com:443/org/repo.git", "https://github.com:443/org/repo"),
+            ("https://github.com/", "https://github.com"),
+            ("http://github.com/org/repo.git", None),
+            ("git://github.com/org/repo.git", None),
+            ("", None),
+        ],
+    )
+    def test_remote_url_components(self, remote_url, expected):
+        assert _ssh_to_https(remote_url) == expected
+
+    @pytest.mark.parametrize(
+        ("remote_url", "subdir", "expected"),
+        [
+            (f"{_SCOPED}.git", None, _SCOPED),
+            (f"{_SCOPED}.git", "skills/helper", f"{_SCOPED}/tree/master/skills/helper"),
+            (_WITH_AUTH, "skills/@scoped/helper", f"{_SCOPED}/tree/master/skills/%40scoped/helper"),
+            ("HTTPS://github.com/org/@scope/repo.git", "skills/helper", f"{_SCOPED}/tree/master/skills/helper"),
+            (f"https://tok@{_PKG}.git", "skills/helper", f"https://{_PKG}/-/tree/master/skills/helper"),
+            ("https://proxy.example/repo?url=https://user:ab/cd@git.example.com/org/repo.git", "skills/helper", None),
+            ("https://proxy.example/repo#https://user:example@git.example.com/org/repo.git", "skills/helper", None),
+            (_PROJECT, "my skill", f"{_PROJECT}/tree/master/my%20skill"),
+            (f"{_PROJECT}?owner=docs", "my skill", f"{_PROJECT}/tree/master/my%20skill?owner=docs"),
+            (f"{_PROJECT}#notes", "my skill", f"{_PROJECT}/tree/master/my%20skill#notes"),
+            (f"{_PROJECT}.git?q=a@b#v@2", "dir", f"{_PROJECT}/tree/master/dir?q=a@b#v@2"),
+            (f"{_GITLAB}.git/?v=1#docs", "a/b", f"{_GITLAB}/-/tree/master/a/b?v=1#docs"),
+            (f"{_PROJECT}.git?view=a.git", "", f"{_PROJECT}?view=a.git"),
+            (f"{_PROJECT}.git#page/", "", f"{_PROJECT}#page/"),
+        ],
+    )
+    def test_report_link_preserves_remote_components(self, tmp_path, remote_url, subdir, expected):
+        repo_dir = tmp_path / "repo"
+        _init_git_repo(repo_dir, remote_url)
+        target = repo_dir / subdir if subdir else repo_dir
+        target.mkdir(parents=True, exist_ok=True)
+        with patch.dict("os.environ", _clean_ci_env(GITHUB_REF_NAME="master"), clear=True):
+            assert resolve_git_remote_url(target) == expected
+
 
 class TestMakeTimestampedBasename:
     """Tests for ``make_timestamped_basename`` filename construction."""

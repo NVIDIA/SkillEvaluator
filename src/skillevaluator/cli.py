@@ -97,6 +97,7 @@ from skillevaluator.tier1.commands import (
     run_validation,
     runs_schema_check,
 )
+from skillevaluator.tier3.extras import harbor_problem, is_missing_tier3_extra, require_harbor
 from skillevaluator.tier3_environments import all_env_modes
 from skillevaluator.tier_group import TierGroup
 from skillevaluator.utils.helpers import resolve_git_root
@@ -1152,6 +1153,7 @@ def _run_agent_eval_or_skip(
     evaluated_source: dict[str, str] | None = None,
     progress_reporter=None,
     bundle: BundleTier3 | None = None,
+    harbor_error: str | None = None,
 ) -> ValidationResult:
     """Run Tier 3 live agent evaluation and fold the result into the combined report.
 
@@ -1160,11 +1162,14 @@ def _run_agent_eval_or_skip(
     describing why Tier 3 could not run. Tier 3 remains advisory by default,
     and callers can opt into blocking behavior.
     """
+    from skillevaluator.evaluation.tier3_report import advisory_skip_result, agent_eval_result_from_run
     from skillevaluator.publication_identity import publication_target_name
 
     # Persist the entry name that publication targets record, not a lexical
     # alias that a case- or normalization-insensitive filesystem accepted.
     skill_name = publication_target_name(target_path) or target_path.name
+    if harbor_error:
+        return advisory_skip_result(harbor_error, skill_name=bundle.name if bundle else skill_name)
     if validate_source:
         from skillevaluator.evaluation.tier3_report import dataset_required_result
         from skillevaluator.tier3.evals_spec import validate_tier3_source
@@ -1181,10 +1186,6 @@ def _run_agent_eval_or_skip(
             )
 
     from skillevaluator.evaluation import EvaluationOptions, EvaluationService
-    from skillevaluator.evaluation.tier3_report import (
-        advisory_skip_result,
-        agent_eval_result_from_run,
-    )
 
     options = EvaluationOptions(
         skill_path=target_path,
@@ -1353,6 +1354,8 @@ def _ensure_autopilot_dataset(
 
     service = EvaluationService()
     try:
+        require_harbor()
+
         if eval_source_exists():
             echo("Autopilot: reusing the existing evaluation source unchanged.")
             return "existing evaluation source — autopilot generation not needed"
@@ -1431,12 +1434,8 @@ def _ensure_autopilot_dataset(
     except click.ClickException:
         raise
     except ImportError as exc:
-        from skillevaluator.tier3.extras import is_missing_tier3_extra
-
         if is_missing_tier3_extra(exc):
-            raise click.ClickException(
-                "Tier 3 dependencies are not installed. Install skillevaluator[tier3] and try again."
-            ) from exc
+            raise click.ClickException(TIER3_EXTRA_MISSING) from exc
         raise click.ClickException(str(exc)) from exc
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
@@ -3246,7 +3245,8 @@ def validate(
         _print_run_banner(target_path, resolved_type, getattr(policy, "profile", None))
         _print_tier_banner(_TIER_BANNERS["tier1"])
 
-    if run_tier3 and env_mode == "local":
+    runtime_problem = harbor_problem() if run_tier3 else None
+    if run_tier3 and env_mode == "local" and runtime_problem is None:
         _offer_local_runtime_install(agents)
 
     # Autopilot source generation must precede every tier's publication-target
@@ -3257,7 +3257,7 @@ def validate(
     autopilot_dataset_note: str | None = None
     _offer_scanner_install(checks, skip)
     view.start()
-    if autopilot:
+    if autopilot and runtime_problem is None:
         # Generation now precedes Tier 1, so surface it on the first live block
         # instead of leaving the pipeline view blank while the dataset is prepared.
         view.tier_start(0)
@@ -3400,15 +3400,16 @@ def validate(
         if autopilot_dataset_note:
             tier3_config_rows.append(detail_row("dataset", autopilot_dataset_note))
 
-        view.tier_progress(
-            tier3_index,
-            [
-                *tier3_config_rows,
-                stage_hint_row(
-                    "status", "running bundle trials…" if plugin_scan else "running with-skill and baseline trials…"
-                ),
-            ],
-        )
+        if runtime_problem is None:
+            view.tier_progress(
+                tier3_index,
+                [
+                    *tier3_config_rows,
+                    stage_hint_row(
+                        "status", "running bundle trials…" if plugin_scan else "running with-skill and baseline trials…"
+                    ),
+                ],
+            )
 
         from threading import Lock
 
@@ -3482,6 +3483,7 @@ def validate(
             tolerate_baseline_timeouts=tolerate_baseline_timeouts,
             block_on_agent_eval=block_on_agent_eval_effective,
             validate_source=preflight_tier3_source,
+            harbor_error=runtime_problem.message if runtime_problem else None,
             evaluated_source=evaluated_source,
             progress_reporter=reporter,
             repo_context_exclude_paths=() if plugin_scan else tuple(repo_context_exclude_paths),
@@ -3549,18 +3551,19 @@ def validate(
             from skillevaluator.tier3.evals_spec import validate_tier3_source
 
             source_kind, _source_checks = validate_tier3_source(tier3_path)
+        reason_code = runtime_problem.reason_code if runtime_problem else "tier3_source_present"
         tier3_result.metadata.setdefault(
             "tier3_applicability",
             {
                 "applicability": "required",
-                "reason_code": "tier3_source_present",
+                "reason_code": reason_code,
                 "source_kind": source_kind,
             },
         )
         agent_eval_payload = tier3_result.metadata.get("agent_eval")
         if isinstance(agent_eval_payload, dict):
             agent_eval_payload.setdefault("applicability", "required")
-            agent_eval_payload.setdefault("reason_code", "tier3_source_present")
+            agent_eval_payload.setdefault("reason_code", reason_code)
             agent_eval_payload.setdefault("source_kind", source_kind)
             from skillevaluator.evaluation.tier3_report import fit_token_usage
 
@@ -4750,6 +4753,8 @@ def evaluate(
         environment_kwargs=_parse_environment_kwargs_cli(environment_kwarg, env_mode=env_mode),
     )
     try:
+        require_harbor()
+
         if plugin_options is None:  # a prepared runtime package builds its own cases
             require_valid_tier3_source(skill_path)
         if backend == "harbor" and env_mode == "local":
@@ -4778,10 +4783,8 @@ def evaluate(
             )
         elif backend == "harbor" and env_mode == "gke":
             from skillevaluator.tier3.commands import parse_agents
-            from skillevaluator.tier3.harbor.runner import (
-                is_gke_vertex_workload_identity_active,
-                is_gke_workload_identity_allowed,
-            )
+            from skillevaluator.tier3.harbor.gke_environment import is_gke_workload_identity_allowed
+            from skillevaluator.tier3.harbor.runner import is_gke_vertex_workload_identity_active
 
             if is_gke_vertex_workload_identity_active(
                 env_mode, parse_agents(agents)
@@ -4833,13 +4836,9 @@ def evaluate(
     except (click.ClickException, click.exceptions.Exit):
         raise
     except ImportError as exc:
-        from skillevaluator.tier3.extras import is_missing_tier3_extra
-
         if not is_missing_tier3_extra(exc):
             raise click.ClickException(str(exc)) from exc
-        raise click.ClickException(
-            "Tier 3 dependencies are not installed. Install skillevaluator[tier3] and try again."
-        ) from exc
+        raise click.ClickException(TIER3_EXTRA_MISSING) from exc
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -5174,6 +5173,8 @@ def _run_doctor(
         for selected in selected_tiers:
             if selected == "3":
                 try:
+                    import harbor  # noqa: F401 - check the runtime before reporting readiness
+
                     if verify_setup:
                         from skillevaluator.tier3.harbor.setup_check import setup_readiness_rows
                     elif as_json:
@@ -5181,8 +5182,6 @@ def _run_doctor(
                     else:
                         from skillevaluator.tier3.commands import doctor as collect_tier3
                 except ImportError as exc:
-                    from skillevaluator.tier3.extras import is_missing_tier3_extra
-
                     if not is_missing_tier3_extra(exc):
                         raise
                     if as_json:

@@ -364,7 +364,7 @@ class TestPiiGroupingByValue:
             *(
                 f'secret = "{start}/{name}{middle}/{name}"'
                 for start, middle in (("op://app-prod/db", ""), ("projects/p/secrets", "/versions"))
-                for name in ("%s", "%v", "%d", "{}", "{{ name }}", "<NAME>", "[NAME]", "#{name}", "db-$NAME", "...")
+                for name in ("%s", "%v", "%d_key", "{}", "{{ name }}", "<NAME>", "[NAME]", "#{name}", "db-$NAME", "...")
             ),
         ],
     )
@@ -399,6 +399,10 @@ class TestPiiGroupingByValue:
                 f'password="{start}{text}hunter2hunter2"'
                 for start in ("op://app/reg/user", "projects/p/secrets/n", "projects/p/secrets/n/versions/1")
                 for text in (*":;,@#%[]{}<>", "%s")
+            ),
+            *(
+                f'password="{start}/[x];hunter2hunter2[y]"'
+                for start in ("op://app/reg", "projects/p/secrets", "projects/p/secrets/n/versions")
             ),
             'password="projects/hunterhunter"',
             'password="projects/p/secrets/n hunter2hunter2"',

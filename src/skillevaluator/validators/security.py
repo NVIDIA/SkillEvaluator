@@ -6988,13 +6988,16 @@ class SecurityValidator(ValidatorBase):
     _IPV4_LITERAL_PATTERN = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
     # Prefix ending in a standard designation and its clause list, as in
     # ``ISO 13485 7.5.9.2``, ``(`ISO 13485 4.2.5`, `7.5.9.2`)`` or ``clause 7.5.9.2``.
+    # A comma counts only after a clause, so the next column of ``ISO 27001,8.8.8.8`` is not one.
     _STANDARD_CLAUSE_PREFIX_PATTERN = re.compile(
         r"(?:(?<![A-Za-z])(?:ISO|IEC|IEEE|EN|ANSI|ASTM|AAMI)(?:/(?:ISO|IEC|IEEE|ASTM|TR|TS))*"
         r"[ \t]+\d{2,6}(?:-\d+)*(?::\d{4})?"
-        r"(?:[\s`'\",;]+\d+(?:\.\d+)*)*"
-        r"|(?<![A-Za-z])(?i:clause)|§)"
-        r"[\s`'\",;(]*\Z"
+        r"(?:\s+\d+(?:\.\d+)+(?:[`'\"]*[,;]\s+[`'\"]*\d+(?:\.\d+)+)*[`'\"]*[,;])?"
+        r"|\b(?i:clause)|§)"
+        r"\s*[`'\"(]*\Z"
     )
+    # Clause numbers have short parts, and no port or prefix length follows them.
+    _CLAUSE_NUMBER_PATTERN = re.compile(r"(?:\d{1,2}\.){3}\d{1,2}(?!\d|[/:]\d)")
     # Chromium's reduced User-Agent reports every version as ``<major>.0.0.0``
     # after a product token, as in ``Chrome/140.0.0.0`` (or ``Chrome\/140.0.0.0``
     # in JSON with escaped slashes). A ``.0.0.0`` value is never a host address,
@@ -7246,10 +7249,6 @@ class SecurityValidator(ValidatorBase):
         if cls._URL_AUTHORITY_PREFIX_PATTERN.search(prefix):
             return False
 
-        # A bounded window keeps the clause search cheap on long lines.
-        if cls._STANDARD_CLAUSE_PREFIX_PATTERN.search(prefix[-120:]):
-            return True
-
         if is_package_path_value(match, line):
             return True
 
@@ -7273,6 +7272,11 @@ class SecurityValidator(ValidatorBase):
         context = line[context_start:context_end]
         if cls._NETWORK_ADDRESS_PATTERN.search(context):
             return False
+        # A bounded window keeps the clause search cheap on long lines.
+        if cls._CLAUSE_NUMBER_PATTERN.match(line, match.start()) and cls._STANDARD_CLAUSE_PREFIX_PATTERN.search(
+            prefix[-120:]
+        ):
+            return True
         prefix_context = line[context_start : match.start()]
         version_labels = list(cls._VERSION_LABEL_PATTERN.finditer(prefix_context))
         if version_labels:

@@ -10181,6 +10181,11 @@ class TestSpdxAndIpFalsePositiveHardening:
             "ISO 13485 audit server: 8.8.8.8\n",
             "Connect to 7.5.9.2 for the ISO 13485 portal.\n",
             "ISO 13485 7.5.9.2 and the backup host 8.8.8.8\n",
+            "web-1,ISO 27001,52.12.34.56,prod\n",
+            "ISO 27001 185.199.108.153\n",
+            "ISO 27001 52.12.34.56:8443\n",
+            "Add the clause `52.12.34.56/32` to the policy.\n",
+            "server IEC 62443 52.12.34.56\n",
         ],
     )
     def test_addresses_near_a_standard_remain_pii(self, tmp_path: Path, line: str) -> None:

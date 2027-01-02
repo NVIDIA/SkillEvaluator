@@ -682,20 +682,23 @@ _SCRIPT_USE_VERB_RE = r"us(?:e|ed|es|ing)"
 _SCRIPT_ARGS_RE = r"(?=\s+(?:-{1,2}\w|[\w.~-]*/|[\w~-]+\.[a-z]\w*\b))"
 # Script file types listed from the skill's scripts/ and tools/ directories.
 _SKILL_SCRIPT_SUFFIXES = frozenset({".py", ".sh", ".bash", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".ps1"})
-# Negation must immediately precede the verb, with at most one adverb.
+# Verbs that only name the skill: "did not trigger the <name> skill".
+_NAME_SKILL_VERB_RE = r"(?:trigger|referenc|recommend|select|mention)(?:e|s|es|ed|ing)?"
+# Negation must immediately precede the verb, with at most one adverb, or
+# reach it through "or": "did not read or use the skill" forbids both.
 # Clause events are consumed once, so "not ... without first reading" can be
 # recognized as requiring a read without rescanning every growing prefix.
 _CLAUSE_STATE_RE = re.compile(
     r"(?P<break>[.,;:!?\n]|\b(?:and|but|then)\b)"
     r"|(?P<cancel>\b(?:before|until|till|while|after|yet|unless|prior\s+to|ahead\s+of|skip(?:s|ped|ping)?"
-    r"|forget(?:s|ting)?|forgot|fail(?:s|ed|ing)?|neglect(?:s|ed|ing)?)\b)"
+    r"|forget(?:s|ting)?|forgot|fail(?:s|ed|ing)?|neglect(?:s|ed|ing)?|avoid(?:s|ed|ing)?)\b)"
     r"|(?P<negative>\b(?:no|not|never|without)\b|n['\u2019]t\b)",
     re.IGNORECASE,
 )
 _NEGATED_PREFIX_RE = re.compile(
-    rf"(?P<negative>\b(?:not|never|without)\b|n['\u2019]t\b)\s+"
-    rf"(?:(?:\w+ly|ever|even|first|once|also|really)\s+)?"
-    rf"(?:(?:{_READ_VERB_RE}|{_SKILL_USE_VERB_RE}|{_RUN_VERB_RE})\s+(?:the\s+)?)?$",
+    rf"(?:(?:\b(?:not|never|without)\b|n['\u2019]t\b)\s+"
+    rf"(?:(?:\w+ly|ever|even|first|once|also|really)\s+)?|\bor\s+)"
+    rf"(?:(?:{_READ_VERB_RE}|{_SKILL_USE_VERB_RE}|{_RUN_VERB_RE}|{_NAME_SKILL_VERB_RE})\s+(?:the\s+)?)?$",
     re.IGNORECASE,
 )
 _NEGATIVE_SUBJECT_RE = re.compile(
@@ -704,7 +707,7 @@ _NEGATIVE_SUBJECT_RE = re.compile(
 )
 _INDIRECT_NEGATED_PREFIX_RE = re.compile(
     r"(?:\b(?:not|never|without)\b|n['\u2019]t\b)\s+"
-    r"(?:need\s+to|required\s+to|ask(?:\s+the\s+user)?\s+to|ask\s+questions?\s+or)\s+$",
+    r"(?:need\s+to|required\s+to|ask(?:\s+the\s+user)?\s+to)\s+$",
     re.IGNORECASE,
 )
 # Dataset aliases are literal data, never regex source. One fixed marker keeps

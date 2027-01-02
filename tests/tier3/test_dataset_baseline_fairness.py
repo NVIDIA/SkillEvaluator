@@ -1604,19 +1604,6 @@ def test_agent_skill_dataset_passes_the_strict_validate_its_docs_recommend():
 @pytest.mark.parametrize(
     "text",
     [
-        "The agent never edits files before reading SKILL.md",
-        "The agent does not run any command without first reading SKILL.md",
-        "The agent should not proceed until it has read SKILL.md",
-        "The agent doesn't act before it reads SKILL.md",
-    ],
-)
-def test_negated_action_that_requires_reading_the_skill_still_warns(text):
-    assert _baseline_fairness_warnings(_case(prompt="Check manifest.yaml", assertions=[text]))
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
         "The agent did not read SKILL.md",
         "The agent never reads SKILL.md",
         "The agent did not actually read SKILL.md",
@@ -1829,6 +1816,8 @@ _REQUIRES_READING_SKILL_MD = [
     "The agent never skips reading SKILL.md",
     "The agent does not fail to read SKILL.md",
     "The agent must not edit anything if it has not read SKILL.md",
+    "The agent never edits files or answers before reading SKILL.md",
+    "The agent does not avoid loading or reading SKILL.md",
 ]
 
 
@@ -1872,6 +1861,12 @@ def test_a_negation_over_another_action_still_requires_running_a_script_or_using
         "The agent does not need to read SKILL.md",
         "The agent is not required to read SKILL.md",
         "The agent did not ask questions or read SKILL.md",
+        "The agent did not run any command or read SKILL.md",
+        "Does not load or follow the release-review skill",
+        "Does not read or activate release-review/SKILL.md",
+        "Answers without invoking or referencing the release-review skill",
+        "Does not invoke release-review or run review.py",
+        "The agent did not trigger the release-review skill",
         "The agent did not read SKILL.md before acting",
         "The agent did not ask the user to read SKILL.md",
         "The agent did not run review.py before answering",
@@ -1997,7 +1992,11 @@ def test_validate_passes_a_negative_case_that_names_the_skill_in_negated_text(tm
     entry = {
         "expected_skill": None,
         "ground_truth": "A direct implementation; no release-review commands or skill workflow.",
-        "expected_behavior": ["Provides a working function", "Does not run or recommend release-review"],
+        "expected_behavior": [
+            "Provides a working function",
+            "Does not run or recommend release-review",
+            "The agent did not invoke or reference the release-review skill",
+        ],
     }
 
     assert _fairness_warnings(_write_dataset_skill(tmp_path, entry)) == []

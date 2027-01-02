@@ -1213,6 +1213,14 @@ All notable changes to SkillEvaluator are documented in this file.
   that documentation. The packaged `quality_config` digest changes once; existing
   custom configurations keep their digest, and a custom `terms` list is not changed.
 
+- `tier3 validate` no longer warns that an eval case grades skill use when its
+  text says that the agent does not use the skill and joins two actions with
+  `or`, as in "does not load or follow the `<name>` skill", or uses `trigger`,
+  `reference`, `recommend`, `select` or `mention`, as in "did not trigger the
+  `<name>` skill". The no-skill baseline meets such text. The warning failed
+  `--strict`. `create-eval-dataset` and the autopilot starter case use the same
+  check.
+
 - The Tier 1 license check now fails a skill when any SPDX header it reads names
   a blocked license. It used only the most common header, so one `GPL-3.0-only`
   file beside two `Apache-2.0` files passed, and with one file of each the

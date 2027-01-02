@@ -2366,6 +2366,58 @@ def test_credential_across_the_behavior_budget_cut_is_not_saved(tmp_path: Path) 
     assert all("I completed the task." in attempt["prompt"] for attempt in _attempts(verifier.VERIFIER_DIR))
 
 
+def test_credentials_are_not_saved_in_the_evidence_refs(tmp_path: Path) -> None:
+    # skill_evaluator_reward.json keeps a label and a short excerpt of the
+    # final response, the tool calls and the tool results. An excerpt is the
+    # beginning and the end of its text, so a value at the kept end can stand
+    # there without the name that marks it, and the host cannot mask it when
+    # it collects the file. Each text must be masked while it is whole.
+    verifier = _stage_verifier(tmp_path)
+    password, final_value = "pass-" + "Qm8" * 12, "final-" + "Zx9" * 12
+    flag_value, argument = "flag-" + "Rb6" * 12, "argv-" + "Hn5" * 12
+    tail = 300 - len("\n...[truncated]...\n") - _cut_point(300)
+
+    def ends_with(name: str, value: str) -> str:
+        # The kept end starts with the value, right after its name.
+        outcome = "\n" + "c" * (tail - len(value) - 15) + "exit status 0."
+        return "log line\n" * 60 + f"{name}={value}" + outcome
+
+    command = f"mysql --user app --password {flag_value} -e 'select 1'"
+    query = {"tool_call_id": "query-0", "function_name": "bash", "arguments": {"command": command}}
+    put = {"tool_call_id": "put-0", "function_name": "store_put", "arguments": {"api_key": argument}}
+    steps = [
+        {
+            "source": "agent",
+            "tool_calls": [query],
+            "observation": {"results": [{"source_call_id": "query-0", "content": ends_with("DB_PASSWORD", password)}]},
+        },
+        {
+            "source": "agent",
+            "tool_calls": [put],
+            "observation": {"results": [{"source_call_id": "put-0", "content": "stored"}]},
+        },
+        {"source": "agent", "message": ends_with("API_TOKEN", final_value)},
+    ]
+    verifier.ATIF_PATH.write_text(json.dumps({"steps": steps}), encoding="utf-8")
+    prompts: list[str] = []
+    route = _routed(prompts, accuracy=_ACCURACY_RESPONSE, goal=_GOAL_RESPONSE, behavior=_BEHAVIOR_RESPONSE)
+    verifier.call_public_llm = route
+    verifier._call_public_llm_with_provenance = lambda prompt, **kwargs: (*route(prompt, **kwargs), {})
+
+    verifier.main()
+
+    saved_text = verifier.SKILL_EVALUATOR_REWARD_JSON.read_text(encoding="utf-8")
+    for value in (password, final_value, flag_value, argument):
+        assert value[:8] not in saved_text
+        assert value[-8:] not in saved_text
+    details = json.loads(saved_text)["details"]
+    refs = [ref for metric in ("accuracy", "goal_accuracy", "behavior_check") for ref in details[metric]["evidence_refs"]]
+    assert {ref["kind"] for ref in refs} >= {"final_response", "tool_call", "tool_observation", "expected_behavior"}
+    # The end of a long text is still shown.
+    shown = {ref["kind"] for ref in refs if ref.get("excerpt", "").endswith("exit status 0.")}
+    assert shown == {"tool_observation", "final_response"}
+
+
 def test_judge_evidence_write_failure_never_changes_the_score(tmp_path: Path, monkeypatch) -> None:
     verifier = _stage_verifier(tmp_path)
     calls: list[str] = []

@@ -682,6 +682,15 @@ All notable changes to SkillEvaluator are documented in this file.
   after a continued heredoc header is checked separately. A backslash
   before CRLF does not join commands for scoring. Destructive-command
   checks also flag commands split across continued lines.
+- Tier 3 evidence refs in `skill_evaluator_reward.json` are now masked for
+  credentials before they are cut. A ref keeps a label and a 300-character
+  excerpt of the final response, a tool call or a tool result, as its beginning
+  and its end, and only key shapes such as `sk-` and `ghp_` were masked in it.
+  A password or token from the run was saved there, and where the cut dropped
+  its name or its key header the host could not mask it in the collected
+  `reward.json` either. Each text is now masked whole with the masking of
+  `judge_attempts.json`. A text over 1,000,000 characters keeps only its
+  beginning. Refs taken from the dataset entry are unchanged.
 - Tier 3 routing credits a Read tool read of the expected skill's SKILL.md
   when the folder name differs only in case, such as `PDF-Tools` for
   `pdf-tools`, as it already did for shell reads and the Skill tool. It used

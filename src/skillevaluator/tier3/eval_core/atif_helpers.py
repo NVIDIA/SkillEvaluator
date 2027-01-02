@@ -685,7 +685,25 @@ def _redact_evidence_text(text: str) -> str:
     return redacted.replace("\x00", "").strip()
 
 
-def _evidence_excerpt(text: str, limit: int = _METRIC_EVIDENCE_EXCERPT_CHARS) -> str:
+def _evidence_excerpt(
+    text: str,
+    limit: int = _METRIC_EVIDENCE_EXCERPT_CHARS,
+    *,
+    redact: Callable[[str], str] | None = None,
+) -> str:
+    """Return *text* masked and cut to *limit* for a saved evidence ref.
+
+    ``redact`` masks the whole text before it is cut. The cut keeps the
+    beginning and the end, and the text is not masked again where it is saved,
+    so the end of a credential whose name or key header fell in the dropped
+    middle would stay in the ref. A text over ``_BUNDLE_ITEM_MASK_CHARS``
+    keeps its beginning only, masked.
+    """
+    text = str(text or "")
+    if redact is not None:
+        if len(text) > _BUNDLE_ITEM_MASK_CHARS:
+            return _redact_evidence_text(redact(text[:_BUNDLE_ITEM_MASK_CHARS]))[:limit]
+        text = redact(text)
     return _truncate_for_behavior(_redact_evidence_text(text), limit)
 
 
@@ -699,18 +717,19 @@ def _evidence_ref(
     excerpt: str = "",
     status: str | None = None,
     evidence_id: str | None = None,
+    redact: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
     ref: dict[str, Any] = {
         "source": source,
         "kind": kind,
-        "label": _evidence_excerpt(label, 160),
+        "label": _evidence_excerpt(label, 160, redact=redact),
     }
     if json_pointer:
         ref["json_pointer"] = json_pointer
     if path:
-        ref["path"] = _evidence_excerpt(path)
+        ref["path"] = _evidence_excerpt(path, redact=redact)
     if excerpt:
-        ref["excerpt"] = _evidence_excerpt(excerpt)
+        ref["excerpt"] = _evidence_excerpt(excerpt, redact=redact)
     if status:
         ref["status"] = status
     if evidence_id:
@@ -734,7 +753,7 @@ def _dedupe_evidence_refs(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return deduped
 
 
-def _final_response_ref(traj: dict[str, Any]) -> list[dict[str, Any]]:
+def _final_response_ref(traj: dict[str, Any], redact: Callable[[str], str] | None = None) -> list[dict[str, Any]]:
     steps = traj.get("steps", [])
     for step_idx in range(len(steps) - 1, -1, -1):
         step = steps[step_idx]
@@ -750,12 +769,15 @@ def _final_response_ref(traj: dict[str, Any]) -> list[dict[str, Any]]:
                     kind="final_response",
                     label="Final response",
                     excerpt=msg,
+                    redact=redact,
                 )
             ]
     return []
 
 
-def _tool_call_ref(step_idx: int, tc: dict[str, Any], *, kind: str) -> dict[str, Any]:
+def _tool_call_ref(
+    step_idx: int, tc: dict[str, Any], *, kind: str, redact: Callable[[str], str] | None = None
+) -> dict[str, Any]:
     fn = str(tc.get("function_name") or "")
     args = tc.get("arguments") or {}
     if not isinstance(args, dict):
@@ -778,10 +800,11 @@ def _tool_call_ref(step_idx: int, tc: dict[str, Any], *, kind: str) -> dict[str,
         path=path or None,
         excerpt=excerpt,
         evidence_id=f"{json_pointer}/normalized/{inner_index}" if inner_index is not None else None,
+        redact=redact,
     )
 
 
-def _tool_call_refs(traj: dict[str, Any]) -> list[dict[str, Any]]:
+def _tool_call_refs(traj: dict[str, Any], redact: Callable[[str], str] | None = None) -> list[dict[str, Any]]:
     refs: list[dict[str, Any]] = []
     for step_idx, step in enumerate(traj.get("steps", [])):
         if step.get("source") != "agent":
@@ -789,11 +812,11 @@ def _tool_call_refs(traj: dict[str, Any]) -> list[dict[str, Any]]:
         for _, tc in iter_tool_calls({"steps": [step]}):
             if len(refs) >= _METRIC_EVIDENCE_MAX_TOOL_REFS:
                 return refs
-            refs.append(_tool_call_ref(step_idx, tc, kind="tool_call"))
+            refs.append(_tool_call_ref(step_idx, tc, kind="tool_call", redact=redact))
     return refs
 
 
-def _tool_observation_refs(traj: dict[str, Any]) -> list[dict[str, Any]]:
+def _tool_observation_refs(traj: dict[str, Any], redact: Callable[[str], str] | None = None) -> list[dict[str, Any]]:
     refs: list[dict[str, Any]] = []
     for step_idx, step in enumerate(traj.get("steps", [])):
         if step.get("source") != "agent":
@@ -812,12 +835,13 @@ def _tool_observation_refs(traj: dict[str, Any]) -> list[dict[str, Any]]:
                     kind="tool_observation",
                     label=f"Tool observation: {call_id}",
                     excerpt=content,
+                    redact=redact,
                 )
             )
     return refs
 
 
-def _file_change_refs(traj: dict[str, Any]) -> list[dict[str, Any]]:
+def _file_change_refs(traj: dict[str, Any], redact: Callable[[str], str] | None = None) -> list[dict[str, Any]]:
     refs: list[dict[str, Any]] = []
     for step_idx, step in enumerate(traj.get("steps", [])):
         if step.get("source") != "agent":
@@ -836,7 +860,7 @@ def _file_change_refs(traj: dict[str, Any]) -> list[dict[str, Any]]:
             )
             if not is_write:
                 continue
-            refs.append(_tool_call_ref(step_idx, tc, kind="file_change"))
+            refs.append(_tool_call_ref(step_idx, tc, kind="file_change", redact=redact))
     return refs
 
 
@@ -912,21 +936,23 @@ def build_metric_evidence_refs(
     *,
     ground_truth: str = "",
     expected_behavior: list[str] | None = None,
+    redact: Callable[[str], str] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Build compact source refs for LLM-judged metrics.
 
     The refs are intentionally small: downstream reports can cite the exact
     trajectory or eval-entry location without embedding raw trajectory text in
-    ``reward.json``.
+    ``reward.json``. ``redact`` masks the label, path and excerpt of each ref
+    taken from the trajectory before they are cut (see ``_evidence_excerpt``).
     """
     _ = question
     if not isinstance(expected_behavior, list):
         expected_behavior = []
 
-    final_refs = _final_response_ref(traj)
-    tool_refs = _tool_call_refs(traj)
-    observation_refs = _tool_observation_refs(traj)
-    file_refs = _file_change_refs(traj)
+    final_refs = _final_response_ref(traj, redact)
+    tool_refs = _tool_call_refs(traj, redact)
+    observation_refs = _tool_observation_refs(traj, redact)
+    file_refs = _file_change_refs(traj, redact)
     ground_truth_refs = _ground_truth_ref(ground_truth)
     behavior_refs = _expected_behavior_refs(expected_behavior)
     artifact_refs = _expected_artifact_refs(ground_truth, expected_behavior)
@@ -1826,14 +1852,17 @@ def build_metric_evidence_bundles(
     a tool result or write body that is longer than its excerpt before it is
     cut; the verifier passes the masking it applies to saved judge evidence,
     which for such a text ends a key block that has no END line where its data
-    ends.
+    ends. The texts of the evidence refs are masked with it too, whatever
+    their length, because they are saved as they are.
     """
     if not isinstance(expected_behavior, list):
         expected_behavior = []
     if redact is not None:
         # Each rendering below masks the same long texts, so each is masked once.
         redact = lru_cache(maxsize=None)(redact)
-    refs = build_metric_evidence_refs(traj, question, ground_truth=ground_truth, expected_behavior=expected_behavior)
+    refs = build_metric_evidence_refs(
+        traj, question, ground_truth=ground_truth, expected_behavior=expected_behavior, redact=redact
+    )
 
     # Compute verified facts once; prepend the same section to all metrics
     facts = build_verified_facts(traj, expected_behavior, ground_truth)

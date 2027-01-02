@@ -183,6 +183,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The PII scan no longer reports a four-part number with one- or two-digit
+  parts directly after a standard's number, `clause` or `§`, such as
+  `ISO 13485 7.5.9.2`, `clause 7.5.9.2` or `§ 7.5.9.2`, as a public IP address.
+  An address that follows other words, as in
+  `ISO 13485 audit server: 8.8.8.8`, is still reported.
+
 - `harness-check --json FILE` now prints an error naming the path when the
   file cannot be written, instead of a Python traceback.
 

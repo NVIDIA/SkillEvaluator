@@ -20,7 +20,7 @@ from rich.text import Text
 from skillevaluator.harness.evaluation import artifact_identity, evaluate_target
 from skillevaluator.harness.overlay import load_profiles
 from skillevaluator.reporting.console_ui import AMBER, BRIGHT, FAINT, GREEN, MUTED, RED, SPIN, TEXT, WIDTH
-from skillevaluator.utils.rich_markup import strip_terminal_controls
+from skillevaluator.utils.rich_markup import single_line_text, strip_terminal_controls
 from skillevaluator.validators.harness import HARNESS_METADATA_KEY
 
 if TYPE_CHECKING:
@@ -303,7 +303,7 @@ def write_harness_json(json_path: Path, block: Block) -> None:
     except OSError as exc:
         detail = " ".join((exc.strerror or str(exc)).split())
         raise click.ClickException(
-            f"Cannot write harness compatibility JSON to {strip_terminal_controls(str(json_path))}: {detail}"
+            f"Cannot write harness compatibility JSON to {single_line_text(str(json_path))}: {detail}"
         ) from exc
 
 

@@ -6,6 +6,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Configure the Tier 1 frontmatter name format check with `correctness.name_format`
+  in `--quality-config`. The 15-point default, allowed characters and HIGH finding
+  stay the same. Set `points: 0` to skip this quality rule without changing schema
+  validation. The packaged `quality_config` digest changes. Existing custom
+  configurations keep their digest.
+
 - Configure the Tier 1 `metadata.author` and `metadata.tags` warnings with
   `correctness.metadata_author` and `correctness.metadata_tags` in
   `--quality-config`. The default five-point deduction, messages, suggestions

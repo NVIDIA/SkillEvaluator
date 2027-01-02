@@ -1355,6 +1355,49 @@ def test_custom_digest_declares_only_the_discoverability_keys_the_file_sets(tmp_
     )
 
 
+@pytest.mark.parametrize(
+    ("settings", "deduction", "message", "suggestion"),
+    [
+        (None, 15, "Invalid name format", "Use only lowercase letters, numbers, and hyphens"),
+        ("points: 2.5", 2.5, "Invalid name format", "Use only lowercase letters, numbers, and hyphens"),
+        ("message: Bad name, suggestion: Rename it", 15, "Bad name", "Rename it"),
+        ("points: 0", 0, None, None),
+    ],
+)
+def test_frontmatter_name_format_rule(
+    tmp_path: Path, settings: str | None, deduction: float, message: str | None, suggestion: str | None
+) -> None:
+    config = None if settings is None else _write_config(tmp_path, f"correctness: {{name_format: {{{settings}}}}}")
+    validator = QualityScoreValidator(min_score=0, quality_config=config)
+    manifest = tmp_path / "SKILL.md"
+    content = "---\nname: {name}\ndescription: Use when summarizing meeting notes.\n---\n"
+    manifest.write_text(content.format(name="meeting-notes-2"), encoding="utf-8")
+    baseline = validator.validate(tmp_path)
+    manifest.write_text(content.format(name="Meeting_Notes"), encoding="utf-8")
+    result = validator.validate(tmp_path)
+
+    before = baseline.metadata["quality_scores"]["dimensions"]
+    after = result.metadata["quality_scores"]["dimensions"]
+    assert before["correctness"]["score"] - after["correctness"]["score"] == deduction
+    assert before["discoverability"] == after["discoverability"]
+    assert baseline.passed
+    assert result.passed is (deduction == 0)
+    errors = [finding for finding in result.findings if finding.severity == "high"]
+    assert [finding.message for finding in errors] == (
+        [f"{message}: 'Meeting_Notes' (lowercase/numbers/hyphens only)"] if message else []
+    )
+    if errors:
+        assert errors[0].suggestion == suggestion
+
+
+def test_disabled_name_format_keeps_reserved_name_check(tmp_path: Path) -> None:
+    config = _write_config(tmp_path, "correctness: {name_format: {points: 0}}")
+    (tmp_path / "SKILL.md").write_text("---\nname: Claude-helper\n---\n", encoding="utf-8")
+    result = QualityScoreValidator(min_score=0, quality_config=config).validate(tmp_path)
+    assert not result.passed
+    assert [f.message for f in result.findings if f.severity == "high"] == ["Name contains reserved word: claude"]
+
+
 PACKAGED_RESERVED_NAME = {
     "points": 15,
     "message": "Name contains reserved word",
@@ -1396,7 +1439,9 @@ def test_reserved_terms_are_stored_without_surrounding_whitespace(tmp_path: Path
     ("body", "match"),
     [
         ("correctness: []\n", r"correctness must be a mapping"),
-        ("correctness:\n  name_format: {}\n", r"unknown key\(s\) in correctness: name_format"),
+        ("correctness:\n  name_formats: {}\n", r"unknown key\(s\) in correctness: name_formats"),
+        ("correctness:\n  name_format: {points: -1}\n", r"correctness\.name_format\.points must be a non-negative"),
+        ("correctness:\n  name_format: {pattern: abc}\n", r"unknown key\(s\) in correctness\.name_format: pattern"),
         ("correctness:\n  reserved_name: [acme]\n", r"correctness\.reserved_name must be a mapping"),
         (
             "correctness:\n  reserved_name:\n    words: [acme]\n",
@@ -1601,6 +1646,7 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
         "non_doc_reference",
     }
     assert set(packaged["correctness"]) == {
+        "name_format",
         "reserved_name",
         "readme_link",
         "windows_paths",

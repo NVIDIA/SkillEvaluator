@@ -192,10 +192,6 @@ All notable changes to SkillEvaluator are documented in this file.
 - NeMo Gym leaves only the affected attempt unscored when a verifier
   reward contains a non-finite number or an integer outside the JSON
   safe range, even in nested data. Later attempts still count.
-- Tier 1 code-risk parsing no longer slices string Semgrep `cwe`/`owasp`
-  metadata character by character or crashes when Bandit or Semgrep JSON
-  reports contain `null` or non-dict finding fields (such as `issue_cwe`,
-  `extra`, `metadata`, or `start`).
 - Tier 3 shared and per-task builds now join continued Python requirements and ignore inline comments while preserving URL fragments.
 - Claude Code can load plugins natively through a compatible gateway. `auto`
   falls back to wrapper loading when a route has no native adapter.
@@ -822,6 +818,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - The requirements audit no longer warns `Unpinned: https` or `Unpinned: git` for
   a line that is only an archive or VCS URL. It treats the line as a direct
   reference, as it already does for `name @ URL`.
+- Tier 1 retains Bandit and Semgrep findings with missing or malformed
+  severity but marks the scan incomplete. Bandit now counts missing severity
+  as medium, matching the displayed finding. A single CWE or OWASP reference
+  from Semgrep is shown in full.
 - The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
   without an extension whose `#!` line names Python, such as
   `#!/usr/bin/env python3`. A skill whose only Python was in such a file was

@@ -35,6 +35,11 @@ _SEMGREP_PARSE_ERROR_TYPES = frozenset(
 _SEMGREP_PARSE_ERROR_PATH_LIMIT = 20
 
 
+def _normalized_level(value: object) -> str:
+    """Return the reported level, leaving missing or malformed values empty."""
+    return value.strip().upper() if isinstance(value, str) else ""
+
+
 def _semgrep_error_type(error: dict) -> str:
     """Return the Semgrep error type name; JSON reports use a string or ``["Name", ...]``."""
     error_type = error.get("type")
@@ -542,21 +547,18 @@ class CodeRiskValidator(ValidatorBase):
         """Count issues by severity level."""
         counts = {"HIGH": 0, "MEDIUM": 0, "LOW": 0}
         for issue in issues:
-            raw_severity = issue.get("issue_severity")
-            sev = raw_severity.strip().upper() if isinstance(raw_severity, str) and raw_severity.strip() else "MEDIUM"
+            sev = _normalized_level(issue.get("issue_severity")) or "MEDIUM"
             counts[sev] = counts.get(sev, 0) + 1
         return counts
 
     def _report_bandit_issue(self, result: ValidationResult, issue: dict) -> None:
         """Report a single Bandit finding."""
-        raw_severity = issue.get("issue_severity")
-        severity_str = (
-            raw_severity.strip().upper() if isinstance(raw_severity, str) and raw_severity.strip() else "MEDIUM"
-        )
-        raw_confidence = issue.get("issue_confidence")
-        confidence = (
-            raw_confidence.strip().upper() if isinstance(raw_confidence, str) and raw_confidence.strip() else "MEDIUM"
-        )
+        severity_str = _normalized_level(issue.get("issue_severity"))
+        if not severity_str:
+            result.add_error("Bandit finding has no usable severity; scan did not complete")
+            result.mark_scan_incomplete("bandit")
+            severity_str = "MEDIUM"
+        confidence = _normalized_level(issue.get("issue_confidence")) or "MEDIUM"
         severity = self._map_bandit_severity(severity_str)
 
         test_id = issue.get("test_id") or "B000"
@@ -771,10 +773,10 @@ class CodeRiskValidator(ValidatorBase):
         raw_extra = finding.get("extra")
         extra = raw_extra if isinstance(raw_extra, dict) else {}
 
-        raw_severity = extra.get("severity")
-        severity_str = (
-            raw_severity.strip().upper() if isinstance(raw_severity, str) and raw_severity.strip() else "WARNING"
-        )
+        severity_str = _normalized_level(extra.get("severity"))
+        if not severity_str:
+            result.add_error("Semgrep finding has no usable severity; scan did not complete")
+            result.mark_scan_incomplete("semgrep")
         severity = Severity.HIGH if severity_str == "ERROR" else Severity.MEDIUM
 
         raw_message = extra.get("message")

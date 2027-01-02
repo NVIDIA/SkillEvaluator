@@ -269,65 +269,52 @@ class TestSemgrepStructuredFindings:
         validator = CodeRiskValidator()
         assert validator._build_reference_string(metadata) == (f" ({expected})" if expected else "")
 
+    @pytest.mark.parametrize(
+        "fields",
+        [{}, {"issue_severity": None}, {"issue_severity": "  "}, {"issue_severity": 2}],
+    )
     @patch.object(Tools.bandit, "_path", "/usr/bin/bandit")
     @patch.object(Tools.bandit, "run")
-    def test_bandit_handles_null_cwe_and_null_severity(self, mock_run, tmp_path) -> None:
-        payload = json.dumps(
-            {
-                "results": [
-                    {
-                        "issue_severity": None,
-                        "issue_confidence": None,
-                        "issue_cwe": None,
-                        "issue_text": "subprocess call",
-                        "test_id": "B602",
-                        "test_name": "subprocess_popen_with_shell_equals_true",
-                        "filename": "scripts/run.py",
-                        "line_number": 4,
-                    }
-                ]
-            }
-        )
-        mock_run.return_value = ToolResult(success=True, stdout=payload, stderr="", exit_code=1)
+    def test_bandit_keeps_findings_with_invalid_severity(self, mock_run, tmp_path, fields) -> None:
+        issues = [
+            {**fields, "issue_confidence": " low ", "issue_cwe": None, "issue_text": "first"},
+            {"issue_severity": " low ", "issue_confidence": None, "issue_text": "second"},
+        ]
+        mock_run.return_value = ToolResult(success=True, stdout=json.dumps({"results": issues}), stderr="", exit_code=1)
 
         result = CodeRiskValidator()._run_bandit(tmp_path)
 
-        assert len(result.findings) == 1
-        finding = result.findings[0]
-        assert finding.severity == Severity.MEDIUM
-        assert finding.message == "subprocess call"
-        assert finding.metadata == {"bandit_confidence": "MEDIUM", "fail_on_medium": True}
+        assert not result.passed
+        assert result.incomplete_scans == ["bandit"]
+        assert any("severity" in error for error in result.errors)
+        assert "Bandit found: 0 HIGH, 1 MEDIUM, 1 LOW" in result.messages
+        first, second = result.findings
+        assert first.severity == Severity.MEDIUM
+        assert first.message == "first"
+        assert first.metadata == {"bandit_confidence": "LOW"}
+        assert second.severity == Severity.LOW
+        assert second.metadata == {"bandit_confidence": "MEDIUM"}
 
+    @pytest.mark.parametrize("extra", [None, [], {}, {"severity": None}, {"severity": " "}, {"severity": 2}])
     @patch.object(Tools.semgrep, "_path", "/usr/bin/semgrep")
     @patch.object(Tools.semgrep, "run")
-    def test_semgrep_handles_null_extra_metadata_start_and_message(self, mock_run, tmp_path) -> None:
-        payload = json.dumps(
-            {
-                "results": [
-                    {
-                        "check_id": "rule.demo",
-                        "path": "scripts/run.py",
-                        "start": None,
-                        "extra": {"severity": None, "message": None, "metadata": None},
-                    },
-                    {
-                        "check_id": "rule.null-extra",
-                        "path": "scripts/other.py",
-                        "start": {"line": 9},
-                        "extra": None,
-                    },
-                ],
-                "errors": [],
-            }
-        )
+    def test_semgrep_keeps_findings_with_invalid_severity(self, mock_run, tmp_path, extra) -> None:
+        findings = [
+            {"check_id": "first", "start": None, "extra": extra},
+            {"check_id": "second", "start": {"line": 9}, "extra": {"severity": " warning ", "metadata": None}},
+        ]
+        payload = json.dumps({"results": findings, "errors": []})
         mock_run.return_value = ToolResult(success=True, stdout=payload, stderr="", exit_code=1)
 
         result = CodeRiskValidator()._run_semgrep(tmp_path)
 
-        assert len(result.findings) == 2
-        assert result.findings[0].severity == Severity.MEDIUM
-        assert result.findings[0].message == "Issue detected"
-        assert result.findings[0].line_number == 0
-        assert result.findings[0].metadata == {}
-        assert result.findings[1].check_name == "rule.null-extra"
-        assert result.findings[1].line_number == 9
+        assert not result.passed
+        assert result.incomplete_scans == ["semgrep"]
+        assert any("severity" in error for error in result.errors)
+        first, second = result.findings
+        assert first.severity == Severity.MEDIUM
+        assert first.message == "Issue detected"
+        assert first.line_number == 0
+        assert first.metadata == {}
+        assert second.check_name == "second"
+        assert second.line_number == 9

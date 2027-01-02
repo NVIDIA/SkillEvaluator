@@ -176,6 +176,10 @@ def _parse_expression_items(items: list[tuple[str, str]]) -> _LicenseExpression:
 
 # File reference indicators in license field values
 _FILE_REFERENCE_KEYWORDS = frozenset(["see ", "refer to ", "license.txt", "license.md", "copying"])
+# Where the file reference starts, with the separator before it: ", see " in "GPL-3.0-only, see LICENSE"
+_FILE_REFERENCE_START = re.compile(
+    rf"\W{{1,3}}(?:{'|'.join(map(re.escape, sorted(_FILE_REFERENCE_KEYWORDS)))})", re.IGNORECASE
+)
 _LICENSE_DECLARATION_STEMS = frozenset({"license", "licence", "copying"})
 _TERMINAL_LICENSE_STATUSES = frozenset({"conflict", "unrecognized"})
 
@@ -322,6 +326,8 @@ class LicenseValidator(ValidatorBase):
             result.add_message(f"Tier 1: Found license declaration in {detection.source}")
             if detection.license_id and self._is_file_reference(detection.license_id):
                 result.add_message(f"  License field references file: '{detection.license_id}'")
+                if blocked := self._blocked_license_beside_file_reference(detection.license_id):
+                    return self._resolve_frontmatter_and_files(replace(detection, license_id=blocked), scan, result)
                 chosen = self._choose_from_license_files(scan, result)
                 if chosen is not None or result.metadata.get("license_status") in _TERMINAL_LICENSE_STATUSES:
                     return chosen
@@ -376,6 +382,13 @@ class LicenseValidator(ValidatorBase):
         """Check if license value references a file."""
         lower = license_value.lower()
         return any(ref in lower for ref in _FILE_REFERENCE_KEYWORDS)
+
+    def _blocked_license_beside_file_reference(self, license_value: str) -> str | None:
+        """Return the blocked license that a value names beside its file reference, if any."""
+        # "(" ends a license name, so the name before the reference is read on its own.
+        expression = _parse_license_expression(_FILE_REFERENCE_START.sub(" (", license_value))
+        status, name = self._license_policy(expression)
+        return name if status == "blocked" else None
 
     def _collect_license_files(self, asset_path: Path) -> _LicenseFileScan:
         """Read every conventional license filename and collect all matches."""

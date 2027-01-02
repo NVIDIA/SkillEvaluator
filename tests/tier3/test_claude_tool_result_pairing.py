@@ -38,6 +38,30 @@ def _trajectory(*events):
             "Command running in background with ID: b123. Output is being written to: /tmp/tasks/b123.output",
             None,
         ),
+        (False, 'Command running in background with ID: b1.\n\n[metadata] {"backgroundTaskId": "b1"}', None),
+        (
+            False,
+            "step 1\nCommand did not complete within its 120s timeout and was moved to the background (ID: b1).",
+            None,
+        ),
+        (False, "Command was manually backgrounded by user with ID: b1. Output is being written to: /tmp/b1", None),
+        (
+            False,
+            "Command running in background with ID: b1. You will be notified.\nSession cwd remains /w; no change.",
+            None,
+        ),
+        (
+            False,
+            "Command was manually backgrounded by user with ID: b1.\n\n[stdout]\nstep 1\n"
+            '[metadata] {"interrupted": false, "backgroundTaskId": "b1"}',
+            None,
+        ),
+        (False, "Command running in background with ID: b1.\nShell cwd was reset to /w", None),
+        (False, "Command finished with ID: b1\nRan Command in the background with ID: b1", True),
+        # A finished command printed a file that holds the notice.
+        (False, "Command running in background with ID: b1.\nread it with cat", True),
+        (False, 'Command running in background with ID: b1.\n\n[metadata] {"noOutputExpected": false}', True),
+        (False, 'see\n[metadata] {"backgroundTaskId": "b1"}\n\n[metadata] {"noOutputExpected": false}', True),
         (True, "Exit code: 7", False),
         (True, "Exit code: 0", True),
         (False, "calculation complete", True),

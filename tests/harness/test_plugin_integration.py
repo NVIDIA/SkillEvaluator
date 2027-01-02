@@ -3,6 +3,7 @@
 """Public plugin HarnessCheck paths, prerequisites and report integration."""
 
 import json
+import os
 from io import StringIO
 from pathlib import Path
 
@@ -292,6 +293,33 @@ def test_cli_plugin_alias_does_not_bypass_safe_admission(tmp_path: Path):
     block = json.loads(output.read_text())["harness_compatibility"]
     assert block == harness_block([HarnessValidator("claude-code").validate(alias)])
     assert all(row["status"] != "loads" for row in _plugin_rows(block))
+
+
+@pytest.mark.parametrize("parent", ["missing", "a-file"])
+def test_harness_check_reports_an_unwritable_json_path(tmp_path: Path, parent: str):
+    skill = _skill(tmp_path / "demo")
+    (tmp_path / "a-file").write_text("", encoding="utf-8")
+    output = tmp_path / parent / "harness.json"
+    result = CliRunner().invoke(cli, ["harness-check", str(skill), "--harness", "codex", "--json", str(output)])
+
+    assert result.exit_code == 1
+    # The report is still printed before the error.
+    assert "1 of 1 load" in result.output.partition("Error: ")[0]
+    assert "Error: Cannot write harness compatibility JSON to " in result.output
+    assert str(output) in result.output
+    assert "Traceback" not in result.output
+    assert not output.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names cannot contain a newline")
+def test_harness_check_escapes_line_breaks_in_json_path_error(tmp_path: Path):
+    skill = _skill(tmp_path / "demo")
+    output = tmp_path / "missing\ndir" / "harness.json"
+    result = CliRunner().invoke(cli, ["harness-check", str(skill), "--harness", "codex", "--json", str(output)])
+
+    assert result.exit_code == 1
+    assert "missing\\ndir" in result.output
+    assert "missing\ndir" not in result.output
 
 
 def test_validate_plugin_alias_preserves_lexical_harness_target(tmp_path: Path):

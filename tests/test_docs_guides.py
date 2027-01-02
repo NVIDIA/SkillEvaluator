@@ -251,3 +251,96 @@ def test_docs_timeout_table_matches_the_generated_task_budgets(tmp_path: Path) -
     grading = " ".join(_page_text("tier3-grading").split())
     assert f"({judge_budget:g} seconds by default)" in grading
     assert f"can use {3 * judge_budget:g} seconds" in grading
+
+
+def test_openai_compatible_provider_recipes_unset_openai_custom_headers() -> None:
+    """Every openai-compatible provider recipe clears inherited OpenAI account and custom-header env vars."""
+    section = _section("configuration", "Provider recipes")
+    indented_fence = re.compile(
+        r"^[ \t]*```(?P<lang>\w*)(?: title=\"(?P<title>[^\"]+)\")?\n(?P<body>.*?)\n[ \t]*```$",
+        re.DOTALL | re.MULTILINE,
+    )
+    always_cleared = (
+        "OPENAI_CUSTOM_HEADERS",
+        "OPENAI_ORG_ID",
+        "OPENAI_PROJECT_ID",
+        "SKILL_EVAL_LLM_EXTRA_HEADERS",
+    )
+    embedding_cleared = (
+        "SKILL_EVAL_EMBEDDING_PROVIDER",
+        "SKILL_EVAL_EMBEDDING_BASE_URL",
+        "SKILL_EVAL_EMBEDDING_API_KEY",
+    )
+    recipes = [
+        (block["title"] or "<untitled>", block["body"])
+        for block in indented_fence.finditer(section)
+        if block["lang"] == "bash" and "export SKILL_EVAL_LLM_PROVIDER=openai-compatible" in block["body"]
+    ]
+    titles = {title for title, _ in recipes}
+    assert len(recipes) >= 6
+    assert {
+        "AI API through openai-compatible",
+        "BF16.ai through openai-compatible",
+    } <= titles
+
+    for title, body in recipes:
+        env = dict.fromkeys(always_cleared + embedding_cleared, "inherited-value")
+        env["OPENAI_CUSTOM_HEADERS"] = "X-Legacy-Route: openai-default\nAuthorization: Bearer openai-test-key"
+        inherited = dict(env)
+        for line in re.sub(r"\\\n\s*", " ", body).splitlines():
+            words = shlex.split(line, comments=True)
+            if not words:
+                continue
+            if words[0] == "skillevaluator":
+                break
+            if words[0] == "unset":
+                for name in words[1:]:
+                    env.pop(name, None)
+            elif words[0] == "export":
+                for assignment in words[1:]:
+                    key, _, value = assignment.partition("=")
+                    env[key] = value
+        checked = always_cleared + (
+            embedding_cleared
+            if "SKILL_EVAL_EMBEDDING_MODEL" in env or "SKILL_EVAL_EMBEDDING_PROVIDER" not in env
+            else ()
+        )
+        leaked = {name: env[name] for name in checked if env.get(name) == inherited[name]}
+        assert not leaked, (title, leaked)
+
+
+def test_documented_author_notes_stay_out_of_both_arms(tmp_path: Path) -> None:
+    """The notes layout in the dataset guide validates cleanly and is not staged; a README in the skill folder is."""
+    from skillevaluator.tier3.harbor.adapter import generate_harbor_tasks
+
+    notes = "AUTHOR NOTES"
+    section = _page_text("eval-datasets").split("\n### Where to keep author notes\n", 1)[1].split("\n## ", 1)[0]
+    parents: list[str] = []
+    for line in section.split("<FileTree>\n", 1)[1].split("\n</FileTree>", 1)[0].splitlines():
+        indent, name = line.split("- ", 1)
+        parents[len(indent) // 2 :] = [name.rstrip("/")]
+        path = tmp_path.joinpath(*parents)
+        if name.endswith("/"):
+            path.mkdir()
+        else:
+            path.write_text(notes, encoding="utf-8")
+    skill = tmp_path / "skills" / "my-skill"
+    manifest = "---\nname: my-skill\ndescription: Count widgets. Use when asked for a count.\n---\n# Count widgets\n"
+    (skill / "SKILL.md").write_text(manifest, encoding="utf-8")
+    case = {"id": "count-1", "prompt": "Count the widgets", "expected_output": "3"}
+    dataset = json.dumps({"skill_name": "my-skill", "evals": [case]})
+    (skill / "evals" / "evals.json").write_text(dataset, encoding="utf-8")
+    result = CliRunner().invoke(cli, ["tier3", "validate", str(skill), "--strict"])
+    assert result.exit_code == 0, result.output
+
+    def staged_notes(*, with_skill: bool) -> set[str]:
+        (task,) = generate_harbor_tasks(skill, tmp_path / f"tasks-{with_skill}", with_skill=with_skill)
+        files = (path for path in task.rglob("*") if path.is_file())
+        return {path.relative_to(task).as_posix() for path in files if notes in path.read_text(encoding="utf-8")}
+
+    readme = "environment/skills/my-skill/README.md"
+    (skill / "README.md").write_text(notes, encoding="utf-8")
+    assert staged_notes(with_skill=True) == {readme}
+    (skill / "SKILL.md").write_text(f"{manifest}See ../my-skill-notes.md.\n", encoding="utf-8")
+    assert staged_notes(with_skill=True) == {readme, "environment/repo/my-skill-notes.md"}
+    assert staged_notes(with_skill=False) == set()

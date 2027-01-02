@@ -560,6 +560,22 @@ def test_post_run_dataset_recheck_failure_downgrades_the_skill(consumer, tmp_pat
     assert (reports / "summary.md").is_file()
 
 
+def test_stopped_credential_preflight_names_its_reason(consumer, tmp_path, monkeypatch):
+    (consumer / "skills/alpha/data.json").write_text("x" * 70000)
+    git = ["git", "-C", str(consumer), "-c", "user.name=CI tests", "-c", "user.email=ci@example.com"]
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-m", "data"], check=True, capture_output=True)
+    monkeypatch.setattr(run_tiers, "run_command", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(run_tiers, "_retain", lambda *_args: {"status": "passed", "metrics": {}, "complete": True})
+    reports = tmp_path / "reports"
+    assert run_tiers.evaluate(2, consumer, reports, env_for(consumer, NVIDIA_API_KEY="test-only")) == 0
+    skills = json.loads((reports / "tier2/ci-tier.json").read_text())["tiers"][0]["skills"]
+    assert [(skill["status"], skill.get("error")) for skill in skills] == [
+        ("incomplete", "A line exceeds the limit of 65,536 characters."),
+        ("passed", None),
+    ]
+
+
 def test_timeout_keeps_the_time_budget_diagnostic_for_every_skill(consumer, tmp_path, monkeypatch):
     import sys
 

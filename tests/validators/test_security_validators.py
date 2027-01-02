@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from skillevaluator.reporting.presentation import success_is_not_applicable
 from skillevaluator.utils.tool_runner import Severity, ToolResult, Tools
 from skillevaluator.validators.base import ValidationResult
 from skillevaluator.validators.code_risk import BANDIT_INI_PATH, CodeRiskValidator
@@ -169,8 +170,9 @@ class TestDependencySecurityValidator:
         result = validator.validate(sample_skill_dir)
 
         assert result.passed
-        assert any("No dependency files found" in m for m in result.messages)
-        assert any(detail.check_name == "dependency_file_discovery" for detail in result.success_details)
+        assert any("No requirements*.txt in the skill folder, scripts/ or tools/" in m for m in result.messages)
+        (detail,) = [d for d in result.success_details if d.check_name == "dependency_file_discovery"]
+        assert success_is_not_applicable(detail.check_name, detail.message, detail.metadata)
 
     def test_validate_with_requirements(self, tmp_path: Path, mock_tool_available):
         """Test validation with requirements.txt."""
@@ -1398,6 +1400,127 @@ class TestPIIValidatorStructuredFindings:
 
         assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
         assert result.passed is (reported is None)
+
+    @pytest.mark.parametrize(
+        ("line", "reported"),
+        [
+            ("cd /Users/<user>/project", None),
+            ("ls /Users/$USER/Library /Users/${USER}/Library", None),
+            ("du -sh /Users/*/Library", None),
+            ("Look in /Users/.../Library.", None),
+            ("GET https://api.company.com/users/<id>/orders", None),
+            ("Open `C:\\Users\\<username>`.", None),
+            ("Open C:\\Users\\<Your Name>\\Documents", None),
+            ("<code>C:\\Users\\<user></code> /Users/<b><user></b>/project", None),
+            ("dir C:\\Users\\%USERNAME%\\Documents", None),
+            ('f"C:\\Users\\{user}\\Documents"', None),
+            ('copy "C:\\Users\\<user>" D:\\backup\\home', None),
+            ("/Users/${current_user.name}/project C:\\Users\\${env:USERNAME}\\project", None),
+            ("C:\\Users\\${{ github.actor }}\\project /Users/$(whoami)/project", None),
+            ("/Users/<first>.<last>/project C:\\Users\\%USERNAME%.%USERDOMAIN%\\project", None),
+            # Text joined to a placeholder, or a folder that ".." leads to, may be a name.
+            ("/Users/<first>.doe/project", "/Users/<first>.doe/"),
+            ("/Users/$USER.doe/project", "/Users/$USER.doe/"),
+            ("/Users/${USER}doe/project", "/Users/${USER}doe/"),
+            ("/Users/*-jdoe/project", "/Users/*-jdoe/"),
+            ("/Users/...-jdoe/project", "/Users/...-jdoe/"),
+            ("C:\\Users\\<first>.doe\\Documents", "C:\\Users\\<first>.doe"),
+            ("/Users/<first>+doe/file", "/Users/<first>+doe/"),
+            ("C:\\Users\\%USERNAME%+doe\\file", "C:\\Users\\%USERNAME%+doe"),
+            ("/Users/<first>'doe/file", "/Users/<first>'doe/"),
+            ("C:\\Users\\{first},doe", "C:\\Users\\{first},doe"),
+            ("/Users/<first>\\.doe/file", "/Users/<first>\\.doe/"),
+            ("C:\\Users\\%USERNAME% doe\\file", "C:\\Users\\%USERNAME%"),
+            # A quote or backtick may be a literal one, so it never ends the name.
+            ("C:\\Users\\%USERNAME%`doe\\file", "C:\\Users\\%USERNAME%`doe"),
+            ("Open ``C:\\Users\\%USERNAME%`doe\\file``", "C:\\Users\\%USERNAME%`doe"),
+            ("Get-Item 'C:\\Users\\%USERNAME%''doe\\file'", "C:\\Users\\%USERNAME%''doe"),
+            ("Open `C:\\Users\\<user>`\uff0c\u7136\u540e", "C:\\Users\\<user>`\uff0c\u7136\u540e"),
+            # A fallback value is a name, not a placeholder.
+            ("/Users/${USER:-alice.smith}/Documents", "/Users/${USER:-alice.smith}/"),
+            ("/Users/${USER-alice}/Documents", "/Users/${USER-alice}/"),
+            ("C:\\Users\\${user||'alice'}\\file", "C:\\Users\\${user||'alice'}"),
+            ("/Users/<b>alice</b>/project", "/Users/<b>alice</"),
+            ("/Users/<b><first></b>doe/project", "/Users/<b><first></"),
+            ("/Users/<b><i>alice</i></b>/project", "/Users/<b><i>alice</"),
+            ("/Users/**alice**/project", "/Users/**alice**/"),
+            ("file:///Users/%C3%93scar/project", "/Users/%C3%93scar/"),
+            ("/Users/$USER/../alice/project", "/Users/$USER/"),
+            ("C:\\Users\\<user>\\..\\alice\\project", "C:\\Users\\<user>"),
+            ('"C:\\Users\\%USERNAME%\\My Documents\\..\\..\\alice\\file"', "C:\\Users\\%USERNAME%"),
+            # A placeholder no longer hides the path after it on the line.
+            ("cp /Users/<user>/notes /Users/alice/notes", "/Users/alice/"),
+        ],
+    )
+    def test_placeholder_user_name_is_not_a_personal_path(self, tmp_path: Path, line: str, reported: str | None):
+        from skillevaluator.validators.security import SecurityValidator
+
+        document = tmp_path / "guide.md"
+        document.write_text(f"{line}\n", encoding="utf-8")
+
+        result = SecurityValidator(use_llm=False).validate_pii_only(document)
+
+        assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
+        assert result.passed is (reported is None)
+
+    @pytest.mark.parametrize(
+        ("line", "reported"),
+        [
+            ('curl "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=5"', None),
+            ("See [SCIM](https://developers.cloudflare.com/team/users/scim/index.md).", None),
+            ("curl http://localhost:4002/v1/users/me/drafts/1", None),
+            ("GET HTTPS://api.company.com/users/octocat/repos", None),
+            ("url=https://${API_HOST}/{version}/users/me/orders", None),
+            ("https://a.company.com/users/1/x https://b.company.com/users/2/y", None),
+            # A URL no longer hides the path after it, and a path next to a URL is not part of it.
+            ("curl https://api.company.com/users/me/export -o /Users/alice/out.json", "/Users/alice/"),
+            ("(https://company.com) /users/alice/notes", "/users/alice/"),
+            ("[a](https://company.com/a)/users/alice/notes", "/users/alice/"),
+            ("https://company.com/open?path=/users/alice/notes", "/users/alice/"),
+            ("https://company.com/app#/users/alice/notes", "/users/alice/"),
+            ("https://company.com/a /users/alice/notes", "/users/alice/"),
+            # The URL ends right after the id, so the pattern runs on to the first slash of the next path.
+            ('{"url":"https://api.company.com/users/me","out":"/Users/alice/out.json"}', "/Users/alice/"),
+            ("1,https://api.company.com/users/42,/Users/alice/a.csv", "/Users/alice/"),
+            ("[me](https://api.company.com/users/me),[log](/Users/alice/out.log)", "/Users/alice/"),
+            ("https://api.company.com/users/me?out=/Users/alice/out.json", "/Users/alice/"),
+            # macOS writes the folder with a capital letter.
+            ("http://localhost:8000/Users/alice/Documents/a.html", "/Users/alice/"),
+            ("https://company.com/users/me/../../Users/alice/a", "/Users/alice/"),
+            # Only an http(s) URL has routes, and a route without its host looks like a file path.
+            ("file:///users/alice/notes", "/users/alice/"),
+            ("ssh://mac.company.com/users/alice/repo.git", "/users/alice/"),
+            ("xhttp://mac.company.com/users/alice/repo", "/users/alice/"),
+            ("git+http://mac.company.com/users/alice/repo", "/users/alice/"),
+            ("open c:/users/alice/notes", "/users/alice/"),
+            ("GET /v1/users/me/messages", "/users/me/"),
+            ("https://<your-domain>/api/v1/users/me/factors", "/users/me/"),
+            # No other check reports an email address in a URL.
+            ("https://graph.microsoft.com/v1.0/users/jane@company.com/messages", "/users/jane@company.com/"),
+            ("https://graph.microsoft.com/v1.0/users/jane%40company.com/messages", "/users/jane%40company.com/"),
+        ],
+    )
+    def test_users_route_in_a_web_url_is_not_a_personal_path(self, tmp_path: Path, line: str, reported: str | None):
+        from skillevaluator.validators.security import SecurityValidator
+
+        document = tmp_path / "guide.md"
+        document.write_text(f"{line}\n", encoding="utf-8")
+
+        result = SecurityValidator(use_llm=False).validate_pii_only(document)
+
+        assert [finding.metadata["matched_value"] for finding in result.findings] == ([reported] if reported else [])
+        assert result.passed is (reported is None)
+
+    def test_path_after_a_users_route_in_a_csv_row_with_an_excepted_field_is_reported(self, tmp_path: Path):
+        from skillevaluator.validators.security import SecurityValidator
+
+        table = tmp_path / "calls.csv"
+        row = "GET /users/bob/x,https://api.company.com/users/42,/Users/alice/a.csv"
+        table.write_text(f"route,url,file\n{row}\n", encoding="utf-8")
+
+        result = SecurityValidator(use_llm=False).validate_pii_only(table)
+
+        assert [finding.metadata["matched_value"] for finding in result.findings] == ["/Users/alice/"]
 
     def test_pii_scan_creates_structured_findings(self, tmp_path: Path):
         """Test that PII scan creates Finding objects with full context."""

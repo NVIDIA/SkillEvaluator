@@ -293,6 +293,12 @@ discoverability:
 
 # Correctness rules. They overlay the same way as the sections above.
 correctness:
+  # SKILL.md text contains scripts, references or assets followed by a backslash
+  # and a name (e.g. scripts\run.py). The pattern is fixed in code.
+  windows_paths:
+    points: 10
+    message: "Windows-style paths detected"
+    suggestion: "Use forward slashes for cross-platform compatibility"
   # A Markdown link in SKILL.md points to the README.md in the skill root.
   readme_link:
     points: 5
@@ -300,6 +306,14 @@ correctness:
     suggestion: >-
       Keep README.md human-facing and unreferenced; move any agent-facing
       content into SKILL.md or a references/ file
+  # Opt-in: off until a custom file gives it points. Two neighbouring sentences of one paragraph
+  # or list item each allow only one output format, and the formats differ, such as
+  # "Return only JSON. Return only XML." The wording it knows is English and fixed in code.
+  # The finding appends the two formats to the message.
+  competing_output_formats:
+    points: 0
+    message: "Competing output formats"
+    suggestion: "Keep one output format, or state when each one applies"
   # The frontmatter name contains one of the terms as a whole word (any case). This is an
   # error-level rule: its finding is HIGH and fails the quality check whatever the score.
   # The finding appends the matched terms to the message. A term may contain only letters,
@@ -348,3 +362,19 @@ correctness:
     terms: [template, asset, design, style, css, html, resource,
             шаблон, шаблоны, ресурс, ресурсы, стиль, стили, дизайн,
             模板, 资源, 样式, 设计, 範本, 資源, 樣式, 設計]
+  # Non-blank lines in the whole guide-only SKILL.md, including frontmatter.
+  guide_length:
+    points: 15
+    min_lines: 20
+    message: "Guide-only skill has very little content"
+    suggestion: "Guide skills should have detailed instructions since they have no code"
+  # Recommended frontmatter metadata.author field is missing or null.
+  metadata_author:
+    points: 5
+    message: "SKILL_SPEC recommended field missing: 'metadata.author'"
+    suggestion: "Add 'author' under metadata: — Author name or team (under metadata:)"
+  # Recommended frontmatter metadata.tags field is missing or null.
+  metadata_tags:
+    points: 5
+    message: "SKILL_SPEC recommended field missing: 'metadata.tags'"
+    suggestion: "Add 'tags' under metadata: — Categorization tags (under metadata:, list of 1-5 items)"

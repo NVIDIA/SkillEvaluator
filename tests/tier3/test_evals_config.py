@@ -871,3 +871,26 @@ def test_validate_environment_kwargs_gke_infrastructure_boundary(infra_key: str)
     assert validate_environment_kwargs({infra_key: "test-val"}, allow_gke_infrastructure_kwargs=True) == {
         infra_key: "test-val"
     }
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        pytest.param('harbor:\n  runtime_env:\n    "FOO\\n": "${BAR}"\n', id="runtime-env-mapping"),
+        pytest.param('harbor:\n  passthrough_env:\n    "FOO\\n": "${BAR}"\n', id="passthrough-env-mapping"),
+        pytest.param('harbor:\n  runtime_env:\n    - "FOO\\n"\n', id="runtime-env-list"),
+    ],
+)
+def test_runtime_env_rejects_trailing_newline_in_env_name(tmp_path, snippet: str) -> None:
+    skill = _skill_with_config(tmp_path, f"schema_version: 1\n{snippet}")
+
+    with pytest.raises(EvalsConfigError, match=r"harbor\.runtime_env.*valid environment variable names"):
+        load_evals_config(skill)
+
+    _kind, results = validate_tier3_source(skill)
+    assert [(result.status, "harbor.runtime_env" in result.message) for result in results] == [("error", True)]
+
+
+def test_validate_environment_kwargs_rejects_trailing_newline() -> None:
+    with pytest.raises(ValueError, match="valid Python keyword names"):
+        validate_environment_kwargs({"FOO\n": "1"})

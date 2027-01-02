@@ -547,3 +547,137 @@ def test_collected_summaries_and_lift_share_na_case_basis(tmp_path):
     assert agent["lift"]["accuracy"]["delta"] == 0.3
     assert agent["lift"]["basis"]["metrics"]["accuracy"]["cases"] == 1
     assert result["metrics"] == list(metrics.DEFAULT_METRICS)
+
+
+def test_stopped_pass_lost_on_shared_metrics_cannot_supply_six_discordant_pairs(tmp_path):
+    from tests.statistics_run_fixtures import AGENT, CASES, SKILL, Trial, write_job, write_json
+
+    from skillevaluator.reporting.summary_copy import pass_at_k_summary
+    from skillevaluator.tier3.harbor.collector import collect_harbor_results
+
+    for arm in ("with", "without"):
+        job = tmp_path / "jobs" / f"{SKILL}-{AGENT}-{arm}"
+        write_job(job, {case: [Trial(1.0)] for case in CASES})
+        for case in CASES:
+            row = (
+                reward(case, accuracy=0.0)
+                if arm == "with"
+                else reward(case, skill_execution=None, skill_efficiency=None)
+            )
+            write_json(job / f"{case}__attempt1" / "verifier" / "reward.json", row)
+
+    result = collect_harbor_results(
+        SKILL,
+        [AGENT],
+        tmp_path / "run",
+        tmp_path / "jobs",
+        n_attempts=2,
+        expected_trials=len(CASES),
+        expected_case_ids=CASES,
+        pass_threshold=0.7,
+        stop_on_pass=True,
+    )
+    assert result["execution_status"] == "succeeded"
+    summary = result["agents"][AGENT]["pass_at_k"]
+    for arm in ("with_skill", "without_skill"):
+        assert summary[arm]["rate"] == 1.0
+        assert all(case["attempts_skipped"] == 1 for case in summary[arm]["cases"].values())
+    # The treatment's 0.80 becomes 2/3. There is no second attempt to rescore.
+    lift = json.loads((tmp_path / "run" / AGENT / "pass_at_k_lift.json").read_text())
+    assert lift == summary["lift"]
+    assert lift["with_skill"] is None and lift["without_skill"] == 1.0
+    assert lift["delta"] is lift["count_derived_delta"] is lift["passed_cases_delta"] is None
+    assert lift["unresolved_cases"] == {"with_skill": 6, "without_skill": 0}
+    paired = lift["paired_comparison"]
+    assert paired["pairing_status"] == "unavailable"
+    assert paired["paired_cases"] == paired["discordant_cases"] == 0
+    assert paired["paired_rate_delta"] is None and "mcnemar_exact" not in paired
+    assert "Shared-metric pass-rate difference N/A" in pass_at_k_summary(summary)
+    assert "6 cases unresolved on shared metrics" in pass_at_k_summary(summary)
+    assert paired["identified_cases"] == len(CASES)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_partial_shared_pass_keeps_only_decided_pairs_beyond_display_cap(monkeypatch, reverse):
+    from skillevaluator.tier3.harbor import collector
+
+    monkeypatch.setattr(collector, "PUBLISHED_CASE_DETAILS_MAX", 1)
+    treatment = [reward("a"), reward("b", accuracy=0.0)]
+    control = [reward(case, skill_execution=None, skill_efficiency=None) for case in ("a", "b")]
+    if reverse:
+        treatment, control = control, treatment
+    lift = collector._shared_metric_pass_lift(
+        treatment,
+        control,
+        n_attempts=2,
+        pass_threshold=0.7,
+        stop_on_pass=True,
+        expected_cases=2,
+        expected_case_ids=None,
+    )
+    assert lift["delta"] is None
+    assert lift["unresolved_cases"]["without_skill" if reverse else "with_skill"] == 1
+    paired = lift["paired_comparison"]
+    assert paired["pairing_status"] == "partial"
+    assert paired["paired_cases"] == paired["both_pass"] == 1
+    assert paired["paired_rate_delta"] == 0.0
+    assert "mcnemar_exact" not in paired
+
+
+@pytest.mark.parametrize("scores,expected", [([1.0], 1.0), ([0.0, 0.0], 0.0), ([0.0, 1.0], 1.0)])
+def test_shared_pass_resolved_by_any_pass_or_all_scored_failures(scores, expected):
+    from skillevaluator.tier3.harbor.collector import _shared_metric_pass_lift
+
+    attempts = [reward(accuracy=score) for score in scores]
+    if len(attempts) == 2:
+        attempts[0]["goal_accuracy"] = 0.0  # The original arm must actually reach attempt two.
+    lift = _shared_metric_pass_lift(
+        attempts,
+        [reward(skill_execution=None, skill_efficiency=None)],
+        n_attempts=2,
+        pass_threshold=0.7,
+        stop_on_pass=True,
+        expected_cases=1,
+        expected_case_ids=["a"],
+    )
+    assert lift["with_skill"] == expected and lift["delta"] == expected - 1
+    assert "unresolved_cases" not in lift
+    assert lift["paired_comparison"]["pairing_status"] == "complete"
+    assert "mcnemar_exact" in lift["paired_comparison"]
+
+
+def test_budget_denied_retry_leaves_only_failing_case_unresolved():
+    from skillevaluator.tier3.harbor.collector import _pass_summary, _shared_metric_pass_lift
+
+    options = {
+        "n_attempts": 3,
+        "pass_threshold": 0.7,
+        "stop_on_pass": False,
+        "expected_cases": 12,
+        "expected_case_ids": None,
+    }
+    cases = [str(i) for i in range(12)]
+    failed = [reward(case, goal_accuracy=0.0) for case in cases for _ in range(3)][:-1]
+    own = _pass_summary(failed, expected_attempts_by_case={"11": 2}, **options)
+    assert own["rate"] == 0 and own["cases"]["11"]["attempts_missing"] == 0
+    # A pass still settles a case with missing retries, even without early stopping.
+    lift = _shared_metric_pass_lift([reward(case) for case in cases], failed, **options)
+    assert lift["delta"] is None and lift["with_skill"] == 1
+    assert lift["unresolved_cases"] == {"with_skill": 0, "without_skill": 1}
+    paired = lift["paired_comparison"]
+    assert paired["identified_cases"] == 12 and paired["paired_cases"] == 11
+    assert "mcnemar_exact" not in paired
+
+
+def test_unscorable_shared_case_retains_identity_without_expected_ids():
+    from skillevaluator.tier3.harbor.collector import _pass_summary
+
+    summary = _pass_summary(
+        [reward()],
+        n_attempts=1,
+        pass_threshold=0.7,
+        expected_cases=None,
+        shared_metrics_by_case={"a": set()},
+        scorer=lambda _: None,
+    )
+    assert summary["total_cases"] == summary["cases"]["a"]["attempts_missing"] == 1

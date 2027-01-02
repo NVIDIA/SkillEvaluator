@@ -1115,6 +1115,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Documentation
 
+- The `openai-compatible` provider recipes in Configuration also unset
+  `OPENAI_CUSTOM_HEADERS`: the OpenAI SDK adds those headers to every request,
+  and an `Authorization` line replaces the gateway key.
 - The provider recipes in Configuration add a MartLLM tab for the
   `openai-compatible` provider: chat, embeddings and Codex on one base URL
   and key, and the Anthropic Messages endpoint for Claude Code.

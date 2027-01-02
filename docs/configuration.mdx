@@ -238,14 +238,14 @@ export OPENAI_API_KEY='sk-...'
 
 ## Provider recipes
 
-Use the `openai-compatible` provider for a gateway that supports OpenAI Chat Completions. Tier 2 also needs an OpenAI-compatible embeddings endpoint, which can be on the same gateway or a separate service. Set the base URL, key, and model IDs for the operations you use. The same-gateway examples clear inherited embedding overrides, chat headers, and OpenAI organization and project settings before configuring the new endpoint.
+Use the `openai-compatible` provider for a gateway that supports OpenAI Chat Completions. Tier 2 also needs an OpenAI-compatible embeddings endpoint, which can be on the same gateway or a separate service. Set the base URL, key, and model IDs for the operations you use. The same-gateway examples clear inherited embedding overrides, chat headers, and OpenAI custom-header, organization, and project settings before configuring the new endpoint.
 
 <Tabs>
   <Tab title="AI/ML API" language="aimlapi">
     ```bash title="AI/ML API through openai-compatible"
     unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \
       SKILL_EVAL_EMBEDDING_API_KEY SKILL_EVAL_LLM_EXTRA_HEADERS \
-      OPENAI_ORG_ID OPENAI_PROJECT_ID
+      OPENAI_ORG_ID OPENAI_PROJECT_ID OPENAI_CUSTOM_HEADERS
     export SKILL_EVAL_LLM_PROVIDER=openai-compatible
     export SKILL_EVAL_LLM_BASE_URL=https://api.aimlapi.com/v1
     export SKILL_EVAL_LLM_API_KEY='your-aimlapi-key'
@@ -260,7 +260,7 @@ Use the `openai-compatible` provider for a gateway that supports OpenAI Chat Com
     ```bash title="CometAPI through openai-compatible"
     unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \
       SKILL_EVAL_EMBEDDING_API_KEY SKILL_EVAL_LLM_EXTRA_HEADERS \
-      OPENAI_ORG_ID OPENAI_PROJECT_ID
+      OPENAI_ORG_ID OPENAI_PROJECT_ID OPENAI_CUSTOM_HEADERS
     export SKILL_EVAL_LLM_PROVIDER=openai-compatible
     export SKILL_EVAL_LLM_BASE_URL=https://api.cometapi.com/v1
     export SKILL_EVAL_LLM_API_KEY='your-cometapi-key'
@@ -275,7 +275,7 @@ Use the `openai-compatible` provider for a gateway that supports OpenAI Chat Com
     ```bash title="MartLLM through openai-compatible"
     unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \
       SKILL_EVAL_EMBEDDING_API_KEY SKILL_EVAL_LLM_EXTRA_HEADERS \
-      OPENAI_ORG_ID OPENAI_PROJECT_ID
+      OPENAI_ORG_ID OPENAI_PROJECT_ID OPENAI_CUSTOM_HEADERS
     export SKILL_EVAL_LLM_PROVIDER=openai-compatible
     export SKILL_EVAL_LLM_BASE_URL=https://api.martllm.com/v1
     export SKILL_EVAL_LLM_API_KEY='your-martllm-key'
@@ -292,7 +292,7 @@ Use the `openai-compatible` provider for a gateway that supports OpenAI Chat Com
     ```bash title="AI API through openai-compatible"
     unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \
       SKILL_EVAL_EMBEDDING_API_KEY SKILL_EVAL_LLM_EXTRA_HEADERS \
-      OPENAI_ORG_ID OPENAI_PROJECT_ID
+      OPENAI_ORG_ID OPENAI_PROJECT_ID OPENAI_CUSTOM_HEADERS
     export SKILL_EVAL_LLM_PROVIDER=openai-compatible
     export SKILL_EVAL_LLM_BASE_URL=https://api.aiapi.network/v1
     export SKILL_EVAL_LLM_API_KEY='your-aiapi-key'
@@ -310,7 +310,7 @@ Use the `openai-compatible` provider for a gateway that supports OpenAI Chat Com
   </Tab>
   <Tab title="BF16.ai" language="bf16">
     ```bash title="BF16.ai through openai-compatible"
-    unset SKILL_EVAL_LLM_EXTRA_HEADERS OPENAI_ORG_ID OPENAI_PROJECT_ID
+    unset SKILL_EVAL_LLM_EXTRA_HEADERS OPENAI_ORG_ID OPENAI_PROJECT_ID OPENAI_CUSTOM_HEADERS
     export SKILL_EVAL_LLM_PROVIDER=openai-compatible
     export SKILL_EVAL_LLM_BASE_URL=https://api.bf16.ai/v1
     export SKILL_EVAL_LLM_API_KEY='your-bf16-key'
@@ -367,7 +367,7 @@ Use the `openai-compatible` provider for a gateway that supports OpenAI Chat Com
     ```bash title="Generic OpenAI-compatible gateway"
     unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \
       SKILL_EVAL_EMBEDDING_API_KEY SKILL_EVAL_LLM_EXTRA_HEADERS \
-      OPENAI_ORG_ID OPENAI_PROJECT_ID
+      OPENAI_ORG_ID OPENAI_PROJECT_ID OPENAI_CUSTOM_HEADERS
     export SKILL_EVAL_LLM_PROVIDER=openai-compatible
     export SKILL_EVAL_LLM_BASE_URL='https://gateway.example.com/v1'
     export SKILL_EVAL_LLM_API_KEY='your-gateway-key'

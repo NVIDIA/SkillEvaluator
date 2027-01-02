@@ -153,7 +153,8 @@ ip_addresses:
 # their values can sit on the same line. A $name that is not all upper case must start with a lower-case letter or "_",
 # and needs a word such as "pass" and no digit, because a password can start with "$".
 database_credentials:
-  - pattern: '(postgres|postgresql|mysql|mariadb|mongodb|rediss?)(?:\+\w+)?://[^:]*:(?!(?:\$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32})|\$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["'']\w+["'']\]|\((?:[\w.]+|["''](?-i:[A-Z][A-Z0-9_]*)["''])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w -]+>)@)(?:[^@]+@[^/\s]+|[^@/\s]+@/)'
+  # Not reported: a password that is only a variable, a name in brackets, a mask (****) or a search pattern ([^@]+).
+  - pattern: '(postgres|postgresql|mysql|mariadb|mongodb|rediss?)(?:\+\w+)?://[^:]*:(?!(?:\$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32})|\$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*(?:\[["'']\w+["'']\]|\((?:[\w.]+|["''](?-i:[A-Z][A-Z0-9_]*)["''])\))?\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w -]+>|\[[\w-]+\]|[\[\]*+.^:()\\]+)@(?![\w.!#$%&^*+~-]*@))(?:[^@]+@[^/\s]+|[^@/\s]+@/)'
     severity: critical
     description: Database connection string with credentials
     suggestion: "Use environment variable like $DATABASE_URL or config file reference"
@@ -221,8 +222,8 @@ hardcoded_secrets:
           \$(?:(?-i:[A-Z_][A-Z0-9_]*)|(?=(?-i:[a-z_]))[a-z_]{0,32}(?:pass|pwd|pw|secret|token|cred)[a-z_]{0,32}|env:\w+)
         | \$?\{\{?-?\s*(?:\$?\.|\$)?[a-z_][\w.]*\s*(?:\|\s*\w+\s*)*-?\}?\}|%\(\w+\)s|<[\w\ -]+>
         # 1Password and Google Secret Manager: a name can also be %s or a placeholder in brackets
-        | (?:\{\{\s*)?op://[^/'"]+/[^/'"]+(?:/(?:[\w\s.$-]|%[sdv]\b|\#?[{<\[]+[^{}<>\[\]'"]*[}>\]]+)+){1,2}(?:\?[\w-]+=[\w-]+\s*)?(?:\}\})?
-        | projects/[^/'"]+/secrets/(?:[\w.$-]|%[sdv]\b|\#?[{<\[]+[^{}<>\[\]'"]*[}>\]]+)+(?:/versions/(?:[\w.$-]|%[sdv]\b|\#?[{<\[]+[^{}<>\[\]'"]*[}>\]]+)+)?
+        | (?:\{\{\s*)?op://[^/'"]+/[^/'"]+(?:/(?:[\w\s.$-]|%[sdv](?![^\W_])|\#?[{<\[]+[^{}<>\[\]'"]*[}>\]]+)++){1,2}(?:\?[\w-]+=[\w-]+\s*)?(?:\}\})?
+        | projects/[^/'"]+/secrets/(?:[\w.$-]|%[sdv](?![^\W_])|\#?[{<\[]+[^{}<>\[\]'"]*[}>\]]+)++(?:/versions/(?:[\w.$-]|%[sdv](?![^\W_])|\#?[{<\[]+[^{}<>\[\]'"]*[}>\]]+)++)?
         )
         ['"](?![^\s\w,;&|)\]}<>`\\]*\w)  # no text glued on, as in "$NAME"'hunter2'
       )

@@ -206,6 +206,13 @@ class TestPiiGroupingByValue:
             "postgresql://svc:$Password@db.internal/app",
             "postgresql://svc:$SuperSecret@db.internal/app",
             "postgresql://svc:%(prefix)shunter2@db.internal/app",
+            "postgresql://svc:[prefix]hunter2@db.internal/app",
+            "postgresql://svc:****hunter2@db.internal/app",
+            "postgresql://svc:!@#hunter2@db.internal/app",
+            "postgresql://svc:!@#$%^&*()@db.internal/app",
+            *(f"postgresql://svc:*{sign}*@db.internal/app" for sign in "!#$%&=?-_{}"),
+            "postgresql://svc:***@hun#ter2@db.internal/app",
+            "postgresql://svc:$DB_PASSWORD@hunt.!#$%&^*+~-er2@db.internal/app",
             "postgresql://svc:{{ .Values.password | default 'hunter2' }}@db.internal/app",
             # The value of a positional template can sit on the same line.
             "postgresql://svc:%s@db.internal/app' % 'hunter2'",
@@ -274,10 +281,18 @@ class TestPiiGroupingByValue:
             "{{ .Values.password }}",
             "{{- $.Values.db.password | urlquery -}}",
             "%(password)s",
+            "[YOUR-DATABASE-PASSWORD]",
+            "****",
         ],
     )
     def test_database_url_whose_password_is_a_variable_is_clean(self, tmp_path, password):
         text = f"Use postgresql://app:{password}@db.internal/app or postgresql://app:{password}@/app?host=/run/db\n"
+        text += f'{{"url":"postgresql://app:{password}@db","owner":"svc@web"}}\n'
+        # The URL ends here, so the next "@" is not a part of it.
+        text += "".join(f"postgresql://app:{password}@db{end}svc@web\n" for end in "/?,;:='`|<>()[]{}\\ ")
+        # Search patterns for such URLs.
+        text += "grep -E 'postgres://[^:]+:[^@]+@|mysql://.*:.*@' .env\n"
+        text += r"sed 's#postgres://\([^:]*\):\([^@]*\)@#postgres://***@#' .env" + "\n"
         # Without a password, a JDBC URL is only an address.
         text += (
             f"Use jdbc:postgresql://localhost:5432/app or jdbc:mysql://db.internal:3306/app?password={password}&ssl=1\n"
@@ -356,7 +371,7 @@ class TestPiiGroupingByValue:
             *(
                 f'secret = "{start}/{name}{middle}/{name}"'
                 for start, middle in (("op://app-prod/db", ""), ("projects/p/secrets", "/versions"))
-                for name in ("%s", "%v", "%d", "{}", "{{ name }}", "<NAME>", "[NAME]", "#{name}", "db-$NAME", "...")
+                for name in ("%s", "%v", "%d_key", "{}", "{{ name }}", "<NAME>", "[NAME]", "#{name}", "db-$NAME", "...")
             ),
         ],
     )
@@ -391,6 +406,10 @@ class TestPiiGroupingByValue:
                 f'password="{start}{text}hunter2hunter2"'
                 for start in ("op://app/reg/user", "projects/p/secrets/n", "projects/p/secrets/n/versions/1")
                 for text in (*":;,@#%[]{}<>", "%s")
+            ),
+            *(
+                f'password="{start}/[x];hunter2hunter2[y]"'
+                for start in ("op://app/reg", "projects/p/secrets", "projects/p/secrets/n/versions")
             ),
             'password="projects/hunterhunter"',
             'password="projects/p/secrets/n hunter2hunter2"',

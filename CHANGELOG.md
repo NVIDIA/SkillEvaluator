@@ -449,6 +449,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `missing_shebang` and `no_input_validation`) and lose 5 Reliability points with
   "Scripts may lack error handling: `__init__.py`".
   Script lint still checks it for deep nesting and magic numbers.
+- Script lint no longer reports `flat_script`, `missing_shebang` or
+  `no_input_validation` for a helper such as `scripts/_utils.py` that another
+  script in the same directory imports. A helper with an
+  `if __name__ == "__main__"` block can also be run, so it is still checked.
 - Script lint no longer reports `magic_numbers` for a value made only of
   literals, arithmetic on them and literal tuples, lists, sets or dicts and
   assigned to an UPPER_CASE name, or to several by unpacking, at module or

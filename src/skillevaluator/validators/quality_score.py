@@ -384,12 +384,12 @@ class QualityScoreValidator(ValidatorBase):
                 d.is_dir()
                 and d.name not in QUALITY_EXCLUDED_DIRS
                 and not d.name.startswith(".")
-                and (d / "__init__.py").exists()
+                and (d / "__init__.py").is_file()
             ):
                 has_lib = True
                 break
 
-        has_resources = any((skill_path / d).exists() for d in QUALITY_RESOURCE_DIRS)
+        has_resources = any((skill_path / d).is_dir() for d in QUALITY_RESOURCE_DIRS)
 
         if has_scripts and (has_lib or has_resources):
             return "hybrid"
@@ -409,7 +409,7 @@ class QualityScoreValidator(ValidatorBase):
                 d.is_dir()
                 and d.name not in QUALITY_EXCLUDED_DIRS
                 and not d.name.startswith(".")
-                and (d / "__init__.py").exists()
+                and (d / "__init__.py").is_file()
             ):
                 return d
         return None
@@ -822,7 +822,7 @@ class QualityScoreValidator(ValidatorBase):
                     "Ensure module directory has __init__.py",
                 )
 
-            present_res = [d for d in QUALITY_RESOURCE_DIRS if (skill_path / d).exists()]
+            present_res = [d for d in QUALITY_RESOURCE_DIRS if (skill_path / d).is_dir()]
             if present_res:
                 rule = self.quality_config["correctness"]["lib_resource_docs"]
                 if rule["points"] and not _contains_any_term(content, rule["terms"]):
@@ -1065,11 +1065,22 @@ class QualityScoreValidator(ValidatorBase):
 
         # Reference file naming
         refs_dir = skill_path / "references"
-        if refs_dir.exists():
+        if refs_dir.is_dir():
+            try:
+                ref_entries = sorted(refs_dir.iterdir(), key=lambda path: path.name)
+            except OSError as exc:
+                dim.deduct(
+                    0,
+                    "warning",
+                    f"references/ could not be listed ({exc}); reference checks skipped",
+                    "Check directory permissions on references/ and re-run validation.",
+                )
+                ref_entries = []
+            md_refs = [ref for ref in ref_entries if ref.is_file() and ref.name.endswith(".md")]
             reference_names = self.quality_config["efficiency"]["reference_names"]
             if reference_names["points"]:
                 vague = {normalize("NFC", term).casefold() for term in reference_names["terms"]}
-                for ref in refs_dir.glob("*.md"):
+                for ref in md_refs:
                     stem = normalize("NFC", ref.stem)
                     minimum = (
                         reference_names["min_unspaced_chars"]
@@ -1089,7 +1100,7 @@ class QualityScoreValidator(ValidatorBase):
             # message (and with it the finding_id) does not depend on the directory listing order.
             nested = self.quality_config["efficiency"]["nested_references"]
             if nested["points"]:
-                for ref in sorted(refs_dir.glob("*.md"), key=lambda path: path.name):
+                for ref in md_refs:
                     try:
                         rc = ref.read_text(encoding="utf-8")
                         if _has_nested_markdown_reference(rc):
@@ -1104,7 +1115,7 @@ class QualityScoreValidator(ValidatorBase):
             non_doc = self.quality_config["efficiency"]["non_doc_reference"]
             if non_doc["points"]:
                 suffixes = set(non_doc["suffixes"])
-                for ref in sorted(refs_dir.iterdir(), key=lambda path: path.name):
+                for ref in ref_entries:
                     if ref.is_file() and ref.suffix in suffixes:
                         dim.deduct(
                             non_doc["points"], "info", f"{non_doc['message']}: {ref.name}", non_doc["suggestion"]

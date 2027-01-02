@@ -1079,6 +1079,11 @@ All notable changes to SkillEvaluator are documented in this file.
   every LLM call with `LLM connection failed` while embeddings with the same
   key worked.
 
+- The Tier 1 quality check requires real directories for resource folders and
+  `references/` and real files for `__init__.py` and reference Markdown files,
+  and reports a warning instead of crashing or scoring as clean when
+  `references/` cannot be listed.
+
 ### Documentation
 
 - The provider recipes in Configuration add a MartLLM tab for the

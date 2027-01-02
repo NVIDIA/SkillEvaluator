@@ -11,6 +11,7 @@ import yaml
 from tests.yaml_alias_fixtures import alias_bomb_skill_md, scalar_alias_fan_yaml
 
 from skillevaluator.models.quality import QualityScoreResult, score_to_grade
+from skillevaluator.models.result import Severity
 from skillevaluator.quality_config import load_quality_config, quality_config_digest
 from skillevaluator.tier1.commands import run_validation
 from skillevaluator.utils.structured_data import StructuredDataLimitError
@@ -208,50 +209,104 @@ class TestQualityScoreResult:
 
 
 class TestSkillTypeDetection:
-    def test_guide_only(self, tmp_path):
-        d = tmp_path / "guide"
+    @pytest.mark.parametrize(
+        ("entries", "expected", "check_validate"),
+        [
+            pytest.param({"SKILL.md": "guide"}, "guide-only", False, id="guide-only"),
+            pytest.param({"scripts/run.py": "print('hi')"}, "script-based", False, id="script-based"),
+            pytest.param({"tools/run.py": "print('hi')"}, "script-based", False, id="tools-dir-script-based"),
+            pytest.param({"mymodule/__init__.py": ""}, "lib-based", False, id="lib-based"),
+            pytest.param({"assets/.keep": ""}, "resource-based", False, id="resource-based"),
+            pytest.param({"scripts/run.sh": "echo hi", "assets/.keep": ""}, "hybrid", False, id="hybrid"),
+            pytest.param({"SKILL.md": "guide", "references": "file"}, "guide-only", True, id="references-file"),
+            pytest.param({"SKILL.md": "guide", "assets": "file"}, "guide-only", True, id="assets-file"),
+            pytest.param(
+                {"SKILL.md": "guide", "scripts/run.py": "print(1)", "references": "file"},
+                "script-based",
+                True,
+                id="script-references-file",
+            ),
+            pytest.param(
+                {"SKILL.md": "guide", "scripts/run.py": "print(1)", "assets": "file"},
+                "script-based",
+                True,
+                id="script-assets-file",
+            ),
+            pytest.param(
+                {"SKILL.md": "lib", "mymodule/__init__.py": "x = 1\n", "assets": "file"},
+                "lib-based",
+                True,
+                id="lib-assets-file",
+            ),
+            pytest.param({"SKILL.md": "guide", "fakepkg/__init__.py/.keep": ""}, "guide-only", True, id="init-dir"),
+        ],
+    )
+    def test_detect_skill_type(self, tmp_path: Path, entries: dict[str, str], expected: str, check_validate: bool):
+        d = tmp_path / "skill"
         d.mkdir()
-        (d / "SKILL.md").write_text("guide")
-        assert QualityScoreValidator.detect_skill_type(d) == "guide-only"
+        for rel, content in entries.items():
+            target = d / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+        assert QualityScoreValidator.detect_skill_type(d) == expected
+        if check_validate:
+            result = QualityScoreValidator(min_score=0).validate(d)
+            assert result.metadata["quality_scores"]["skill_type"] == expected
+            assert not any("assets" in finding.message for finding in result.findings)
 
-    def test_script_based(self, tmp_path):
-        d = tmp_path / "scripted"
+    @pytest.mark.parametrize(
+        "case", ["markdown-subdir", "unreadable-dir", "symlink-real", "symlink-dangling", "symlink-loop", "symlink-dir"]
+    )
+    def test_reference_checks_handle_non_files_unreadable_dir_and_symlinks(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+    ) -> None:
+        d = tmp_path / "skill"
         d.mkdir()
-        sd = d / "scripts"
-        sd.mkdir()
-        (sd / "run.py").write_text("print('hi')")
-        assert QualityScoreValidator.detect_skill_type(d) == "script-based"
+        (d / "SKILL.md").write_text("---\nname: skill\ndescription: Demo skill.\n---\n# Demo\n")
+        refs_dir = d / "references"
+        refs_dir.mkdir()
+        if case == "markdown-subdir":
+            (refs_dir / "doc.md").mkdir()
+        elif case == "unreadable-dir":
+            original_iterdir = Path.iterdir
 
-    def test_tools_dir_is_script_based(self, tmp_path):
-        d = tmp_path / "tooled"
-        d.mkdir()
-        tools = d / "tools"
-        tools.mkdir()
-        (tools / "run.py").write_text("print('hi')")
-        assert QualityScoreValidator.detect_skill_type(d) == "script-based"
+            def unreadable_refs(path: Path):
+                if path == refs_dir:
+                    raise PermissionError("references not readable")
+                return original_iterdir(path)
 
-    def test_lib_based(self, tmp_path):
-        d = tmp_path / "lib"
-        d.mkdir()
-        mod = d / "mymodule"
-        mod.mkdir()
-        (mod / "__init__.py").write_text("")
-        assert QualityScoreValidator.detect_skill_type(d) == "lib-based"
+            monkeypatch.setattr(Path, "iterdir", unreadable_refs)
+        else:
+            link = refs_dir / ("doc.md" if case == "symlink-dir" else "1.md")
+            try:
+                if case == "symlink-real":
+                    outside = tmp_path / "outside.md"
+                    outside.write_text("# Reference\n")
+                    link.symlink_to(outside)
+                elif case == "symlink-dangling":
+                    link.symlink_to(tmp_path / "missing.md")
+                elif case == "symlink-loop":
+                    link.symlink_to(link)
+                else:
+                    target_dir = tmp_path / "target-dir"
+                    target_dir.mkdir()
+                    link.symlink_to(target_dir)
+            except (OSError, NotImplementedError):
+                pytest.skip("symlinks unavailable on this platform")
 
-    def test_resource_based(self, tmp_path):
-        d = tmp_path / "res"
-        d.mkdir()
-        (d / "assets").mkdir()
-        assert QualityScoreValidator.detect_skill_type(d) == "resource-based"
-
-    def test_hybrid(self, tmp_path):
-        d = tmp_path / "hyb"
-        d.mkdir()
-        sd = d / "scripts"
-        sd.mkdir()
-        (sd / "run.sh").write_text("echo hi")
-        (d / "assets").mkdir()
-        assert QualityScoreValidator.detect_skill_type(d) == "hybrid"
+        result = QualityScoreValidator(min_score=0).validate(d)
+        eff_issues = result.metadata["quality_scores"]["dimensions"]["efficiency"]["issues"]
+        non_desc = [f for f in result.findings if "Non-descriptive filename" in f.message]
+        if case == "symlink-real":
+            assert [f.message for f in non_desc] == ["Non-descriptive filename: 1.md"]
+        else:
+            assert non_desc == []
+        if case == "unreadable-dir":
+            expected_msg = "references/ could not be listed (references not readable); reference checks skipped"
+            assert any(f.severity == Severity.MEDIUM and f.message == expected_msg for f in result.findings)
+            assert any(i["severity"] == "warning" and i["message"] == expected_msg for i in eff_issues)
+        else:
+            assert not any("could not be listed" in i["message"] for i in eff_issues)
 
 
 class TestQualityScoreValidator:
@@ -1743,7 +1798,9 @@ class TestEfficiencyTokenBudgetConfig:
         assert _token_budget_issues(raised) == []
         assert raised.metadata["quality_scores"]["metrics"]["recommended_max_tokens"] == 8000
         (issue,) = _token_budget_issues(lowered)
-        assert issue["message"].endswith(": ~6000 estimated tokens at 4 characters per token, recommended max <100; a real tokenizer may count more")
+        assert issue["message"].endswith(
+            ": ~6000 estimated tokens at 4 characters per token, recommended max <100; a real tokenizer may count more"
+        )
         assert lowered.metadata["quality_scores"]["metrics"]["recommended_max_tokens"] == 100
 
     def test_report_metric_is_the_packaged_limit_without_a_custom_file(self, tmp_path: Path):
@@ -1778,7 +1835,10 @@ class TestEfficiencyTokenBudgetConfig:
         assert metrics["total_tokens"] == 6000
         assert metrics["recommended_max_tokens"] == 5000
         dimensions = disabled.metadata["quality_scores"]["dimensions"]
-        assert dimensions["efficiency"]["score"] == default.metadata["quality_scores"]["dimensions"]["efficiency"]["score"] + 15
+        assert (
+            dimensions["efficiency"]["score"]
+            == default.metadata["quality_scores"]["dimensions"]["efficiency"]["score"] + 15
+        )
 
     def test_result_built_without_a_config_omits_the_limit(self):
         assert "recommended_max_tokens" not in QualityScoreResult(skill_name="test").to_dict()["metrics"]
@@ -2772,7 +2832,6 @@ def test_python_script_skill_still_needs_run_script(tmp_path):
 def test_nested_alias_frontmatter_is_rejected_without_expanding(tmp_path: Path) -> None:
     """A tiny frontmatter block with nested aliases must not be stringified field by field."""
     import time
-
 
     skill_dir = tmp_path / "demo-skill"
     skill_dir.mkdir()

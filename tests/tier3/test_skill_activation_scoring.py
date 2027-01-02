@@ -127,6 +127,18 @@ def test_native_skill_credit_requires_the_full_name(
         ("wrapped", True),
         ("relative", True),
         ("skipped demo", False),
+        ("piped-read", True),
+        ("piped-read-and", True),
+        ("read-or-true", True),
+        ("wrapped-pipe", True),
+        ("read-into-run demo", False),
+        ("read-or-run demo", False),
+        ("fallback-read demo", False),
+        ("background-read demo", False),
+        ("group-fallback-read demo", False),
+        ("read-or-group-run demo", False),
+        ("group-into-run demo", False),
+        ("test-then-read", True),
         ("pwd demo run", True),
         ("alternate run", True),
     ],
@@ -145,6 +157,21 @@ def test_native_activation_keeps_its_position_in_the_workflow(
         "wrapped": "bash -lc 'cat /skills/demo/SKILL.md && python run.py'",
         "relative": "cd /skills/demo && cat SKILL.md && python run.py",
         "skipped": "false && cat /skills/demo/SKILL.md; python run.py",
+        # A pipeline finishes before the next list operator, so a read on its left precedes the script.
+        "piped-read": "cat /skills/demo/SKILL.md | head -50; python run.py",
+        "piped-read-and": "cat /skills/demo/SKILL.md | head -50 && python run.py",
+        "read-or-true": "cat /skills/demo/SKILL.md || true; python run.py",
+        "wrapped-pipe": "bash -lc 'cat /skills/demo/SKILL.md | head -50; python run.py'",
+        # A read in the script's own pipeline, before a "||" fallback script, after "||" or in the background may not finish first.
+        "read-into-run": "cat /skills/demo/SKILL.md | python run.py",
+        "read-or-run": "cat /skills/demo/SKILL.md || python run.py",
+        "fallback-read": "false || cat /skills/demo/SKILL.md; python run.py",
+        "background-read": "cat /skills/demo/SKILL.md & python run.py",
+        # Operators next to a group or a compound command may belong to its inner commands, so the strict rule holds.
+        "group-fallback-read": "true || { echo x; cat /skills/demo/SKILL.md; }; python run.py",
+        "read-or-group-run": "cat /skills/demo/SKILL.md || { echo x; python run.py; }",
+        "group-into-run": "{ echo x; cat /skills/demo/SKILL.md; } | python run.py",
+        "test-then-read": "[[ -f /skills/demo/SKILL.md ]] && cat /skills/demo/SKILL.md; python run.py",
     }
     actions = {key: {"action": "Bash", "action_input": {"command": cmd}} for key, cmd in commands.items()}
     actions["read-other"] = {"action": "Read", "action_input": {"file_path": "/skills/other/SKILL.md"}}

@@ -406,7 +406,19 @@ All notable changes to SkillEvaluator are documented in this file.
   unless another call establishes invocation. A failed attempt can still fail a
   negative control. Native `Skill` calls must match the full skill name to earn
   activation and routing credit. Declared alternates keep their partial credit.
-  Workflow grading respects the order of native calls and excludes copied history.
+  Workflow grading respects the order of native calls. In one shell call, a
+  script run before the `SKILL.md` read loses order credit. So does a read that
+  may not finish first: one piped into the script, run in the background or on
+  the right of `||`. A read piped to another command, such as `head`, still
+  counts as coming first. A line with a group or compound command keeps the
+  stricter rule: only commands joined to the script by `;` or `&&` come first.
+  On a resumed step, judges, declarative checks and script grading ignore
+  copied history. A positive case still credits activation, routing and
+  workflow order to a target skill that copied history loaded, when that raises
+  their score, and marks those results `copied_context`. A script that copied
+  history ran earns no credit. A trace with only copied history scores 0 with
+  an error. Its report includes the security inspection only when that
+  inspection has findings.
 - Tier 2 Markdown duplicate findings end their reported line ranges on the last
   line of the matched text, excluding trailing blank lines.
 - Tier 3 scores an attempt when `python` was missing and `python3` did its job

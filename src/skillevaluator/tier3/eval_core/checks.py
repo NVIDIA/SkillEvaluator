@@ -15275,8 +15275,12 @@ def check_workflow_order(
     expected_script: str | None = None,
     acceptable_skills: Any = None,
     workspace_skill_names: list[str] | None = None,
+    activated_before: bool = False,
 ) -> dict[str, Any]:
-    """Check whether the agent read SKILL.md or used Skill before executing scripts."""
+    """Check whether the agent read SKILL.md or used Skill before executing scripts.
+
+    ``activated_before`` records an activation in copied history, which precedes every call here.
+    """
     if _has_unsupported_native_codex_call(tool_calls):
         return _unsupported_native_codex_result(
             "Workflow order could not be evaluated because a native Codex exec wrapper was unsupported"
@@ -15285,7 +15289,9 @@ def check_workflow_order(
     executed = False
     success = {"passed": True, "score": 1.0, "reason": "Correct workflow order"}
     # Older callers supplied native names separately, with no position in the trace.
-    read_skill = bool(skill_tool_names) and not any(call["action"].lower() == "skill" for call in tool_calls)
+    read_skill = activated_before or (
+        bool(skill_tool_names) and not any(call["action"].lower() == "skill" for call in tool_calls)
+    )
 
     for call in tool_calls:
         action = call["action"].lower()
@@ -16027,12 +16033,37 @@ def check_routing(
     workspace_mode: str = "isolated",
     acceptable_skills: Any = None,
     bundle_wrapper: str | None = None,
+    copied_calls: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Check the agent read only expected/allowed workspace skill docs.
 
     ``bundle_wrapper`` names the skill generated to load a bundle. Unless the case expects it, opening it by name is
     ignored: the other calls score as the whole run, and ``details`` lists the ignored ones.
+
+    Copied calls that activated the expected skill count as reads that came first. They only add credit: when the
+    current calls score as well on their own, their result stands.
     """
+    copied, copied_names = _copied_activation(
+        copied_calls, expected_skill, workspace_skill_names=workspace_skill_names, acceptable_skills=acceptable_skills
+    )
+    if copied:
+        options = {
+            "workspace_skill_names": workspace_skill_names,
+            "workspace_mode": workspace_mode,
+            "acceptable_skills": acceptable_skills,
+            "bundle_wrapper": bundle_wrapper,
+        }
+        current = check_routing(tool_calls, expected_skill, skill_tool_names=skill_tool_names, **options)
+        carried = check_routing(
+            [*copied, *tool_calls],
+            expected_skill,
+            skill_tool_names=[*copied_names, *(skill_tool_names or ())],
+            **options,
+        )
+        # A copied call may also have opened other skills; it must not cost the current calls their score.
+        if carried["score"] > current["score"]:
+            return {**carried, "copied_context": True}
+        return current
     unsupported_native_codex_call = _has_unsupported_native_codex_call(tool_calls)
     read_calls = [tc for tc in tool_calls if "read" in tc["action"].lower() and tc.get("is_error") is not True]
 
@@ -16724,6 +16755,40 @@ def _case_not_applicable(reason: str) -> dict[str, Any]:
     return {"score": None, "details": {"score": None, "status": "not_applicable", "reason": reason}}
 
 
+def _copied_activation(
+    copied_calls: list[dict[str, Any]] | None,
+    expected_skill: str,
+    *,
+    workspace_skill_names: list[str] | None = None,
+    acceptable_skills: Any = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Return the copied calls that activate the expected skill on their own, and their native Skill names.
+
+    Only these calls carry over from copied history: the skill they loaded stays in the agent's
+    context. Scripts they ran do not, so callers never score them as execution or order.
+    """
+    calls: list[dict[str, Any]] = []
+    names: list[str] = []
+    if not expected_skill:
+        return calls, names
+    for call in copied_calls or ():
+        name = None
+        if str(call.get("action", "")).lower() == "skill" and call.get("is_error") is not True:
+            args = _action_args(call)
+            name = args.get("skill", args.get("name"))
+        found = check_activation(
+            [call],
+            expected_skill,
+            skill_tool_names=[str(name)] if name else None,
+            acceptable_skills=acceptable_skills,
+            workspace_skill_names=workspace_skill_names,
+        )
+        if found["passed"] is True:
+            calls.append(call)
+            names.extend([str(name)] if name else [])
+    return calls, names
+
+
 def score_skill_execution(
     tool_calls: list[dict[str, Any]],
     expected_skill: str,
@@ -16736,8 +16801,14 @@ def score_skill_execution(
     workspace_skill_names: list[str] | None = None,
     acceptable_skills: Any = None,
     dependency_context: dict[str, Any] | None = None,
+    copied_calls: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Average positive checks unless activation failed. Exclude invalid environments."""
+    """Average positive checks unless activation failed. Exclude invalid environments.
+
+    ``copied_calls`` come from copied history. On a positive case, the ones that activated the
+    expected skill count for activation and workflow order when that raises their score. Nothing else in them is
+    scored.
+    """
     expected_script = normalize_optional_reference(expected_script)
     if should_trigger is None:
         return _case_not_applicable(SKILL_CASE_UNLABELED_REASON)
@@ -16773,8 +16844,27 @@ def score_skill_execution(
     if not tool_calls:
         return {"score": 0.0, "details": {"message": "No tool calls in trajectory", **checks}}
 
+    copied, copied_names = _copied_activation(
+        copied_calls, expected_skill, workspace_skill_names=workspace_skill_names, acceptable_skills=acceptable_skills
+    )
+    if copied:
+        current = checks["activation"]
+        carried = check_activation(
+            [*copied, *tool_calls], **{**routing, "skill_tool_names": [*copied_names, *(skill_tool_names or ())]}
+        )
+        if carried["passed"] is True and (current["passed"] is not True or carried["score"] > current["score"]):
+            checks["activation"] = {
+                **carried,
+                "reason": f"{carried['reason']} (copied context)",
+                "copied_context": True,
+            }
     checks["script_execution"] = check_script_execution(tool_calls, expected_script)
     checks["workflow_order"] = check_workflow_order(tool_calls, expected_script=expected_script, **routing)
+    if copied:
+        current = checks["workflow_order"]
+        carried = check_workflow_order(tool_calls, expected_script=expected_script, activated_before=True, **routing)
+        if carried["passed"] is True and (current["passed"] is not True or carried["score"] > current["score"]):
+            checks["workflow_order"] = {**carried, "copied_context": True}
     checks["error_recovery"] = check_error_recovery(tool_calls, expected_script, dependency_context=dependency_context)
     if checks["error_recovery"].get("status") == "environment_invalid":
         return {"score": None, "status": "environment_invalid", "details": checks}

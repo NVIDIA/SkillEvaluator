@@ -442,12 +442,17 @@ def _cd_may_have_failed(cmd: str, output: str, one_file: bool) -> bool:
     return False
 
 
-def _serial_prefix(tokens: list[str], invokes: Callable[[str], bool]) -> str:
-    """Return the sequential commands before the first invocation, preserving cd and assignments."""
+# Words that open, split or close a group, subshell, compound command or ``[[`` test. The ``;``, ``|``, ``&&`` and
+# ``||`` around them may belong to the inner commands, so the pipelines of such a line cannot be told apart.
+_GROUP_WORDS = frozenset({"{", "}", "(", ")", "[[", "]]", "do", "done", "then", "else", "elif", "fi", "esac"})
+
+
+def _strict_serial_prefix(tokens: list[str], invokes: Callable[[str], bool]) -> str:
+    """Return the commands joined by ``;`` or ``&&`` before the first invocation, stopping at any other operator."""
     prefix: list[str] = []
     start = 0
     for end, separator in enumerate([*tokens, ";"]):
-        if separator not in {";", "&&", "||", "|", "&"}:
+        if separator not in {";", "&&", "||", "|", "|&", "&"}:
             continue
         command = shlex.join(word.removeprefix(_QUOTED_SYNTAX_MARK) for word in tokens[start:end])
         if invokes(command):
@@ -457,4 +462,43 @@ def _serial_prefix(tokens: list[str], invokes: Callable[[str], bool]) -> str:
             break
         prefix.extend((command, separator))
         start = end + 1
+    return ""
+
+
+def _serial_prefix(tokens: list[str], invokes: Callable[[str], bool]) -> str:
+    """Return the pipelines that finished before the first invocation, preserving cd and assignments.
+
+    A pipeline finishes before the next ``;``, ``&&`` or ``||``. A pipeline on the
+    right of ``||``, one run in the background, and the invocation's own pipeline
+    may not have finished first, so they are left out. A line with a group or a
+    compound command keeps the stricter rule of :func:`_strict_serial_prefix`.
+    """
+    if _GROUP_WORDS.intersection(tokens):
+        return _strict_serial_prefix(tokens, invokes)
+    done: list[str] = []  # Pipelines of and-or lists that ended with ";".
+    chain: list[str] = []  # Pipelines of the current and-or list that ran.
+    pipeline: list[str] = []
+    joiner = ";"
+    start = 0
+    for end, separator in enumerate([*tokens, ";"]):
+        if separator not in {";", "&&", "||", "|", "|&", "&"}:
+            continue
+        pipeline.append(shlex.join(word.removeprefix(_QUOTED_SYNTAX_MARK) for word in tokens[start:end]))
+        start = end + 1
+        if separator in {"|", "|&"}:
+            continue
+        commands, pipeline = pipeline, []
+        if any(invokes(command) for command in commands):
+            # After "||" the script runs only if its own and-or list failed.
+            return " ; ".join(done if joiner == "||" else [*done, *chain])
+        if separator == "&&" and commands == ["false"]:
+            break
+        if joiner != "||":
+            chain.append(" | ".join(commands))
+        if separator == "&":
+            chain = []  # The whole and-or list ran in the background.
+        elif separator == ";":
+            done.extend(chain)
+            chain = []
+        joiner = separator
     return ""

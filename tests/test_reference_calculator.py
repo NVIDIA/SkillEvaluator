@@ -109,6 +109,37 @@ def test_large_float_results_print_only_the_digits_they_hold(expression: str, ex
     assert result.stdout.strip() == expected
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("1234567.5", "Result: 1234567.5"),
+        ("-1234567 / 2", "Result: -617283.5"),
+        ("100 / 3", "Result: 33.3333333333333"),
+        ("2**0.5", "Result: 1.4142135623731"),
+        ("15% of 12345678", "Result: 1851851.7"),
+        ("50% of 3000000", "Result: 1500000"),
+        ("7% of 100", "Result: 7"),
+        # Rounding along the way must not show up in the extra digits.
+        ("0.1 + 0.2", "Result: 0.3"),
+        ("1000.1 - 1000", "Result: 0.1"),
+        ("1 % 0.1", "Result: 0"),
+        # From 1e15 up, 15 digits would lose the units.
+        ("5000000000000123.5 - 1e15", "Result: 4000000000000123.5"),
+        ("9000000000000000.5 - 7654321098765433", "Result: 1345678901234567.5"),
+        # Rounding must not make a result whole when the exact value is not.
+        ("1e16 + 1.5 - 1e16", "Result: 1.5"),
+        ("98765432.1 * 123456789.5 % 7", "Result: 3.95"),
+        # A whole exact value that a float cannot hold still prints in exponent form.
+        ("(1e16 + 1 - 1e16) * 1e23", "Result: 1e+23"),
+    ],
+)
+def test_decimal_results_keep_fifteen_significant_digits(expression: str, expected: str) -> None:
+    result = _calc(expression)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+
+
 def test_long_sum_does_not_fail_the_exact_check() -> None:
     result = _calc("1e16" + "+2" * 993)
 

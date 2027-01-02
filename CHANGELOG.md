@@ -1092,6 +1092,9 @@ All notable changes to SkillEvaluator are documented in this file.
   still reports the finding and records invalid or non-positive line numbers
   as `null` so saved reports round-trip cleanly.
 
+- `harbor.runtime_env` and its `passthrough_env` alias reject a variable name
+  that ends in a newline.
+
 ### Documentation
 
 - The provider recipes in Configuration add a MartLLM tab for the

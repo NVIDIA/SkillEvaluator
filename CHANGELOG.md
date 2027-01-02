@@ -777,6 +777,11 @@ All notable changes to SkillEvaluator are documented in this file.
   exactly the limit, such as $0.10 and $0.20 under $0.30, is no longer reported
   as "Budget overrun observed".
 
+- The Tier 1 secrets scan no longer crashes when a Gitleaks finding has `null`
+  or non-string `Tags`, `RuleID`, `File`, `Description`, or `StartLine`; it
+  still reports the finding and records invalid or non-positive line numbers
+  as `null` so saved reports round-trip cleanly.
+
 ### Documentation
 
 - The provider recipes in Configuration add a MartLLM tab for the

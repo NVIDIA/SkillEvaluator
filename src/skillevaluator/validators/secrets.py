@@ -247,10 +247,11 @@ regexes = [
             description = self._non_empty_str(finding.get("Description"), "Secret detected")
             file_path = self._non_empty_str(finding.get("File"), "unknown")
             raw_line = finding.get("StartLine")
-            line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line >= 0 else 0
+            line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0 else None
 
             severity = self._determine_severity(rule_id, finding.get("Tags"))
-            message = f"{description} in {file_path}:{line} [{rule_id}]"
+            location = f" in {file_path}:{line}" if line is not None else ""
+            message = f"{description}{location} [{rule_id}]"
 
             result.add_structured_finding(
                 Finding(

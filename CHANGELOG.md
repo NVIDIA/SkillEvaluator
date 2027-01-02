@@ -151,6 +151,8 @@ All notable changes to SkillEvaluator are documented in this file.
   generating a starter dataset. In local mode, both the shortcut and
   `tier3 evaluate --autopilot` check the installed agent CLI version against
   the selected model before making a paid generation request.
+- Tier 3 plugin reports now count Codex MCP calls and OpenCode tool errors
+  even when a JSON string contains U+2028, U+2029, or U+0085.
 - Tier 1 now locates SkillSpector TP4 findings at the scanned helper or
   code block when older reports point to `SKILL.md:1` and include a valid
   source range. A mismatch stays in scope even if the code is in a guide.

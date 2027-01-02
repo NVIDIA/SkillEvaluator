@@ -426,7 +426,7 @@ def test_codex_and_opencode_trace_readers_preserve_unicode_line_separators(
     }
     codex_line = json.dumps(codex_event, ensure_ascii=False)
     codex_log = codex_trial / "agent" / "codex.txt"
-    codex_log.write_text(f"{codex_line}{newline}", encoding="utf-8")
+    codex_log.write_text(f"{codex_line}{newline}", encoding="utf-8", newline="")
     assert _codex_json_lines(codex_log) == [codex_event]
 
     opencode_trial = tmp_path / "opencode"
@@ -445,7 +445,7 @@ def test_codex_and_opencode_trace_readers_preserve_unicode_line_separators(
         },
     }
     opencode_line = json.dumps(opencode_event, ensure_ascii=False)
-    (opencode_trial / "agent" / "opencode.txt").write_text(f"{opencode_line}{newline}", encoding="utf-8")
+    (opencode_trial / "agent" / "opencode.txt").write_text(f"{opencode_line}{newline}", encoding="utf-8", newline="")
     errors = _opencode_call_errors(opencode_trial)
     assert errors == {"call": f"bad input{separator}MCP error -32000: closed"}
     trace = TrialTraceArtifacts().trace(opencode_trial)
